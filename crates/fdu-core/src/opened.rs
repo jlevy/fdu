@@ -710,7 +710,7 @@ impl OpenedState {
         #[cfg(feature = "watch")]
         let observer = if let Some(config) = observation {
             scan.validate_for_watch_scope(index.scope()?)?;
-            Some(crate::watch::Watcher::new(&root, config)?)
+            Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?)
         } else {
             None
         };
@@ -751,7 +751,9 @@ impl OpenedState {
                 let (watcher, sender) = crate::watch::Watcher::scripted(&root, config, &events)?;
                 (Some(watcher), Some(sender))
             }
-            (Some(config), None) => (Some(crate::watch::Watcher::new(&root, config)?), None),
+            (Some(config), None) => {
+                (Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?), None)
+            }
             (None, _) => (None, None),
         };
         #[cfg(feature = "watch")]
