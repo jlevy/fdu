@@ -1119,7 +1119,8 @@ pub(crate) fn portable_component(component: &std::ffi::OsStr) -> String {
     out
 }
 
-fn push_component(out: &mut String, component: &std::ffi::OsStr) {
+/// Append one component's canonical form to `out`, as [`portable_path`] spells each.
+pub(crate) fn push_component(out: &mut String, component: &std::ffi::OsStr) {
     match component.to_str() {
         Some(text) => push_text(out, text),
         None => push_unrepresentable(out, component),

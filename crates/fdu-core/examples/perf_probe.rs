@@ -103,6 +103,7 @@ enum Mode {
     OpenedSecondReport,
     OpenedFlatSelected,
     OpenedAggregateSelected,
+    OpenedOverviewReports,
     IndexSecondReport,
     Query,
     RenderJson,
@@ -150,6 +151,7 @@ impl Mode {
             "opened-second-report" => Ok(Self::OpenedSecondReport),
             "opened-flat-selected" => Ok(Self::OpenedFlatSelected),
             "opened-aggregate-selected" => Ok(Self::OpenedAggregateSelected),
+            "opened-overview-reports" => Ok(Self::OpenedOverviewReports),
             "index-second-report" => Ok(Self::IndexSecondReport),
             "query" => Ok(Self::Query),
             "render-json" => Ok(Self::RenderJson),
@@ -198,6 +200,7 @@ impl Mode {
             Self::OpenedSecondReport => "opened-second-report",
             Self::OpenedFlatSelected => "opened-flat-selected",
             Self::OpenedAggregateSelected => "opened-aggregate-selected",
+            Self::OpenedOverviewReports => "opened-overview-reports",
             Self::IndexSecondReport => "index-second-report",
             Self::Query => "query",
             Self::RenderJson => "render-json",
@@ -371,7 +374,8 @@ impl Arguments {
             Mode::OpenedDiscovery
             | Mode::OpenedSecondReport
             | Mode::OpenedFlatSelected
-            | Mode::OpenedAggregateSelected,
+            | Mode::OpenedAggregateSelected
+            | Mode::OpenedOverviewReports,
             Some(flag),
         ) = (mode, walk_only_flag)
         {
@@ -539,6 +543,7 @@ fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
         Mode::OpenedSecondReport => opened_second_report(arguments),
         Mode::OpenedFlatSelected => opened_selected_read(arguments, SelectedRead::Flat),
         Mode::OpenedAggregateSelected => opened_selected_read(arguments, SelectedRead::Aggregate),
+        Mode::OpenedOverviewReports => opened_selected_read(arguments, SelectedRead::Overview),
         Mode::IndexSecondReport => index_second_report(arguments),
         Mode::MarkdownProse | Mode::TextProse => content_analysis(arguments, document_request()),
         Mode::Query => query(arguments),
@@ -1714,17 +1719,19 @@ enum SelectedRead {
     Flat,
     /// One exact `Aggregate` count.
     Aggregate,
+    /// One read of the selected reports an overview of the root asks for together.
+    Overview,
 }
 
-/// Selected `Flat` or `Aggregate` reads of a Ready opened root, as a browser's catalog or
-/// count asks them.
+/// Selected `Flat`, `Aggregate`, or `Report` reads of a Ready opened root, as a browser's
+/// catalog, count, or overview asks them.
 ///
 /// Opening and discovery are setup. The timed component is `--queries` repetitions of the
 /// read alone (default 1,000, as for `query`; pass `--queries 1` for one read of a large
-/// tree): every page of a full-row flat listing of regular files, or one exact count of
-/// them. A files-only selection is the narrowest one that still
-/// rejects entries, so the component pays for both the rows it returns and the entries it
-/// looks at and skips; the summary's query observations are the rows or count the last
+/// tree): every page of a full-row flat listing of regular files, one exact count of them,
+/// or [`overview_reports`]. A files-only selection is the narrowest one that still rejects
+/// entries, so the component pays for both the rows it returns and the entries it looks
+/// at and skips; the summary's query observations are the rows or count the last
 /// repetition returned.
 fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResult<ProbeOutput> {
     let options = OpenOptions {
@@ -1773,6 +1780,7 @@ fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResul
         let result = match read {
             SelectedRead::Flat => selected_flat_rows(&opened, &selection),
             SelectedRead::Aggregate => selected_count(&opened, &selection),
+            SelectedRead::Overview => overview_reports(&opened),
         };
         observed = match result {
             Ok(observed) => observed,
@@ -1802,6 +1810,75 @@ fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResul
     summary.query_iterations = u64::try_from(arguments.queries).unwrap_or(u64::MAX);
     summary.query_observations = observed;
     Ok(ProbeOutput::new(arguments.mode, "opened-retained", component, summary))
+}
+
+/// The selected reports an interactive overview of a root reads together, at one
+/// version: the summary, extensions, and types of everything; the types of what no
+/// `.gitignore` rule ignores; the oldest file; and a file summary for each of five
+/// windows back from now. Every one walks the index under a selection, so the read is
+/// as long as the walks, and the index's read guard is held for all of it. Returns the
+/// rows the reports returned.
+fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
+    const WINDOWS_SECONDS: [i64; 5] = [60, 3_600, 86_400, 7 * 86_400, 30 * 86_400];
+    let now = std::time::SystemTime::now();
+    let now_ns = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
+        .ok_or_else(|| ProbeError("the clock is outside the range a window can hold".into()))?;
+    let every = Some(Bound::All);
+    let base = || Selection {
+        size: fdu_core::query::SizeMetric::Apparent,
+        time: fdu_core::TimeBasis::Modified,
+        ..Selection::default()
+    };
+    let ranked = || Selection {
+        limit: every,
+        min_share: fdu_core::query::ShareThreshold::parse("0%"),
+        ..base()
+    };
+    let report = |views: Vec<ViewSpec>, selection: Selection| {
+        ReadProjection::Report(ReportRequest {
+            query: Query { views, selection, ..Query::default() },
+            now,
+            max_work: fdu_core::MAX_PAGE_WORK,
+        })
+    };
+    let mut projections = vec![
+        report(vec![ViewSpec::Summary, ViewSpec::Extensions, ViewSpec::Types], ranked()),
+        report(
+            vec![ViewSpec::Types],
+            Selection { ignored: fdu_core::query::IgnoredEntries::Exclude, ..ranked() },
+        ),
+        report(
+            vec![ViewSpec::Recent],
+            Selection {
+                limit: Some(Bound::Limit(1)),
+                reverse: true,
+                kinds: vec![EntryKind::File],
+                ..base()
+            },
+        ),
+    ];
+    projections.extend(WINDOWS_SECONDS.map(|seconds| {
+        let since = now_ns.saturating_sub(seconds.saturating_mul(1_000_000_000));
+        report(
+            vec![ViewSpec::Summary],
+            Selection {
+                kinds: vec![EntryKind::File],
+                window: fdu_core::query::TimeWindow { since: Some(since), before: None },
+                ..base()
+            },
+        )
+    }));
+    let response = opened.read(ReadRequest { projections, expected: None })?;
+    if let Some(other) =
+        response.results.iter().find(|result| !matches!(result, ProjectionResult::Report(_)))
+    {
+        return Err(ProbeError(format!("an overview report did not answer: {other:?}")));
+    }
+    black_box(&response.results);
+    Ok(response.work.rows_returned)
 }
 
 /// Every full row `selection` admits, page by page; returns how many there were.
@@ -3156,6 +3233,7 @@ mod tests {
         "opened-second-report",
         "opened-flat-selected",
         "opened-aggregate-selected",
+        "opened-overview-reports",
         "index-second-report",
         // opened-discovery is covered by opened_discovery_refuses_walk_flags_it_cannot_apply.
     ];

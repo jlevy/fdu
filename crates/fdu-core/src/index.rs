@@ -4674,6 +4674,15 @@ impl Index {
         self.try_entry(id).map(|entry| entry.ignored)
     }
 
+    /// The extension bucket a regular file was tallied under when it was retained, as
+    /// [`crate::classify::ext_bucket`] names it, borrowed from the index's interner.
+    ///
+    /// `None` for anything else, or for a file an index kept no bucket for.
+    pub(crate) fn ext_bucket_of(&self, id: EntryId) -> Option<&str> {
+        let ext_id = self.try_entry(id)?.ext_id?;
+        self.ext_names.get(ext_id as usize)?.as_deref()
+    }
+
     /// The entry's own ignore flag, for a caller that already knows its parent's
     /// classification is known ([`Self::children_classification_known`]): what
     /// [`Self::ignored_classification_of`] answers for it without re-deriving that.

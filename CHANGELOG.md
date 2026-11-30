@@ -32,6 +32,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
   took 25% less time over 15 pairs.
   No answer, `Work` counter, or public API changed.
+
 - A row an opened root returns, in a flat or tree page, now costs two allocations, its
   native path and its portable path, where it cost about six.
   Its classification shares the registry’s strings instead of copying up to five of
@@ -41,6 +42,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
   290,120 allocations and 99,949 reallocations to 105,139 and none, and took 25% less
   time over 15 pairs on a loaded four-core Linux VM. No answer or public API changed.
+
 - Python reads an opened root’s rows faster (`OpenedIndex.read` of `Flat`, `Tree`, and
   `Lookup`). Each row crosses from the native module as a positional tuple and becomes
   the same frozen `Entry`, `Attributes`, `NameClassification`, and
@@ -50,6 +52,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of 720 ms, the medians of three runs of five on a loaded four-core Linux VM,
   and returned identical rows.
   No public type or value changed.
+
+- A filtered report walks a retained index faster on every route that walks one: the
+  command line’s filtered reports and `--watch` repaints, Rust `query::report`, Python
+  `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
+  directory, not once per entry, whether its children’s ignore classification is known.
+  It spells each child’s path into reused buffers, extending an opened read’s escaped
+  path from its parent’s rather than escaping the whole path again, and builds a row
+  only for an entry it lists or counts.
+  It files each counted file under the extension bucket the index already interned for
+  it. A bounded `files`, `largest`, or `recent` view picks its rows without copying and
+  sorting every candidate.
+  One read of eight filtered reports (summary, extensions, types, unignored types, the
+  oldest file, and five windowed summaries) took 440 ms instead of 731 over a
+  51,107-entry synthetic tree, and 3.5 s instead of 5.9 s over 301,107 entries, in
+  paired cells of 15 and 7 pairs on a loaded four-core Linux VM, with half the
+  allocations and 44% fewer instructions.
+  No answer changed.
 
 ### Fixed
 

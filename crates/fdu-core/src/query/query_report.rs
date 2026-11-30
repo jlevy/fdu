@@ -3018,13 +3018,20 @@ fn walk(
     let unwindowed = (selection.time == TimeBasis::Changed && !selection.window.is_unbounded())
         .then(|| Selection { window: TimeWindow::default(), ..selection.clone() });
 
-    // (id, path, post-order, covered by a selected ancestor, own time when counted)
+    // (id, native path, portable path, post-order, covered by a selected ancestor, own
+    // time when counted)
     //
     // A directory's own time rides on its frame rather than being folded into its entry
     // when its parent counts it: the post-order visit adds it, with no lookup of its own.
-    // The root's frame carries none, as the root is a traversal boundary.
-    let mut stack = vec![(EntryId::ROOT, PathBuf::new(), false, false, None)];
-    while let Some((id, path, expanded, covered, own_time)) = stack.pop() {
+    // The root's frame carries none, as the root is a traversal boundary. The portable
+    // path is kept only where the selection reads it, so a child's is its parent's plus
+    // one escaped name rather than its whole path escaped again; a post-order frame needs
+    // neither path.
+    let mut stack = vec![(EntryId::ROOT, PathBuf::new(), String::new(), false, false, None)];
+    // Each child's paths are spelled into these and copied out only where a row or a
+    // frame keeps them, so an entry the walk looks at and leaves costs no allocation.
+    let (mut native, mut portable) = (PathBuf::new(), String::new());
+    while let Some((id, path, portable_directory, expanded, covered, own_time)) = stack.pop() {
         if expanded {
             // Post-order: every child has finished, so fold their totals into this one.
             // `total` already carries this directory's own admitted files and admitted
@@ -3052,22 +3059,28 @@ fn walk(
             continue;
         }
 
-        stack.push((id, path.clone(), true, covered, own_time));
+        stack.push((id, PathBuf::new(), String::new(), true, covered, own_time));
         let Some(children) = index.children_of(id) else {
             continue;
         };
-        let children: Vec<(PathBuf, EntryId)> =
-            children.map(|(name, child)| (path.join(name), child)).collect();
+        // Whether a child's ignore classification is known depends on its directory alone
+        // ([`Index::ignored_classification_of`]), so it is asked once here, not per child.
+        let children_known = index.children_classification_known(&path);
 
-        for (child_path, child) in children {
+        for (name, child) in children {
             let (Some(kind), Some(attrs)) = (index.kind_of(child), index.attrs_of(child)) else {
                 continue;
             };
-            // Bound once, and as an `OsStr`: the bucket has to be derived from the same
-            // bytes the index interned from, or a name that is not valid UTF-8 would be
-            // filed under one label by the fast tier and another by this one.
-            let file_name = child_path.file_name().unwrap_or_default();
-            let classification = index.ignored_classification_of(&child_path, child);
+            native.clone_from(&path);
+            native.push(name);
+            if identity == NameIdentity::Portable {
+                portable.clone_from(&portable_directory);
+                if !portable.is_empty() {
+                    portable.push('/');
+                }
+                crate::opened::read::push_component(&mut portable, name);
+            }
+            let classification = if children_known { index.entry_ignored(child) } else { None };
             let ignored = classification.unwrap_or(false);
             let classification_admitted =
                 classification.is_some() || selection.ignored == IgnoredEntries::Include;
@@ -3082,13 +3095,14 @@ fn walk(
                 measured.allocated = subtree.allocated;
                 times = subtree.times;
             }
-            let (pruned, matches, timed_by_modification) = query_subtrees::with_candidate(
-                &child_path,
+            let relative =
+                if identity == NameIdentity::Portable { Path::new(&portable) } else { &native };
+            let (pruned, matches, timed_by_modification) = query_subtrees::with_spelled_candidate(
+                relative,
                 kind,
                 measured,
                 times,
                 ignored,
-                identity,
                 |candidate| {
                     (
                         query_subtrees::pruned(selection, &candidate),
@@ -3116,9 +3130,13 @@ fn walk(
             let matches = matches
                 && classification_admitted
                 && (!time_bounded || subtree.is_none_or(|subtree| subtree.complete));
-            let row = FileRow {
+            let counted = matches
+                || (covered && classification_admitted && selection.ignored.admits(ignored));
+            // Built only for an entry that is listed or is a member, the two places a row is
+            // kept.
+            let row = (matches || (counted && kind == EntryKind::File)).then(|| FileRow {
                 root: 0,
-                path: child_path.clone(),
+                path: native.clone(),
                 kind,
                 bytes: measured.size,
                 allocated: measured.allocated,
@@ -3131,12 +3149,10 @@ fn walk(
                 ignored: classification,
                 sort_value: None,
                 classification: None,
-            };
+            });
             if matches {
-                walked.rows.push(row.clone());
+                walked.rows.push(row.clone().expect("a listed entry has a row"));
             }
-            let counted = matches
-                || (covered && classification_admitted && selection.ignored.admits(ignored));
             if counted {
                 if classification.is_none() {
                     walked.unknown_ignored.insert(id);
@@ -3148,7 +3164,7 @@ fn walk(
                     {
                         walked.unjudged_members_timed_by_modification += 1;
                     }
-                    walked.members.push(row);
+                    walked.members.push(row.expect("a counted file has a row"));
                     walked.visible_files.insert(child);
                 } else if kind == EntryKind::Dir {
                     walked.visible.insert(child);
@@ -3166,7 +3182,14 @@ fn walk(
                     own.bytes += attrs.size;
                     own.allocated += attrs.allocated;
                     own.newest_file = newer_times(own.newest_file, Some(attrs.times()));
-                    let bucket = crate::classify::ext_bucket(file_name);
+                    // The bucket the index interned for this file when it retained it, from
+                    // the same name bytes, so the fast tier and this one file a name that
+                    // is not valid UTF-8 under one label; derived again only for a file
+                    // the index kept no bucket for.
+                    let bucket = index.ext_bucket_of(child).map_or_else(
+                        || Cow::Owned(crate::classify::ext_bucket(name)),
+                        Cow::Borrowed,
+                    );
                     if ignored {
                         own.ignored.get_or_insert_with(IgnoredTally::default).add(IgnoredTally {
                             files: 1,
@@ -3174,15 +3197,9 @@ fn walk(
                             bytes: attrs.size,
                             allocated: attrs.allocated,
                         });
-                        let tally = walked.ignored_by_ext.entry(bucket.clone()).or_default();
-                        tally.files += 1;
-                        tally.bytes += attrs.size;
-                        tally.allocated += attrs.allocated;
+                        add_to_ext_tally(&mut walked.ignored_by_ext, &bucket, attrs);
                     }
-                    let tally = walked.by_ext.entry(bucket).or_default();
-                    tally.files += 1;
-                    tally.bytes += attrs.size;
-                    tally.allocated += attrs.allocated;
+                    add_to_ext_tally(&mut walked.by_ext, &bucket, attrs);
                 } else if kind == EntryKind::Dir {
                     // Tallied here, beside the file case, rather than in the post-order
                     // fold: the fold sees every directory the walk descended into, and
@@ -3199,12 +3216,37 @@ fn walk(
 
             if kind == EntryKind::Dir {
                 let own_time = counted.then_some(attrs.times());
-                stack.push((child, child_path, false, covered || matches, own_time));
+                let portable_child = if identity == NameIdentity::Portable {
+                    portable.clone()
+                } else {
+                    String::new()
+                };
+                stack.push((
+                    child,
+                    native.clone(),
+                    portable_child,
+                    false,
+                    covered || matches,
+                    own_time,
+                ));
             }
         }
     }
 
     walked
+}
+
+/// Count one file into its extension's tally, copying the bucket's name only the first
+/// time the walk meets it.
+fn add_to_ext_tally(tallies: &mut BTreeMap<String, ExtTally>, bucket: &str, attrs: &crate::Attrs) {
+    let tally = if let Some(tally) = tallies.get_mut(bucket) {
+        tally
+    } else {
+        tallies.entry(bucket.to_owned()).or_default()
+    };
+    tally.files += 1;
+    tally.bytes += attrs.size;
+    tally.allocated += attrs.allocated;
 }
 
 /// Fold one subtree's filtered totals into another's.
@@ -4130,22 +4172,58 @@ fn sort_file_rows_ranked(
     view: ViewSpec,
     rank: impl Fn(&FileRow) -> usize,
 ) {
-    sort_rows(
-        rows,
-        query,
-        view,
-        SortAccessors {
-            size: |row: &FileRow, metric| match metric {
-                SizeMetric::Apparent => row.bytes,
-                SizeMetric::Allocated => row.allocated,
-            },
-            count: |row: &FileRow| row.files.unwrap_or(1),
-            time: |row: &FileRow| Some(row.times),
-            name: borrowed_name(|row: &FileRow| row.path.to_string_lossy()),
-            content_metric: |row: &FileRow, _: &MetricDef| row.sort_value,
-            rank,
+    sort_rows(rows, query, view, file_row_accessors(rank));
+}
+
+/// The positions of the first `limit` of `candidates` in `rows` as [`sort_file_rows`] and a
+/// truncation order them ([`first_in_order`]).
+fn first_file_rows(
+    rows: &[FileRow],
+    candidates: Vec<usize>,
+    limit: usize,
+    query: &Query,
+    view: ViewSpec,
+    ranks: Option<&[usize]>,
+) -> Vec<usize> {
+    match ranks {
+        None => {
+            let (order, reversed) = row_order(query, view, file_row_accessors(|_: &FileRow| 0));
+            first_in_order(rows, candidates, limit, order, reversed)
+        }
+        Some(ranks) => {
+            let rank = |row: &FileRow| ranks[row.root];
+            let (order, reversed) = row_order(query, view, file_row_accessors(rank));
+            first_in_order(rows, candidates, limit, order, reversed)
+        }
+    }
+}
+
+/// How [`sort_rows`] reads a flat row, with `rank` placing its root.
+#[allow(
+    clippy::type_complexity,
+    reason = "each accessor is a closure no caller can name; SortAccessors names their roles"
+)]
+fn file_row_accessors<R: Fn(&FileRow) -> usize>(
+    rank: R,
+) -> SortAccessors<
+    impl Fn(&FileRow, SizeMetric) -> u64,
+    impl Fn(&FileRow) -> u64,
+    impl Fn(&FileRow) -> Option<Times>,
+    impl for<'r> Fn(&'r FileRow) -> std::borrow::Cow<'r, str>,
+    impl Fn(&FileRow, &MetricDef) -> Option<u64>,
+    R,
+> {
+    SortAccessors {
+        size: |row: &FileRow, metric| match metric {
+            SizeMetric::Apparent => row.bytes,
+            SizeMetric::Allocated => row.allocated,
         },
-    );
+        count: |row: &FileRow| row.files.unwrap_or(1),
+        time: |row: &FileRow| Some(row.times),
+        name: borrowed_name(|row: &FileRow| row.path.to_string_lossy()),
+        content_metric: |row: &FileRow, _: &MetricDef| row.sort_value,
+        rank,
+    }
 }
 
 /// One root's rows for a flat view: classified, sorted, and bounded on their own.
@@ -4157,26 +4235,44 @@ fn root_file_rows(
     content: AnalysisSet,
 ) -> (Vec<FileRow>, usize) {
     let (index, walked) = (read.index, read.walked.as_ref());
-    let mut rows = read.entry_rows().into_owned();
-    if view.files_only() {
-        rows.retain(|row| row.kind == EntryKind::File);
-    }
-    // Every row is built with root 0, which is already right for the first root.
-    if read.root != 0 {
-        for row in &mut rows {
-            row.root = read.root;
+    let source = read.entry_rows();
+    let candidates: Vec<usize> = (0..source.len())
+        .filter(|position| !view.files_only() || source[*position].kind == EntryKind::File)
+        .collect();
+    let total = candidates.len();
+    let mut rows = match (query.limit_for(view).limit(), query.selection.sort) {
+        // A metric's values are attached to every row before it sorts, so it takes the
+        // general route below.
+        (_, Some(SortKey::Metric(_))) | (None, _) => {
+            let mut rows: Vec<FileRow> =
+                candidates.into_iter().map(|position| source[position].clone()).collect();
+            // Every row is built with root 0, which is already right for the first root.
+            if read.root != 0 {
+                for row in &mut rows {
+                    row.root = read.root;
+                }
+            }
+            if let Some(SortKey::Metric(name)) = query.selection.sort {
+                let sources = walked.map_or(rows.as_slice(), |walked| walked.members.as_slice());
+                let values = metric_sort_values(index, content, sources, name);
+                for row in &mut rows {
+                    row.sort_value = values.get(&row.path).copied();
+                }
+            }
+            sort_file_rows(&mut rows, query, view, ranks);
+            truncate(&mut rows, query.limit_for(view));
+            rows
         }
-    }
-    if let Some(SortKey::Metric(name)) = query.selection.sort {
-        let sources = walked.map_or(rows.as_slice(), |walked| walked.members.as_slice());
-        let values = metric_sort_values(index, content, sources, name);
-        for row in &mut rows {
-            row.sort_value = values.get(&row.path).copied();
-        }
-    }
-
-    sort_file_rows(&mut rows, query, view, ranks);
-    let total = truncate(&mut rows, query.limit_for(view));
+        // A bounded view keeps its first rows, so it finds them among the rows the read
+        // holds and copies only those, rather than copying and sorting every one: `recent`
+        // with a limit of one sorted every file of the tree. Every row of one root carries
+        // the same root, so its rank orders nothing among them, and the root is set once
+        // the rows are chosen.
+        (Some(limit), _) => first_file_rows(&source, candidates, limit, query, view, ranks)
+            .into_iter()
+            .map(|position| FileRow { root: read.root, ..source[position].clone() })
+            .collect(),
+    };
     let held = index.content().and_then(|tier| tier.admit(&index.content_identity(content)));
     for row in &mut rows {
         if row.kind == EntryKind::File {
@@ -4298,12 +4394,13 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
         let Some(children) = index.children_of(id) else {
             continue;
         };
-        let children: Vec<(PathBuf, EntryId)> =
-            children.map(|(name, child)| (path.join(name), child)).collect();
-        for (child_path, child) in children {
+        // Known for every child of this directory or for none ([`walk`] says why).
+        let children_known = index.children_classification_known(&path);
+        for (name, child) in children {
             let (Some(kind), Some(attrs)) = (index.kind_of(child), index.attrs_of(child)) else {
                 continue;
             };
+            let child_path = path.join(name);
             rows.push(FileRow {
                 root: 0,
                 path: child_path.clone(),
@@ -4316,7 +4413,7 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
                 dirs: None,
                 complete: None,
                 age_ns: None,
-                ignored: index.ignored_classification_of(&child_path, child),
+                ignored: if children_known { index.entry_ignored(child) } else { None },
                 sort_value: None,
                 classification: None,
             });
@@ -5040,17 +5137,38 @@ fn sort_rows_by<T>(
         impl Fn(&T) -> usize,
     >,
 ) {
+    let (order, reversed) = row_order(query, view, accessors);
+    rows.sort_by(order);
+    if reversed {
+        rows.reverse();
+    }
+}
+
+/// The order [`sort_rows_by`] sorts rows in, stably, and whether it then reverses them.
+fn row_order<T>(
+    query: &Query,
+    view: ViewSpec,
+    accessors: SortAccessors<
+        impl Fn(&T, SizeMetric) -> u64,
+        impl Fn(&T) -> u64,
+        impl Fn(&T) -> Option<Times>,
+        impl for<'r> Fn(&'r T) -> std::borrow::Cow<'r, str>,
+        impl Fn(&T, &MetricDef) -> Option<u64>,
+        impl Fn(&T) -> usize,
+    >,
+) -> (impl Fn(&T, &T) -> std::cmp::Ordering, bool) {
     let SortAccessors { size, count, time, name, content_metric, rank } = accessors;
     let clock = query.selection.time;
     let key = view.sort_key(query.selection.sort);
     let metric = query.selection.size;
     // A row's name is its path under its root, so the root's rank comes first wherever the
     // name decides: rows read as sorted by label and then path.
-    let named = |left: &T, right: &T| {
+    let named = move |left: &T, right: &T| {
         rank(left).cmp(&rank(right)).then_with(|| name(left).cmp(&name(right)))
     };
+    let reverse = query.selection.reverse;
 
-    rows.sort_by(|left, right| {
+    let order = move |left: &T, right: &T| {
         let ordering = match key {
             // Size, count, and recency read most-first: the interesting end is the top.
             SortKey::Size => size(right, metric).cmp(&size(left, metric)),
@@ -5067,7 +5185,7 @@ fn sort_rows_by<T>(
                 let right_value =
                     definition.and_then(|definition| content_metric(right, definition));
                 match (left_value, right_value) {
-                    (Some(left), Some(right)) if query.selection.reverse => left.cmp(&right),
+                    (Some(left), Some(right)) if reverse => left.cmp(&right),
                     (Some(left), Some(right)) => right.cmp(&left),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -5078,11 +5196,45 @@ fn sort_rows_by<T>(
         // A name tiebreak keeps equal rows in a deterministic order, which is what makes
         // the goldens stable across runs and platforms.
         ordering.then_with(|| named(left, right))
-    });
+    };
+    (order, reverse && !matches!(key, SortKey::Metric(_)))
+}
 
-    if query.selection.reverse && !matches!(key, SortKey::Metric(_)) {
-        rows.reverse();
+/// The positions in `rows` of the first `limit` of `candidates` in the order a stable sort
+/// by `order`, reversed when `reversed`, and a truncation to `limit` would leave them,
+/// found without sorting the rest.
+///
+/// A stable sort orders rows `order` ties by position, so comparing positions last makes
+/// the order total and an unstable selection exact: the same rows, in the same order,
+/// ties included. Reversing a stable sort puts the greatest first, so a reversed bound
+/// selects from the other end.
+fn first_in_order<T>(
+    rows: &[T],
+    mut candidates: Vec<usize>,
+    limit: usize,
+    order: impl Fn(&T, &T) -> std::cmp::Ordering,
+    reversed: bool,
+) -> Vec<usize> {
+    let total = |left: &usize, right: &usize| {
+        order(&rows[*left], &rows[*right]).then_with(|| left.cmp(right))
+    };
+    if limit == 0 {
+        candidates.clear();
+    } else if limit < candidates.len() {
+        if reversed {
+            let first = candidates.len() - limit;
+            candidates.select_nth_unstable_by(first, total);
+            candidates.drain(..first);
+        } else {
+            candidates.select_nth_unstable_by(limit - 1, total);
+            candidates.truncate(limit);
+        }
     }
+    candidates.sort_unstable_by(total);
+    if reversed {
+        candidates.reverse();
+    }
+    candidates
 }
 
 #[cfg(test)]
@@ -5093,6 +5245,37 @@ mod tests {
     use crate::query::query_selection::TimeWindow;
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
+
+    /// A bounded flat view picks its rows without sorting the rest, and must pick exactly
+    /// the rows a stable sort and a truncation would, in the same order: with ties the
+    /// order alone does not break, at every bound, reversed or not.
+    #[test]
+    fn a_bounded_selection_keeps_what_a_stable_sort_and_truncation_keep() {
+        let mut state = 0x0bad_5eed_u64;
+        let mut next = |bound: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (state >> 33) % bound
+        };
+        for case in 0..400 {
+            let length = usize::try_from(next(24)).expect("small");
+            // Few distinct keys, so most rows tie on the order and only position decides.
+            let rows: Vec<(u64, u64)> = (0..length).map(|_| (next(4), next(3))).collect();
+            let candidates: Vec<usize> = (0..length).filter(|_| next(5) != 0).collect();
+            let limit = usize::try_from(next(26)).expect("small");
+            let reversed = next(2) == 0;
+            let order = |left: &(u64, u64), right: &(u64, u64)| left.0.cmp(&right.0);
+
+            let mut expected: Vec<usize> = candidates.clone();
+            expected.sort_by(|left, right| order(&rows[*left], &rows[*right]));
+            if reversed {
+                expected.reverse();
+            }
+            expected.truncate(limit);
+
+            let chosen = first_in_order(&rows, candidates, limit, order, reversed);
+            assert_eq!(chosen, expected, "case {case}: {rows:?}, limit {limit}, {reversed}");
+        }
+    }
 
     fn attrs(size: u64, mtime_ns: i64) -> Attrs {
         Attrs {
