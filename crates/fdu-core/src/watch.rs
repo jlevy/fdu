@@ -586,12 +586,11 @@ impl Watcher {
     ///
     /// The backend follows a link only where the scope does, so an event is never reported
     /// under a link to a directory it was not read through. Where it follows none, an
-    /// inotify watch goes around a directory it cannot register ([`WatchPlan`]).
-    pub(crate) fn for_scope(
-        root: &Path,
-        config: WatchConfig,
-        follow_symlinks: bool,
-    ) -> Result<Self> {
+    /// inotify watch goes around a directory the system refuses to watch, instead of
+    /// failing: the directories on the way to it are watched one level deep and the rest
+    /// as before, and the refused directory, which a walk reports as a permission issue,
+    /// is watched once an event shows it readable. fdu's own watches are made this way.
+    pub fn for_scope(root: &Path, config: WatchConfig, follow_symlinks: bool) -> Result<Self> {
         Self::native(root, config, Some(follow_symlinks))
     }
 
