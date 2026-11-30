@@ -3,9 +3,9 @@ type: is
 id: is-01m8qan6bs7g5b5n6xhaghr22m
 title: "Address PR #223 review A: plan accuracy, selection vocabulary, recent ranking, compatibility, and integration-only items"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
 delegate: claude-code@vm
 labels: []
@@ -22,7 +22,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:54:22.073Z
-updated_at: 2026-11-30T22:54:45.925Z
+updated_at: 2026-11-30T23:22:01.475Z
 started_at: 2026-11-30T22:54:45.925Z
+closed_at: 2026-11-30T23:22:01.475Z
+close_reason: "Every finding of review A on #223 (A1-A8) fixed in 452aabe, head 06877d3; disposition reply https://github.com/jlevy/fdu/pull/223#issuecomment-7295019954; CI run 46534405611 success at 06877d3. Gap ledger committed and each uncovered gap added to a plan with a bead."
+resolution: null
+duplicate_of: null
 ---
 Review A (senior, round 1) on jlevy/fdu#223 at head ed367083: https://github.com/jlevy/fdu/pull/223#issuecomment-7294021912. Findings A1-A7 and suggestion A8, each tracked as a child bead. Also folds in the verified embedder gap ledger (G1-G38) as the committed review docs/project/reviews/review-2026-11-30-embedder-gap-ledger.md, with each uncovered gap added to one of the two plans.
