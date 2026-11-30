@@ -5,7 +5,7 @@ title: Opened-root query semantics, paging, and observation (#215 follow-up)
 kind: epic
 status: open
 priority: 2
-version: 11
+version: 12
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 labels: []
 dependencies: []
@@ -21,6 +21,6 @@ child_order_hints:
   - is-01m8q21vjerkkgwd1g2sgsmaht
   - is-01m8q21wdyrr4ef51514vjmcaj
 created_at: 2026-11-30T20:23:28.727Z
-updated_at: 2026-11-30T20:24:00.702Z
+updated_at: 2026-11-30T20:32:15.600Z
 ---
-General improvements to what an opened-root read can select and what its rows and trees say, plus decision-gated proposals for paging, extension-level tallies, a folder's dominant key, a node-budgeted tree, and listing-derived watch registrations. Motivated by an embedder's audit (jlevy/fdu#215); every item is framed for any fdu caller. Stack #221 (fdu-wytt) carries the observation fixes already in review.
+General improvements to what an opened-root read can select and what its rows and trees say, plus decision-gated proposals for paging, extension-level tallies, a folder's dominant key, a node-budgeted tree, and listing-derived watch registrations. Motivated by an embedder's audit (jlevy/fdu#215); every item is framed for any fdu caller. The observation fixes already in review are layers of stack #228 (#218, #219, #220; epic fdu-wytt).
