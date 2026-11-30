@@ -2035,14 +2035,32 @@ mod tests {
         assert!(limit.to_string().contains("watch limit"), "{limit}");
     }
 
-    /// The same, from a real backend: a root the process cannot read is refused with the
-    /// operating system's permission error at that root.
+    /// Whether this build's backend registers each directory, and so can refuse one.
+    ///
+    /// inotify and kqueue register every directory of a recursive watch, and the system
+    /// checks each registration. `FSEvents` and Windows make one registration for the tree
+    /// and never consult the permissions of what is below it, so on them a directory the
+    /// process cannot read is watched like any other. Asked at run time, as
+    /// [`RenameReporting::of_recommended_backend`] is.
+    fn backend_registers_each_directory() -> bool {
+        matches!(
+            <RecommendedWatcher as NotifyWatcher>::kind(),
+            notify::WatcherKind::Inotify | notify::WatcherKind::Kqueue
+        )
+    }
+
+    /// The same, from a real backend that registers each directory: a root the process
+    /// cannot read is refused with the operating system's permission error at that root.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_root_refuses_the_watch_with_the_os_error() {
         use std::os::unix::fs::PermissionsExt;
 
         if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        if !backend_registers_each_directory() {
+            eprintln!("not applicable: this backend makes one registration for the tree");
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2314,7 +2332,8 @@ mod tests {
 
     /// The same against the real backend: a tree holding a directory the process cannot
     /// read is watched, and changes beside it, in a directory made after the watch began,
-    /// and in the directory once it is readable, are all observed.
+    /// and in the directory once it is readable, are all observed. Only a backend that
+    /// registers each directory needs the plan; on the others this holds without one.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_directory_is_watched_around_by_the_real_backend() {
@@ -2363,14 +2382,18 @@ mod tests {
         fs::write(root.join("b/new/later.txt"), b"later").expect("write");
         wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| upserted(ops, "b/new/later.txt"));
 
-        // Readable again: watched, and relisted, since nothing in it was ever read.
+        // Readable again: watched, and relisted, since nothing in it was ever read. A
+        // backend that makes one registration for the tree watched it all along, so there
+        // was no plan and nothing to relist.
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock");
-        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
-            ops.iter().any(|op| {
-                matches!(op, Op::InvalidateSubtree { path, reason: InvalidateReason::WatchSetupRace }
-                    if path == Path::new("b/locked"))
-            })
-        });
+        if backend_registers_each_directory() {
+            wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+                ops.iter().any(|op| {
+                    matches!(op, Op::InvalidateSubtree { path, reason: InvalidateReason::WatchSetupRace }
+                        if path == Path::new("b/locked"))
+                })
+            });
+        }
         fs::write(root.join("b/locked/inner/now.txt"), b"now").expect("write");
         wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
             upserted(ops, "b/locked/inner/now.txt")
