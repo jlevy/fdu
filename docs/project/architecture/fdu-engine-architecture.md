@@ -398,18 +398,19 @@ Directory report filters use eligible subtree bytes and activity; raw entry proj
 retain inode attributes.
 Matching directories cover contents once for aggregate views, while flat rows retain
 every matching root, including overlapping ones.
-Opened report budgets charge the subtree-measurement pass as well as selection and
-shaping.
-The default unfiltered tree still reads maintained roll-ups without constructing
-a flat inventory. Its age column reads each row’s newest activity from a maximum the
-index maintains per directory beside the roll-up, on both clocks, so either `--time`
-reads the same path and a retained index’s repeated reports cost their rows, not a pass:
-it counts directories and symlinks, which the roll-up’s files-only recency leaves out,
-and in a folded index, which kept only the largest files as entries, the times of the
-files it folded. That read serves a complete index with no scan depth, where every
-subtree is complete.
-An index that may hold an unlisted subtree takes one pass over the index by entry id
-instead, without paths, which also proves which subtrees are complete.
+Opened report budgets charge the subtree-measurement pass and the selection walk before
+the read, and each view’s shaping after it, by the rows that view read from the walk’s
+retained result. A report refused before it reads anything visited no row, and a report
+the shaping took over its budget is refused with the rows it read.
+The default unfiltered tree still reads maintained roll-ups without constructing a flat
+inventory. Its age column reads each row’s newest activity from a maximum the index
+maintains per directory beside the roll-up, on both clocks, so either `--time` reads the
+same path and a retained index’s repeated reports cost their rows, not a pass: it counts
+directories and symlinks, which the roll-up’s files-only recency leaves out, and in a
+folded index, which kept only the largest files as entries, the times of the files it
+folded. That read serves a complete index with no scan depth, where every subtree is
+complete. An index that may hold an unlisted subtree takes one pass over the index by
+entry id instead, without paths, which also proves which subtrees are complete.
 A filtered tree folds the same maximum in its selection walk.
 See [machine output](../../machine-output.md) for age/reference fields and conversion
 rules.
@@ -730,12 +731,43 @@ After the baseline, the opened root reconciles buffered hints, overflow, and
 registration gaps, then enters watching only after the gap is closed.
 Hints arriving during verification remain queued for the next batch.
 
+A directory the process cannot read is skipped and reported by a walk, and observation
+treats it the same way.
+On Linux, inotify registers every directory of a recursive watch, and notify stops at
+the first one it cannot register: at the start it fails the whole watch, and for a
+directory created or moved in later it keeps the error to itself and leaves the rest
+unwatched. So the observer watches around such a directory: each directory between the
+start and the refusal is watched one level deep, and everything else as one recursive
+watch would have watched it.
+A one-level watch registers nothing created in it, and notify reports no refusal it
+meets later, so the consumer completes the plan before it verifies each batch: it
+registers every directory that arrived, which finds a refusal below it, tries a refused
+directory again when an event names it (becoming readable is such an event), and after
+an escalation registers what a one-level directory gained, leaving watches in place.
+Each directory the plan newly watches is relisted, unless it arrived and is relisted as
+such.
+The refused directory itself has no watch and no listing; discovery already reports
+it as a permission issue with partial coverage, so observation adds nothing to report.
+The native watch follows a symbolic link only where the scope does, because inotify
+gives every path to a directory one watch, and the plan applies only where it follows
+none; kqueue, which registers files too, and a scope that follows links keep failing on
+a refusal. `FSEvents` and Windows make one registration, which nothing below the root
+refuses. There nothing relists a directory made readable, so what it holds waits for a
+change inside it or a refresh.
+The rule is `watch::WatchPlan`.
+
 Provider loss and consumer lag are different recovery boundaries:
 
 - observer loss or ambiguity invalidates and reconciles affected filesystem scope
 - a consumer older than the retained commit floor receives a coherent consumer reset
 
 They never share one reset flag.
+
+Observer loss is an `observation_gap` issue only while its scope is unverified.
+The reconciliation that reads past it retires it, as that reconciliation retires any
+issue it disproves, so a watched answer’s tree status is the cold answer’s once its
+scope is read again; the `Invalidated` change in the history records that the gap
+happened. A gap opened while a reconciliation runs is not one it read past, and stays.
 
 ### Reads, Queries, and Paging
 
@@ -765,6 +797,14 @@ Repeated exact aggregates are maintained at commit time only when their read fre
 and measured cost justify mutation and memory overhead.
 An unmaintained compound total is `exact(n)` or `at_least(n)` under a request count cap,
 or `Limit` when it exhausts its work allowance before reaching either answer.
+
+A flat page or a count decides whether its selection admits an entry from the entry’s
+portable path and retained facts, which are everything a selection reads, before it
+builds anything for that entry.
+Only a returned row pays for a native path and a classification, so an entry a count
+tallies or a page skips costs no allocation;
+[`opened_read_allocations.rs`](../../../crates/fdu-core/tests/opened_read_allocations.rs)
+holds both routes to that.
 
 Every ordered page has a **total** order: two providers answering one query at one
 version return the same rows in the same sequence, with no tie left to insertion order,

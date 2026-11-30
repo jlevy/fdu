@@ -55,6 +55,12 @@ use crate::engine_contract::{
 /// `Cached`, so the bound costs precision, never correctness.
 const MAX_VERIFIED_INTERVALS: usize = 256;
 
+/// Path components [`Index::path_of`] gathers on the stack before spilling to the heap.
+///
+/// 512 bytes of references. A deeper path is still built, at the cost of one more
+/// allocation, so this bounds nothing but where the names wait while the path is sized.
+const PATH_OF_INLINE_DEPTH: usize = 32;
+
 fn same_issue_cause(left: &Issue, right: &Issue) -> bool {
     left.kind == right.kind && left.path == right.path && (right.path.is_some() || left == right)
 }
@@ -3468,20 +3474,28 @@ impl Index {
     /// An issue about a path at or below `path`, published before the pass began, described
     /// something the pass has just read without an error: a directory that could not be
     /// listed, an entry whose metadata could not be read, a control the index refused. It is
-    /// no longer true, and keeping it would explain a state the root is not in. Three kinds
-    /// of issue survive. An observation gap records that the observer lost precision and had
-    /// to recover, which the recovery does not undo. An issue without a path cannot be placed
-    /// under the pass. And an issue published at or after `started_at` came from a pass
-    /// that closed while this one ran, whose `Partial` mark this pass leaves in place: the
-    /// issue is stamped with the same epoch as that mark so the two survive together. The
-    /// omitted count stays: what it counted was never retained.
+    /// no longer true, and keeping it would explain a state the root is not in.
+    ///
+    /// An observation gap is one of them. It says the observer lost precision there, so
+    /// facts below it may be stale until that subtree is read again, and this pass is that
+    /// read: what the gap qualified is now verified. Kept, it outlived the relist that closed
+    /// it and the directory it named, so a watched answer reported an error a cold run of the
+    /// same tree does not, and routine gaps (one per directory created under observation)
+    /// filled the issue bound ahead of the issues that explain a partial answer. That the
+    /// gap happened stays in the change history, as the `Invalidated` change that opened it.
+    ///
+    /// Two kinds of issue survive. An issue without a path cannot be placed under the pass.
+    /// And an issue published at or after `started_at` came from a pass that closed while
+    /// this one ran, or a gap opened while it ran, which this pass did not read past: the
+    /// issue is stamped with the same epoch as that pass's mark so the two survive together.
+    /// The omitted count stays: what it counted was never retained.
     fn drop_disproven_issues(&mut self, path: &Path, started_at: u64) {
         let mut position = 0;
         while position < self.issues.len() {
             let issue = &self.issues[position];
-            let disproven = issue.kind != crate::IssueKind::ObservationGap
-                && issue.path.as_deref().is_some_and(|issue_path| issue_path.starts_with(path))
-                && self.issue_epochs[position] < started_at;
+            let disproven =
+                issue.path.as_deref().is_some_and(|issue_path| issue_path.starts_with(path))
+                    && self.issue_epochs[position] < started_at;
             if disproven {
                 self.issues.remove(position);
                 self.issue_epochs.remove(position);
@@ -4102,6 +4116,9 @@ impl Index {
             state.push(StateTransition::DirectoryComplete { path: directory.clone() });
         }
 
+        // An observation gap still open says facts below it may be stale, which freshness
+        // carries; it says nothing about which directories were listed, so it does not
+        // hold coverage partial.
         if complete
             && self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
             && !self.issues.iter().any(|issue| issue.kind != crate::IssueKind::ObservationGap)
@@ -4278,6 +4295,26 @@ impl Index {
         self.entry(id).ignored
     }
 
+    /// What an opened-root selection reads about one live entry besides its path: its
+    /// kind, attributes, and ignored state, without building its row.
+    pub(crate) fn selection_facts_of(&self, id: EntryId) -> (EntryKind, &Attrs, bool) {
+        let entry = self.entry(id);
+        (entry.kind, &entry.attrs, entry.ignored)
+    }
+
+    /// One live entry's registry classification: its name's, for a regular file, and
+    /// `None` for any other kind, which has none.
+    ///
+    /// Read from the entry's own name, so a selection can classify a candidate without
+    /// building its path or its row.
+    pub(crate) fn classification_of(
+        &self,
+        id: EntryId,
+    ) -> Option<crate::classify::NameClassification> {
+        let entry = self.entry(id);
+        (entry.kind == EntryKind::File).then(|| self.types.classify_name(&entry.name))
+    }
+
     /// Capture one retained entry without repeating path lookup in a consumer.
     pub(crate) fn entry_value(&self, path: &Path) -> Option<crate::EntryValue> {
         let id = self.lookup(path)?;
@@ -4285,15 +4322,30 @@ impl Index {
     }
 
     pub(crate) fn entry_value_of(&self, id: EntryId, path: &Path) -> crate::EntryValue {
+        self.entry_value_at(id, path.to_path_buf(), crate::opened::read::portable_path(path))
+    }
+
+    /// One retained entry's row, from the native path and portable spelling the caller
+    /// already holds, so neither is copied or derived again.
+    ///
+    /// `portable_path` must be the portable spelling of `path`: an ordered read passes the
+    /// key it iterated, which the serving index derived from the same path. Not asserted
+    /// here, since checking it costs the copy this saves; the flat equivalence test in
+    /// `opened` compares such rows with rows that derived it.
+    pub(crate) fn entry_value_at(
+        &self,
+        id: EntryId,
+        path: PathBuf,
+        portable_path: crate::PortablePath,
+    ) -> crate::EntryValue {
         let entry = self.entry(id);
         crate::EntryValue {
-            path: path.to_path_buf(),
-            portable_path: crate::opened::read::portable_path(path),
+            classification: self.classification_of(id),
+            path,
+            portable_path,
             kind: entry.kind,
             attrs: entry.attrs,
             ignored: entry.ignored,
-            classification: (entry.kind == EntryKind::File)
-                .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
             rollup: entry.kind.is_dir().then(|| partition_summary(entry.rollup())),
             children_complete: entry.kind.is_dir().then(|| entry.directory().children_complete),
         }
@@ -4645,6 +4697,15 @@ impl Index {
         self.try_entry(id).map(|entry| entry.ignored)
     }
 
+    /// The extension bucket a regular file was tallied under when it was retained, as
+    /// [`crate::classify::ext_bucket`] names it, borrowed from the index's interner.
+    ///
+    /// `None` for anything else, or for a file an index kept no bucket for.
+    pub(crate) fn ext_bucket_of(&self, id: EntryId) -> Option<&str> {
+        let ext_id = self.try_entry(id)?.ext_id?;
+        self.ext_names.get(ext_id as usize)?.as_deref()
+    }
+
     /// The entry's own ignore flag, for a caller that already knows its parent's
     /// classification is known ([`Self::children_classification_known`]): what
     /// [`Self::ignored_classification_of`] answers for it without re-deriving that.
@@ -4721,18 +4782,40 @@ impl Index {
     }
 
     /// Reconstruct an entry's path relative to the root by walking parent pointers.
+    ///
+    /// One allocation, the path itself, sized before it is filled: the names are gathered
+    /// leaf to root on the stack, which holds `PATH_OF_INLINE_DEPTH` of them before a
+    /// deeper path spills to the heap. Collecting them into a vector and the path into a
+    /// growing buffer cost three to five allocations a row on every opened read.
     pub fn path_of(&self, id: EntryId) -> Option<PathBuf> {
-        let mut parts = Vec::new();
+        let mut inline = [OsStr::new(""); PATH_OF_INLINE_DEPTH];
+        let mut spilled: Vec<&OsStr> = Vec::new();
+        let (mut depth, mut bytes) = (0_usize, 0_usize);
         let mut current = Some(id);
         while let Some(node) = current {
             let entry = self.try_entry(node)?;
             if entry.parent.is_some() {
-                parts.push(entry.name.as_os_str());
+                let name = entry.name.as_os_str();
+                if let Some(slot) = inline.get_mut(depth) {
+                    *slot = name;
+                } else {
+                    if spilled.is_empty() {
+                        spilled.extend_from_slice(&inline);
+                    }
+                    spilled.push(name);
+                }
+                depth += 1;
+                bytes += name.len();
             }
             current = entry.parent;
         }
-        parts.reverse();
-        Some(parts.iter().collect())
+        let names = if spilled.is_empty() { &inline[..depth] } else { spilled.as_slice() };
+        // One separator between each pair of names.
+        let mut path = PathBuf::with_capacity(bytes + depth.saturating_sub(1));
+        for name in names.iter().rev() {
+            path.push(name);
+        }
+        Some(path)
     }
 
     /// Owned, self-describing roll-up state for an entry id, if it is a directory.
@@ -11674,12 +11757,10 @@ mod tests {
     fn older_root_closer_preserves_newer_pass_omissions_and_partial_coverage() {
         let root = Path::new("/root");
         let mut index = Index::new(root);
+        // Issues no pass can disprove, since they name no path, so the bound stays full
+        // through both passes and their own errors are what each pass omits.
         for number in 0..66 {
-            let path = PathBuf::from(format!("a-{number:02}"));
-            index.retain_issue(Issue::observation_gap(
-                &path,
-                crate::InvalidateReason::WatchOverflow,
-            ));
+            index.retain_issue(Issue::provider_failure(None, format!("filler {number:02}")));
         }
         index.state.coverage = Coverage::Partial(CoverageReason::Inaccessible);
         assert_eq!(index.state.issues.omitted, 2);
@@ -11717,6 +11798,71 @@ mod tests {
 
         assert_eq!(index.state.issues.omitted, 2, "the older closer cannot erase newer omissions");
         assert_eq!(index.state.coverage, Coverage::Partial(CoverageReason::Inaccessible));
+    }
+
+    /// A reconciliation that reads past an observation gap retires it; one that began
+    /// before the gap opened does not.
+    ///
+    /// The gap says facts below its path may be stale until that subtree is read again.
+    /// Kept after the read that closed it, it outlived the directory it named, so a watched
+    /// answer reported an error a cold run of the same tree does not. The change history
+    /// still records it, as the invalidation that opened it.
+    #[test]
+    fn a_reconciliation_retires_only_the_observation_gaps_it_read_past() {
+        let root = Path::new("/root");
+        let mut index = Index::new(root);
+        let invalidate = |index: &mut Index, path: &str, reason| {
+            index
+                .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                    path: PathBuf::from(path),
+                    reason,
+                }]))
+                .expect("invalidate")
+        };
+        let finish = |index: &mut Index, path: &str, started| {
+            index
+                .finish_reconcile(
+                    Path::new(path),
+                    started,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish")
+        };
+        let gaps = |index: &Index| -> Vec<PathBuf> {
+            index
+                .issues()
+                .iter()
+                .filter(|issue| issue.kind == crate::IssueKind::ObservationGap)
+                .filter_map(|issue| issue.path.clone())
+                .collect()
+        };
+
+        let opened = invalidate(&mut index, "new", crate::InvalidateReason::WatchSetupRace);
+        assert_eq!(gaps(&index), [PathBuf::from("new")]);
+        let (started, _) = index.begin_reconcile(Path::new("new")).expect("begin");
+        finish(&mut index, "new", started);
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
+        assert_eq!(index.state().issues, crate::IssueSummary { retained: 0, omitted: 0 });
+        let history = index.since(Clock::ZERO);
+        let opened = opened.commit.expect("the invalidation commits").clock;
+        assert!(history.commits.iter().any(|commit| {
+            commit.clock == opened
+                && commit.changes.iter().any(|change| {
+                    matches!(change, EffectiveChange::Invalidated { path, .. } if path == Path::new("new"))
+                })
+        }));
+
+        // A gap opened while a pass runs is not one it read past, so the pass keeps it, and
+        // a pass over another subtree never touches it.
+        let (started, _) = index.begin_reconcile(Path::new("")).expect("begin root pass");
+        invalidate(&mut index, "late", crate::InvalidateReason::WatchOverflow);
+        finish(&mut index, "", started);
+        let (elsewhere, _) = index.begin_reconcile(Path::new("other")).expect("begin");
+        finish(&mut index, "other", elsewhere);
+        assert_eq!(gaps(&index), [PathBuf::from("late")]);
     }
 
     #[test]

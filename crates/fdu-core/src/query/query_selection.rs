@@ -616,13 +616,24 @@ impl EntrySelection {
         candidate: &Candidate<'_>,
         classification: Option<&crate::classify::NameClassification>,
     ) -> bool {
-        if !self.admits(candidate) {
-            return false;
-        }
+        self.admits(candidate) && self.admits_classification(candidate.kind, classification)
+    }
+
+    /// Whether an entry of `kind` with this classification passes the classification
+    /// filter alone: always when the selection names no kind, family, or group.
+    ///
+    /// The half of [`Self::admits_classified`] that needs the classification, so a caller
+    /// holding many candidates can run [`Self::admits`] first and classify only the files
+    /// it admits.
+    pub fn admits_classification(
+        &self,
+        kind: EntryKind,
+        classification: Option<&crate::classify::NameClassification>,
+    ) -> bool {
         if !self.selects_classification() {
             return true;
         }
-        if candidate.kind != EntryKind::File {
+        if kind != EntryKind::File {
             return false;
         }
         let Some(classification) = classification else {

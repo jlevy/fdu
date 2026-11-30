@@ -710,7 +710,7 @@ impl OpenedState {
         #[cfg(feature = "watch")]
         let observer = if let Some(config) = observation {
             scan.validate_for_watch_scope(index.scope()?)?;
-            Some(crate::watch::Watcher::new(&root, config)?)
+            Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?)
         } else {
             None
         };
@@ -751,7 +751,9 @@ impl OpenedState {
                 let (watcher, sender) = crate::watch::Watcher::scripted(&root, config, &events)?;
                 (Some(watcher), Some(sender))
             }
-            (Some(config), None) => (Some(crate::watch::Watcher::new(&root, config)?), None),
+            (Some(config), None) => {
+                (Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?), None)
+            }
             (None, _) => (None, None),
         };
         #[cfg(feature = "watch")]
@@ -3756,6 +3758,224 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// Admitting before building a row changes nothing a flat or aggregate read returns.
+    ///
+    /// The oracle is the definition those reads had before they admitted from retained
+    /// facts: build every entry's full row from its native path, decide admission from
+    /// that row, and keep the admitted rows in portable order. Generated selections over a
+    /// tree holding every name shape a predicate reads -- escaped, not UTF-8, uppercase,
+    /// compound, unrecognized, ignored -- must get the same rows and counts from both, at
+    /// every page size, and a drain must be charged once per entry however it was paged.
+    #[cfg(unix)]
+    #[test]
+    fn admitting_before_building_returns_the_rows_every_built_row_admitted() {
+        use std::os::unix::ffi::OsStrExt;
+
+        const SELECTIONS: usize = 160;
+        let root = tempfile::tempdir().expect("temp root");
+        let native = |bytes: &[u8]| root.path().join(std::ffi::OsStr::from_bytes(bytes));
+        let files: [(&[u8], usize, u64); 16] = [
+            (b"src/lib.rs", 40, 10),
+            (b"src/Main.RS", 7, 20),
+            (b"src/archive.tar.gz", 900, 30),
+            (b"src/release.v2.zip", 64, 40),
+            (b"README", 12, 50),
+            (b"Makefile", 3, 60),
+            (b"docs/guide.md", 300, 70),
+            (b"docs/file.c++", 18, 80),
+            (b"100%.txt", 5, 90),
+            (b"x\xff/inner.txt", 9, 100),
+            (b"x\xff/caf\xe9.rs", 33, 110),
+            (b"build/out.o", 4_000, 120),
+            (b"build/gen/made.rs", 2, 130),
+            (b"app.log", 77, 140),
+            (b"deep/a/b/c.py", 1, 150),
+            (b".gitignore", 0, 160),
+        ];
+        for (bytes, size, seconds) in files {
+            let path = native(bytes);
+            let parent = path.parent().expect("a fixture file has a parent");
+            // A filesystem that holds only Unicode names (APFS) refuses the undecodable
+            // ones; the escaped `%` names still cover the portable spelling there.
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture directory: {error}");
+                continue;
+            }
+            if let Err(error) = std::fs::write(&path, vec![b'x'; size]) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture file: {error}");
+                continue;
+            }
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| {
+                    file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                    )
+                })
+                .expect("fixture mtime");
+        }
+        std::fs::write(root.path().join(".gitignore"), "*.log\nbuild/\n").expect("controls");
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).coverage, crate::Coverage::Complete);
+
+        // Every entry's row built from its native path, with admission read off that row.
+        let built: Vec<crate::EntryValue> = opened
+            .state
+            .index
+            .read_with(|index| {
+                index
+                    .portable_entries()
+                    .values()
+                    .map(|id| {
+                        let path = index.path_of(*id).expect("a served entry has a path");
+                        index.entry_value_of(*id, &path)
+                    })
+                    .collect()
+            })
+            .expect("read the oracle rows");
+        let admitted_by_row =
+            |selection: &crate::query::EntrySelection| -> Vec<&crate::EntryValue> {
+                built
+                    .iter()
+                    .filter(|row| {
+                        let portable = row.portable_path.as_str();
+                        selection.admits(&crate::query::Candidate {
+                            relative: Path::new(portable),
+                            name: portable.rsplit('/').next().unwrap_or(portable),
+                            kind: row.kind,
+                            bytes: row.attrs.size,
+                            allocated: row.attrs.allocated,
+                            times: row.attrs.times(),
+                            ignored: row.ignored,
+                        })
+                    })
+                    .collect()
+            };
+
+        let mut state = 0x5eed_u64;
+        let mut next = |bound: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(state >> 33).expect("31 bits fit") % bound
+        };
+        let patterns = ["*.rs", "src/**", "**/inner.txt", "x%FF/*", "*.MD", "deep/**/*.py"];
+        let extensions = [".rs", ".gz", ".tar.gz", ".v2.zip", ".zip", ".md", ".txt"];
+        let names = ["readme", "Makefile", "100%25.txt", "lib.rs"];
+        let terminals = [".rs", ".zip", ".o", ".txt"];
+        let ancestors = ["src", "x%FF", "a", "build", "gen"];
+        let kinds = [EntryKind::File, EntryKind::Dir];
+        for case in 0..SELECTIONS {
+            let mut selection = crate::query::EntrySelection::default();
+            let query = &mut selection.query;
+            if next(3) == 0 {
+                query.kinds.push(kinds[next(kinds.len())]);
+            }
+            if next(4) == 0 {
+                query.include.push(
+                    crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
+                );
+            }
+            if next(5) == 0 {
+                query.exclude.push(
+                    crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
+                );
+            }
+            if next(4) == 0 {
+                query.min_size = Some([1, 10, 64][next(3)]);
+            }
+            if next(4) == 0 {
+                query.time = crate::TimeBasis::Modified;
+                query.window = crate::query::TimeWindow {
+                    since: (next(2) == 0).then(|| [0, 45, 95][next(3)] * 1_000_000_000),
+                    before: (next(2) == 0).then(|| [60, 125, 200][next(3)] * 1_000_000_000),
+                };
+            }
+            query.ignored = [
+                crate::query::IgnoredEntries::Include,
+                crate::query::IgnoredEntries::Exclude,
+                crate::query::IgnoredEntries::Only,
+            ][next(5).min(2)];
+            if next(5) == 0 {
+                query.size = crate::query::SizeMetric::Allocated;
+            }
+            if next(4) == 0 {
+                selection.max_size = Some([0, 40, 512][next(3)]);
+            }
+            selection.exclude_ignored = next(6) == 0;
+            if next(3) == 0 {
+                selection.logical_extensions.push(extensions[next(extensions.len())].into());
+            }
+            if next(5) == 0 {
+                selection.exact_names.push(names[next(names.len())].into());
+            }
+            if next(4) == 0 {
+                selection
+                    .admit_terminal_extension(terminals[next(terminals.len())])
+                    .expect("terminal suffix");
+            }
+            if next(4) == 0 {
+                selection.admit_ancestor_name(ancestors[next(ancestors.len())]).expect("ancestor");
+            }
+
+            let expected = admitted_by_row(&selection);
+            let shape = [crate::RowShape::Full, crate::RowShape::Compact][next(2)];
+            let page =
+                crate::PageRequest { limit: [1, 3, 64][next(3)], max_work: crate::MAX_PAGE_WORK };
+            let mut projection =
+                crate::ReadProjection::Flat { selection: selection.clone(), shape, page };
+            let (mut rows, mut charged) = (Vec::new(), 0_u64);
+            loop {
+                let response = opened
+                    .read(crate::ReadRequest { projections: vec![projection], expected: None })
+                    .expect("flat page");
+                charged += response.work.rows_visited;
+                let [crate::ProjectionResult::Flat(flat)] = response.results.as_slice() else {
+                    panic!("case {case}: a flat page: {:?}", response.results)
+                };
+                assert_eq!(response.work.rows_returned, flat.rows.len() as u64, "case {case}");
+                rows.extend(flat.rows.iter().cloned());
+                let Some(continuation) = flat.next else { break };
+                projection = crate::ReadProjection::Continue { continuation, page };
+            }
+            let shaped: Vec<crate::EntryValue> = expected
+                .iter()
+                .map(|row| {
+                    let mut row = (*row).clone();
+                    if shape == crate::RowShape::Compact {
+                        row.rollup = None;
+                        row.children_complete = None;
+                    }
+                    row
+                })
+                .collect();
+            assert_eq!(rows, shaped, "case {case}: {selection:?}");
+            assert_eq!(charged, built.len() as u64, "case {case}: each entry charged once");
+
+            let count_cap = [1, 2, crate::MAX_COUNT_CAP][next(3)];
+            let response = opened
+                .read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Aggregate {
+                        selection: selection.clone(),
+                        count_cap,
+                        max_work: crate::MAX_PAGE_WORK,
+                    }],
+                    expected: None,
+                })
+                .expect("aggregate");
+            let matches = expected.len() as u64;
+            let count = if selection.is_unfiltered() || matches <= count_cap {
+                crate::CountResult::Exact(matches)
+            } else {
+                crate::CountResult::AtLeast(count_cap)
+            };
+            let [crate::ProjectionResult::Aggregate(counted)] = response.results.as_slice() else {
+                panic!("case {case}: an aggregate: {:?}", response.results)
+            };
+            assert_eq!(*counted, count, "case {case}: {selection:?}");
+        }
+        opened.close().expect("close");
+    }
+
     /// A selection a constructor would refuse is refused by a read too, before any answer.
     #[test]
     fn a_read_refuses_a_hand_written_selection_the_constructors_would_refuse() {
@@ -5372,7 +5592,7 @@ mod tests {
         let opened =
             OpenedIndex::open_for_test(root.path(), OpenOptions::default(), Arc::clone(&controls))
                 .expect("open live root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
         controls.gate(TestPoint::DuringCapacityObservation).arm();
         let reader = opened.clone();
         let report = thread::spawn(move || {
@@ -5667,7 +5887,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temp root");
         std::fs::write(root.path().join("stable.txt"), b"stable").expect("fixture");
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
 
         let result = opened.refresh(&[PathBuf::from("stable.txt")]).expect("refresh");
 
@@ -5812,7 +6032,7 @@ mod tests {
             },
         )
         .expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
 
         let result = opened
             .refresh(&[
@@ -5851,7 +6071,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("parent/child")).expect("fixture directories");
         std::fs::write(root.path().join("parent/child/leaf"), b"leaf").expect("fixture");
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
         std::fs::remove_dir_all(root.path().join("parent")).expect("remove old subtree");
         std::fs::write(root.path().join("parent"), b"replacement").expect("replacement file");
         let before = current_version(&opened);
@@ -5894,7 +6114,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("shadow/child")).expect("baseline ancestry");
         std::fs::write(root.path().join("good.txt"), b"before").expect("baseline file");
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
 
         std::fs::remove_dir_all(root.path().join("shadow")).expect("remove ancestry");
         symlink(outside.path(), root.path().join("shadow")).expect("shadow with symlink");
@@ -6368,7 +6588,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temp root");
         std::fs::write(root.path().join("same"), b"same").expect("fixture");
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
         let paths = vec![PathBuf::from("same"); MAX_REFRESH_PATHS + 2];
 
         assert!(matches!(
@@ -6673,7 +6893,7 @@ mod tests {
             },
         )
         .expect("opened root");
-        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
 
         std::fs::write(root.path().join(".gitignore"), b"*.log\n").expect("create control");
         let created = opened.refresh(&[PathBuf::from(".gitignore")]).expect("create refresh");
@@ -7016,9 +7236,10 @@ mod tests {
 
         let state = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
         assert_eq!(state.freshness, crate::Freshness::Fresh);
-        assert!(state.issues.retained > 0);
         let since = opened.state.index.since(crate::Clock::ZERO).expect("journal");
         assert!(!since.truncated);
+        // The overflow is in the history as the invalidation that opened it; the
+        // reconciliation that closed it read `src` again, so no gap remains to report.
         assert!(since.commits.iter().any(|commit| commit.changes.iter().any(|change| {
             matches!(
                 change,
@@ -7028,15 +7249,7 @@ mod tests {
                 } if path == Path::new("src")
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         opened.close().expect("close");
     }
 
@@ -7165,15 +7378,8 @@ mod tests {
                 crate::StateTransition::Freshness { current: crate::Freshness::Fresh, .. }
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        // Fresh because the root was read again, which is also what retires the gap.
+        assert_eq!(opened.state.index.issues().expect("issues"), []);
         opened.close().expect("close");
     }
 
@@ -7303,6 +7509,9 @@ mod tests {
     /// Re-walking one unreadable boundary retains one issue per cause, and a clean re-walk
     /// drops the cause it disproved.
     ///
+    /// Each re-walk follows an observation gap at the boundary, and reads past it as far as
+    /// it can: the gap is closed, and what the walk could not read is the permission issue.
+    ///
     /// Every provider gap over an unreadable directory retained another `ObservationGap`
     /// and another `Permission` issue, so a few dozen routine gaps filled the bounded list
     /// with copies and every later distinct issue was omitted with no text. The permission
@@ -7369,23 +7578,85 @@ mod tests {
         assert_eq!(state.phase, crate::LifecyclePhase::Watching);
         assert_eq!(permission.len(), 1, "{permission:?}");
         assert_eq!(permission[0].path.as_deref(), Some(Path::new("blocked")), "{permission:?}");
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].path.as_deref(), Some(Path::new("blocked")), "{gaps:?}");
-        assert_eq!(state.issues, crate::IssueSummary { retained: 2, omitted: 0 });
+        assert_eq!(gaps, [], "each re-walk closed the gap before it");
+        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
 
         // Readable again: the next re-walk completes, which disproves the permission issue.
-        // The gap stays, because it records that observation lost precision there.
         rescan_then_wait();
         let state = opened.state.index.state().expect("state");
         assert_eq!(issues_of(crate::IssueKind::Permission), []);
-        assert_eq!(issues_of(crate::IssueKind::ObservationGap).len(), 1);
-        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
+        assert_eq!(issues_of(crate::IssueKind::ObservationGap), []);
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         assert_eq!(state.freshness, crate::Freshness::Fresh);
         assert_eq!(
             opened.state.index.kind(Path::new("blocked/secret")).expect("lookup"),
             Some(EntryKind::File)
         );
         opened.close().expect("close");
+    }
+
+    /// An observed open over a tree holding a directory the process cannot read reaches
+    /// `Watching` and keeps the rest of the root live.
+    ///
+    /// The native watch used to fail at that directory, so the open failed and a caller
+    /// could serve the root only unobserved. The directory is partial coverage with a
+    /// permission issue at its path, as a walk reports it, and nothing else.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn an_observed_open_watches_around_an_unreadable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let options = OpenOptions {
+            observation: Some(crate::watch::WatchConfig {
+                settle: std::time::Duration::from_millis(1),
+                max_hold: std::time::Duration::from_millis(10),
+                ..crate::watch::WatchConfig::default()
+            }),
+            ..OpenOptions::default()
+        };
+        let opened = open_fixture(root.path(), options);
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let opened = opened.inspect_err(|_| restore()).expect("an observed open");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let issues = opened.state.index.issues().expect("issues");
+        std::fs::write(root.path().join("c/live.txt"), b"live").expect("live mutation");
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let observed = loop {
+            if opened.state.index.kind(Path::new("c/live.txt")).expect("lookup")
+                == Some(EntryKind::File)
+            {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
+        assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
+        assert!(observed, "a change beside the unreadable directory was not observed");
     }
 
     #[cfg(feature = "watch")]

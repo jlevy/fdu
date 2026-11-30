@@ -7,9 +7,9 @@ use std::path::{Component, Path, PathBuf};
 use super::OpenedIndex;
 use super::continuation::{ChildPartition, ChildPosition, ContinuationKind, ContinuationRecord};
 use crate::{
-    Coverage, CoverageReason, EngineVersion, EntryId, EntryValue, Error, Knowledge,
-    LimitedProjection, PageRequest, ProjectionRefusal, ProjectionResult, QueryLimit, ReadRequest,
-    ReadResponse, Result, TreePage, Work,
+    Coverage, CoverageReason, EngineVersion, EntryId, Error, Knowledge, LimitedProjection,
+    PageRequest, ProjectionRefusal, ProjectionResult, QueryLimit, ReadRequest, ReadResponse,
+    Result, TreePage, Work,
 };
 
 /// Answer every projection of one request at one version.
@@ -297,11 +297,11 @@ fn report_projection(
 
     let charge = report_work(index, &request.query);
     if charge.total() > request.max_work {
-        work.rows_visited = work.rows_visited.saturating_add(request.max_work);
+        // Refused on its prediction, before reading anything: no row was examined.
         return Ok(ProjectionResult::Limit(QueryLimit {
             projection: LimitedProjection::Report,
             max_work: request.max_work,
-            rows_visited: request.max_work,
+            rows_visited: 0,
         }));
     }
 
@@ -311,14 +311,25 @@ fn report_projection(
     // ([`observe_report_capacity`]), and only a report that names `volumes` reads it.
     let read = read_request(request);
     let capacity = capacity.filter(|_| read.query.views.contains(&crate::query::ViewSpec::Volumes));
-    let report = crate::query::report_in(
+    let (report, shaped) = crate::query::report_in_shaped(
         index,
         &read,
         request.now,
         crate::query::NameIdentity::Portable,
         capacity,
     )?;
-    work.rows_visited = work.rows_visited.saturating_add(charge.rows);
+    // What was read: the walk as performed, and each view's shaping of what it retained.
+    let rows = charge.rows.saturating_add(shaped);
+    work.rows_visited = work.rows_visited.saturating_add(rows);
+    if rows.saturating_add(charge.maintained) > request.max_work {
+        // The walk fit the allowance and the shaping took it over. The rows were read and
+        // stay charged; the answer is not returned, as a page past its budget is not.
+        return Ok(ProjectionResult::Limit(QueryLimit {
+            projection: LimitedProjection::Report,
+            max_work: request.max_work,
+            rows_visited: rows,
+        }));
+    }
     work.maintained_index_work = work.maintained_index_work.saturating_add(charge.maintained);
     work.rows_returned = work.rows_returned.saturating_add(report_rows(&report));
     Ok(ProjectionResult::Report(report))
@@ -366,12 +377,19 @@ impl ReportWork {
     }
 }
 
+/// What a report reads before its views shape anything: the passes its walk makes over
+/// every entry, or the passes each unfiltered view makes, and the costs no walk's result
+/// changes.
+///
+/// A filtered report walks once, measuring directory candidates in a second pass when they
+/// can match, and every view then shapes the walk's retained result. That shaping is
+/// charged after the walk by what was retained ([`crate::query::report_in_shaped`]), not
+/// here: a view that lists a thousand matches of a million entries reads the thousand.
+/// Charging each view a full pass made the walk itself refuse a files listing above about
+/// 333,000 entries, or a tree with extensions above 250,000, at the largest allowance.
 fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork {
     let entries = index.len().saturating_sub(1);
     if query.needs_selection_walk() {
-        // The report implementation performs one shared filtered walk, then shapes each
-        // requested view from that retained result. Charging one full pass for each
-        // shaping step is conservative and keeps the bound independent of heap layout.
         let shaping = query.views.iter().fold(0_u64, |total, view| {
             let rows = match view {
                 crate::query::ViewSpec::Summary => 1,
@@ -387,7 +405,7 @@ fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork 
                 | crate::query::ViewSpec::Files
                 | crate::query::ViewSpec::Largest
                 | crate::query::ViewSpec::Recent
-                | crate::query::ViewSpec::Ages => entries,
+                | crate::query::ViewSpec::Ages => 0,
             };
             total.saturating_add(rows)
         });
@@ -502,20 +520,43 @@ fn validate_flat_selection(selection: &crate::query::EntrySelection) -> Result<(
 ///
 /// `Path::new` over the portable string splits components on `/` on every platform, and no
 /// portable component holds a separator of the platform that produced it.
+///
+/// Everything else a selection reads is a retained fact of the entry, so a read decides
+/// admission before it builds a row: a rejected entry costs no native path, no
+/// classification, and no allocation, and only an admitted one becomes a row.
 fn portable_candidate<'a>(
+    index: &crate::Index,
     portable: &'a crate::PortablePath,
-    row: &EntryValue,
+    id: EntryId,
 ) -> crate::query::Candidate<'a> {
     let path = portable.as_str();
+    let (kind, attrs, ignored) = index.selection_facts_of(id);
     crate::query::Candidate {
         relative: Path::new(path),
         name: path.rsplit('/').next().unwrap_or(path),
-        kind: row.kind,
-        bytes: row.attrs.size,
-        allocated: row.attrs.allocated,
-        times: row.attrs.times(),
-        ignored: row.ignored,
+        kind,
+        bytes: attrs.size,
+        allocated: attrs.allocated,
+        times: attrs.times(),
+        ignored,
     }
+}
+
+/// Whether one retained entry passes a flat or aggregate selection.
+///
+/// The predicates that read only retained facts run first, so a classification filter
+/// classifies only the files they admit, and no entry's row is built to be judged.
+fn admits(
+    index: &crate::Index,
+    selection: &crate::query::EntrySelection,
+    portable: &crate::PortablePath,
+    id: EntryId,
+) -> bool {
+    let candidate = portable_candidate(index, portable, id);
+    selection.admits(&candidate)
+        && (!selection.selects_classification()
+            || selection
+                .admits_classification(candidate.kind, index.classification_of(id).as_ref()))
 }
 
 /// A render depth of zero asks for a page that can hold nothing.
@@ -779,13 +820,11 @@ fn flat_projection(
                 rows_visited: page.max_work,
             }));
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let mut row = index.entry_value_of(*id, &native);
-        if !selection
-            .admits_classified(&portable_candidate(portable, &row), row.classification.as_ref())
-        {
+        if !admits(index, selection, portable, *id) {
             continue;
         }
+        let native = index.path_of(*id).unwrap_or_default();
+        let mut row = index.entry_value_at(*id, native, portable.clone());
         if shape == crate::RowShape::Compact {
             row.rollup = None;
             row.children_complete = None;
@@ -848,11 +887,7 @@ fn aggregate_projection(
                 rows_visited: max_work,
             });
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let row = index.entry_value_of(*id, &native);
-        if !selection
-            .admits_classified(&portable_candidate(portable, &row), row.classification.as_ref())
-        {
+        if !admits(index, selection, portable, *id) {
             continue;
         }
         if matches == count_cap {
@@ -915,18 +950,19 @@ fn collect_children(
         // be derived from an already-escaped string and escaped a second time — `x%FF`
         // became `x%25FF`. These names are portable by construction, so they are for
         // ordering and resumption, never for addressing.
-        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
         // An opened root always observes control state; see `Index::opened_is_ignored`.
         if !include_ignored && index.opened_is_ignored(*id) {
             continue;
         }
+        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
         // Noticed in passing, not searched for: this row is a directory one level down,
         // and the first such row is that level's first parent. Recorded before the push
         // so the same pruning rule that decides the row decides the descent.
         if partition == ChildPartition::Directories && next_level_first.is_none() {
             *next_level_first = Some(path.clone());
         }
-        rows.push(index.entry_value_of(*id, &path));
+        let portable = portable_path(&path);
+        rows.push(index.entry_value_at(*id, path, portable));
     }
     None
 }
@@ -1075,7 +1111,9 @@ fn coverage_reason(coverage: Coverage) -> CoverageReason {
 /// surrogate escapes, the `file://` URIs that LSP and the desktop file managers exchange
 /// — makes the derived name total. None of them tells a caller that a file has no name.
 pub(crate) fn portable_path(path: &Path) -> crate::PortablePath {
-    let mut portable = String::new();
+    // The native length is the escaped length unless a component needs escaping, so the
+    // common path fills this without growing it.
+    let mut portable = String::with_capacity(path.as_os_str().len());
     for component in path.components() {
         let Component::Normal(component) = component else {
             continue;
@@ -1098,7 +1136,8 @@ pub(crate) fn portable_component(component: &std::ffi::OsStr) -> String {
     out
 }
 
-fn push_component(out: &mut String, component: &std::ffi::OsStr) {
+/// Append one component's canonical form to `out`, as [`portable_path`] spells each.
+pub(crate) fn push_component(out: &mut String, component: &std::ffi::OsStr) {
     match component.to_str() {
         Some(text) => push_text(out, text),
         None => push_unrepresentable(out, component),
@@ -1227,14 +1266,12 @@ mod tests {
             },
             ..crate::query::Query::default()
         };
-        let charge = report_work(&index, &query).total();
         // Pinned, not merely bracketed: asserting only that `charge - 1` is refused and
         // `charge` accepted would pass under any pricing formula at all. A directory
-        // selection over two entries pays two passes, the measurement and the selection
-        // walk, plus one shaping pass for its one view: 2 * 2 + 2.
-        assert_eq!(charge, 6, "two passes over two entries, plus one shaping pass");
-        let mut request =
-            crate::ReportRequest { query, now: std::time::UNIX_EPOCH, max_work: charge - 1 };
+        // selection over two entries walks them twice, the measurement and the selection;
+        // the list then shapes the one directory the walk kept, after the walk.
+        let walk = report_work(&index, &query).total();
+        assert_eq!(walk, 2 * 2, "two passes over two entries, before any view shapes");
         let state = crate::IndexState {
             phase: crate::LifecyclePhase::Ready,
             coverage: crate::Coverage::Complete,
@@ -1243,22 +1280,92 @@ mod tests {
             progress: crate::DiscoveryProgress::default(),
             issues: crate::IssueSummary::default(),
         };
-        let mut work = Work::default();
-        assert!(matches!(
-            report_projection(&index, &request, state, None, &mut work).expect("bounded read"),
-            ProjectionResult::Limit(_)
-        ));
-        request.max_work = charge;
-        let mut work = Work::default();
-        let ProjectionResult::Report(report) =
-            report_projection(&index, &request, state, None, &mut work).expect("exact read")
-        else {
-            panic!("report")
+        let read = |max_work: u64| {
+            let request =
+                crate::ReportRequest { query: query.clone(), now: std::time::UNIX_EPOCH, max_work };
+            let mut work = Work::default();
+            let result =
+                report_projection(&index, &request, state, None, &mut work).expect("bounded read");
+            (result, work.rows_visited)
         };
-        // And the charge is what the read records having done, so the two cannot drift.
-        assert_eq!(work.rows_visited, charge);
+
+        // Below the walk: refused on the prediction, and nothing was read.
+        let (refused, visited) = read(walk - 1);
+        assert!(
+            matches!(refused, ProjectionResult::Limit(QueryLimit { rows_visited: 0, .. })),
+            "{refused:?}"
+        );
+        assert_eq!(visited, 0, "a predicted refusal reads no row");
+
+        // The walk fits, and shaping its one retained row takes the read over: the rows
+        // were read, so the refusal and the work both say so.
+        let (over, visited) = read(walk);
+        assert!(
+            matches!(over, ProjectionResult::Limit(QueryLimit { rows_visited: 5, .. })),
+            "{over:?}"
+        );
+        assert_eq!(visited, walk + 1);
+
+        // Room for the walk and its one shaped row: the exact answer, charged as read.
+        let (answer, visited) = read(walk + 1);
+        let ProjectionResult::Report(report) = answer else { panic!("report: {answer:?}") };
+        assert_eq!(visited, walk + 1, "the walk, and the one directory the list shaped");
         let crate::query::Section::Files { rows, .. } = &report.sections[0] else { panic!("flat") };
         assert_eq!((rows.len(), rows[0].bytes, rows[0].files), (1, 50, Some(1)));
+    }
+
+    /// A view is charged the rows it shapes, so its cost follows what the selection kept:
+    /// a listing of one match among many costs one row beyond the walk, and adding views
+    /// over the same walk adds what each of them reads, not another pass each.
+    #[test]
+    fn a_filtered_report_is_charged_its_walk_and_the_rows_its_views_shape() {
+        const FILES: u64 = 64;
+        let mut index = crate::Index::new("/root");
+        index.apply_ok(&crate::Observation::new(
+            (0..FILES)
+                .map(|number| crate::Op::Upsert {
+                    path: format!("file-{number:02}.{}", if number == 0 { "rs" } else { "txt" })
+                        .into(),
+                    kind: crate::EntryKind::File,
+                    attrs: crate::Attrs { size: number + 1, ..crate::Attrs::default() },
+                })
+                .collect(),
+        ));
+        let state = crate::IndexState {
+            phase: crate::LifecyclePhase::Ready,
+            coverage: crate::Coverage::Complete,
+            freshness: crate::Freshness::Fresh,
+            source: crate::Source::Scanned,
+            progress: crate::DiscoveryProgress::default(),
+            issues: crate::IssueSummary::default(),
+        };
+        let visited = |views: Vec<crate::query::ViewSpec>| {
+            let request = crate::ReportRequest {
+                query: crate::query::Query {
+                    views,
+                    selection: crate::query::Selection {
+                        kinds: vec![crate::EntryKind::File],
+                        include: vec![crate::query::Pattern::parse("*.rs").expect("glob")],
+                        ..crate::query::Selection::default()
+                    },
+                    ..crate::query::Query::default()
+                },
+                now: std::time::UNIX_EPOCH,
+                max_work: crate::MAX_PAGE_WORK,
+            };
+            let mut work = Work::default();
+            let result =
+                report_projection(&index, &request, state, None, &mut work).expect("report");
+            assert!(matches!(result, ProjectionResult::Report(_)), "{result:?}");
+            work.rows_visited
+        };
+        // One pass over the files, for a files-only selection; the one match is one row.
+        assert_eq!(visited(vec![crate::query::ViewSpec::Files]), FILES + 1);
+        // Two views shape the same walk: one row each, and one extension bucket.
+        assert_eq!(
+            visited(vec![crate::query::ViewSpec::Files, crate::query::ViewSpec::Extensions]),
+            FILES + 1 + 1
+        );
     }
 
     /// Ending a level far below the root takes no stack per level climbed.
