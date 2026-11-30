@@ -22,21 +22,29 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
-  observing opened root) fails naming the path it refused, often a directory below the
-  root, with the system’s error as its source, so Python’s `FilesystemError.errno` is
-  the error number (13 for a permission refusal) and `filename` is that path.
+  observing opened root) fails naming the path it refused, which for a backend that
+  registers each directory may be one below the root, with the system’s error as its
+  source: Python’s `FilesystemError.errno` is the error number (13 for a permission
+  refusal, 2 for a path that vanished) and `filename` is that path.
   It used to name the root, carry no error number, and mention the refused path only in
   the message, as `about ["…"]`.
 - On Linux, one directory the process cannot read no longer refuses observation of the
   whole tree. `fdu --watch --allow-partial`, Python `Index.watch()`, and an observing
-  opened root failed to start, because the native backend registers every directory and
+  opened root failed to start, because inotify registers every directory and notify
   stops at the first it may not read, where a one-shot report skips that directory and
   reports it. The watch now goes around it: the directory is reported as a permission
   issue with partial coverage, as a walk reports it, everything else is observed, and
   the directory is watched and relisted once it becomes readable.
-  A directory refused while the watch runs, or one that vanishes while the backend
-  registers its parent, is watched around the same way; until now, everything the
-  backend would have registered after it went unwatched, silently.
+  The same holds for a directory created or moved in while the watch runs: notify
+  stopped there too but kept the error to itself, so everything its registration had not
+  reached, such as the rest of a moved-in tree, went unwatched, silently.
+  This applies to inotify where the scan scope follows no symbolic link; under a scope
+  that follows links, a refusal still fails the watch, as before.
+- The native watch behind `fdu --watch`, Python `Index.watch()`, and an observing opened
+  root follows a symbolic link only where the scan scope does.
+  It used to follow every link to a directory, so on Linux, where one watch serves every
+  path to a directory, that directory’s events could be reported under the link, which
+  the index does not read through.
 - An observation gap leaves a watched answer’s tree status once the reconciliation it
   requested has read its path again (`fdu --watch`, Python `Index.watch()`, and an
   observing opened root).

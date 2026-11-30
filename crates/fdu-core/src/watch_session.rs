@@ -455,7 +455,7 @@ impl Session {
         // Bind observation before closing the gap from the scan that produced `index`.
         // The full reconciliation catches a mutation that completed before registration;
         // the capture drain applies every hint observed while that pass ran.
-        let watcher = Watcher::new(&root, watch)?;
+        let watcher = Watcher::for_scope(&root, watch, scan.follow_symlinks)?;
         Self::finish_initial_handoff(index, request, &delivery, watcher, scan, progress)
     }
 
