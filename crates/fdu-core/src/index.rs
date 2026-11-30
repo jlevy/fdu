@@ -4110,6 +4110,9 @@ impl Index {
             state.push(StateTransition::DirectoryComplete { path: directory.clone() });
         }
 
+        // An observation gap still open says facts below it may be stale, which freshness
+        // carries; it says nothing about which directories were listed, so it does not
+        // hold coverage partial.
         if complete
             && self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
             && !self.issues.iter().any(|issue| issue.kind != crate::IssueKind::ObservationGap)

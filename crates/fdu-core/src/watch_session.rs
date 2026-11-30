@@ -1571,9 +1571,10 @@ mod tests {
     /// counts restart, which keeps the line moving on a large tree after the save,
     /// where a frozen count would look like a hang. The session it returns is the one
     /// [`Session::start`] returns, and it reports nothing further through the handle
-    /// once started. The exact reset and report equivalence are pinned by the scripted
-    /// test above; independent native watchers may replay different creation hints and
-    /// record different legitimate setup-gap diagnostics, so only lower bounds hold.
+    /// once started. The exact reset is pinned by the scripted test above. Independent
+    /// native watchers may replay different creation hints, so the progress counts are
+    /// lower bounds; any setup-race gap such a hint opens is closed by its relist before
+    /// the start returns, so the two reports are compared whole, tree status included.
     #[test]
     fn a_started_session_reports_its_second_pass_and_then_nothing() {
         let root = tempfile::tempdir().expect("root");
