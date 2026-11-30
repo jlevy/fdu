@@ -3593,6 +3593,110 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// A selection by registry kind, family, or group admits the files so classified, as
+    /// one filter across the three levels, and never a directory.
+    #[test]
+    fn a_selection_by_classification_admits_files_by_kind_family_or_group() {
+        let registry = crate::classify::TypeRegistry::from_manifest(
+            "schema_version = 3\nregistry_revision = 1\nmax_extension_components = 2\n\n\
+             [[group]]\nid = \"code\"\nlabel = \"Code\"\norder = 10\n\n\
+             [[group]]\nid = \"data\"\nlabel = \"Data\"\norder = 20\n\n\
+             [[group]]\nid = \"other\"\nlabel = \"Other\"\norder = 30\n\n\
+             [[family]]\nid = \"python\"\nlabel = \"Python\"\ngroup = \"code\"\norder = 1\nhue = 200\n\n\
+             [[kind]]\nid = \"python\"\nfamily = \"python\"\ncontent_family = \"code\"\n\
+             extensions = [\"py\"]\nfilenames = []\nshebangs = []\npriority = 100\n\n\
+             [[kind]]\nid = \"json\"\ngroup = \"data\"\ncontent_family = \"data\"\n\
+             extensions = [\"json\"]\nfilenames = []\nshebangs = []\npriority = 100\n",
+        )
+        .expect("registry");
+        let root = tempfile::tempdir().expect("temp root");
+        for file in ["a.py", "b.json", "c.txt", "python/d.py", "data.json/e.txt"] {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            std::fs::write(path, b"x").expect("fixture");
+        }
+        let options = OpenOptions { types: Some(Arc::new(registry)), ..OpenOptions::default() };
+        let opened = open_fixture(root.path(), options).expect("open");
+        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
+        let ids = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let cases = [
+            (
+                "by kind",
+                crate::query::EntrySelection { kind_ids: ids(&["python"]), ..Default::default() },
+                vec!["a.py", "python/d.py"],
+            ),
+            (
+                "by family",
+                crate::query::EntrySelection { family_ids: ids(&["python"]), ..Default::default() },
+                vec!["a.py", "python/d.py"],
+            ),
+            (
+                "by group",
+                crate::query::EntrySelection { group_ids: ids(&["data"]), ..Default::default() },
+                vec!["b.json"],
+            ),
+            (
+                "one filter across levels",
+                crate::query::EntrySelection {
+                    kind_ids: ids(&["python"]),
+                    group_ids: ids(&["data"]),
+                    ..Default::default()
+                },
+                vec!["a.py", "b.json", "python/d.py"],
+            ),
+            (
+                "an id nothing has",
+                crate::query::EntrySelection { kind_ids: ids(&["rust"]), ..Default::default() },
+                vec![],
+            ),
+        ];
+        for (case, selection, expected) in cases {
+            let response = opened
+                .read(crate::ReadRequest {
+                    projections: vec![
+                        crate::ReadProjection::Flat {
+                            selection: selection.clone(),
+                            shape: crate::RowShape::Compact,
+                            page: crate::PageRequest { limit: 64, max_work: 1_000 },
+                        },
+                        crate::ReadProjection::Aggregate {
+                            selection,
+                            count_cap: 64,
+                            max_work: 1_000,
+                        },
+                    ],
+                    ..crate::ReadRequest::default()
+                })
+                .expect(case);
+            let crate::ProjectionResult::Flat(page) = &response.results[0] else {
+                panic!("{case}: {:?}", response.results[0]);
+            };
+            let paths: Vec<&str> = page.rows.iter().map(|row| row.portable_path.as_str()).collect();
+            assert_eq!(paths, expected, "flat: {case}");
+            assert!(
+                matches!(response.results[1], crate::ProjectionResult::Aggregate(crate::CountResult::Exact(count)) if count == expected.len() as u64),
+                "aggregate: {case}: {:?}",
+                response.results[1]
+            );
+        }
+        let refused = opened.read(crate::ReadRequest {
+            projections: vec![crate::ReadProjection::Aggregate {
+                selection: crate::query::EntrySelection {
+                    family_ids: ids(&["Python"]),
+                    ..Default::default()
+                },
+                count_cap: 64,
+                max_work: 1_000,
+            }],
+            ..crate::ReadRequest::default()
+        });
+        assert!(
+            matches!(&refused, Err(Error::InvalidValue { kind: "family id", .. })),
+            "{refused:?}"
+        );
+        opened.close().expect("close");
+    }
+
     /// A path a page returned is a filter a caller can write back, on every axis.
     #[cfg(unix)]
     #[test]

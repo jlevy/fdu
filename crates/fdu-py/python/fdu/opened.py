@@ -576,6 +576,14 @@ class EntrySelection:
     #: ``release.v2.zip`` and ``.c++`` admits ``file.c++``.
     terminal_extensions: tuple[str, ...] = ()
     ancestor_names: tuple[str, ...] = ()
+    #: Registry ids to admit, as ``NameClassification`` names them: a file whose kind,
+    #: family, or group is listed in any of the three is admitted, so "Python files and
+    #: all of Data" is one selection. Only files have a classification, so a nonempty
+    #: filter admits no directory or link. Each id is unique and spelled
+    #: ``[a-z][a-z0-9-]*``, which the engine checks.
+    kind_ids: tuple[str, ...] = ()
+    family_ids: tuple[str, ...] = ()
+    group_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.max_size is not None and self.max_size < 0:
@@ -583,6 +591,9 @@ class EntrySelection:
         for label, values in (
             ("terminal_extensions", self.terminal_extensions),
             ("ancestor_names", self.ancestor_names),
+            ("kind_ids", self.kind_ids),
+            ("family_ids", self.family_ids),
+            ("group_ids", self.group_ids),
         ):
             if isinstance(values, str):
                 raise TypeError(f"{label} must be a tuple of strings, not a string")
@@ -1335,6 +1346,9 @@ def _entry_selection_wire(selection: EntrySelection) -> dict[str, object]:
             "exact_names": selection.exact_names,
             "terminal_extensions": selection.terminal_extensions,
             "ancestor_names": selection.ancestor_names,
+            "kind_ids": selection.kind_ids,
+            "family_ids": selection.family_ids,
+            "group_ids": selection.group_ids,
         }
     )
     return values

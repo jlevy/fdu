@@ -115,6 +115,14 @@ def test_invalid_option_values_fail_before_crossing_native_boundary() -> None:
             WatchOptions(interval=interval)
 
 
+def test_opened_entry_selection_refuses_a_bare_string_of_ids() -> None:
+    for field in ("kind_ids", "family_ids", "group_ids"):
+        with pytest.raises(TypeError, match=field):
+            opened.EntrySelection(**{field: "python"})
+    selection = opened.EntrySelection(kind_ids=("python",), group_ids=("data",))
+    assert opened.Flat(selection=selection).selection.group_ids == ("data",)
+
+
 def test_opened_entry_selection_composes_the_stable_query_selection() -> None:
     selection = opened.EntrySelection(
         query=Selection(kinds=(EntryKind.FILE,)),

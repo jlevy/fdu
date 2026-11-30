@@ -241,6 +241,9 @@ fn parse_entry_selection(
             .unwrap_or(false),
         logical_extensions: optional_strings(dict, "logical_extensions")?.unwrap_or_default(),
         exact_names: optional_strings(dict, "exact_names")?.unwrap_or_default(),
+        kind_ids: optional_strings(dict, "kind_ids")?.unwrap_or_default(),
+        family_ids: optional_strings(dict, "family_ids")?.unwrap_or_default(),
+        group_ids: optional_strings(dict, "group_ids")?.unwrap_or_default(),
         ..EntrySelection::default()
     };
     // Through the engine's admitting constructors, so the binding refuses exactly what a

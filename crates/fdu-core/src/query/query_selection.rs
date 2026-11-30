@@ -441,6 +441,19 @@ pub struct EntrySelection {
     /// Each entry is unique and one whole component: never empty, `.`, `..`, or a value
     /// holding `/` or `\`.
     pub ancestor_names: Vec<String>,
+    /// Registry kinds to admit, by id, as `NameClassification::kind_id` names them.
+    ///
+    /// With `family_ids` and `group_ids`, one classification filter: a file whose kind,
+    /// family, or group is listed in any of the three is admitted, so "Python files and
+    /// all of Data" is one selection. Only a file has a classification, so a nonempty
+    /// filter admits no directory, symbolic link, or other entry. Each id is unique in its
+    /// list and spelled as the registry spells ids (`[a-z][a-z0-9-]*`). Evaluated by
+    /// [`Self::admits_classified`], which an opened read uses.
+    pub kind_ids: Vec<String>,
+    /// Registry families to admit, by id; see [`Self::kind_ids`].
+    pub family_ids: Vec<String>,
+    /// Registry browsing groups to admit, by id; see [`Self::kind_ids`].
+    pub group_ids: Vec<String>,
 }
 
 /// Which spelling of an entry's path a selection is evaluated against.
@@ -578,7 +591,49 @@ impl EntrySelection {
     /// ways therefore gets the same message on every surface.
     pub fn validate(&self) -> Result<()> {
         check_list(TERMINAL_KIND, &self.terminal_extensions, TERMINAL_UNIQUE, TERMINAL_RULES)?;
-        check_list(ANCESTOR_KIND, &self.ancestor_names, ANCESTOR_UNIQUE, ANCESTOR_RULES)
+        check_list(ANCESTOR_KIND, &self.ancestor_names, ANCESTOR_UNIQUE, ANCESTOR_RULES)?;
+        check_list(KIND_ID_KIND, &self.kind_ids, "kind_ids entries must be unique", ID_RULES)?;
+        check_list(
+            FAMILY_ID_KIND,
+            &self.family_ids,
+            "family_ids entries must be unique",
+            ID_RULES,
+        )?;
+        check_list(GROUP_ID_KIND, &self.group_ids, "group_ids entries must be unique", ID_RULES)
+    }
+
+    /// Whether this selection names a kind, family, or group.
+    pub fn selects_classification(&self) -> bool {
+        !self.kind_ids.is_empty() || !self.family_ids.is_empty() || !self.group_ids.is_empty()
+    }
+
+    /// Whether an entry passes every predicate, its classification included.
+    ///
+    /// `classification` is the entry's registry classification, `None` for an entry that
+    /// has none. [`Self::admits`] is the same test without the classification filter.
+    pub fn admits_classified(
+        &self,
+        candidate: &Candidate<'_>,
+        classification: Option<&crate::classify::NameClassification>,
+    ) -> bool {
+        if !self.admits(candidate) {
+            return false;
+        }
+        if !self.selects_classification() {
+            return true;
+        }
+        if candidate.kind != EntryKind::File {
+            return false;
+        }
+        let Some(classification) = classification else {
+            return false;
+        };
+        let listed = |ids: &[String], id: Option<&str>| {
+            id.is_some_and(|id| ids.iter().any(|listed| listed == id))
+        };
+        listed(&self.kind_ids, classification.kind_id())
+            || listed(&self.family_ids, classification.family_id())
+            || listed(&self.group_ids, classification.group_id())
     }
 
     /// Heap payload retained when an opened-root continuation owns this selection.
@@ -595,6 +650,9 @@ impl EntrySelection {
                 self.terminal_extensions.capacity(),
             ))
             .saturating_add(retained_strings(&self.ancestor_names, self.ancestor_names.capacity()))
+            .saturating_add(retained_strings(&self.kind_ids, self.kind_ids.capacity()))
+            .saturating_add(retained_strings(&self.family_ids, self.family_ids.capacity()))
+            .saturating_add(retained_strings(&self.group_ids, self.group_ids.capacity()))
     }
 
     /// Whether this portable entry selection constrains any row.
@@ -606,9 +664,12 @@ impl EntrySelection {
             && self.exact_names.is_empty()
             && self.terminal_extensions.is_empty()
             && self.ancestor_names.is_empty()
+            && !self.selects_classification()
     }
 
-    /// Whether an entry passes the base query and every opened-row predicate.
+    /// Whether an entry passes the base query and every opened-row predicate but the
+    /// classification filter, which needs the entry's classification
+    /// ([`Self::admits_classified`]).
     pub fn admits(&self, candidate: &Candidate<'_>) -> bool {
         if !self.query.admits(candidate) {
             return false;
@@ -673,6 +734,18 @@ impl EntrySelection {
 const TERMINAL_KIND: &str = "terminal extension";
 const ANCESTOR_KIND: &str = "ancestor name";
 const TERMINAL_UNIQUE: &str = "terminal_extensions entries must be unique";
+const KIND_ID_KIND: &str = "kind id";
+const FAMILY_ID_KIND: &str = "family id";
+const GROUP_ID_KIND: &str = "group id";
+/// The registry's identity rule, which every kind, family, and group id follows.
+const ID_RULES: &[Rule] = &[(not_registry_id, "ids are spelled [a-z][a-z0-9-]*")];
+
+fn not_registry_id(value: &str) -> bool {
+    !value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
 const ANCESTOR_UNIQUE: &str = "ancestor_names entries must be unique";
 
 /// One `CatalogQuery` rule: whether a value breaks it, and the message that says so.
@@ -1045,6 +1118,84 @@ mod tests {
         assert!(entry_admits(&selection, "Makefile", EntryKind::File, 1, 0, false));
         assert!(!entry_admits(&selection, "plain.zip", EntryKind::File, 1, 0, false));
         assert!(!entry_admits(&selection, "README", EntryKind::File, 1, 0, false));
+    }
+
+    #[test]
+    fn a_classification_filter_is_one_filter_across_levels_over_files_only() {
+        let registry = crate::classify::TypeRegistry::from_manifest(
+            "schema_version = 3\nregistry_revision = 1\nmax_extension_components = 2\n\n\
+             [[group]]\nid = \"code\"\nlabel = \"Code\"\norder = 10\n\n\
+             [[group]]\nid = \"other\"\nlabel = \"Other\"\norder = 20\n\n\
+             [[family]]\nid = \"python\"\nlabel = \"Python\"\ngroup = \"code\"\norder = 1\nhue = 200\n\n\
+             [[kind]]\nid = \"python-source\"\nfamily = \"python\"\ncontent_family = \"code\"\n\
+             extensions = [\"py\"]\nfilenames = []\nshebangs = []\npriority = 100\n",
+        )
+        .expect("registry");
+        let python = registry.classify_name(std::ffi::OsStr::new("a.py"));
+        let kind = python.kind_id().expect("a kind").to_string();
+        let candidate = |kind: EntryKind| Candidate {
+            relative: Path::new("src/a.py"),
+            name: "a.py",
+            kind,
+            bytes: 1,
+            allocated: 1,
+            times: Times { modified: 0, changed: 0 },
+            ignored: false,
+        };
+        let file = candidate(EntryKind::File);
+        let selection = |kinds: &[&str], families: &[&str]| EntrySelection {
+            kind_ids: kinds.iter().map(ToString::to_string).collect(),
+            family_ids: families.iter().map(ToString::to_string).collect(),
+            ..EntrySelection::default()
+        };
+
+        assert!(selection(&[], &[]).admits_classified(&file, Some(&python)), "no filter");
+        assert!(selection(&[&kind], &[]).admits_classified(&file, Some(&python)));
+        assert!(!selection(&["nothing"], &["nor-this"]).admits_classified(&file, Some(&python)));
+        assert!(
+            selection(&["nothing"], &["python"]).admits_classified(&file, Some(&python)),
+            "either level admits"
+        );
+        assert!(!selection(&[&kind], &[]).admits_classified(&file, None), "unclassified");
+        assert!(
+            !selection(&[&kind], &[]).admits_classified(&candidate(EntryKind::Dir), Some(&python)),
+            "a directory"
+        );
+        assert!(
+            selection(&[&kind], &[]).admits(&file),
+            "admits leaves classification to admits_classified"
+        );
+        assert!(!selection(&[&kind], &[]).is_unfiltered());
+    }
+
+    #[test]
+    fn classification_ids_are_unique_and_spelled_as_the_registry_spells_them() {
+        let refused = |selection: EntrySelection, hint: &str| {
+            let error = selection.validate().expect_err(hint);
+            assert!(error.to_string().contains(hint), "{error}");
+        };
+        let ids = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+        refused(
+            EntrySelection { kind_ids: ids(&["python", "python"]), ..Default::default() },
+            "kind_ids entries must be unique",
+        );
+        refused(
+            EntrySelection { family_ids: ids(&["Python"]), ..Default::default() },
+            "[a-z][a-z0-9-]*",
+        );
+        refused(
+            EntrySelection { group_ids: ids(&["1st"]), ..Default::default() },
+            "[a-z][a-z0-9-]*",
+        );
+        refused(EntrySelection { group_ids: ids(&[""]), ..Default::default() }, "[a-z][a-z0-9-]*");
+        EntrySelection {
+            kind_ids: ids(&["c-sharp2"]),
+            family_ids: ids(&["web"]),
+            group_ids: ids(&["code"]),
+            ..Default::default()
+        }
+        .validate()
+        .expect("registry ids");
     }
 
     #[test]

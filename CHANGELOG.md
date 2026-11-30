@@ -18,6 +18,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   under one is served under the others.
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
+- An opened read selects files by their registry classification: `EntrySelection` gains
+  `kind_ids`, `family_ids`, and `group_ids` (Rust and Python `fdu.opened`), one filter
+  in which a file whose kind, family, or group is listed in any of the three is
+  admitted, so “Python files and all of Data” is one `Flat` page or `Aggregate` count.
+  Only files have a classification, so a nonempty filter admits no directory or link.
+  Each id must be unique and spelled as the registry spells ids; one that is not is
+  refused. Rust `EntrySelection::admits_classified` is the test with classification;
+  `EntrySelection::admits` remains the test without it.
 
 ### Fixed
 

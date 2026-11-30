@@ -781,7 +781,9 @@ fn flat_projection(
         }
         let native = index.path_of(*id).unwrap_or_default();
         let mut row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        if !selection
+            .admits_classified(&portable_candidate(portable, &row), row.classification.as_ref())
+        {
             continue;
         }
         if shape == crate::RowShape::Compact {
@@ -848,7 +850,9 @@ fn aggregate_projection(
         }
         let native = index.path_of(*id).unwrap_or_default();
         let row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        if !selection
+            .admits_classified(&portable_candidate(portable, &row), row.classification.as_ref())
+        {
             continue;
         }
         if matches == count_cap {

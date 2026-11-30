@@ -734,6 +734,24 @@ def main() -> None:
             if parent:
                 assert admitted(EntrySelection(ancestor_names=(parent,))) == {path}, path
         assert admitted(EntrySelection(exact_names=("100%.txt",))) == set()
+        # A selection by registry group admits exactly the files classified in it, and no
+        # directory, whatever the compiled registry calls them.
+        every = escaped.read(Flat(selection=EntrySelection(), page=wide)).results[0].value.rows
+        groups = {
+            row.portable_path: row.classification.group_id
+            for row in every
+            if row.kind is EntryKind.FILE
+            and row.classification is not None
+            and row.classification.group_id is not None
+        }
+        assert groups, every
+        group = min(groups.values())
+        grouped = escaped.read(Flat(selection=EntrySelection(group_ids=(group,)), page=wide))
+        rows = grouped.results[0].value.rows
+        assert {row.portable_path for row in rows} == {
+            path for path, value in groups.items() if value == group
+        }, rows
+        assert all(row.kind is EntryKind.FILE for row in rows), rows
         report = escaped.read(
             ReportProjection(
                 query=Query(views=(View.FILES,), selection=Selection(include=("50%25/*",)))
