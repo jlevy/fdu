@@ -3619,7 +3619,7 @@ mod tests {
         }
         let options = OpenOptions { types: Some(Arc::new(registry)), ..OpenOptions::default() };
         let opened = open_fixture(root.path(), options).expect("open");
-        wait_until_phase(&opened, crate::LifecyclePhase::Ready);
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
         let ids = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
         let cases = [
             (
