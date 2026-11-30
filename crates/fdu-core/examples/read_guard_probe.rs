@@ -25,8 +25,12 @@
 //! records its thread's time on a CPU and waiting in a run queue, so a walk that took
 //! longer because other threads had the CPU reads apart from one that did more work.
 //!
+//! `--walks N` runs only N walks after discovery and exits, so an instruction counter
+//! (`valgrind --tool=callgrind --toggle-collect='*report_projection*'`) sees the walks
+//! alone.
+//!
 //! Usage: `read_guard_probe ROOT [--seconds S] [--shape nav|recent|tree] [--commit-ms N]
-//! [--lookup-ms N]`
+//! [--lookup-ms N] [--walks N]`
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write as _;
@@ -129,6 +133,7 @@ struct Arguments {
     shape: Shape,
     commit_every: Duration,
     lookup_every: Duration,
+    walks: Option<u64>,
 }
 
 impl Arguments {
@@ -141,6 +146,7 @@ impl Arguments {
             shape: Shape::Nav,
             commit_every: Duration::from_millis(20),
             lookup_every: Duration::from_millis(5),
+            walks: None,
         };
         while let Some(flag) = arguments.next() {
             let value = arguments
@@ -162,6 +168,7 @@ impl Arguments {
                 }
                 Some("--commit-ms") => parsed.commit_every = Duration::from_millis(number()?),
                 Some("--lookup-ms") => parsed.lookup_every = Duration::from_millis(number()?),
+                Some("--walks") => parsed.walks = Some(number()?),
                 _ => return Err(format!("unknown flag {}", flag.to_string_lossy())),
             }
         }
@@ -482,6 +489,12 @@ fn main() -> ExitCode {
         u64::try_from(held).unwrap_or(u64::MAX) / entries.max(1),
     );
 
+    if let Some(walks) = arguments.walks {
+        let walked: Vec<Walk> = (0..walks).map(|_| walk(&opened, arguments.shape)).collect();
+        println!("{}", walks_summary("walks", &walked));
+        opened.close().expect("close");
+        return ExitCode::SUCCESS;
+    }
     let cheap: Vec<Duration> =
         (0..2_000).map(|_| read(&opened, cheap_read(SystemTime::now()))).collect();
     println!("{}", summary("cheap summary report:", cheap));
