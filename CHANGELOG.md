@@ -35,6 +35,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A filtered report over an opened root (Rust `ReadProjection::Report`, Python
+  `ReportProjection`) is charged the rows it reads: its walk, then the rows each view
+  shapes from what the walk kept, where each view was charged a full pass over every
+  entry. At the largest work allowance, one million, a filtered files listing was refused
+  above about 333,000 entries and a tree with extensions above 250,000; a listing now
+  answers until its walk and its matches exceed the allowance.
+  `Work.rows_visited` reports the rows a report read, and a report refused before it
+  reads anything reports none, where it claimed its whole allowance; one the shaping
+  takes over its allowance is refused with the rows it read.
+
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
   observing opened root) fails naming the path it refused, which for a backend that
   registers each directory may be one below the root, with the system’s error as its

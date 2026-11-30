@@ -2027,7 +2027,22 @@ pub(crate) fn report_in(
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
 ) -> crate::Result<Report> {
-    read_roots(&[index], None, request, generated_at, identity, capacity)
+    read_roots(&[index], None, request, generated_at, identity, capacity, None)
+}
+
+/// [`report_in`], with the rows its views shaped from a filtered walk's retained result
+/// ([`RootRead::shaped_rows`]), which an opened read charges after the walk.
+pub(crate) fn report_in_shaped(
+    index: &Index,
+    request: &Request,
+    generated_at: std::time::SystemTime,
+    identity: NameIdentity,
+    capacity: Option<&crate::query::VolumesObservation>,
+) -> crate::Result<(Report, u64)> {
+    let mut shaped = 0;
+    let report =
+        read_roots(&[index], None, request, generated_at, identity, capacity, Some(&mut shaped))?;
+    Ok((report, shaped))
 }
 
 /// Build one report over several roots from one index per root, in the roots' order.
@@ -2106,7 +2121,7 @@ pub fn report_roots(
         }
     }
     let labels = roots.is_several().then_some(roots);
-    read_roots(indexes, labels, request, generated_at, NameIdentity::Native, capacity)
+    read_roots(indexes, labels, request, generated_at, NameIdentity::Native, capacity, None)
 }
 
 /// [`report_roots`] for the engine's own runs, which built each index from its root and
@@ -2118,7 +2133,7 @@ pub(crate) fn read_indexes(
     generated_at: std::time::SystemTime,
 ) -> crate::Result<Report> {
     let capacity = crate::query::observe_volumes(indexes, request);
-    read_roots(indexes, roots, request, generated_at, NameIdentity::Native, capacity.as_ref())
+    read_roots(indexes, roots, request, generated_at, NameIdentity::Native, capacity.as_ref(), None)
 }
 
 /// One root's part of a read: its index, and everything the reader derives from that index
@@ -2212,6 +2227,33 @@ impl<'a> RootRead<'a> {
             (None, Some(walked)) => Some(TreeRecency::Walked { walked, measured }),
             (None, None) => self.tree_views.then_some(TreeRecency::Maintained(self.index)),
         }
+    }
+
+    /// The rows `view` shapes from this root's filtered walk: what the walk retained for
+    /// it, so a view that lists the matches reads the matches, not every entry. Zero
+    /// without a walk, whose views read the index directly, and for a summary or
+    /// `volumes`, whose cost does not depend on what the walk retained. Never more than
+    /// the entries the walk passed over, so this charge never exceeds a full pass.
+    fn shaped_rows(&self, view: ViewSpec, query: &Query) -> u64 {
+        let Some(walked) = &self.walked else { return 0 };
+        let rows = match view {
+            ViewSpec::Summary | ViewSpec::Volumes => 0,
+            _ if query.tree_for(view) => walked.visible.len() + walked.visible_files.len(),
+            // A bucket's ignored share rides on the bucket, so the view reads one row each.
+            ViewSpec::Extensions => walked.by_ext.len(),
+            ViewSpec::Types
+            | ViewSpec::Families
+            | ViewSpec::Languages
+            | ViewSpec::Code
+            | ViewSpec::Documents
+            | ViewSpec::Ages => walked.members.len(),
+            ViewSpec::List
+            | ViewSpec::Tree
+            | ViewSpec::Files
+            | ViewSpec::Largest
+            | ViewSpec::Recent => walked.rows.len(),
+        };
+        u64::try_from(rows).unwrap_or(u64::MAX)
     }
 
     /// The root's own totals under the selection.
@@ -2320,7 +2362,8 @@ fn timed_by_modification_note(files: u64) -> String {
 /// this with one input.
 ///
 /// `roots` names the roots of a report over several, one per index; `None` reads a report
-/// over one root, which has no labels and keeps [`Report::root`].
+/// over one root, which has no labels and keeps [`Report::root`]. `shaped`, when given,
+/// receives the rows the views shaped from each root's filtered walk.
 fn read_roots(
     indexes: &[&Index],
     roots: Option<&Roots>,
@@ -2328,6 +2371,7 @@ fn read_roots(
     generated_at: std::time::SystemTime,
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
+    shaped: Option<&mut u64>,
 ) -> crate::Result<Report> {
     debug_assert!(
         roots.map_or(indexes.len() == 1, |roots| roots.as_slice().len() == indexes.len()),
@@ -2370,6 +2414,14 @@ fn read_roots(
             build_section(*view, &reads, labels, query, content, age_reference_ns, capacity)
         })
         .collect();
+    if let Some(shaped) = shaped {
+        *shaped = reads.iter().fold(0_u64, |total, read| {
+            query
+                .views
+                .iter()
+                .fold(total, |total, view| total.saturating_add(read.shaped_rows(*view, query)))
+        });
+    }
 
     measure_ages(&mut sections, age_reference_ns, query.selection.time);
     let ignore_rules =
