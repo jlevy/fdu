@@ -32,6 +32,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
   took 25% less time over 15 pairs.
   No answer, `Work` counter, or public API changed.
+- A row an opened root returns, in a flat or tree page, now costs two allocations, its
+  native path and its portable path, where it cost about six.
+  Its classification shares the registry’s strings instead of copying up to five of
+  them, so a name copies only a logical extension the registry does not declare; its
+  native path is built in one buffer sized before it is filled; and a File Rollup
+  registry folds a capitalized basename on the stack rather than in a copy.
+  Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
+  290,120 allocations and 99,949 reallocations to 105,139 and none, and took 25% less
+  time over 15 pairs on a loaded four-core Linux VM. No answer or public API changed.
 
 ### Fixed
 

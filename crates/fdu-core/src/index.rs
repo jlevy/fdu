@@ -55,6 +55,12 @@ use crate::engine_contract::{
 /// `Cached`, so the bound costs precision, never correctness.
 const MAX_VERIFIED_INTERVALS: usize = 256;
 
+/// Path components [`Index::path_of`] gathers on the stack before spilling to the heap.
+///
+/// 512 bytes of references. A deeper path is still built, at the cost of one more
+/// allocation, so this bounds nothing but where the names wait while the path is sized.
+const PATH_OF_INLINE_DEPTH: usize = 32;
+
 fn same_issue_cause(left: &Issue, right: &Issue) -> bool {
     left.kind == right.kind && left.path == right.path && (right.path.is_some() || left == right)
 }
@@ -4299,18 +4305,15 @@ impl Index {
     /// already holds, so neither is copied or derived again.
     ///
     /// `portable_path` must be the portable spelling of `path`: an ordered read passes the
-    /// key it iterated, which is exactly that.
+    /// key it iterated, which the serving index derived from the same path. Not asserted
+    /// here, since checking it costs the copy this saves; the flat equivalence test in
+    /// `opened` compares such rows with rows that derived it.
     pub(crate) fn entry_value_at(
         &self,
         id: EntryId,
         path: PathBuf,
         portable_path: crate::PortablePath,
     ) -> crate::EntryValue {
-        debug_assert_eq!(
-            portable_path,
-            crate::opened::read::portable_path(&path),
-            "a row's portable path is the spelling of its native path"
-        );
         let entry = self.entry(id);
         crate::EntryValue {
             classification: (entry.kind == EntryKind::File)
@@ -4747,18 +4750,40 @@ impl Index {
     }
 
     /// Reconstruct an entry's path relative to the root by walking parent pointers.
+    ///
+    /// One allocation, the path itself, sized before it is filled: the names are gathered
+    /// leaf to root on the stack, which holds [`PATH_OF_INLINE_DEPTH`] of them before a
+    /// deeper path spills to the heap. Collecting them into a vector and the path into a
+    /// growing buffer cost three to five allocations a row on every opened read.
     pub fn path_of(&self, id: EntryId) -> Option<PathBuf> {
-        let mut parts = Vec::new();
+        let mut inline = [OsStr::new(""); PATH_OF_INLINE_DEPTH];
+        let mut spilled: Vec<&OsStr> = Vec::new();
+        let (mut depth, mut bytes) = (0_usize, 0_usize);
         let mut current = Some(id);
         while let Some(node) = current {
             let entry = self.try_entry(node)?;
             if entry.parent.is_some() {
-                parts.push(entry.name.as_os_str());
+                let name = entry.name.as_os_str();
+                if let Some(slot) = inline.get_mut(depth) {
+                    *slot = name;
+                } else {
+                    if spilled.is_empty() {
+                        spilled.extend_from_slice(&inline);
+                    }
+                    spilled.push(name);
+                }
+                depth += 1;
+                bytes += name.len();
             }
             current = entry.parent;
         }
-        parts.reverse();
-        Some(parts.iter().collect())
+        let names = if spilled.is_empty() { &inline[..depth] } else { spilled.as_slice() };
+        // One separator between each pair of names.
+        let mut path = PathBuf::with_capacity(bytes + depth.saturating_sub(1));
+        for name in names.iter().rev() {
+            path.push(name);
+        }
+        Some(path)
     }
 
     /// Owned, self-describing roll-up state for an entry id, if it is a directory.

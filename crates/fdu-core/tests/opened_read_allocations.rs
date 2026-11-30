@@ -29,6 +29,7 @@ static ALLOCATOR: fdu_core::counters::alloc::CountingAlloc<std::alloc::System> =
 static COUNTER_LOCK: Mutex<()> = Mutex::new(());
 
 const FILES: usize = 64;
+const MORE_FILES: usize = 192;
 const SMALL_DIRECTORIES: usize = 64;
 const LARGE_DIRECTORIES: usize = 192;
 
@@ -41,11 +42,11 @@ impl Drop for DisableCounters {
     }
 }
 
-/// `FILES` regular files under one directory, beside `directories` empty directories.
-fn fixture(directories: usize) -> tempfile::TempDir {
+/// `files` regular files under one directory, beside `directories` empty directories.
+fn fixture(files: usize, directories: usize) -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("fixture root");
     std::fs::create_dir(root.path().join("files")).expect("file directory");
-    for number in 0..FILES {
+    for number in 0..files {
         std::fs::write(root.path().join(format!("files/file-{number:03}.rs")), b"x")
             .expect("fixture file");
     }
@@ -78,8 +79,11 @@ fn files_only() -> EntrySelection {
     EntrySelection::from(Selection { kinds: vec![EntryKind::File], ..Selection::default() })
 }
 
-/// Allocations one read makes on this thread, beside what it returned.
-fn allocations_of(opened: &OpenedIndex, projection: ReadProjection) -> (u64, ProjectionResult) {
+/// Allocations and reallocations one read makes on this thread, beside what it returned.
+fn allocations_of(
+    opened: &OpenedIndex,
+    projection: ReadProjection,
+) -> ((u64, u64), ProjectionResult) {
     let request = ReadRequest { projections: vec![projection], expected: None };
     // Warm anything a first read initializes once, so it is not charged to either size.
     opened.read(request.clone()).expect("warm read");
@@ -88,20 +92,39 @@ fn allocations_of(opened: &OpenedIndex, projection: ReadProjection) -> (u64, Pro
     fdu_core::counters::reset();
     fdu_core::counters::enable(true);
     let response = opened.read(request).expect("measured read");
-    let allocations = fdu_core::counters::thread_snapshot().allocs;
+    let counts = fdu_core::counters::thread_snapshot();
     fdu_core::counters::enable(false);
+    let allocations = (counts.allocs, counts.reallocs);
     let [result] = <[ProjectionResult; 1]>::try_from(response.results).expect("one result");
     (allocations, result)
 }
 
+fn measure(
+    files: usize,
+    directories: usize,
+    projection: &ReadProjection,
+) -> ((u64, u64), ProjectionResult) {
+    let root = fixture(files, directories);
+    let opened = open_settled(root.path());
+    let measured = allocations_of(&opened, projection.clone());
+    opened.close().expect("close");
+    measured
+}
+
+/// Allocations alone, for the fixtures that differ only in rejected directories.
 fn small_and_large(projection: &ReadProjection) -> [(u64, ProjectionResult); 2] {
     [SMALL_DIRECTORIES, LARGE_DIRECTORIES].map(|directories| {
-        let root = fixture(directories);
-        let opened = open_settled(root.path());
-        let measured = allocations_of(&opened, projection.clone());
-        opened.close().expect("close");
-        measured
+        let ((allocations, _), result) = measure(FILES, directories, projection);
+        (allocations, result)
     })
+}
+
+fn full_page_of_files() -> ReadProjection {
+    ReadProjection::Flat {
+        selection: files_only(),
+        shape: RowShape::Full,
+        page: PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK },
+    }
 }
 
 #[test]
@@ -130,12 +153,7 @@ fn a_selected_count_allocates_nothing_per_entry() {
 
 #[test]
 fn a_selected_page_allocates_only_for_the_rows_it_returns() {
-    let projection = ReadProjection::Flat {
-        selection: files_only(),
-        shape: RowShape::Full,
-        page: PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK },
-    };
-    let [(small, small_page), (large, large_page)] = small_and_large(&projection);
+    let [(small, small_page), (large, large_page)] = small_and_large(&full_page_of_files());
     let rows = |page: &ProjectionResult| match page {
         ProjectionResult::Flat(page) => {
             assert!(page.next.is_none(), "one page holds the fixture");
@@ -151,5 +169,33 @@ fn a_selected_page_allocates_only_for_the_rows_it_returns() {
         small,
         "{} more rejected entries changed a page's allocations from {small} to {large}",
         LARGE_DIRECTORIES - SMALL_DIRECTORIES
+    );
+}
+
+#[test]
+fn a_returned_file_row_allocates_its_two_paths_and_nothing_else() {
+    let projection = full_page_of_files();
+    let ((small, small_reallocs), small_page) = measure(FILES, 0, &projection);
+    let ((large, large_reallocs), large_page) = measure(MORE_FILES, 0, &projection);
+    for (page, files) in [(&small_page, FILES), (&large_page, MORE_FILES)] {
+        let ProjectionResult::Flat(page) = page else { panic!("a flat page: {page:?}") };
+        assert_eq!(page.rows.len(), files);
+        for row in &page.rows {
+            let classification = row.classification.as_ref().expect("a file is classified");
+            assert_eq!(classification.logical_extension(), Some(".rs"));
+            assert_eq!(classification.kind_id(), Some("rust"));
+        }
+    }
+    // A row owns its native path, sized before it is filled, and its portable path, the
+    // key the page iterated. Its classification is the registry's own strings: `.rs` is a
+    // declared extension, so even its logical extension is shared. Growing either path,
+    // or copying any registry string, adds to these.
+    let added = (MORE_FILES - FILES) as u64;
+    assert_eq!(
+        (large - small, large_reallocs - small_reallocs),
+        (2 * added, 0),
+        "{added} more returned rows cost {} allocations and {} reallocations",
+        large - small,
+        large_reallocs - small_reallocs
     );
 }

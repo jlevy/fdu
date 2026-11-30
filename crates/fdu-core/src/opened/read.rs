@@ -933,18 +933,19 @@ fn collect_children(
         // be derived from an already-escaped string and escaped a second time — `x%FF`
         // became `x%25FF`. These names are portable by construction, so they are for
         // ordering and resumption, never for addressing.
-        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
         // An opened root always observes control state; see `Index::opened_is_ignored`.
         if !include_ignored && index.opened_is_ignored(*id) {
             continue;
         }
+        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
         // Noticed in passing, not searched for: this row is a directory one level down,
         // and the first such row is that level's first parent. Recorded before the push
         // so the same pruning rule that decides the row decides the descent.
         if partition == ChildPartition::Directories && next_level_first.is_none() {
             *next_level_first = Some(path.clone());
         }
-        rows.push(index.entry_value_of(*id, &path));
+        let portable = portable_path(&path);
+        rows.push(index.entry_value_at(*id, path, portable));
     }
     None
 }
@@ -1093,7 +1094,9 @@ fn coverage_reason(coverage: Coverage) -> CoverageReason {
 /// surrogate escapes, the `file://` URIs that LSP and the desktop file managers exchange
 /// — makes the derived name total. None of them tells a caller that a file has no name.
 pub(crate) fn portable_path(path: &Path) -> crate::PortablePath {
-    let mut portable = String::new();
+    // The native length is the escaped length unless a component needs escaping, so the
+    // common path fills this without growing it.
+    let mut portable = String::with_capacity(path.as_os_str().len());
     for component in path.components() {
         let Component::Normal(component) = component else {
             continue;
