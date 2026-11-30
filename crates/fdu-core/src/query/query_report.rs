@@ -2027,22 +2027,46 @@ pub(crate) fn report_in(
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
 ) -> crate::Result<Report> {
-    read_roots(&[index], None, request, generated_at, identity, capacity, None)
+    read_roots(&[index], None, request, generated_at, identity, capacity)
 }
 
-/// [`report_in`], with the rows its views shaped from a filtered walk's retained result
-/// ([`RootRead::shaped_rows`]), which an opened read charges after the walk.
+/// [`report_in`] under `allowance`, the rows its views may shape from a filtered walk's
+/// retained result, which is what an opened read has left once the walk is paid for.
+///
+/// The walk runs first, and what it retained bounds what each view can shape before any
+/// section is built: a listing reads its matches, a grouped view its counted files, and a
+/// tree at most the children of the directories the walk kept ([`Walked::tree_reach`]).
+/// A read whose views could shape more than `allowance` is refused there, `None`, having
+/// read its walk and nothing else. Otherwise the report comes with the rows its views
+/// shaped, the tree counted as it was built, which is never more than the bound admitted.
+/// Without a walk every view reads the index directly, and nothing is shaped.
 pub(crate) fn report_in_shaped(
     index: &Index,
     request: &Request,
     generated_at: std::time::SystemTime,
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
-) -> crate::Result<(Report, u64)> {
-    let mut shaped = 0;
-    let report =
-        read_roots(&[index], None, request, generated_at, identity, capacity, Some(&mut shaped))?;
-    Ok((report, shaped))
+    allowance: u64,
+) -> crate::Result<Option<(Report, u64)>> {
+    let reads = root_reads(&[index], None, request, identity)?;
+    let query = &request.query;
+    let read = &reads[0];
+    let Some(walked) = &read.walked else {
+        return Ok(Some((report_of(&reads, None, request, generated_at, capacity).0, 0)));
+    };
+    let trees = query.views.iter().filter(|view| query.tree_for(**view)).count();
+    let listed = query
+        .views
+        .iter()
+        .fold(0_u64, |total, view| total.saturating_add(walked.shaped_rows(*view, query)));
+    let reach =
+        walked.tree_reach(read.index).saturating_mul(u64::try_from(trees).unwrap_or(u64::MAX));
+    if listed.saturating_add(reach) > allowance {
+        return Ok(None);
+    }
+    let (report, examined) = report_of(&reads, None, request, generated_at, capacity);
+    debug_assert!(examined <= reach, "a tree examines no more than the walk let it reach");
+    Ok(Some((report, listed.saturating_add(examined))))
 }
 
 /// Build one report over several roots from one index per root, in the roots' order.
@@ -2121,7 +2145,7 @@ pub fn report_roots(
         }
     }
     let labels = roots.is_several().then_some(roots);
-    read_roots(indexes, labels, request, generated_at, NameIdentity::Native, capacity, None)
+    read_roots(indexes, labels, request, generated_at, NameIdentity::Native, capacity)
 }
 
 /// [`report_roots`] for the engine's own runs, which built each index from its root and
@@ -2133,7 +2157,29 @@ pub(crate) fn read_indexes(
     generated_at: std::time::SystemTime,
 ) -> crate::Result<Report> {
     let capacity = crate::query::observe_volumes(indexes, request);
-    read_roots(indexes, roots, request, generated_at, NameIdentity::Native, capacity.as_ref(), None)
+    read_roots(indexes, roots, request, generated_at, NameIdentity::Native, capacity.as_ref())
+}
+
+/// Whether a walked tree over `index` reads its rows' completeness from subtree
+/// measurements: the read walks, a view is a tree, and some subtree may be unlisted, so the
+/// walk alone cannot say which rows are complete.
+fn walked_tree_measured(index: &Index, query: &Query) -> bool {
+    query.needs_selection_walk()
+        && query.views.iter().any(|view| query.tree_for(*view))
+        && !query_subtrees::every_subtree_listed(index)
+}
+
+/// Whether a read of `query` over `index` measures every subtree, in a pass of its own,
+/// before its selection walk: for the walk's directory candidates, when the selection can
+/// admit a directory, or for a walked tree's completeness ([`walked_tree_measured`]).
+///
+/// The one statement of when that pass runs: [`RootRead::new`] measures exactly then, and
+/// an opened read charges the pass exactly then, so the charge cannot drift from the walk.
+pub(crate) fn measures_subtrees(index: &Index, query: &Query) -> bool {
+    walked_tree_measured(index, query)
+        || (query.needs_selection_walk()
+            && (query.selection.kinds.is_empty()
+                || query.selection.kinds.contains(&EntryKind::Dir)))
 }
 
 /// One root's part of a read: its index, and everything the reader derives from that index
@@ -2186,15 +2232,11 @@ impl<'a> RootRead<'a> {
         // share threshold. A walked tree folds activity in the walk and, where a subtree can
         // be unlisted, reads completeness from the subtree measurements it shares with the
         // selection predicates.
-        let every_subtree_listed = query_subtrees::every_subtree_listed(index);
-        let activity = (tree_views && !needs_walk && !every_subtree_listed)
+        let activity = (tree_views && !needs_walk && !query_subtrees::every_subtree_listed(index))
             .then(|| query_subtrees::activity(index));
-        let tree_measured = tree_views && needs_walk && !every_subtree_listed;
-        let directories = (tree_measured
-            || (needs_walk
-                && (query.selection.kinds.is_empty()
-                    || query.selection.kinds.contains(&EntryKind::Dir))))
-        .then(|| query_subtrees::measure(index, &query.selection, identity));
+        let tree_measured = walked_tree_measured(index, query);
+        let directories = measures_subtrees(index, query)
+            .then(|| query_subtrees::measure(index, &query.selection, identity));
         // One traversal serves every filtered view in the request.
         let walked =
             needs_walk.then(|| walk(index, &query.selection, identity, directories.as_ref()));
@@ -2227,33 +2269,6 @@ impl<'a> RootRead<'a> {
             (None, Some(walked)) => Some(TreeRecency::Walked { walked, measured }),
             (None, None) => self.tree_views.then_some(TreeRecency::Maintained(self.index)),
         }
-    }
-
-    /// The rows `view` shapes from this root's filtered walk: what the walk retained for
-    /// it, so a view that lists the matches reads the matches, not every entry. Zero
-    /// without a walk, whose views read the index directly, and for a summary or
-    /// `volumes`, whose cost does not depend on what the walk retained. Never more than
-    /// the entries the walk passed over, so this charge never exceeds a full pass.
-    fn shaped_rows(&self, view: ViewSpec, query: &Query) -> u64 {
-        let Some(walked) = &self.walked else { return 0 };
-        let rows = match view {
-            ViewSpec::Summary | ViewSpec::Volumes => 0,
-            _ if query.tree_for(view) => walked.visible.len() + walked.visible_files.len(),
-            // A bucket's ignored share rides on the bucket, so the view reads one row each.
-            ViewSpec::Extensions => walked.by_ext.len(),
-            ViewSpec::Types
-            | ViewSpec::Families
-            | ViewSpec::Languages
-            | ViewSpec::Code
-            | ViewSpec::Documents
-            | ViewSpec::Ages => walked.members.len(),
-            ViewSpec::List
-            | ViewSpec::Tree
-            | ViewSpec::Files
-            | ViewSpec::Largest
-            | ViewSpec::Recent => walked.rows.len(),
-        };
-        u64::try_from(rows).unwrap_or(u64::MAX)
     }
 
     /// The root's own totals under the selection.
@@ -2362,8 +2377,7 @@ fn timed_by_modification_note(files: u64) -> String {
 /// this with one input.
 ///
 /// `roots` names the roots of a report over several, one per index; `None` reads a report
-/// over one root, which has no labels and keeps [`Report::root`]. `shaped`, when given,
-/// receives the rows the views shaped from each root's filtered walk.
+/// over one root, which has no labels and keeps [`Report::root`].
 fn read_roots(
     indexes: &[&Index],
     roots: Option<&Roots>,
@@ -2371,8 +2385,20 @@ fn read_roots(
     generated_at: std::time::SystemTime,
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
-    shaped: Option<&mut u64>,
 ) -> crate::Result<Report> {
+    let reads = root_reads(indexes, roots, request, identity)?;
+    Ok(report_of(&reads, roots, request, generated_at, capacity).0)
+}
+
+/// Each root's [`RootRead`], in the roots' order: every walk and pass a report makes before
+/// it builds a section, so what the walks retained can price the sections first
+/// ([`report_in_shaped`]).
+fn root_reads<'a>(
+    indexes: &[&'a Index],
+    roots: Option<&Roots>,
+    request: &Request,
+    identity: NameIdentity,
+) -> crate::Result<Vec<RootRead<'a>>> {
     debug_assert!(
         roots.map_or(indexes.len() == 1, |roots| roots.as_slice().len() == indexes.len()),
         "one index per root, and labels exactly when there are several"
@@ -2380,9 +2406,21 @@ fn read_roots(
     let reads = indexes
         .iter()
         .enumerate()
-        .map(|(root, index)| RootRead::new(root, index, request, identity))
+        .map(|(root, &index)| RootRead::new(root, index, request, identity))
         .collect::<crate::Result<Vec<_>>>()?;
     combined_totals_fit(&reads)?;
+    Ok(reads)
+}
+
+/// The report [`read_roots`] reads from each root's [`RootRead`], with the children its
+/// trees examined ([`expand`]).
+fn report_of(
+    reads: &[RootRead<'_>],
+    roots: Option<&Roots>,
+    request: &Request,
+    generated_at: std::time::SystemTime,
+    capacity: Option<&crate::query::VolumesObservation>,
+) -> (Report, u64) {
     let labels = roots.map(Roots::as_slice);
     let index = reads[0].index;
     debug_assert!(
@@ -2398,9 +2436,10 @@ fn read_roots(
     // Every view that needs metric resolution also needs unfiltered entry rows, so more
     // than one metric consumer means each root built the rows they share.
     let mut shared_metric_summaries = (unfiltered && metric_consumers > 1)
-        .then(|| metric_summaries(&query.views, &reads, query, content));
+        .then(|| metric_summaries(&query.views, reads, query, content));
 
     let age_reference_ns = crate::query::system_time_to_nanos(request.now);
+    let mut examined = 0;
     let mut sections: Vec<Section> = query
         .views
         .iter()
@@ -2411,17 +2450,18 @@ fn read_roots(
             if let Some(summary) = shared_metric_summary {
                 return Section::Metrics { view: *view, summary: Box::new(summary) };
             }
-            build_section(*view, &reads, labels, query, content, age_reference_ns, capacity)
+            build_section(
+                *view,
+                reads,
+                labels,
+                query,
+                content,
+                age_reference_ns,
+                capacity,
+                &mut examined,
+            )
         })
         .collect();
-    if let Some(shaped) = shaped {
-        *shaped = reads.iter().fold(0_u64, |total, read| {
-            query
-                .views
-                .iter()
-                .fold(total, |total, view| total.saturating_add(read.shaped_rows(*view, query)))
-        });
-    }
 
     measure_ages(&mut sections, age_reference_ns, query.selection.time);
     let ignore_rules =
@@ -2523,7 +2563,7 @@ fn read_roots(
     }) {
         notes.push(UNVERIFIED_IGNORED_NOTE.to_owned());
     }
-    Ok(Report {
+    let report = Report {
         age_reference_ns,
         format: query.format,
         notes,
@@ -2560,7 +2600,8 @@ fn read_roots(
         ignore_rules,
         sections,
         selection,
-    })
+    };
+    (report, examined)
 }
 
 /// The `.gitignore` coverage of several roots as one: counts add, and refusals keep root
@@ -2828,6 +2869,47 @@ impl Walked {
         row.ignored = (self.observed && !self.unknown_ignored.contains(&id))
             .then(|| row.ignored.unwrap_or_default());
         row
+    }
+
+    /// The rows `view` shapes from this walk's retained result, known before it shapes
+    /// any: a listing reads the matches, not every entry, a grouped view the files it
+    /// counted, and extensions one bucket each. Zero for a summary or `volumes`, whose cost
+    /// does not depend on what the walk retained, and for a tree, which reads the index's
+    /// children ([`Self::tree_reach`]). Each is a collection of distinct entries, or of
+    /// buckets of them, so it never exceeds the entries a pass reads.
+    fn shaped_rows(&self, view: ViewSpec, query: &Query) -> u64 {
+        let rows = match view {
+            ViewSpec::Summary | ViewSpec::Volumes => 0,
+            _ if query.tree_for(view) => 0,
+            // A bucket's ignored share rides on the bucket, so the view reads one row each.
+            ViewSpec::Extensions => self.by_ext.len(),
+            ViewSpec::Types
+            | ViewSpec::Families
+            | ViewSpec::Languages
+            | ViewSpec::Code
+            | ViewSpec::Documents
+            | ViewSpec::Ages => self.members.len(),
+            ViewSpec::List
+            | ViewSpec::Tree
+            | ViewSpec::Files
+            | ViewSpec::Largest
+            | ViewSpec::Recent => self.rows.len(),
+        };
+        u64::try_from(rows).unwrap_or(u64::MAX)
+    }
+
+    /// The most children a tree over this walk can examine in `index`: those of the root
+    /// and of every directory the walk kept visible, which are the only directories
+    /// [`expand`] reaches. It examines every child of each directory it reaches, visible
+    /// or not, so one match in a wide directory costs the directory's width. The share
+    /// threshold, the depth, and the breadth can leave some of these directories
+    /// unreached, so [`expand`] counts what it examined. Every entry is the child of one
+    /// directory, so this never exceeds the entries a pass reads.
+    fn tree_reach(&self, index: &Index) -> u64 {
+        let width = |id: EntryId| index.children_of(id).map_or(0, |children| children.len());
+        let root = if self.visible.contains(&EntryId::ROOT) { 0 } else { width(EntryId::ROOT) };
+        let visible = self.visible.iter().map(|id| width(*id)).sum::<usize>();
+        u64::try_from(root.saturating_add(visible)).unwrap_or(u64::MAX)
     }
 
     /// The newest time on each clock among the entries one directory's row counts, its own
@@ -3254,7 +3336,8 @@ fn entry_rows<'a>(
 }
 
 /// Build one view's section over every root, using the pre-computed tier when the
-/// selection allows.
+/// selection allows. A tree adds the children it examined to `examined` ([`expand`]).
+#[allow(clippy::too_many_arguments)]
 fn build_section(
     view: ViewSpec,
     reads: &[RootRead<'_>],
@@ -3263,6 +3346,7 @@ fn build_section(
     content: AnalysisSet,
     now_ns: Option<i64>,
     capacity: Option<&crate::query::VolumesObservation>,
+    examined: &mut u64,
 ) -> Section {
     if query.tree_for(view) {
         let limits = TreeDisplayLimits {
@@ -3272,7 +3356,7 @@ fn build_section(
             rows: query.limit_for(view),
         };
         if let Some(labels) = labels {
-            let (roots, omissions) = root_trees(reads, labels, query, content);
+            let (roots, omissions) = root_trees(reads, labels, query, content, examined);
             return Section::Tree {
                 view,
                 limits,
@@ -3281,7 +3365,7 @@ fn build_section(
                 roots: Some(Box::new(roots)),
             };
         }
-        let (root, omissions) = tree_section(reads, query, content);
+        let (root, omissions) = tree_section(reads, query, content, examined);
         return Section::Tree { view, limits, root: root.map(Box::new), omissions, roots: None };
     }
     match view {
@@ -4334,6 +4418,7 @@ fn tree_section(
     reads: &[RootRead<'_>],
     query: &Query,
     content: AnalysisSet,
+    examined: &mut u64,
 ) -> (Option<TreeNode>, Vec<TreeOmission>) {
     debug_assert_eq!(reads.len(), 1, "several roots' trees assemble once the section has a total");
     let read = &reads[0];
@@ -4351,7 +4436,9 @@ fn tree_section(
         SizeMetric::Allocated => root.allocated,
     };
     let metric_values = tree_metric_values(read, query, content);
-    expand(read.index, query, read.walked.as_ref(), &metric_values, recency, grand, &mut root);
+    let walked = read.walked.as_ref();
+    let children = expand(read.index, query, walked, &metric_values, recency, grand, &mut root);
+    *examined = examined.saturating_add(children);
     if let Some(cap) = limit.limit() {
         root = cap_tree_forest(vec![(root, read.listed_in_full())], cap, &mut top)
             .pop()
@@ -4375,6 +4462,7 @@ fn root_trees(
     labels: &[NamedRoot],
     query: &Query,
     content: AnalysisSet,
+    examined: &mut u64,
 ) -> (RootTrees, Vec<TreeOmission>) {
     let summary = sum_roots(reads.iter().map(RootRead::summary));
     let grand = match query.selection.size {
@@ -4392,7 +4480,9 @@ fn root_trees(
             if limit != Bound::Limit(0) {
                 let metric_values = tree_metric_values(read, query, content);
                 let walked = read.walked.as_ref();
-                expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
+                let children =
+                    expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
+                *examined = examined.saturating_add(children);
             }
             (node, read.root)
         })
@@ -4694,6 +4784,10 @@ fn cap_tree_forest(
 ///
 /// `grand` is the share threshold's denominator: the root's own total for one root, and
 /// the total of every root for several, so a row's share means one thing in one report.
+///
+/// Returns the children it examined: every child of each directory it reached, the rows it
+/// built and the ones it passed over alike, which is what an opened read charges a walked
+/// tree ([`report_in_shaped`]).
 fn expand(
     index: &Index,
     query: &Query,
@@ -4702,7 +4796,7 @@ fn expand(
     recency: TreeRecency<'_>,
     grand: u64,
     node: &mut TreeNode,
-) {
+) -> u64 {
     /// One node awaiting its children.
     struct Pending {
         node: TreeNode,
@@ -4739,10 +4833,13 @@ fn expand(
 
     let threshold = query.min_share_for();
     let complete = index.state().coverage == crate::Coverage::Complete;
+    let mut examined = 0_u64;
     let mut cursor = 0;
     while cursor < built.len() {
         let (id, depth) = (built[cursor].id, built[cursor].depth);
         let path = built[cursor].node.path.clone();
+        let width = index.children_of(id).map_or(0, |children| children.len());
+        examined = examined.saturating_add(u64::try_from(width).unwrap_or(u64::MAX));
 
         let (mut rows, below_share) =
             child_rows(index, query, walked, metric_values, recency, id, &path, &threshold, grand);
@@ -4800,6 +4897,7 @@ fn expand(
     node.children = std::mem::take(&mut root.node.children);
     node.omissions = std::mem::take(&mut root.node.omissions);
     node.truncated = root.node.truncated;
+    examined
 }
 
 /// What the share threshold decides for one row below a root.
