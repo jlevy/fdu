@@ -197,6 +197,29 @@ impl OpenOptions {
 /// Clones are cheap references to one authority. Calling [`Self::close`] through any
 /// clone cancels and joins every worker owned by that authority, and every concurrent
 /// caller receives the same stored terminal outcome.
+///
+/// # Bounds
+///
+/// Every operation is bounded, and each bound is a public constant, so a caller sizes its
+/// requests from these values rather than copying them. Python exports the same names
+/// from `fdu.opened`. A request past an input bound is refused whole with a typed error
+/// naming the limit, never truncated.
+///
+/// | Constant | Bounds |
+/// | --- | --- |
+/// | [`crate::MAX_READ_PROJECTIONS`] | Projections in one [`Self::read`] |
+/// | [`crate::MAX_PAGE_ROWS`] | [`crate::PageRequest::limit`] |
+/// | [`crate::MAX_PAGE_WORK`] | Every `max_work`: pages, counts, and reports |
+/// | [`crate::MAX_COUNT_CAP`] | An aggregate's `count_cap`; [`crate::DEFAULT_COUNT_CAP`] is the usual one |
+/// | [`crate::MAX_REPORT_VIEWS`] | Views and omitted-view records in one report projection |
+/// | [`crate::MAX_CONTINUATIONS`] | Continuations retained at once; the oldest is evicted |
+/// | [`crate::MAX_CONTINUATION_RECORD_BYTES`] | One continuation record's retained payload |
+/// | [`MAX_REFRESH_PATHS`] | Paths in one [`Self::refresh`] |
+/// | [`MAX_PRIORITY_PATHS`] | Paths in one [`Self::prioritize`] |
+/// | [`crate::MAX_DIRTY_PATHS`] | Dirty paths one commit's impact names before it is all-dirty |
+/// | [`crate::MAX_RETAINED_ISSUES`] | Issues retained with detail; the rest are counted |
+/// | [`crate::MAX_ISSUE_MESSAGE_BYTES`], [`crate::MAX_ISSUE_PATH_BYTES`] | One issue's message and path |
+/// | [`crate::MIN_JOURNAL_CAPACITY_BYTES`] | The smallest journal budget [`OpenOptions`] accepts; [`crate::DEFAULT_JOURNAL_CAPACITY_BYTES`] is the default |
 #[derive(Clone)]
 pub struct OpenedIndex {
     state: Arc<OpenedState>,
@@ -4598,7 +4621,7 @@ mod tests {
         ));
 
         let oldest = new_token();
-        for _ in 0..super::continuation::MAX_CONTINUATIONS {
+        for _ in 0..crate::MAX_CONTINUATIONS {
             let _ = new_token();
         }
         assert!(refuses_beside_a_lookup(oldest), "an evicted token refuses its page");

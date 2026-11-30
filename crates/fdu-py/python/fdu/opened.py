@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from . import _native
 from ._api import (
@@ -41,6 +41,22 @@ from ._models import (
 )
 
 __all__ = [
+    "DEFAULT_COUNT_CAP",
+    "DEFAULT_JOURNAL_CAPACITY_BYTES",
+    "MAX_CONTINUATIONS",
+    "MAX_CONTINUATION_RECORD_BYTES",
+    "MAX_COUNT_CAP",
+    "MAX_DIRTY_PATHS",
+    "MAX_ISSUE_MESSAGE_BYTES",
+    "MAX_ISSUE_PATH_BYTES",
+    "MAX_PAGE_ROWS",
+    "MAX_PAGE_WORK",
+    "MAX_PRIORITY_PATHS",
+    "MAX_READ_PROJECTIONS",
+    "MAX_REFRESH_PATHS",
+    "MAX_REPORT_VIEWS",
+    "MAX_RETAINED_ISSUES",
+    "MIN_JOURNAL_CAPACITY_BYTES",
     "Aggregate",
     "AggregateResult",
     "Attributes",
@@ -158,6 +174,47 @@ class ChangeCursorUnavailableError(OpenedIndexError):
 
 class OpenedIndexLimitError(OpenedIndexError):
     """A request exceeded one of the opened engine's explicit public bounds."""
+
+
+# The engine's bounds, under its own names and taken from it, so a caller sizes its
+# requests from these rather than copying numbers. A request past an input bound raises
+# ``OpenedIndexLimitError`` naming the limit; nothing is truncated.
+
+#: Projections one ``read`` accepts.
+MAX_READ_PROJECTIONS: Final[int] = _native.MAX_READ_PROJECTIONS
+#: The largest ``Page.limit``.
+MAX_PAGE_ROWS: Final[int] = _native.MAX_PAGE_ROWS
+#: The largest ``max_work`` of a ``Page``, an ``Aggregate``, or a ``ReportProjection``.
+MAX_PAGE_WORK: Final[int] = _native.MAX_PAGE_WORK
+#: Views and omitted-view records one ``ReportProjection`` accepts.
+MAX_REPORT_VIEWS: Final[int] = _native.MAX_REPORT_VIEWS
+#: ``Aggregate.count_cap`` when none is given.
+DEFAULT_COUNT_CAP: Final[int] = _native.DEFAULT_COUNT_CAP
+#: The largest ``Aggregate.count_cap``.
+MAX_COUNT_CAP: Final[int] = _native.MAX_COUNT_CAP
+#: Continuations one root retains at once. Issuing one past it evicts the oldest, whose
+#: ``Continue`` then returns a :class:`RefusedResult` with
+#: ``RefusalReason.CONTINUATION_UNAVAILABLE``.
+MAX_CONTINUATIONS: Final[int] = _native.MAX_CONTINUATIONS
+#: Bytes one continuation may retain; a page whose continuation would retain more is
+#: refused with ``RefusalReason.CONTINUATION_RECORD_LIMIT``.
+MAX_CONTINUATION_RECORD_BYTES: Final[int] = _native.MAX_CONTINUATION_RECORD_BYTES
+#: Paths one ``refresh`` accepts.
+MAX_REFRESH_PATHS: Final[int] = _native.MAX_REFRESH_PATHS
+#: Paths one ``prioritize`` accepts.
+MAX_PRIORITY_PATHS: Final[int] = _native.MAX_PRIORITY_PATHS
+#: Dirty paths one commit's ``Impact`` names; past it, the impact is ``all_dirty``.
+MAX_DIRTY_PATHS: Final[int] = _native.MAX_DIRTY_PATHS
+#: Issues a root retains with detail; ``IssueSummary.omitted`` counts the rest.
+MAX_RETAINED_ISSUES: Final[int] = _native.MAX_RETAINED_ISSUES
+#: UTF-8 bytes retained of one issue's message.
+MAX_ISSUE_MESSAGE_BYTES: Final[int] = _native.MAX_ISSUE_MESSAGE_BYTES
+#: Encoded bytes of the longest path an issue retains.
+MAX_ISSUE_PATH_BYTES: Final[int] = _native.MAX_ISSUE_PATH_BYTES
+#: The smallest ``OpenedOptions.journal_capacity_bytes``.
+MIN_JOURNAL_CAPACITY_BYTES: Final[int] = _native.MIN_JOURNAL_CAPACITY_BYTES
+#: The journal budget when ``OpenedOptions.journal_capacity_bytes`` is ``None``.
+DEFAULT_JOURNAL_CAPACITY_BYTES: Final[int] = _native.DEFAULT_JOURNAL_CAPACITY_BYTES
 
 
 class LifecyclePhase(StrEnum):
@@ -298,8 +355,8 @@ class OpenedOptions:
     #: a later change reads them; ``TimeBasis.MODIFIED`` reads a clock no link moves.
     observe: bool = False
     #: A byte budget for the exact change journal ``changes()`` reads from, or ``None``
-    #: for the engine default of 8 MiB. The smallest budget is the engine's minimum,
-    #: ``MIN_JOURNAL_CAPACITY_BYTES`` in Rust: a floor that refuses an item count passed
+    #: for :data:`DEFAULT_JOURNAL_CAPACITY_BYTES`, 8 MiB. The smallest budget is
+    #: :data:`MIN_JOURNAL_CAPACITY_BYTES`: a floor that refuses an item count passed
     #: where bytes are expected, so a smaller positive value raises ``InvalidArgumentError``
     #: at open, and the error names the minimum. Bytes are estimated rather than measured:
     #: each retained commit costs a fixed allowance, plus, for every change, state
@@ -625,7 +682,7 @@ class Flat:
 @dataclass(frozen=True, slots=True)
 class Aggregate:
     selection: EntrySelection = field(default_factory=EntrySelection)
-    count_cap: int = 10_000
+    count_cap: int = DEFAULT_COUNT_CAP
     #: Portable index rows to inspect at most, inclusive: a count that needs exactly
     #: ``max_work`` rows is exact, as :attr:`Page.max_work` states.
     max_work: int = 100_000
@@ -1553,10 +1610,10 @@ class OpenedIndex:
 
         Each call replaces the whole priority set rather than adding to it: the paths an
         earlier call named stop being prioritized, and an empty sequence clears the set.
-        One call takes at most 64 paths, and more raises :class:`OpenedIndexLimitError`
-        rather than being truncated, so a longer list cannot be chunked across calls: only
-        the last chunk would count. A prioritized path pulls its ancestors and its whole
-        pending subtree ahead of other work.
+        One call takes at most :data:`MAX_PRIORITY_PATHS` (64) paths, and more raises
+        :class:`OpenedIndexLimitError` rather than being truncated, so a longer list cannot
+        be chunked across calls: only the last chunk would count. A prioritized path pulls
+        its ancestors and its whole pending subtree ahead of other work.
         """
 
         if isinstance(paths, (str, Path)):

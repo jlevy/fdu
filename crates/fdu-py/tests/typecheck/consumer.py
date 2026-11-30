@@ -60,6 +60,7 @@ live: opened.OpenedIndex = opened.OpenedIndex.open(
 live_read: opened.ReadResponse = live.read(
     opened.Lookup("pyproject.toml"),
     opened.Tree(page=opened.Page(limit=20, max_work=10_000)),
+    opened.Flat(page=opened.Page(limit=opened.MAX_PAGE_ROWS, max_work=opened.MAX_PAGE_WORK)),
     opened.Tree("src", depth=opened.Bound.ALL, include_ignored=False),
     opened.Tree(depth=2),
     opened.Flat(
@@ -73,6 +74,7 @@ live_read: opened.ReadResponse = live.read(
     opened.Diagnostics(),
 )
 live_cursor: opened.EngineVersion = live_read.change_cursor
+projection_bound: int = opened.MAX_READ_PROJECTIONS
 poll: opened.ChangePoll = live.changes(live_cursor, timeout=0.1)
 print(poll.state.phase)
 live.close()

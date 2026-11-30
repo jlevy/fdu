@@ -1311,9 +1311,27 @@ impl PyOpenedIndex {
     }
 }
 
-/// Register the opened-root class and its typed native errors.
+/// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
+    // Each bound under the engine's own name and value, so `fdu.opened` states them once
+    // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
+    module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
+    module.add("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS)?;
+    module.add("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK)?;
+    module.add("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS)?;
+    module.add("DEFAULT_COUNT_CAP", fdu_core::DEFAULT_COUNT_CAP)?;
+    module.add("MAX_COUNT_CAP", fdu_core::MAX_COUNT_CAP)?;
+    module.add("MAX_CONTINUATIONS", fdu_core::MAX_CONTINUATIONS)?;
+    module.add("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES)?;
+    module.add("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS)?;
+    module.add("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS)?;
+    module.add("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS)?;
+    module.add("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES)?;
+    module.add("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES)?;
+    module.add("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES)?;
+    module.add("MIN_JOURNAL_CAPACITY_BYTES", fdu_core::MIN_JOURNAL_CAPACITY_BYTES)?;
+    module.add("DEFAULT_JOURNAL_CAPACITY_BYTES", fdu_core::DEFAULT_JOURNAL_CAPACITY_BYTES)?;
     module.add("OpenedIndexError", module.py().get_type::<OpenedIndexError>())?;
     module.add("OpenedIndexClosedError", module.py().get_type::<OpenedIndexClosedError>())?;
     module.add("OpenedIndexStoppedError", module.py().get_type::<OpenedIndexStoppedError>())?;
@@ -1363,6 +1381,44 @@ mod tests {
             std::thread::yield_now();
         }
         panic!("tiny opened root did not complete discovery")
+    }
+
+    /// Every bound `fdu.opened` re-exports is the engine's constant under the engine's
+    /// name: the expected list is written from `fdu_core`, not from `register`, so a bound
+    /// registered under another bound's name, or left out, fails here.
+    #[test]
+    fn every_opened_bound_is_the_engines() {
+        let expected: [(&str, u64); 16] = [
+            ("DEFAULT_COUNT_CAP", fdu_core::DEFAULT_COUNT_CAP),
+            ("DEFAULT_JOURNAL_CAPACITY_BYTES", fdu_core::DEFAULT_JOURNAL_CAPACITY_BYTES as u64),
+            ("MAX_CONTINUATIONS", fdu_core::MAX_CONTINUATIONS as u64),
+            ("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES as u64),
+            ("MAX_COUNT_CAP", fdu_core::MAX_COUNT_CAP),
+            ("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS as u64),
+            ("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES as u64),
+            ("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES as u64),
+            ("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS as u64),
+            ("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK),
+            ("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS as u64),
+            ("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS as u64),
+            ("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS as u64),
+            ("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS as u64),
+            ("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES as u64),
+            ("MIN_JOURNAL_CAPACITY_BYTES", fdu_core::MIN_JOURNAL_CAPACITY_BYTES as u64),
+        ];
+        Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "bounds").expect("module");
+            register(&module).expect("register");
+            for (name, value) in expected {
+                let exported: u64 = module
+                    .getattr(name)
+                    .unwrap_or_else(|_| panic!("{name} is not exported"))
+                    .extract()
+                    .expect("an integer");
+                assert_eq!(exported, value, "{name}");
+            }
+        });
     }
 
     #[test]

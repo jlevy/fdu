@@ -777,10 +777,18 @@ pub const MAX_REPORT_VIEWS: usize = 16;
 pub const DEFAULT_COUNT_CAP: u64 = 10_000;
 /// Maximum caller-selected cap for an on-demand aggregate.
 pub const MAX_COUNT_CAP: u64 = 1_000_000;
+/// Maximum continuations one opened root retains at once.
+///
+/// Each page that stops early retains one record until it is resumed, which consumes it,
+/// or evicted. Issuing a record past this bound evicts the oldest, and resuming an
+/// evicted token refuses its projection with
+/// [`ProjectionRefusal::ContinuationUnavailable`], so a caller holding more page chains
+/// open at once than this loses the oldest.
+pub const MAX_CONTINUATIONS: usize = 128;
 /// Maximum retained payload for one handle-local continuation record.
 ///
-/// Together with the 128-record table bound, this caps retained continuation payload at
-/// eight MiB per opened root, excluding fixed map nodes and allocator bookkeeping.
+/// Together with [`MAX_CONTINUATIONS`], this caps retained continuation payload at eight
+/// MiB per opened root, excluding fixed map nodes and allocator bookkeeping.
 pub const MAX_CONTINUATION_RECORD_BYTES: usize = 64 * 1_024;
 
 /// Opaque identifier for resumable work retained by one opened root.

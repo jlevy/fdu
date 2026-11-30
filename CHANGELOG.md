@@ -9,6 +9,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `fdu.opened` exports every opened-root bound under the engine’s own name and value:
+  `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REPORT_VIEWS`,
+  `DEFAULT_COUNT_CAP`, `MAX_COUNT_CAP`, `MAX_CONTINUATIONS`,
+  `MAX_CONTINUATION_RECORD_BYTES`, `MAX_REFRESH_PATHS`, `MAX_PRIORITY_PATHS`,
+  `MAX_DIRTY_PATHS`, `MAX_RETAINED_ISSUES`, `MAX_ISSUE_MESSAGE_BYTES`,
+  `MAX_ISSUE_PATH_BYTES`, `MIN_JOURNAL_CAPACITY_BYTES`, and
+  `DEFAULT_JOURNAL_CAPACITY_BYTES`, so a caller sizes requests from them instead of
+  copying numbers. `Aggregate.count_cap` now defaults to `DEFAULT_COUNT_CAP`, the same
+  10,000. In Rust the retained-continuation bound, 128, is public as
+  `fdu_core::MAX_CONTINUATIONS`, and `OpenedIndex` documents every bound in one table.
+  Tests hold each Python value to the Rust constant and, where a request can reach it,
+  to the engine’s refusal one past it.
+
 - A custom file-type registry may be File Rollup registry schema 5, the schema of the
   current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
   Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,

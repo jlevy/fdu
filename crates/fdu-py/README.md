@@ -436,6 +436,12 @@ Neither reports nor pages are zero-copy exports.
 Complete paged enumeration can bound Python retention when previous pages are released,
 subject to continuation invalidation as the engine version changes.
 
+Every operation is bounded, and `fdu.opened` exports each bound under the engine’s own
+name and value: `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`,
+`MAX_REFRESH_PATHS`, `MAX_PRIORITY_PATHS`, `MAX_CONTINUATIONS`, `MAX_DIRTY_PATHS`, and
+the rest. Size requests from them rather than copying numbers; a request past an input
+bound raises `OpenedIndexLimitError` naming the limit.
+
 The wheel also exposes the native Rust CLI as the `fdu` console script.
 Argument parsing, help, streams, color, errors, broken-pipe handling, and exit status
 all use the same Rust process boundary as the Cargo-installed binary; there is no Python
