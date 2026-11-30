@@ -2352,7 +2352,8 @@ mod tests {
 
     /// The same against the real backend: a tree holding a directory the process cannot
     /// read is watched, and changes beside it, in a directory made after the watch began,
-    /// and in the directory once it is readable, are all observed.
+    /// and in the directory once it is readable, are all observed. Only a backend that
+    /// registers each directory needs the plan; on the others this holds without one.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_directory_is_watched_around_by_the_real_backend() {
@@ -2401,14 +2402,18 @@ mod tests {
         fs::write(root.join("b/new/later.txt"), b"later").expect("write");
         wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| upserted(ops, "b/new/later.txt"));
 
-        // Readable again: watched, and relisted, since nothing in it was ever read.
+        // Readable again: watched, and relisted, since nothing in it was ever read. A
+        // backend that makes one registration for the tree watched it all along, so there
+        // was no plan and nothing to relist.
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock");
-        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
-            ops.iter().any(|op| {
-                matches!(op, Op::InvalidateSubtree { path, reason: InvalidateReason::WatchSetupRace }
-                    if path == Path::new("b/locked"))
-            })
-        });
+        if backend_registers_each_directory() {
+            wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+                ops.iter().any(|op| {
+                    matches!(op, Op::InvalidateSubtree { path, reason: InvalidateReason::WatchSetupRace }
+                        if path == Path::new("b/locked"))
+                })
+            });
+        }
         fs::write(root.join("b/locked/inner/now.txt"), b"now").expect("write");
         wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
             upserted(ops, "b/locked/inner/now.txt")
