@@ -20,6 +20,14 @@ use crate::{
 /// wrong kind, a page whose continuation would be too large to keep, or a continuation
 /// this root issued and no longer retains -- is that projection's [`ProjectionRefusal`],
 /// and the rest of the request still answers.
+///
+/// Every projection is answered under one index read guard, except a report that walks the
+/// index ([`answers_from_pin`]): those are answered after the guard is released, from a
+/// pin of the same version ([`crate::index::PinnedIndex`]), so a commit never waits for a
+/// walk and a read that queues behind that commit never waits for it either. Each such
+/// report is validated in place, under the guard and in request order, by the same rule its
+/// answer applies first, so a refusal still ends the request where an in-order evaluation
+/// would have, before any later projection consumes a continuation.
 pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadResponse> {
     if request.projections.len() > crate::MAX_READ_PROJECTIONS {
         return Err(Error::ReadProjectionLimit {
@@ -30,7 +38,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
     validate_request(&request)?;
     let capacity = observe_report_capacity(opened, &request)?;
 
-    opened.state.index.read_with(|index| {
+    let guarded = opened.state.index.read_with(|index| {
         let scope = index.scope();
         let version = EngineVersion {
             session: opened.state.session,
@@ -50,6 +58,8 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
         let state = index.state();
         let mut work = Work::default();
         let mut results = Vec::with_capacity(request.projections.len());
+        // Reports answered from the pin, each with its position among the projections.
+        let mut pinned_reports = Vec::new();
         for projection in request.projections {
             match projection {
                 crate::ReadProjection::Lookup { path } => {
@@ -194,6 +204,12 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
                         index, &selection, count_cap, max_work, &mut work,
                     ));
                 }
+                crate::ReadProjection::Report(request) if answers_from_pin(index, &request) => {
+                    read_request(&request)
+                        .validate_read(&crate::query::Basis::held_by(index))
+                        .map_err(Error::InvalidRequest)?;
+                    pinned_reports.push((results.len() + pinned_reports.len(), request));
+                }
                 crate::ReadProjection::Report(request) => {
                     results.push(report_projection(
                         index,
@@ -214,8 +230,31 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
                 }
             }
         }
-        Ok(ReadResponse { version, state, results, work, change_cursor: version })
-    })?
+        let pin = (!pinned_reports.is_empty()).then(|| index.pin());
+        Ok((version, state, work, results, pinned_reports, pin))
+    })?;
+    let (version, state, mut work, mut results, pinned_reports, pin) = guarded?;
+
+    // The guard is released: commits land while these walk the version the pin holds.
+    if let Some(pin) = pin {
+        #[cfg(test)]
+        opened.state.test_controls.reach(super::TestPoint::DuringPinnedReport);
+        for (position, request) in pinned_reports {
+            let answer = report_projection(&pin, &request, state, capacity.as_ref(), &mut work)?;
+            results.insert(position, answer);
+        }
+    }
+    Ok(ReadResponse { version, state, results, work, change_cursor: version })
+}
+
+/// Whether a report is answered from a pin after the guard is released: its charge visits
+/// rows, so it walks the index, and its allowance admits that walk.
+///
+/// A report that reads only maintained state costs less than taking a pin, and one its
+/// allowance refuses reads nothing, so each of those is answered in place under the guard.
+fn answers_from_pin(index: &crate::Index, request: &crate::ReportRequest) -> bool {
+    let charge = report_work(index, &request.query);
+    charge.rows > 0 && charge.total() <= request.max_work
 }
 
 fn validate_request(request: &ReadRequest) -> Result<()> {
@@ -246,10 +285,11 @@ fn validate_request(request: &ReadRequest) -> Result<()> {
 /// A capacity call reads the filesystem and waits as long as the filesystem takes to
 /// answer, which for an unreachable network mount is indefinitely, so none is made while
 /// an index guard is held: a writer would wait on it, and every later reader behind the
-/// writer. Under one short guard this finds where the root enters each filesystem, the
-/// calls follow with the guard released, and the coherent read is given what they
-/// observed. A filesystem the root enters between the two has no observation, and its row
-/// says so. A report the read's work allowance would refuse observes nothing.
+/// writer. One short guard takes a pin, the pass that finds where the root enters each
+/// filesystem walks the pin, the calls follow with the pin released, and the coherent read
+/// is given what they observed. A filesystem the root enters between the two has no
+/// observation, and its row says so. A report the read's work allowance would refuse
+/// observes nothing.
 fn observe_report_capacity(
     opened: &OpenedIndex,
     request: &ReadRequest,
@@ -270,17 +310,18 @@ fn observe_report_capacity(
         return Ok(None);
     }
     let live = crate::query::root_devices([opened.state.root.as_path()]);
-    let entered = opened.state.index.read_with(|index| {
+    let pin = opened.state.index.read_with(|index| {
         reports
             .iter()
             .any(|report| report_work(index, &report.query).total() <= report.max_work)
-            .then(|| {
-                let root_devices = crate::query::root_keys(&[index], &live);
-                let entries = crate::query::volume_entries(&[index], &root_devices);
-                (root_devices, entries)
-            })
+            .then(|| index.pin())
     })?;
-    let Some((root_devices, entries)) = entered else { return Ok(None) };
+    let Some(pin) = pin else { return Ok(None) };
+    // Finding where the root enters each filesystem is a pass over the index, so it walks
+    // the pin, and the pin is released before any capacity call reads the filesystem.
+    let root_devices = crate::query::root_keys(&[&pin], &live);
+    let entries = crate::query::volume_entries(&[&pin], &root_devices);
+    drop(pin);
     #[cfg(test)]
     opened.state.test_controls.reach(super::TestPoint::DuringCapacityObservation);
     Ok(Some(crate::query::observe_entries(root_devices, &live, &entries)))

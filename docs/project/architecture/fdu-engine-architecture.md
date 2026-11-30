@@ -304,6 +304,9 @@ facts. A detached builder stores each directory’s children as sorted entry ide
 borrowing names from those entries.
 A structural mutation promotes only the affected directory to keyed mutable children; it
 does not rebuild the index or change the public mutation contract.
+An opened root keeps its slots in copy-on-write chunks, so a read can pin one version
+([Reads, Queries, and Paging](#reads-queries-and-paging)); a detached index, which
+nothing pins, keeps them in one vector.
 These are private representation choices, not requirements on callers or future
 backends.
 
@@ -743,14 +746,29 @@ Queries are pure readers.
 They do not perform filesystem I/O, mutate facts, or decide serving policy.
 The same retained facts, query, and provenance produce the same report.
 
-An opened `read()` captures one index guard, engine version, and lifecycle state.
-It returns requested projections in request order with explicit bounds and a cursor that
-can resume changes after that version.
-It performs no filesystem I/O and no unbounded scan or sort while holding the guard.
+An opened `read()` captures one engine version and lifecycle state under one index read
+guard. It returns requested projections in request order with explicit bounds and a
+cursor that can resume changes after that version.
+It performs no filesystem I/O and no walk of the index while holding the guard.
+A projection bounded by a page answers under the guard.
+A report that walks the index answers after the guard is released, from a **pin**: an
+immutable view of the same version, taken under the guard with one reference count and a
+copy of the index’s small fields.
+For that, an opened root keeps its slots in copy-on-write chunks.
+A commit that writes a chunk a pin still holds copies it first, at most once per pinned
+version, and writes in place when no pin is live.
+Once writers have copied a quarter of the arena’s chunks (never fewer than 64) while
+pins were live, the next copy waits until the pins are released, which is what every
+commit did before pins existed, so the copies pinned walks hold stay within that share.
+A commit therefore never waits for a walk, and a read that queues behind a commit never
+waits for one either.
+[The pinned-reads plan](../specs/active/plan-2026-11-30-fdu-pinned-reads.md) records the
+alternatives and the measurements.
 A report that names `volumes` needs the filesystem’s capacity, which is read from the
 filesystem and takes as long as a filesystem takes to answer, so it is observed before
-that guard: one short guard finds where the root enters each filesystem, the capacity
-calls follow with it released, and the coherent read is given what they observed.
+that guard: one short guard takes a pin, the pass that finds where the root enters each
+filesystem walks the pin, the capacity calls follow with the pin released, and the
+coherent read is given what they observed.
 A filesystem the root enters between the two reads as not observed in its row.
 
 The native projection vocabulary stays smaller than any one application’s algebra:
@@ -1109,6 +1127,7 @@ An engine change is sound only if these answers remain yes:
 - Does a page resume from bounded opened-root state without retaining an old index
   image?
 - Does filesystem I/O stay outside index read and write guards where possible?
+- Does a read that walks the index walk a pin, never the guard?
 - Can observation and other optional capabilities be removed without breaking the base
   engine?
 - Are scope, execution policy, and query selection still separate?

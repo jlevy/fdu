@@ -2033,6 +2033,7 @@ enum TestPoint {
     AfterRefreshVerification,
     DuringTreeProjection,
     DuringCapacityObservation,
+    DuringPinnedReport,
     #[cfg(feature = "watch")]
     BeforeObservationHandoff,
     #[cfg(feature = "watch")]
@@ -2054,6 +2055,7 @@ struct TestControls {
     after_refresh_verification: TestGate,
     during_tree_projection: TestGate,
     during_capacity_observation: TestGate,
+    during_pinned_report: TestGate,
     #[cfg(feature = "watch")]
     before_observation_handoff: TestGate,
     #[cfg(feature = "watch")]
@@ -2084,6 +2086,7 @@ impl TestControls {
             TestPoint::AfterRefreshVerification => &self.after_refresh_verification,
             TestPoint::DuringTreeProjection => &self.during_tree_projection,
             TestPoint::DuringCapacityObservation => &self.during_capacity_observation,
+            TestPoint::DuringPinnedReport => &self.during_pinned_report,
             #[cfg(feature = "watch")]
             TestPoint::BeforeObservationHandoff => &self.before_observation_handoff,
             #[cfg(feature = "watch")]
@@ -4034,6 +4037,269 @@ mod tests {
         ));
         lookup.join().expect("lookup thread");
         tree.join().expect("tree thread").expect("tree page");
+        opened.close().expect("close");
+    }
+
+    /// Upsert `files` and every directory above them, in one commit.
+    fn seed_files(opened: &OpenedIndex, files: &[(&str, u64)]) {
+        let mut directories = std::collections::BTreeSet::new();
+        for (path, _) in files {
+            let mut ancestor = Path::new(path).parent();
+            while let Some(directory) = ancestor.filter(|parent| !parent.as_os_str().is_empty()) {
+                directories.insert(directory.to_path_buf());
+                ancestor = directory.parent();
+            }
+        }
+        let mut ops: Vec<Op> = directories
+            .into_iter()
+            .map(|path| Op::Upsert { path, kind: EntryKind::Dir, attrs: crate::Attrs::default() })
+            .collect();
+        ops.extend(files.iter().map(|(path, size)| Op::Upsert {
+            path: PathBuf::from(path),
+            kind: EntryKind::File,
+            attrs: crate::Attrs { size: *size, ..crate::Attrs::default() },
+        }));
+        assert!(apply_and_notify(opened, &Observation::new(ops)).commit.is_some(), "seeded");
+    }
+
+    /// A report that walks the index: every file, by size, at one fixed instant.
+    fn walking_report() -> crate::ReadProjection {
+        crate::ReadProjection::Report(crate::ReportRequest {
+            query: crate::query::Query {
+                views: vec![crate::query::ViewSpec::Files],
+                selection: crate::query::Selection {
+                    kinds: vec![EntryKind::File],
+                    ..crate::query::Selection::default()
+                },
+                ..crate::query::Query::default()
+            },
+            now: std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000),
+            max_work: crate::MAX_PAGE_WORK,
+        })
+    }
+
+    fn report_of(result: &crate::ProjectionResult) -> String {
+        let crate::ProjectionResult::Report(report) = result else {
+            panic!("a report: {result:?}");
+        };
+        format!("{report:?}")
+    }
+
+    /// A commit, a point read, and a page each finish while a report walks: the report is
+    /// answered from a pin after the read releases the index guard, and still answers at
+    /// the version its read pinned.
+    #[test]
+    fn a_commit_and_other_reads_finish_while_a_report_walks_its_pin() {
+        let controls = Arc::new(TestControls::default());
+        let (_root, opened) = opened(Arc::clone(&controls));
+        seed_files(&opened, &[("a/one.txt", 1), ("a/two.txt", 2), ("b/three.txt", 3)]);
+        let before =
+            opened.read(crate::ReadRequest { projections: vec![walking_report()], expected: None });
+        let before = before.expect("report before the commit");
+
+        controls.gate(TestPoint::DuringPinnedReport).arm();
+        let walker = opened.clone();
+        let walk = thread::spawn(move || {
+            walker.read(crate::ReadRequest { projections: vec![walking_report()], expected: None })
+        });
+        controls.gate(TestPoint::DuringPinnedReport).wait_reached();
+
+        // The read holds its pin, not the index guard, so each of these finishes now.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let concurrent = opened.clone();
+        let others = thread::spawn(move || {
+            seed_files(&concurrent, &[("b/four.txt", 4)]);
+            let lookup = concurrent.read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::Lookup { path: PathBuf::from("b/four.txt") },
+                    crate::ReadProjection::Tree {
+                        path: PathBuf::new(),
+                        depth: crate::query::Bound::All,
+                        include_ignored: true,
+                        page: crate::PageRequest { limit: 16, max_work: 64 },
+                    },
+                ],
+                expected: None,
+            });
+            let _ = sender.send(lookup);
+        });
+        let concurrent = receiver.recv_timeout(TEST_GATE_TIMEOUT);
+        controls.gate(TestPoint::DuringPinnedReport).release();
+        let concurrent = concurrent
+            .expect("a commit and a read finished while a report walked")
+            .expect("lookup and page");
+        others.join().expect("concurrent thread");
+        assert!(matches!(
+            concurrent.results[0],
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+        ));
+        assert!(concurrent.version.sequence > before.version.sequence);
+
+        let answered = walk.join().expect("walker").expect("walking read");
+        assert_eq!(answered.version, before.version, "the report answers at its pinned version");
+        assert_eq!(report_of(&answered.results[0]), report_of(&before.results[0]));
+        let after = opened
+            .read(crate::ReadRequest { projections: vec![walking_report()], expected: None })
+            .expect("report after the commit");
+        assert_ne!(report_of(&after.results[0]), report_of(&before.results[0]));
+        opened.close().expect("close");
+    }
+
+    /// One read answers a page, a continued page, and a report at one version, though a
+    /// commit lands between the projections answered under the guard and the report
+    /// answered from the pin.
+    #[test]
+    fn a_page_a_continuation_and_a_pinned_report_answer_at_one_version() {
+        let controls = Arc::new(TestControls::default());
+        let (_root, opened) = opened(Arc::clone(&controls));
+        seed_files(&opened, &[("a.txt", 1), ("b.txt", 2), ("c.txt", 3)]);
+        let page = |continuation: Option<crate::ContinuationId>| match continuation {
+            Some(continuation) => crate::ReadProjection::Continue {
+                continuation,
+                page: crate::PageRequest { limit: 1, max_work: 64 },
+            },
+            None => crate::ReadProjection::Tree {
+                path: PathBuf::new(),
+                depth: crate::query::Bound::All,
+                include_ignored: true,
+                page: crate::PageRequest { limit: 1, max_work: 64 },
+            },
+        };
+        let next = |result: &crate::ProjectionResult| {
+            let crate::ProjectionResult::Tree(crate::Knowledge::Present(page)) = result else {
+                panic!("a tree page: {result:?}");
+            };
+            (page.rows.clone(), page.next)
+        };
+        // The answers the held read must reproduce: two pages and the report, unhurried.
+        let reference = opened
+            .read(crate::ReadRequest { projections: vec![page(None)], expected: None })
+            .expect("first page");
+        let (first_rows, token) = next(&reference.results[0]);
+        let reference_second = opened
+            .read(crate::ReadRequest {
+                projections: vec![page(token), walking_report()],
+                expected: Some(reference.version),
+            })
+            .expect("second page and the report");
+        let (second_rows, _) = next(&reference_second.results[0]);
+
+        let first = opened
+            .read(crate::ReadRequest { projections: vec![page(None)], expected: None })
+            .expect("first page again");
+        let (rows, token) = next(&first.results[0]);
+        assert_eq!(rows, first_rows);
+        controls.gate(TestPoint::DuringPinnedReport).arm();
+        let reader = opened.clone();
+        let held = thread::spawn(move || {
+            reader.read(crate::ReadRequest {
+                projections: vec![walking_report(), page(token), page(None)],
+                expected: None,
+            })
+        });
+        controls.gate(TestPoint::DuringPinnedReport).wait_reached();
+        seed_files(&opened, &[("d.txt", 4)]);
+        controls.gate(TestPoint::DuringPinnedReport).release();
+        let held = held.join().expect("reader").expect("held read");
+
+        assert_eq!(held.version, first.version);
+        assert_eq!(held.results.len(), 3, "every projection answers, in request order");
+        assert_eq!(report_of(&held.results[0]), report_of(&reference_second.results[1]));
+        assert_eq!(next(&held.results[1]).0, second_rows);
+        assert_eq!(next(&held.results[2]).0, first_rows);
+        assert_ne!(current_version(&opened), held.version, "the commit landed meanwhile");
+        opened.close().expect("close");
+    }
+
+    /// Writers commit pairs of sizes whose sum never changes, in one commit each, while
+    /// readers loop reports and point reads. A report that mixed two versions would see a
+    /// pair from different commits; none does.
+    #[test]
+    fn reports_under_churn_each_answer_one_version() {
+        const TOTAL: u64 = 1_000;
+        let controls = Arc::new(TestControls::default());
+        let (_root, opened) = opened(Arc::clone(&controls));
+        let mut files: Vec<(String, u64)> =
+            (0..200).map(|index| (format!("bulk/d{:02}/f{index:03}.txt", index % 20), 1)).collect();
+        files.push(("left/pair.txt".to_owned(), TOTAL));
+        files.push(("right/pair.txt".to_owned(), 0));
+        let seeded: Vec<(&str, u64)> =
+            files.iter().map(|(path, size)| (path.as_str(), *size)).collect();
+        seed_files(&opened, &seeded);
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let opened = opened.clone();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let mut commits = 0_u64;
+                let mut left = TOTAL;
+                while !stop.load(Ordering::Relaxed) {
+                    left = (left + 37) % (TOTAL + 1);
+                    seed_files(
+                        &opened,
+                        &[("left/pair.txt", left), ("right/pair.txt", TOTAL - left)],
+                    );
+                    commits += 1;
+                }
+                commits
+            })
+        };
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let opened = opened.clone();
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    let mut reads = 0_u64;
+                    while !stop.load(Ordering::Relaxed) || reads < 3 {
+                        let response = opened
+                            .read(crate::ReadRequest {
+                                projections: vec![
+                                    walking_report(),
+                                    crate::ReadProjection::Lookup {
+                                        path: PathBuf::from("left/pair.txt"),
+                                    },
+                                ],
+                                expected: None,
+                            })
+                            .expect("read under churn");
+                        let crate::ProjectionResult::Report(report) = &response.results[0] else {
+                            panic!("a report");
+                        };
+                        let sizes: Vec<u64> = report
+                            .sections
+                            .iter()
+                            .flat_map(|section| match section {
+                                crate::query::Section::Files { rows, .. } => rows
+                                    .iter()
+                                    .filter(|row| row.path.ends_with("pair.txt"))
+                                    .map(|row| row.bytes)
+                                    .collect::<Vec<_>>(),
+                                _ => Vec::new(),
+                            })
+                            .collect();
+                        assert_eq!(sizes.len(), 2, "both halves of the pair are listed");
+                        assert_eq!(sizes.iter().sum::<u64>(), TOTAL, "one version: {sizes:?}");
+                        let crate::ProjectionResult::Lookup(crate::Knowledge::Present(left)) =
+                            &response.results[1]
+                        else {
+                            panic!("the pair's left half is present");
+                        };
+                        assert!(
+                            sizes.contains(&left.attrs.size),
+                            "the point read and the report share a version"
+                        );
+                        reads += 1;
+                    }
+                    reads
+                })
+            })
+            .collect();
+        thread::sleep(std::time::Duration::from_millis(1_500));
+        stop.store(true, Ordering::Relaxed);
+        let commits = writer.join().expect("writer");
+        let reads: u64 = readers.into_iter().map(|reader| reader.join().expect("reader")).sum();
+        assert!(commits > 0 && reads > 0, "both sides ran: {commits} commits, {reads} reads");
         opened.close().expect("close");
     }
 

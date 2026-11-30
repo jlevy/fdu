@@ -25,16 +25,22 @@
 //!
 //! # Concurrency
 //!
-//! This type is a single-writer structure. The intended deployment is one writer
-//! applying commits behind a `RwLock` with readers taking the read side: writes are short
-//! (O(depth) applies) and reads are field lookups rather than queries that walk. The
-//! delta contract being the only mutation path means escalating later to epoch or
-//! arc-swap snapshots stays contained rather than becoming a rewrite.
+//! This type is a single-writer structure. It is deployed behind a `RwLock`: one writer
+//! applies commits, which are short (O(depth) applies), and readers take the read side.
+//! A read that walks the index does not walk under that guard. An opened root keeps its
+//! slots in copy-on-write chunks (`index_arena`), so a read pins one version under the
+//! guard ([`PinnedIndex`]), releases it, and walks the pin, while a commit copies only the
+//! chunks a pin still holds. The delta contract being the only mutation path is what keeps
+//! that contained: every write reaches a slot through the arena.
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
+
+mod index_arena;
+
+use index_arena::Arena;
 
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisSet, ContentIndex,
@@ -987,7 +993,7 @@ enum Slot {
     Free { generation: u64, next_free: Option<u32> },
 }
 
-fn retained_parent(arena: &[Slot], id: EntryId) -> Option<EntryId> {
+fn retained_parent(arena: &Arena<Slot>, id: EntryId) -> Option<EntryId> {
     match arena.get(id.idx()) {
         Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry.parent,
         Some(Slot::Occupied { .. } | Slot::Free { .. }) | None => {
@@ -1203,7 +1209,7 @@ impl ConsequenceSink for NoConsequences {
 pub struct Index {
     root_path: PathBuf,
     scope: ScanScope,
-    arena: Vec<Slot>,
+    arena: Arena<Slot>,
     free_head: Option<u32>,
     live: u64,
     clock: Clock,
@@ -1485,6 +1491,34 @@ struct FreshnessMark {
 #[derive(Clone, Debug)]
 pub struct IndexHandle {
     inner: Arc<RwLock<Index>>,
+}
+
+/// One version of an index, which a read walks after releasing the index guard.
+///
+/// [`Index::pin`] builds it under the guard. Its slots are the live index's, shared: the
+/// live index copies a slot chunk before writing one a pin still holds, so nothing here
+/// changes while the pin lives, and with no pin live the live index writes in place. Every
+/// other field a report reads is the pin's own copy. It leaves out the serving orders,
+/// which only paged projections read, and the journal, which only change polls read, so
+/// its [`Index::since`] answers that everything before it was truncated.
+///
+/// It stays on the thread that took it, and no commit may run on that thread while it
+/// lives: a writer past the copy budget waits for every pin, its own included. Debug builds
+/// assert that.
+#[derive(Debug)]
+pub(crate) struct PinnedIndex {
+    // Before the token: dropping the pin releases its chunks before it releases the pin, so
+    // a writer the release wakes finds those chunks no longer shared.
+    image: Index,
+    _pin: Option<index_arena::PinToken>,
+}
+
+impl std::ops::Deref for PinnedIndex {
+    type Target = Index;
+
+    fn deref(&self) -> &Index {
+        &self.image
+    }
 }
 
 /// Index-owned part of one progressive discovery commit.
@@ -2407,13 +2441,18 @@ impl Index {
             "an index's registry must match its semantic scope"
         );
         let serving = ServingIndexes::for_types(&types);
-        Self::new_with_journal_capacity_bytes(
+        let mut index = Self::new_with_journal_capacity_bytes(
             root_path,
             scope,
             journal_capacity_bytes,
             types,
             Some(Box::new(serving)),
-        )
+        );
+        // A read that walks an opened root pins its version and walks it with the guard
+        // released ([`Self::pin`]), which needs slots a writer copies rather than changes
+        // while a pin holds them.
+        index.arena.share();
+        index
     }
 
     fn new_with_journal_capacity_bytes(
@@ -2439,7 +2478,7 @@ impl Index {
         Self {
             root_path: root_path.into(),
             scope,
-            arena: vec![Slot::Occupied { generation: 0, entry: root }],
+            arena: Arena::from(vec![Slot::Occupied { generation: 0, entry: root }]),
             free_head: None,
             live: 1,
             clock: Clock::ZERO,
@@ -5286,6 +5325,96 @@ impl Index {
         self.content = None;
     }
 
+    /// Pin this version for a read that walks it after releasing the index guard.
+    ///
+    /// Costs one reference count for the slots, which an opened root shares, and a copy of
+    /// the small fields; a detached index, which nothing pins in practice, copies its
+    /// slots. See [`PinnedIndex`] for what the pin holds and what it leaves out.
+    pub(crate) fn pin(&self) -> PinnedIndex {
+        // Every field is named, so one added later does not compile here until someone
+        // decides whether a pin shares it, copies it, or leaves it out.
+        let Self {
+            root_path,
+            scope,
+            arena,
+            free_head,
+            live,
+            clock,
+            journal: _,
+            journal_cost: _,
+            journal_capacity_bytes,
+            journal_floor: _,
+            pending_invalidations,
+            stale_maxima,
+            applying_source,
+            scanned_at_ns,
+            captured_at_ns,
+            writing_pass_started_at_ns,
+            persistence_owed,
+            active_root_reconciles,
+            active_reconciles,
+            verified,
+            ext_names,
+            ext_ids,
+            ext_refcounts,
+            free_ext_ids,
+            content,
+            types,
+            controls,
+            unreadable_control_paths,
+            freshness_epoch,
+            freshness_marks,
+            state,
+            issues,
+            issue_epochs,
+            omitted_issue_epochs,
+            serving: _,
+            folded,
+        } = self;
+        let (arena, pin) = arena.pin();
+        PinnedIndex {
+            image: Self {
+                root_path: root_path.clone(),
+                scope: *scope,
+                arena,
+                free_head: *free_head,
+                live: *live,
+                clock: *clock,
+                journal: VecDeque::new(),
+                journal_cost: 0,
+                journal_capacity_bytes: *journal_capacity_bytes,
+                journal_floor: *clock,
+                pending_invalidations: pending_invalidations.clone(),
+                stale_maxima: stale_maxima.clone(),
+                applying_source: *applying_source,
+                scanned_at_ns: *scanned_at_ns,
+                captured_at_ns: *captured_at_ns,
+                writing_pass_started_at_ns: *writing_pass_started_at_ns,
+                persistence_owed: *persistence_owed,
+                active_root_reconciles: active_root_reconciles.clone(),
+                active_reconciles: active_reconciles.clone(),
+                verified: verified.clone(),
+                ext_names: ext_names.clone(),
+                ext_ids: ext_ids.clone(),
+                ext_refcounts: ext_refcounts.clone(),
+                free_ext_ids: free_ext_ids.clone(),
+                content: content.clone(),
+                types: Arc::clone(types),
+                controls: controls.clone(),
+                unreadable_control_paths: unreadable_control_paths.clone(),
+                freshness_epoch: *freshness_epoch,
+                freshness_marks: freshness_marks.clone(),
+                state: *state,
+                issues: issues.clone(),
+                issue_epochs: issue_epochs.clone(),
+                omitted_issue_epochs: omitted_issue_epochs.clone(),
+                serving: None,
+                folded: folded.clone(),
+            },
+            _pin: pin,
+        }
+    }
+
     // ---- internals ----
 
     fn try_entry(&self, id: EntryId) -> Option<&Entry> {
@@ -5978,8 +6107,8 @@ impl Index {
     /// Merge a completed detached directory without cloning its retained roll-up.
     fn merge_detached_descendants(&mut self, parent: EntryId, child: EntryId) {
         debug_assert!(parent.idx() < child.idx(), "cold parents must precede descendants");
-        let (parents, children) = self.arena.split_at_mut(child.idx());
-        let child_rollup = match &children[0] {
+        let (child_slot, parent_slot) = self.arena.read_and_write(child.idx(), parent.idx());
+        let child_rollup = match child_slot {
             Slot::Occupied { generation, entry } if *generation == child.generation => {
                 entry.rollup()
             }
@@ -5987,7 +6116,7 @@ impl Index {
                 panic!("detached child handle must be live: {child:?}")
             }
         };
-        let parent_entry = match &mut parents[parent.idx()] {
+        let parent_entry = match parent_slot {
             Slot::Occupied { generation, entry } if *generation == parent.generation => entry,
             Slot::Occupied { .. } | Slot::Free { .. } => {
                 panic!("detached parent handle must be live: {parent:?}")
@@ -8959,6 +9088,170 @@ mod tests {
             matches!(error, crate::Error::PathEscapesRoot(path) if path == Path::new(r"C:\escape"))
         );
         assert_eq!(index.clock(), before_clock);
+    }
+
+    /// Commits that touch most of a few hundred entries in several chunks: inserts in
+    /// every directory, size and time updates, a kind change, a removed subtree, and a new
+    /// `.gitignore` rule that reclassifies a folder.
+    fn pinned_index_churn(index: &mut Index, round: i64) {
+        // An earlier round removed one directory; it comes back before anything under it.
+        let mut ops: Vec<Op> = (0..12)
+            .map(|dir| upsert(&format!("d{dir:02}"), EntryKind::Dir, Attrs::default()))
+            .collect();
+        ops.extend((0..12).map(|dir| {
+            upsert(&format!("d{dir:02}/new{round}.rs"), EntryKind::File, file_attrs(7, round))
+        }));
+        ops.extend((0..240).step_by(3).map(|file| {
+            upsert(
+                &format!("d{:02}/f{file:03}.txt", file % 12),
+                EntryKind::File,
+                file_attrs(1_000 + file, 50_000 + round),
+            )
+        }));
+        index.apply_ok(&Observation::new(ops));
+        index.apply_ok(&Observation::new(vec![
+            Op::Remove { path: PathBuf::from(format!("d{:02}", round.rem_euclid(12))) },
+            upsert("swap", EntryKind::Dir, Attrs::default()),
+            upsert("swap/inside.md", EntryKind::File, file_attrs(3, round)),
+            Op::ControlUpsert {
+                path: PathBuf::from(".gitignore"),
+                source: b"d03/\nbuild/\n".to_vec(),
+            },
+        ]));
+    }
+
+    /// A tree of a few hundred entries across several arena chunks, with ignored files.
+    fn pinned_index_tree(index: &mut Index) {
+        let mut ops = vec![
+            upsert(".gitignore", EntryKind::File, file_attrs(7, 1)),
+            Op::ControlUpsert { path: PathBuf::from(".gitignore"), source: b"build/\n".to_vec() },
+            upsert("build", EntryKind::Dir, Attrs::default()),
+            upsert("swap", EntryKind::File, file_attrs(9, 2)),
+        ];
+        ops.extend(
+            (0..12).map(|dir| upsert(&format!("d{dir:02}"), EntryKind::Dir, Attrs::default())),
+        );
+        ops.extend((0..240).map(|file| {
+            upsert(
+                &format!("d{:02}/f{file:03}.txt", file % 12),
+                EntryKind::File,
+                file_attrs(file * 11, i64::try_from(file).expect("a small count") * 1_000),
+            )
+        }));
+        ops.extend((0..40).map(|file| {
+            upsert(&format!("build/out{file:02}.o"), EntryKind::File, file_attrs(100 + file, 5))
+        }));
+        index.apply_ok(&Observation::new(ops));
+    }
+
+    /// Every report shape an opened read can ask for, answered over `index` as an opened
+    /// read answers it, each rendered for comparison.
+    fn report_matrix(index: &Index) -> Vec<String> {
+        use crate::query::{
+            Bound, IgnoredEntries, Pattern, Query, Request, Selection, TimeWindow, ViewSpec,
+        };
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let views = [
+            vec![ViewSpec::Summary],
+            vec![ViewSpec::Tree],
+            vec![ViewSpec::Types, ViewSpec::Extensions, ViewSpec::Families],
+            vec![ViewSpec::Languages],
+            vec![ViewSpec::Files],
+            vec![ViewSpec::Largest, ViewSpec::Recent],
+            vec![ViewSpec::Ages],
+            vec![ViewSpec::Volumes],
+        ];
+        let selections = [
+            Selection::default(),
+            Selection {
+                include: vec![Pattern::parse("*.rs").expect("pattern")],
+                ..Selection::default()
+            },
+            Selection { kinds: vec![EntryKind::File], ..Selection::default() },
+            Selection { ignored: IgnoredEntries::Exclude, ..Selection::default() },
+            Selection { ignored: IgnoredEntries::Only, ..Selection::default() },
+            Selection { min_size: Some(150), limit: Some(Bound::All), ..Selection::default() },
+            Selection {
+                window: TimeWindow { since: Some(40_000), before: None },
+                depth: Some(Bound::Limit(1)),
+                ..Selection::default()
+            },
+        ];
+        let mut rendered = Vec::new();
+        for views in &views {
+            for selection in &selections {
+                let query = Query {
+                    views: views.clone(),
+                    selection: selection.clone(),
+                    ..Query::default()
+                };
+                let request = Request::new(crate::OpenedIndex::basis(), query, now);
+                let report = crate::query::report_in(
+                    index,
+                    &request,
+                    now,
+                    crate::query::NameIdentity::Portable,
+                    None,
+                );
+                rendered.push(format!("{views:?} {selection:?} => {report:?}"));
+            }
+        }
+        rendered
+    }
+
+    fn opened_test_index() -> Index {
+        Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+            "/root",
+            crate::test_support::observing_controls(),
+            crate::classify::TypeRegistry::compiled_shared(),
+            DEFAULT_JOURNAL_CAPACITY_BYTES,
+        )
+    }
+
+    /// A pin answers every report shape exactly as the live index does at the same
+    /// version: the report path reads neither the serving orders nor the journal, which a
+    /// pin leaves out.
+    #[test]
+    fn a_pin_answers_every_report_as_the_live_index_does() {
+        let mut index = opened_test_index();
+        pinned_index_tree(&mut index);
+        assert!(index.arena.is_shared(), "an opened root keeps its slots shared");
+        assert!(index.arena.len() > 4 * index_arena::CHUNK_SLOTS, "the tree spans chunks");
+        let pin = index.pin();
+        assert!(pin.serving.is_none());
+        assert_eq!(pin.clock(), index.clock());
+        let live = report_matrix(&index);
+        assert!(live.iter().any(|report| report.contains("Ok(")), "some shapes answer");
+        assert_eq!(report_matrix(&pin), live);
+    }
+
+    /// Commits after a pin change nothing it answers, and land in the live index exactly
+    /// as they land in an index that keeps one vector: copy-on-write moves where a write
+    /// goes, never what it writes.
+    #[test]
+    fn a_pin_keeps_its_version_while_commits_rewrite_the_chunks_it_shares() {
+        let mut shared = opened_test_index();
+        pinned_index_tree(&mut shared);
+        // The same index, timestamps included, keeping its slots in one vector.
+        let mut owned = shared.clone();
+        owned.arena = Arena::from(owned.arena.iter().cloned().collect::<Vec<_>>());
+        assert!(!owned.arena.is_shared());
+        let before = report_matrix(&shared);
+        assert_eq!(report_matrix(&owned), before);
+        let pin = shared.pin();
+        for round in 1..=3 {
+            pinned_index_churn(&mut shared, round);
+            pinned_index_churn(&mut owned, round);
+        }
+        assert!(shared.arena.copied() > 0, "the commits copied chunks the pin held");
+        assert_eq!(report_matrix(&pin), before, "the pin still answers at its version");
+        assert!(pin.since(Clock::ZERO).truncated, "a pin retains no history");
+        drop(pin);
+        let after = report_matrix(&shared);
+        assert_ne!(after, before);
+        assert_eq!(after, report_matrix(&owned));
+        assert_eq!(shared.len(), owned.len());
+        assert_serving_indexes(&shared);
     }
 
     fn index_with_sample_tree() -> Index {

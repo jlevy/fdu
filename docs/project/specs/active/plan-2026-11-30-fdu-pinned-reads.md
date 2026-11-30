@@ -178,10 +178,15 @@ leaves out the two things a walking read never reads: the serving orders, which 
 paged projections use, and the journal, which only change polls use.
 A pin’s `since` therefore answers with truncation, since it retains no history.
 
-A read takes a pin under the read guard it already holds, at the cost of one
-reference-count increment per chunk plus the small fields (*pending*: measured at 50k
-and 300k entries), then releases the guard and answers its walking projections from the
-pin. The pin is dropped when the read returns.
+A read takes a pin under the read guard it already holds, then releases the guard and
+answers its walking projections from the pin.
+The table of chunks sits behind one more `Arc`, so taking a pin is one reference count
+for the slots plus a copy of the small fields, whose size is set by the distinct
+extensions, control files, and retained issues rather than by the entries (*pending*:
+measured at 50k and 300k entries).
+A writer pays for that table once per pinned version, when it first writes after the
+pin: it copies the table of pointers, one per chunk, and goes on in place.
+The pin is dropped when the read returns.
 No page, continuation, or response keeps one, so the architecture’s “no page retains a
 historical index image” stays true.
 
@@ -211,8 +216,9 @@ epoch finds the copy unshared and mutates it in place.
 
 A one-file commit touches the file’s chunk and the chunks holding its ancestors, whose
 roll-ups move. `CHUNK_SLOTS` trades the cost of one copy (the chunk’s slots, with each
-name and directory payload in it) against the cost of a pin (one increment per chunk);
-its value and the measurement that set it live beside the constant (*pending*).
+name and directory payload in it) against the size of the chunk table a writer copies
+once per pinned version (one pointer per chunk); its value and the measurement that set
+it live beside the constant (*pending*).
 
 **Memory.** Shared storage keeps one pointer and one reference-count header per chunk,
 under one byte per entry at 64 slots a chunk, and never holds more than one partly
@@ -251,13 +257,20 @@ shallow, which makes the two the same.
    instead of the guard and drops the pin before any filesystem call, so a slow mount
    still holds nothing.
 2. Under the read guard: fix the version and state, check `expected`, and answer every
-   projection except `Report` in place, as today.
-   Set each report request aside with its position and, if there is one, take one pin.
-3. Release the guard, answer each report from the pin with the same work charge and
-   limit as today, and return the results in request order.
-4. If a report fails, restore the continuations that `Continue` projections after it in
-   request order consumed, so a failed read leaves the continuation table as an in-order
-   evaluation would have.
+   projection in place, as today, except a report that walks: one whose work charge
+   visits rows and whose allowance admits them.
+   A report that reads only maintained state, such as an unfiltered summary, costs less
+   than a pin, and one its allowance refuses reads nothing, so both answer in place.
+   Each walking report is set aside with its position and validated where it stands, by
+   the rule its answer applies first (`Request::validate_read` against the basis the
+   index holds), so a refusal still ends the read before any later projection consumes a
+   continuation, as an in-order evaluation would.
+   If any report was set aside, take one pin.
+3. Release the guard, answer each set-aside report from the pin with the same work
+   charge and limit as today, and return the results in request order.
+   A pin holds the same basis, so the validation the answer repeats agrees, and the one
+   other refusal a report can make, totals past `u64` across several roots, cannot arise
+   over one root.
 
 Phase 1 leaves paged projections under the guard.
 Each is bounded by its page (`MAX_PAGE_ROWS`) or its `max_work`, and they read the
