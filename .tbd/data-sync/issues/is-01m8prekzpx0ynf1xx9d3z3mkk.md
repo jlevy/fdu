@@ -5,7 +5,8 @@ title: A reconciled observation gap stays in tree status forever
 kind: bug
 status: closed
 priority: 2
-version: 4
+version: 5
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -13,7 +14,7 @@ parent_id: is-01m8preh7828b7k7bfbe4bac01
 hold: null
 hold_until: null
 created_at: 2026-11-30T17:36:12.278Z
-updated_at: 2026-11-30T19:50:06.323Z
+updated_at: 2026-11-30T20:23:28.348Z
 started_at: 2026-11-30T18:02:39.253Z
 closed_at: 2026-11-30T19:50:06.323Z
 close_reason: "Fixed in f86b4f36 (draft PR #220, stack #221)."

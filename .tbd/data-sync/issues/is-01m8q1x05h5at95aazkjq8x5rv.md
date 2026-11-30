@@ -1,0 +1,18 @@
+---
+type: is
+id: is-01m8q1x05h5at95aazkjq8x5rv
+title: One shared string per name and per path in the opened index
+kind: task
+status: open
+priority: 2
+version: 1
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+labels:
+  - performance
+  - memory
+dependencies: []
+parent_id: is-01m8pvv98qtse81qex61mre9b8
+created_at: 2026-11-30T20:21:20.688Z
+updated_at: 2026-11-30T20:21:20.688Z
+---
+Plan A item 5 (A4). PortablePath holds Arc<str>; one name allocation is shared by the entry, its parent's child map, and portable_children when the portable spelling equals the native one; a surviving recency key shares the path. Names are stored three times and paths twice today (486 of 733 B/entry); estimated saving 110-160 B/entry. Pinned-reads L2 depends on the shared PortablePath. Verified by the live-heap probe, reference model, and path independence.
