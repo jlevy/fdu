@@ -41,6 +41,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
   290,120 allocations and 99,949 reallocations to 105,139 and none, and took 25% less
   time over 15 pairs on a loaded four-core Linux VM. No answer or public API changed.
+- Python reads an opened root’s rows faster (`OpenedIndex.read` of `Flat`, `Tree`, and
+  `Lookup`). Each row crosses from the native module as a positional tuple and becomes
+  the same frozen `Entry`, `Attributes`, `NameClassification`, and
+  `PartitionRollUpSummary` without its fields being looked up by name and checked again,
+  where it crossed as three dictionaries.
+  Reading the 50,002 files of a 51,107-entry synthetic tree as full rows took 415 ms
+  instead of 720 ms, the medians of three runs of five on a loaded four-core Linux VM,
+  and returned identical rows.
+  No public type or value changed.
 
 ### Fixed
 
