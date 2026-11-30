@@ -5,7 +5,7 @@ title: Python opened rows cross a dict and a re-validating decode
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
 delegate: claude-code@vm
 labels:
@@ -15,7 +15,11 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T18:35:46.258Z
-updated_at: 2026-11-30T20:21:14.751Z
+updated_at: 2026-11-30T20:27:42.792Z
 started_at: 2026-11-30T19:08:21.596Z
 ---
 fdu-py builds three dicts per row and fdu/opened.py re-validates each into dataclasses: 437 ms of 897 for a 50k catalog in the embedder's measurement. Hand rows over positionally and build the same public dataclasses without re-validation; add a columnar page accessor as a separate additive layer if it is clearly worth it.
+
+## Notes
+
+Fixed in 85a60214 on claude/metabrowser-up-perf-4-python-rows, draft PR #226. Rows half of fdu-1yxw; the additive columnar accessor (fdu-g20s) is a follow-up.
