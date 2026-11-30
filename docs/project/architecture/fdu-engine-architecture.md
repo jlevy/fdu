@@ -740,20 +740,28 @@ unwatched. So the observer watches around such a directory: each directory betwe
 start and the refusal is watched one level deep, and everything else as one recursive
 watch would have watched it.
 A one-level watch registers nothing created in it, and notify reports no refusal it
-meets later, so the consumer completes the plan before it verifies each batch: it
-registers every directory that arrived, which finds a refusal below it, tries a refused
-directory again when an event names it (becoming readable is such an event), and after
-an escalation registers what a one-level directory gained, leaving watches in place.
-Each directory the plan newly watches is relisted, unless it arrived and is relisted as
-such.
-The refused directory itself has no watch and no listing; discovery already reports
-it as a permission issue with partial coverage, so observation adds nothing to report.
-The native watch follows a symbolic link only where the scope does, because inotify
-gives every path to a directory one watch, and the plan applies only where it follows
-none; kqueue, which registers files too, and a scope that follows links keep failing on
-a refusal. `FSEvents` and Windows make one registration, which nothing below the root
-refuses. There nothing relists a directory made readable, so what it holds waits for a
-change inside it or a refresh.
+meets later, so the consumer completes the plan before it verifies each batch.
+It registers each directory moved in, which finds a refusal below it, and each directory
+created in a one-level directory.
+A directory created anywhere else notify registers as it reads the create, before
+anything is made inside it, so the plan only checks that the process can read it and
+records it as refused if not; a directory made unreadable inside a new one before notify
+reads the create is left unchecked.
+The plan tries a refused directory again when an event names it (becoming readable is
+such an event), and after an escalation registers what a one-level directory gained,
+leaving watches in place.
+A directory gone before its turn is passed over, and the registration goes on to its
+siblings. Each directory the plan newly watches is relisted whatever `relist_new_dirs`
+says, because its watch came after the batch settled; a directory moved in is relisted
+as such already. The refused directory itself has no watch and no listing; discovery
+already reports it as a permission issue with partial coverage, so observation adds
+nothing to report. The native watch follows a symbolic link only where the scope does,
+because inotify gives every path to a directory one watch, and the plan applies only
+where it follows none; kqueue, which registers files too, and a scope that follows links
+keep failing on a refusal.
+`FSEvents` and Windows make one registration, which nothing below the root refuses.
+There nothing relists a directory made readable, so what it holds waits for a change
+inside it or a refresh.
 The rule is `watch::WatchPlan`.
 
 Provider loss and consumer lag are different recovery boundaries:
