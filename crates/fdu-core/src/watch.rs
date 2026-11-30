@@ -741,6 +741,10 @@ impl Drop for Watcher {
     }
 }
 
+/// The error number POSIX systems give a path that does not exist.
+#[cfg(unix)]
+const ENOENT: i32 = 2;
+
 /// Convert a notify failure into the engine's error, keeping what the system said.
 ///
 /// notify names the path it refused, which during a recursive watch is usually a
@@ -753,6 +757,11 @@ fn notify_error(watched: &Path, err: notify::Error) -> Error {
     let path = err.paths.first().cloned().unwrap_or_else(|| watched.to_path_buf());
     let source = match err.kind {
         notify::ErrorKind::Io(source) => source,
+        // notify reports a registration's `ENOENT` this way, without the code, so it is
+        // restored: a caller matching the number (Python's `FileNotFoundError`) sees it.
+        #[cfg(unix)]
+        notify::ErrorKind::PathNotFound => std::io::Error::from_raw_os_error(ENOENT),
+        #[cfg(not(unix))]
         notify::ErrorKind::PathNotFound => {
             std::io::Error::new(std::io::ErrorKind::NotFound, "no such file or directory")
         }
@@ -1697,20 +1706,30 @@ mod tests {
         let Error::Io { source, .. } = &missing else { panic!("an I/O error: {missing:?}") };
         assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
 
-        // A failure that names no path is the watched path's, and keeps notify's words.
+        #[cfg(unix)]
+        assert_eq!(source.raw_os_error(), Some(ENOENT), "{missing}");
+
+        // A watch limit keeps notify's words, at the path it names (inotify always names
+        // the directory it could not add), or else at the watched path.
+        let limit = notify_error(
+            watched,
+            notify::Error::new(notify::ErrorKind::MaxFilesWatch).add_path(watched.join("deep")),
+        );
+        let Error::Io { path, .. } = &limit else { panic!("an I/O error: {limit:?}") };
+        assert_eq!(path, &watched.join("deep"));
+        assert!(limit.to_string().contains("watch limit"), "{limit}");
         let limit = notify_error(watched, notify::Error::new(notify::ErrorKind::MaxFilesWatch));
         let Error::Io { path, .. } = &limit else { panic!("an I/O error: {limit:?}") };
         assert_eq!(path, watched);
-        assert!(limit.to_string().contains("watch limit"), "{limit}");
     }
 
     /// Whether this build's backend registers each directory, and so can refuse one.
     ///
     /// inotify and kqueue register every directory of a recursive watch, and the system
-    /// checks each registration. `FSEvents` and Windows make one registration for the tree
-    /// and never consult the permissions of what is below it, so on them a directory the
-    /// process cannot read is watched like any other. Asked at run time, as
-    /// [`RenameReporting::of_recommended_backend`] is.
+    /// checks each registration. `FSEvents` and Windows make one registration for the tree,
+    /// which no permission below the root refuses: `FSEvents` filters what it delivers by
+    /// permission instead, and Windows checks the root's handle alone. Asked at run time,
+    /// as [`RenameReporting::of_recommended_backend`] is.
     #[cfg(unix)]
     fn backend_registers_each_directory() -> bool {
         matches!(

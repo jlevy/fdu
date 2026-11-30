@@ -22,9 +22,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
-  observing opened root) fails naming the path it refused, often a directory below the
-  root, with the system’s error as its source, so Python’s `FilesystemError.errno` is
-  the error number (13 for a permission refusal) and `filename` is that path.
+  observing opened root) fails naming the path it refused, which for a backend that
+  registers each directory may be one below the root, with the system’s error as its
+  source: Python’s `FilesystemError.errno` is the error number (13 for a permission
+  refusal, 2 for a path that vanished) and `filename` is that path.
   It used to name the root, carry no error number, and mention the refused path only in
   the message, as `about ["…"]`.
 
