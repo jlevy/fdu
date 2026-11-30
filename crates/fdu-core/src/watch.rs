@@ -34,7 +34,8 @@
 //! and its overflow signaling are proven, and the information loss that motivates this
 //! module all happens in layers *above* it.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -192,6 +193,282 @@ impl RenameReporting {
 #[derive(Debug, Default)]
 struct CoalescedIntent {
     pending: BTreeMap<PathBuf, Pending>,
+    /// Directories the backend could not register while it ran, relative to the root:
+    /// refused, or gone before it reached them.
+    ///
+    /// They are not events, so they travel beside them: the consumer watches around each
+    /// (see [`WatchPlan`]), and an overflow never discards them.
+    unregistered: BTreeSet<PathBuf>,
+}
+
+/// Where one recursive native watch could not reach, and how the watch reaches around it.
+///
+/// On `FSEvents` and Windows a recursive watch is one registration, but inotify and kqueue
+/// register every directory, and notify's walk stops at the first directory it cannot
+/// register: the whole watch fails, keeping the directories it met first. So one
+/// directory the process cannot read refused observation of an entire tree, where a walk
+/// of the same tree skips that directory and reports it (see `scan::ScanReport`). And a
+/// directory that vanished while the walk ran failed it the same way.
+///
+/// A watch the backend refuses below where it started therefore watches around the
+/// refusal. The start, and each directory between it and a refusal, is watched alone, one
+/// level deep ([`Self::shallow`]); each of their other subdirectories is watched
+/// recursively, as the one watch would have watched it ([`Self::deep`]). A directory the
+/// system refused is not watched ([`Self::refused`]): a walk cannot list it either, so the
+/// index holds no facts below it to keep current, and reports it as a permission issue at
+/// its path. A directory that vanished needs no watch; its parent's reports it gone.
+///
+/// A one-level watch does not register a directory created in it, as a recursive watch
+/// does, so the consumer completes the plan before it verifies each intent
+/// ([`NativeWatch::maintain`]): it watches each directory an event names in a shallow
+/// directory, retries a refused directory when an event names it (making it readable is
+/// such an event), watches around a refusal the backend reports while it runs, and
+/// re-covers what an escalation may have lost events for. Every directory it newly
+/// watches is relisted, as a created one is, because anything already in it produced no
+/// event. A tree with no refusal never has a plan, and pays nothing for one.
+#[derive(Debug, Default)]
+struct WatchPlan {
+    /// Directories watched one level deep because something below them was refused.
+    shallow: BTreeSet<PathBuf>,
+    /// Subdirectories of shallow directories, each watched recursively.
+    deep: BTreeSet<PathBuf>,
+    /// Directories the backend could not watch, retried when an event names one.
+    refused: BTreeSet<PathBuf>,
+}
+
+/// Why the backend could not register a directory, when it says which one.
+enum Unregistered<'error> {
+    /// The system refused it: the process may not read it.
+    Refused(&'error Path),
+    /// It was gone by the time the backend reached it.
+    Vanished(&'error Path),
+}
+
+impl<'error> Unregistered<'error> {
+    fn of(error: &'error notify::Error) -> Option<Self> {
+        let [path] = error.paths.as_slice() else {
+            return None;
+        };
+        match &error.kind {
+            notify::ErrorKind::Io(source)
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Some(Self::Refused(path))
+            }
+            notify::ErrorKind::PathNotFound => Some(Self::Vanished(path)),
+            notify::ErrorKind::Io(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                Some(Self::Vanished(path))
+            }
+            _ => None,
+        }
+    }
+
+    fn path(&self) -> &'error Path {
+        match self {
+            Self::Refused(path) | Self::Vanished(path) => path,
+        }
+    }
+}
+
+impl WatchPlan {
+    fn is_empty(&self) -> bool {
+        self.shallow.is_empty() && self.deep.is_empty() && self.refused.is_empty()
+    }
+
+    /// Drop everything recorded at or below `path`.
+    fn forget(&mut self, path: &Path) {
+        for set in [&mut self.shallow, &mut self.deep, &mut self.refused] {
+            set.retain(|planned| !planned.starts_with(path));
+        }
+    }
+
+    fn watches(&self, path: &Path) -> bool {
+        self.shallow.contains(path) || self.deep.contains(path)
+    }
+
+    fn in_shallow(&self, path: &Path) -> bool {
+        path.parent().is_some_and(|parent| self.shallow.contains(parent))
+    }
+
+    /// Watch `start` and every directory below it the backend will register.
+    ///
+    /// A refusal of `start` itself is returned, as any failure other than a refusal or a
+    /// vanished directory below it is; those are watched around and recorded.
+    fn cover(&mut self, backend: &mut dyn NotifyWatcher, start: &Path) -> notify::Result<()> {
+        self.forget(start);
+        // A shallow directory's subdirectories are found by listing it, and notify follows
+        // a symbolic link to a directory as its recursive walk does. The walk's own loop
+        // detection does not cover this listing, so each shallow directory is expanded
+        // once, by the directory it resolves to.
+        let mut expanded = BTreeSet::new();
+        let mut stack = vec![start.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            let Err(error) = backend.watch(&directory, RecursiveMode::Recursive) else {
+                if self.in_shallow(&directory) {
+                    self.deep.insert(directory);
+                }
+                continue;
+            };
+            let Some(unregistered) = Unregistered::of(&error) else {
+                return Err(error);
+            };
+            let at = unregistered.path();
+            if at == directory {
+                if directory == start {
+                    return Err(error);
+                }
+                if matches!(unregistered, Unregistered::Refused(_)) {
+                    self.refused.insert(directory);
+                }
+                continue;
+            }
+            if !at.starts_with(&directory) {
+                return Err(error);
+            }
+            // Registered up to the failure below it: start again one level deep.
+            backend.unwatch(&directory)?;
+            backend.watch(&directory, RecursiveMode::NonRecursive)?;
+            self.shallow.insert(directory.clone());
+            // A directory gone since it was registered has nothing below it to plan.
+            if !directory.canonicalize().is_ok_and(|resolved| expanded.insert(resolved)) {
+                continue;
+            }
+            match subdirectories(&directory) {
+                Ok(children) => stack.extend(children),
+                // Watched but not listable: nothing below it can be planned until an event
+                // names it again.
+                Err(_) => {
+                    self.refused.insert(directory);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The directories in `directory`, a symbolic link to one included, as notify's
+/// recursive walk would visit them.
+fn subdirectories(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut children = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+            children.push(path);
+        }
+    }
+    // Reverse order, so a stack visits them in name order.
+    children.sort_unstable_by(|left, right| right.cmp(left));
+    Ok(children)
+}
+
+/// The native backend and the plan that completes it.
+struct NativeWatch {
+    backend: Box<dyn NotifyWatcher + Send>,
+    plan: WatchPlan,
+}
+
+impl NativeWatch {
+    /// Complete the plan for one intent before it is verified.
+    ///
+    /// Each directory this newly watches is marked for relisting in the intent, so the
+    /// verification that follows reads what arrived before its watch.
+    fn maintain(&mut self, root: &Path, intent: &mut CoalescedIntent) {
+        if self.plan.is_empty() && intent.unregistered.is_empty() {
+            return;
+        }
+        let absolute = |relative: &Path| {
+            if relative.as_os_str().is_empty() { root.to_path_buf() } else { root.join(relative) }
+        };
+        // Each path the plan must look at, and whether to cover it again even where the
+        // plan already watches it: a directory that arrived may be a new one at an old
+        // name, and an escalation may have lost the events that kept it current.
+        let mut candidates: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        let mut consider = |path: PathBuf, again: bool| {
+            *candidates.entry(path).or_default() |= again;
+        };
+        for relative in std::mem::take(&mut intent.unregistered) {
+            // The backend's walk stopped here, so what it would have registered after this
+            // directory in its parent is not watched: the parent is covered again, which
+            // records this directory as refused if it still is.
+            let unregistered = absolute(&relative);
+            if let Some(parent) = unregistered.parent().filter(|parent| parent.starts_with(root)) {
+                consider(parent.to_path_buf(), true);
+            }
+        }
+        for (relative, pending) in &intent.pending {
+            let path = absolute(relative);
+            match pending {
+                Pending::Verify { relist_if_dir, renamed } => {
+                    if self.plan.refused.contains(&path) {
+                        consider(path, true);
+                    } else if self.plan.in_shallow(&path) || self.plan.shallow.contains(&path) {
+                        consider(path, *relist_if_dir || *renamed);
+                    }
+                }
+                // Events here may have been lost, the creates that complete the plan among
+                // them, so everything planned at or below it is covered again.
+                Pending::Escalate(_) => {
+                    let planned: Vec<PathBuf> = self
+                        .plan
+                        .shallow
+                        .iter()
+                        .chain(&self.plan.refused)
+                        .filter(|planned| planned.starts_with(&path))
+                        .cloned()
+                        .collect();
+                    for planned in planned {
+                        consider(planned, true);
+                    }
+                    if self.plan.in_shallow(&path) {
+                        consider(path, true);
+                    }
+                }
+            }
+        }
+        let mut candidates: Vec<(PathBuf, bool)> = candidates.into_iter().collect();
+        candidates.sort_by_key(|(path, _)| path.components().count());
+        let mut covered: Vec<PathBuf> = Vec::new();
+        for (candidate, again) in candidates {
+            if covered.iter().any(|done| candidate.starts_with(done)) {
+                continue;
+            }
+            if !std::fs::metadata(&candidate).is_ok_and(|metadata| metadata.is_dir()) {
+                // Gone, or no longer a directory: its parent's watch reports what it is.
+                self.plan.forget(&candidate);
+                continue;
+            }
+            let was_watched = self.plan.watches(&candidate);
+            if was_watched && !again {
+                continue;
+            }
+            covered.push(candidate.clone());
+            if let Err(error) = self.plan.cover(self.backend.as_mut(), &candidate) {
+                // Refused again, or not registrable for another reason (a watch limit):
+                // retried when an event names it. The relist below still reads it now.
+                let _ = error;
+                self.plan.refused.insert(candidate.clone());
+            }
+            let Some(relative) = relative_to(root, &candidate) else {
+                continue;
+            };
+            let escalated = intent.pending.iter().any(|(path, pending)| {
+                matches!(pending, Pending::Escalate(_)) && relative.starts_with(path)
+            });
+            if was_watched || escalated {
+                continue;
+            }
+            match intent.pending.entry(relative) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if let Pending::Verify { relist_if_dir, .. } = entry.get_mut() {
+                        *relist_if_dir = true;
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(Pending::Verify { relist_if_dir: true, renamed: false });
+                }
+            }
+        }
+    }
 }
 
 enum RawMessage {
@@ -209,8 +486,10 @@ enum RawMessage {
 pub struct Watcher {
     root: PathBuf,
     config: WatchConfig,
-    /// `Option` only so [`Drop`] can release it before joining the worker.
-    inner: Option<RecommendedWatcher>,
+    /// The native backend, `None` for a scripted event source. `Option` also lets
+    /// [`Drop`] release it before joining the worker. Only the consuming thread uses it,
+    /// to complete the plan before it verifies an intent.
+    native: Option<RefCell<NativeWatch>>,
     intents: Receiver<CoalescedIntent>,
     control: Option<SyncSender<RawMessage>>,
     cancelled: Arc<AtomicBool>,
@@ -258,11 +537,15 @@ impl Watcher {
         let overflowed = Arc::new(AtomicBool::new(false));
         let callback_overflowed = Arc::clone(&overflowed);
 
-        let mut inner = notify::recommended_watcher(move |result| {
+        let backend = notify::recommended_watcher(move |result| {
             enqueue_raw(&raw_tx, &callback_overflowed, result);
         })
         .map_err(|error| notify_error(&root, error))?;
-        inner.watch(&root, RecursiveMode::Recursive).map_err(|error| notify_error(&root, error))?;
+        let mut native = NativeWatch { backend: Box::new(backend), plan: WatchPlan::default() };
+        native
+            .plan
+            .cover(native.backend.as_mut(), &root)
+            .map_err(|error| notify_error(&root, error))?;
 
         let worker_root = root.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -292,7 +575,7 @@ impl Watcher {
         Ok(Self {
             root,
             config,
-            inner: Some(inner),
+            native: Some(RefCell::new(native)),
             intents: intent_rx,
             control: Some(control_tx),
             cancelled,
@@ -354,7 +637,7 @@ impl Watcher {
             Self {
                 root,
                 config,
-                inner: None,
+                native: None,
                 intents: intent_rx,
                 control: Some(control_tx),
                 cancelled,
@@ -382,7 +665,12 @@ impl Watcher {
 
     fn next_intent(&self, timeout: Duration) -> Result<Option<CoalescedIntent>> {
         match self.intents.recv_timeout(timeout) {
-            Ok(intent) => Ok(Some(intent)),
+            Ok(mut intent) => {
+                if let Some(native) = &self.native {
+                    native.borrow_mut().maintain(&self.root, &mut intent);
+                }
+                Ok(Some(intent))
+            }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => match self.worker_status.load(Ordering::Acquire)
             {
@@ -734,7 +1022,7 @@ impl Drop for Watcher {
         }
         // Stop the backend and release its callback sender before joining. Every worker
         // send is nonblocking, so a full consumer queue cannot deadlock teardown.
-        self.inner.take();
+        self.native.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -798,6 +1086,7 @@ fn run_worker(
     cancelled: &AtomicBool,
 ) {
     let mut pending: BTreeMap<PathBuf, Pending> = BTreeMap::new();
+    let mut unregistered: BTreeSet<PathBuf> = BTreeSet::new();
     let mut batch_started: Option<Instant> = None;
     let mut sticky_overflow = false;
 
@@ -810,7 +1099,7 @@ fn run_worker(
             batch_started.get_or_insert_with(Instant::now);
         }
         if sticky_overflow {
-            match try_deliver_overflow(out) {
+            match try_deliver_overflow(out, &mut unregistered) {
                 Ok(true) => sticky_overflow = false,
                 Ok(false) => {}
                 Err(()) => return,
@@ -824,8 +1113,15 @@ fn run_worker(
             }
             Ok(RawMessage::Event(Err(err))) => {
                 // notify reports a watch failure. It cannot say what was missed, so the
-                // only honest response is to escalate the whole tree.
-                let _ = err;
+                // only honest response is to escalate the whole tree. A directory it
+                // could not register is also passed on, for the consumer to watch around:
+                // the backend's walk stopped there, so what it would have registered after
+                // that directory is not watched.
+                if let Some(path) = Unregistered::of(&err)
+                    .and_then(|unregistered| relative_to(root, unregistered.path()))
+                {
+                    unregistered.insert(path);
+                }
                 collapse_to_overflow(&mut pending);
                 batch_started.get_or_insert_with(Instant::now);
             }
@@ -834,7 +1130,13 @@ fn run_worker(
                     collapse_to_overflow(&mut pending);
                 }
                 if !pending.is_empty()
-                    && try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err()
+                    && try_deliver_pending(
+                        &mut pending,
+                        &mut unregistered,
+                        out,
+                        &mut sticky_overflow,
+                    )
+                    .is_err()
                 {
                     return;
                 }
@@ -842,7 +1144,7 @@ fn run_worker(
                 // for the barrier. Publish sticky loss before acknowledging; doing it
                 // at the next loop iteration races the consumer's final empty poll.
                 if sticky_overflow {
-                    match try_deliver_overflow(out) {
+                    match try_deliver_overflow(out, &mut unregistered) {
                         Ok(true) => sticky_overflow = false,
                         Ok(false) => {}
                         Err(()) => return,
@@ -855,7 +1157,13 @@ fn run_worker(
             Err(RecvTimeoutError::Timeout) => {
                 // Quiet for a full step: the batch has settled.
                 if !pending.is_empty()
-                    && try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err()
+                    && try_deliver_pending(
+                        &mut pending,
+                        &mut unregistered,
+                        out,
+                        &mut sticky_overflow,
+                    )
+                    .is_err()
                 {
                     return;
                 }
@@ -864,7 +1172,12 @@ fn run_worker(
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if !cancelled.load(Ordering::Acquire) && !pending.is_empty() {
-                    let _ = try_deliver_pending(&mut pending, out, &mut sticky_overflow);
+                    let _ = try_deliver_pending(
+                        &mut pending,
+                        &mut unregistered,
+                        out,
+                        &mut sticky_overflow,
+                    );
                 }
                 return;
             }
@@ -872,7 +1185,9 @@ fn run_worker(
 
         // A tree under continuous churn never goes quiet, so cap how long a batch waits.
         if max_hold_elapsed(batch_started, config.max_hold) {
-            if try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err() {
+            if try_deliver_pending(&mut pending, &mut unregistered, out, &mut sticky_overflow)
+                .is_err()
+            {
                 return;
             }
             batch_started = None;
@@ -1009,18 +1324,28 @@ fn collapse_to_overflow(pending: &mut BTreeMap<PathBuf, Pending>) {
     pending.insert(PathBuf::new(), Pending::Escalate(InvalidateReason::WatchOverflow));
 }
 
+/// Deliver the pending set, with the directories the backend could not register.
+///
+/// A full queue keeps those directories for the overflow that replaces this intent: the
+/// lost events are covered by reconciliation, but nothing else would say where the
+/// backend's own registration stopped.
 fn try_deliver_pending(
     pending: &mut BTreeMap<PathBuf, Pending>,
+    unregistered: &mut BTreeSet<PathBuf>,
     out: &SyncSender<CoalescedIntent>,
     sticky_overflow: &mut bool,
 ) -> std::result::Result<(), ()> {
     if pending.is_empty() {
         return Ok(());
     }
-    let intent = CoalescedIntent { pending: std::mem::take(pending) };
+    let intent = CoalescedIntent {
+        pending: std::mem::take(pending),
+        unregistered: std::mem::take(unregistered),
+    };
     match out.try_send(intent) {
         Ok(()) => Ok(()),
-        Err(TrySendError::Full(_)) => {
+        Err(TrySendError::Full(intent)) => {
+            *unregistered = intent.unregistered;
             *sticky_overflow = true;
             Ok(())
         }
@@ -1028,12 +1353,18 @@ fn try_deliver_pending(
     }
 }
 
-fn try_deliver_overflow(out: &SyncSender<CoalescedIntent>) -> std::result::Result<bool, ()> {
+fn try_deliver_overflow(
+    out: &SyncSender<CoalescedIntent>,
+    unregistered: &mut BTreeSet<PathBuf>,
+) -> std::result::Result<bool, ()> {
     let mut pending = BTreeMap::new();
     collapse_to_overflow(&mut pending);
-    match out.try_send(CoalescedIntent { pending }) {
+    match out.try_send(CoalescedIntent { pending, unregistered: std::mem::take(unregistered) }) {
         Ok(()) => Ok(true),
-        Err(TrySendError::Full(_)) => Ok(false),
+        Err(TrySendError::Full(intent)) => {
+            *unregistered = intent.unregistered;
+            Ok(false)
+        }
         Err(TrySendError::Disconnected(_)) => Err(()),
     }
 }
@@ -1402,7 +1733,7 @@ mod tests {
         let watcher = Watcher {
             root,
             config: WatchConfig::default(),
-            inner: None,
+            native: None,
             intents,
             control: None,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -1769,6 +2100,321 @@ mod tests {
         assert!(source.raw_os_error().is_some(), "{error}");
     }
 
+    /// What [`WalkingBackend`] holds: the directories it refuses, and what is registered.
+    #[derive(Default)]
+    struct WalkState {
+        refused: BTreeSet<PathBuf>,
+        registered: BTreeMap<PathBuf, RecursiveMode>,
+        watch_calls: usize,
+    }
+
+    /// A backend that registers a recursive watch as notify's inotify backend does: one
+    /// directory at a time, depth first, and stopping at the first directory it cannot
+    /// register, keeping every registration it made before that one.
+    #[derive(Clone, Default)]
+    struct WalkingBackend(Arc<std::sync::Mutex<WalkState>>);
+
+    impl WalkingBackend {
+        fn refusing(paths: &[PathBuf]) -> Self {
+            let backend = Self::default();
+            backend.state().refused.extend(paths.iter().cloned());
+            backend
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, WalkState> {
+            self.0.lock().expect("walk state")
+        }
+
+        fn registered(&self) -> BTreeMap<PathBuf, RecursiveMode> {
+            self.state().registered.clone()
+        }
+    }
+
+    impl NotifyWatcher for WalkingBackend {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+
+        fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            let mut state = self.state();
+            state.watch_calls += 1;
+            let mut stack = vec![path.to_path_buf()];
+            while let Some(directory) = stack.pop() {
+                if !directory.is_dir() {
+                    return Err(notify::Error::path_not_found().add_path(directory));
+                }
+                if state.refused.contains(&directory) {
+                    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                    return Err(notify::Error::io(denied).add_path(directory));
+                }
+                state.registered.insert(directory.clone(), mode);
+                if mode == RecursiveMode::Recursive {
+                    stack.extend(subdirectories(&directory).map_err(notify::Error::io)?);
+                }
+            }
+            Ok(())
+        }
+
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            let mut state = self.state();
+            match state.registered.remove(path) {
+                None => Err(notify::Error::watch_not_found().add_path(path.to_path_buf())),
+                Some(mode) => {
+                    if mode == RecursiveMode::Recursive {
+                        state.registered.retain(|registered, _| !registered.starts_with(path));
+                    }
+                    Ok(())
+                }
+            }
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    /// Every directory under `root` one recursive watch would register were nothing
+    /// refused, less each refused directory and what is below it.
+    fn reachable_directories(root: &Path, refused: &[PathBuf]) -> BTreeSet<PathBuf> {
+        let mut found = BTreeSet::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            if refused.contains(&directory) {
+                continue;
+            }
+            stack.extend(subdirectories(&directory).expect("list"));
+            found.insert(directory);
+        }
+        found
+    }
+
+    fn make_directories(root: &Path, relative: &[&str]) {
+        for path in relative {
+            fs::create_dir_all(root.join(path)).expect("fixture directory");
+        }
+    }
+
+    /// One refused directory no longer costs the tree its watch.
+    ///
+    /// The walk stops at `b/locked`, after it has registered `a` and `b/c` and before it
+    /// reaches `b/zz` and `c`, which are exactly what a failed recursive watch leaves
+    /// unwatched. The plan watches each directory a recursive watch would have watched,
+    /// except the refused one and what is below it, and watches the root and `b`, which
+    /// hold the refusal, one level deep.
+    #[test]
+    fn a_refused_directory_is_watched_around_and_everything_else_as_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["a/x", "b/c", "b/locked/inner", "b/zz/deep", "c"]);
+        let refused = [root.join("b/locked")];
+        let mut backend = WalkingBackend::refusing(&refused);
+
+        let mut failing = backend.clone();
+        let walk_stopped = failing.watch(&root, RecursiveMode::Recursive).expect_err("refused");
+        assert!(!failing.registered().contains_key(&root.join("c")), "{walk_stopped:?}");
+        failing.unwatch(&root).expect("clear the failed walk");
+
+        let mut plan = WatchPlan::default();
+        plan.cover(&mut backend, &root).expect("a refusal below the root is watched around");
+        let registered = backend.registered();
+        assert_eq!(
+            registered.keys().cloned().collect::<BTreeSet<_>>(),
+            reachable_directories(&root, &refused)
+        );
+        assert_eq!(plan.shallow, BTreeSet::from([root.clone(), root.join("b")]));
+        assert_eq!(plan.refused, BTreeSet::from(refused.clone()));
+        assert_eq!(
+            plan.deep,
+            BTreeSet::from([root.join("a"), root.join("b/c"), root.join("b/zz"), root.join("c")])
+        );
+        for (path, mode) in &registered {
+            let expected = if plan.shallow.contains(path) {
+                RecursiveMode::NonRecursive
+            } else {
+                RecursiveMode::Recursive
+            };
+            assert_eq!(*mode, expected, "{}", path.display());
+        }
+
+        // A root the backend refuses is still an error: there is nothing to watch around.
+        let mut refusing_root = WalkingBackend::refusing(std::slice::from_ref(&root));
+        let error = WatchPlan::default().cover(&mut refusing_root, &root).expect_err("refused");
+        assert!(matches!(Unregistered::of(&error), Some(Unregistered::Refused(at)) if at == root));
+    }
+
+    #[test]
+    fn a_tree_with_nothing_refused_has_no_plan_and_pays_nothing_for_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["a/x", "b"]);
+        let backend = WalkingBackend::default();
+        let mut native =
+            NativeWatch { backend: Box::new(backend.clone()), plan: WatchPlan::default() };
+        native.plan.cover(native.backend.as_mut(), &root).expect("cover");
+        assert!(native.plan.is_empty());
+        assert_eq!(backend.state().watch_calls, 1, "one recursive watch, as before");
+
+        let mut intent = CoalescedIntent {
+            pending: BTreeMap::from([
+                (PathBuf::from("b/new"), Pending::Verify { relist_if_dir: true, renamed: false }),
+                (PathBuf::new(), Pending::Escalate(InvalidateReason::WatchOverflow)),
+            ]),
+            ..CoalescedIntent::default()
+        };
+        let before = format!("{:?}", intent.pending);
+        native.maintain(&root, &mut intent);
+        assert_eq!(format!("{:?}", intent.pending), before);
+        assert_eq!(backend.state().watch_calls, 1, "maintaining no plan touches no backend");
+    }
+
+    /// The consumer completes a plan as the tree changes: a directory made in a shallow
+    /// directory, one made there while events were lost, a refused directory that became
+    /// readable, and a refusal the backend reported while it ran. Each directory it newly
+    /// watches is relisted, unless an escalation already reconciles it.
+    #[test]
+    fn the_consumer_keeps_a_plan_complete_as_the_tree_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["b/locked/inner", "b/zz", "d/f"]);
+        let locked = root.join("b/locked");
+        let backend = WalkingBackend::refusing(std::slice::from_ref(&locked));
+        let mut native =
+            NativeWatch { backend: Box::new(backend.clone()), plan: WatchPlan::default() };
+        native.plan.cover(native.backend.as_mut(), &root).expect("cover");
+        let verify = |relist_if_dir| Pending::Verify { relist_if_dir, renamed: false };
+        let intent_of = |pending: Vec<(&str, Pending)>| CoalescedIntent {
+            pending: pending
+                .into_iter()
+                .map(|(path, pending)| (PathBuf::from(path), pending))
+                .collect(),
+            ..CoalescedIntent::default()
+        };
+
+        // Made in a shallow directory, with something already inside it.
+        make_directories(&root, &["b/new/sub"]);
+        let mut intent = intent_of(vec![("b/new", verify(true))]);
+        native.maintain(&root, &mut intent);
+        let registered = backend.registered();
+        assert_eq!(registered.get(&root.join("b/new")), Some(&RecursiveMode::Recursive));
+        assert_eq!(registered.get(&root.join("b/new/sub")), Some(&RecursiveMode::Recursive));
+        assert_eq!(intent.pending.get(Path::new("b/new")), Some(&verify(true)));
+
+        // Made there while events were lost: the escalation covers the shallow directories
+        // below it again, and its reconciliation relists, so nothing more is asked.
+        make_directories(&root, &["quiet"]);
+        let mut intent = intent_of(vec![("", Pending::Escalate(InvalidateReason::WatchOverflow))]);
+        native.maintain(&root, &mut intent);
+        assert!(backend.registered().contains_key(&root.join("quiet")));
+        assert_eq!(intent.pending.len(), 1, "{:?}", intent.pending);
+
+        // A refused directory an event names is tried again; readable now, it is watched,
+        // and relisted, since nothing inside it was ever listed or watched.
+        backend.state().refused.clear();
+        let mut intent = intent_of(vec![("b/locked", verify(false))]);
+        native.maintain(&root, &mut intent);
+        let registered = backend.registered();
+        assert!(
+            registered.contains_key(&locked)
+                && registered.contains_key(&root.join("b/locked/inner"))
+        );
+        assert!(native.plan.refused.is_empty(), "{:?}", native.plan.refused);
+        assert_eq!(intent.pending.get(Path::new("b/locked")), Some(&verify(true)));
+
+        // A refusal the backend reports while it ran, below a directory one recursive
+        // watch covers: what the walk would have registered after it is watched too.
+        make_directories(&root, &["d/e", "d/g"]);
+        let refused_later = root.join("d/e");
+        backend.state().refused.insert(refused_later.clone());
+        backend.state().registered.remove(&root.join("d/g"));
+        let mut intent = intent_of(vec![("", Pending::Escalate(InvalidateReason::WatchOverflow))]);
+        intent.unregistered.insert(PathBuf::from("d/e"));
+        native.maintain(&root, &mut intent);
+        let registered = backend.registered();
+        assert_eq!(registered.get(&root.join("d")), Some(&RecursiveMode::NonRecursive));
+        assert!(
+            registered.contains_key(&root.join("d/f"))
+                && registered.contains_key(&root.join("d/g"))
+        );
+        assert!(!registered.contains_key(&refused_later));
+        assert!(native.plan.refused.contains(&refused_later));
+        assert!(intent.unregistered.is_empty());
+
+        // Gone: forgotten, so a plan does not grow with every directory made and removed
+        // in a shallow one, and its parent's watch reports it.
+        let gone = root.join("d/g");
+        assert!(native.plan.deep.contains(&gone), "{:?}", native.plan);
+        fs::remove_dir_all(&gone).expect("remove");
+        let mut intent = intent_of(vec![("d/g", verify(false))]);
+        native.maintain(&root, &mut intent);
+        assert!(!native.plan.watches(&gone), "{:?}", native.plan);
+        assert_eq!(intent.pending.len(), 1, "{:?}", intent.pending);
+    }
+
+    /// The same against the real backend: a tree holding a directory the process cannot
+    /// read is watched, and changes beside it, in a directory made after the watch began,
+    /// and in the directory once it is readable, are all observed.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_is_watched_around_by_the_real_backend() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Restores the directory's mode however the test ends, so the tree can be removed.
+        struct Readable<'path>(&'path Path);
+        impl Drop for Readable<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let _serialized = real_watcher_guard();
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        make_directories(root, &["a", "b/locked/inner", "b/zz", "c"]);
+        let locked = root.join("b/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock");
+        let _restore = Readable(&locked);
+
+        let watcher = Watcher::new(root, WatchConfig::default())
+            .expect("a directory the process cannot read no longer refuses the whole watch");
+        if !establish_watch(&watcher, root) {
+            return;
+        }
+        let upserted = |ops: &[Op], path: &str| {
+            ops.iter().any(|op| matches!(op, Op::Upsert { path: at, .. } if at == Path::new(path)))
+        };
+
+        // Beside the refusal, and after it in the backend's walk.
+        fs::write(root.join("c/after.txt"), b"c").expect("write");
+        fs::write(root.join("b/zz/after.txt"), b"zz").expect("write");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            upserted(ops, "c/after.txt") && upserted(ops, "b/zz/after.txt")
+        });
+
+        // In a directory made in one the plan watches one level deep.
+        fs::create_dir(root.join("b/new")).expect("mkdir");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            ops.iter().any(|op| op.path() == Path::new("b/new"))
+        });
+        fs::write(root.join("b/new/later.txt"), b"later").expect("write");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| upserted(ops, "b/new/later.txt"));
+
+        // Readable again: watched, and relisted, since nothing in it was ever read.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            ops.iter().any(|op| {
+                matches!(op, Op::InvalidateSubtree { path, reason: InvalidateReason::WatchSetupRace }
+                    if path == Path::new("b/locked"))
+            })
+        });
+        fs::write(root.join("b/locked/inner/now.txt"), b"now").expect("write");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            upserted(ops, "b/locked/inner/now.txt")
+        });
+    }
+
     #[test]
     fn paths_outside_the_root_are_ignored() {
         let root = Path::new("/a/b");
@@ -2082,12 +2728,13 @@ mod tests {
         )]);
         let mut sticky_overflow = false;
 
-        try_deliver_pending(&mut pending, &sender, &mut sticky_overflow).expect("connected");
+        try_deliver_pending(&mut pending, &mut BTreeSet::new(), &sender, &mut sticky_overflow)
+            .expect("connected");
         assert!(pending.is_empty());
         assert!(sticky_overflow);
 
         receiver.try_recv().expect("make output capacity");
-        assert!(try_deliver_overflow(&sender).expect("connected"));
+        assert!(try_deliver_overflow(&sender, &mut BTreeSet::new()).expect("connected"));
         let intent = receiver.try_recv().expect("sticky overflow intent");
         let observation = verify_intent(
             Path::new("/unused"),
@@ -2142,7 +2789,7 @@ mod tests {
         let watcher = Watcher {
             root,
             config,
-            inner: None,
+            native: None,
             intents,
             control: Some(control),
             cancelled,
@@ -2170,6 +2817,7 @@ mod tests {
                 relative.clone(),
                 Pending::Verify { relist_if_dir: false, renamed: false },
             )]),
+            ..CoalescedIntent::default()
         };
 
         fs::write(dir.path().join(&relative), b"current").expect("create after coalescing");
@@ -2192,6 +2840,7 @@ mod tests {
                 relative.clone(),
                 Pending::Verify { relist_if_dir: false, renamed: false },
             )]),
+            ..CoalescedIntent::default()
         };
 
         let config = ScanConfig { read_controls: true, ..ScanConfig::default() };
@@ -2224,6 +2873,7 @@ mod tests {
                 PathBuf::from(".gitignore"),
                 Pending::Verify { relist_if_dir: false, renamed: false },
             )]),
+            ..CoalescedIntent::default()
         };
         let report =
             apply_intent(&handle, dir.path(), WatchConfig::default(), &intent, &scan, &mut |_| {})
@@ -2254,6 +2904,7 @@ mod tests {
                 control.clone(),
                 Pending::Verify { relist_if_dir: false, renamed: false },
             )]),
+            ..CoalescedIntent::default()
         };
 
         let observation = verify_intent(dir.path(), WatchConfig::default(), &intent, &config);
@@ -2295,6 +2946,7 @@ mod tests {
                     (PathBuf::from(path), Pending::Verify { relist_if_dir: false, renamed: false })
                 })
                 .collect(),
+            ..CoalescedIntent::default()
         };
         let config = ScanConfig {
             hidden: Some(Arc::new(crate::HiddenPolicy::prune_hidden::<[&str; 0], &str>([]))),
@@ -2778,6 +3430,7 @@ mod tests {
         fn apply(&self, events: &[notify::Event]) -> Vec<(PathBuf, InvalidateReason)> {
             let intent = CoalescedIntent {
                 pending: recorded(&self.root, RenameReporting::EachSide, events),
+                ..CoalescedIntent::default()
             };
             let mut commits = Vec::new();
             let report = apply_intent(

@@ -7562,6 +7562,70 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// An observed open over a tree holding a directory the process cannot read reaches
+    /// `Watching` and keeps the rest of the root live.
+    ///
+    /// The native watch used to fail at that directory, so the open failed and a caller
+    /// could serve the root only unobserved. The directory is partial coverage with a
+    /// permission issue at its path, as a walk reports it, and nothing else.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn an_observed_open_watches_around_an_unreadable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let options = OpenOptions {
+            observation: Some(crate::watch::WatchConfig {
+                settle: std::time::Duration::from_millis(1),
+                max_hold: std::time::Duration::from_millis(10),
+                ..crate::watch::WatchConfig::default()
+            }),
+            ..OpenOptions::default()
+        };
+        let opened = open_fixture(root.path(), options);
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let opened = opened.inspect_err(|_| restore()).expect("an observed open");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let issues = opened.state.index.issues().expect("issues");
+        std::fs::write(root.path().join("c/live.txt"), b"live").expect("live mutation");
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let observed = loop {
+            if opened.state.index.kind(Path::new("c/live.txt")).expect("lookup")
+                == Some(EntryKind::File)
+            {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
+        assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
+        assert!(observed, "a change beside the unreadable directory was not observed");
+    }
+
     #[cfg(feature = "watch")]
     #[test]
     fn live_observation_shares_the_exact_opened_root_file_budget() {

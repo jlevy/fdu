@@ -736,6 +736,21 @@ After the baseline, the opened root reconciles buffered hints, overflow, and
 registration gaps, then enters watching only after the gap is closed.
 Hints arriving during verification remain queued for the next batch.
 
+A directory the process cannot read is skipped and reported by a walk, and observation
+treats it the same way.
+A backend that registers every directory (inotify and kqueue) stops at the first one it
+cannot register and fails the whole recursive watch, so the observer watches around it:
+each directory between the watched root and the refusal is watched one level deep, and
+everything else as one recursive watch would have watched it.
+A one-level watch registers nothing created in it, so the consumer completes the plan
+before it verifies each batch: it watches a directory created in one, tries a refused
+directory again when an event names it (becoming readable is such an event), and watches
+around a refusal the backend reports later.
+Each directory it newly watches is relisted, as a created one is.
+The refused directory itself has no watch and no listing; discovery already reports it
+as a permission issue with partial coverage, so observation adds nothing to report.
+The rule is `watch::WatchPlan`.
+
 Provider loss and consumer lag are different recovery boundaries:
 
 - observer loss or ambiguity invalidates and reconciles affected filesystem scope

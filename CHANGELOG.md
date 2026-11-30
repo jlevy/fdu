@@ -92,6 +92,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal, 2 for a path that vanished) and `filename` is that path.
   It used to name the root, carry no error number, and mention the refused path only in
   the message, as `about ["…"]`.
+- On Linux, one directory the process cannot read no longer refuses observation of the
+  whole tree. `fdu --watch --allow-partial`, Python `Index.watch()`, and an observing
+  opened root failed to start, because the native backend registers every directory and
+  stops at the first it may not read, where a one-shot report skips that directory and
+  reports it. The watch now goes around it: the directory is reported as a permission
+  issue with partial coverage, as a walk reports it, everything else is observed, and
+  the directory is watched and relisted once it becomes readable.
+  A directory refused while the watch runs, or one that vanishes while the backend
+  registers its parent, is watched around the same way; until now, everything the
+  backend would have registered after it went unwatched, silently.
 
 ## [0.6.0] - 2026-11-12
 

@@ -930,6 +930,9 @@ watched tree ages the directory as a one-shot report does.
 A hard link is the exception: making or removing one moves the change time of every
 other name of the file, which no event names, so those names keep their old change time
 until they are next read; a link made outside the watched tree sends no event at all.
+A directory fdu cannot read is reported under `--watch` as in a one-shot report, so
+`--allow-partial` accepts it; the watch then observes everything else, and the directory
+too once it becomes readable.
 `--interval` throttles rendering, not change detection; an idle tree performs no polling
 scan. On macOS, the kernel reports writes to a file only when it is closed, so watch
 shows a file held open for writing as of its last close; a one-shot report reads its
