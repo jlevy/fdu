@@ -4772,7 +4772,7 @@ impl Index {
     /// Reconstruct an entry's path relative to the root by walking parent pointers.
     ///
     /// One allocation, the path itself, sized before it is filled: the names are gathered
-    /// leaf to root on the stack, which holds [`PATH_OF_INLINE_DEPTH`] of them before a
+    /// leaf to root on the stack, which holds `PATH_OF_INLINE_DEPTH` of them before a
     /// deeper path spills to the heap. Collecting them into a vector and the path into a
     /// growing buffer cost three to five allocations a row on every opened read.
     pub fn path_of(&self, id: EntryId) -> Option<PathBuf> {
