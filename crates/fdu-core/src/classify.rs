@@ -1489,11 +1489,12 @@ priority = 100
         assert_ne!(as_extension.fingerprint(), as_filename.fingerprint());
     }
 
-    /// One registry written as schema 3 and as schema 4 is one classification. Schema 4
-    /// adds icons, and the same revision repaints a family; neither changes what a file
-    /// is, so a snapshot recorded under either document is served under the other.
+    /// One registry written as schema 3, 4, or 5 is one classification. Schema 4 adds
+    /// icons, schema 5 a chroma ratio, and the same revision repaints a family; none of
+    /// that changes what a file is, so a snapshot recorded under any of the documents is
+    /// served under the others.
     #[test]
-    fn a_schema_three_registry_and_its_schema_four_repaint_share_one_identity() {
+    fn a_registry_written_in_each_schema_and_repainted_shares_one_identity() {
         let registry = |schema: u32, group_icon: &str, hue: &str, family_icon: &str| {
             TypeRegistry::from_manifest(&format!(
                 "schema_version = {schema}\nregistry_revision = 3\nmax_extension_components = 2\n\n\
@@ -1514,11 +1515,21 @@ priority = 100
             "deviation = \"\"\"Moved off svelte's hue.\"\"\"\nicon = \"fileText\"",
         );
 
+        let five = registry(
+            5,
+            "icon = \"alignLeft\"",
+            "52.3",
+            "deviation = \"\"\"Moved off svelte's hue.\"\"\"\nicon = \"fileText\"\nchroma_ratio = 0.4",
+        );
+
         assert_eq!(three.fingerprint(), four.fingerprint());
+        assert_eq!(three.fingerprint(), five.fingerprint());
         assert_eq!(three.registry_revision(), four.registry_revision());
+        assert_eq!(three.registry_revision(), five.registry_revision());
         let swift = OsStr::new("App.swift");
         assert_eq!(three.classify_name(swift).family_id(), Some("swift"));
         assert_eq!(four.classify_name(swift).family_id(), Some("swift"));
+        assert_eq!(five.classify_name(swift).family_id(), Some("swift"));
     }
 
     /// A name that is not valid UTF-8 must classify as unknown, as it did when the tier

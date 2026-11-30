@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A custom file-type registry may be File Rollup registry schema 5, the schema of the
+  current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
+  Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,
+  `chroma_ratio`, a presentation value like `hue` and `lightness_rank`: it is checked by
+  shape (a number in `[0, 1]`, beside a `deviation`) and never retained, so a registry
+  written in schema 3, 4, or 5 is one classification identity and a snapshot recorded
+  under one is served under the others.
+  A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
+  under schema 3.
+
 ## [0.6.0] - 2026-11-12
 
 fdu 0.6.0 finds what was written recently and puts the disk beside the tree.

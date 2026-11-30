@@ -1,9 +1,12 @@
-//! Dependency-free parser for the File Rollup registry profile, schema 3 and schema 4.
+//! Dependency-free parser for the File Rollup registry profile, schemas 3, 4, and 5.
 //!
-//! Schema 4 adds one field, `icon`, to `[[group]]` and `[[family]]`. Like `hue` and the
-//! other colour fields, it is presentation: validated by shape, not retained, and outside
-//! the registry fingerprint, so one registry written in either schema is one
-//! classification identity.
+//! Each later schema adds presentation only. Schema 4 adds `icon` to `[[group]]` and
+//! `[[family]]`; schema 5 adds `chroma_ratio` to `[[family]]`, where the family sits in a
+//! consumer's chroma band, the counterpart of `lightness_rank`. Like `hue` and the other
+//! colour fields, each is validated by shape, not retained, and outside the registry
+//! fingerprint, so one registry written in any of the three schemas is one classification
+//! identity. A field is refused in a document that declares a schema older than the one
+//! that introduced it, rather than ignored, so a typo cannot pass as a later schema's field.
 //!
 //! The engine needs classifier and browsing semantics, not TOML as a general-purpose
 //! configuration language. Keeping this parser beside the existing compact fdu manifest
@@ -28,9 +31,11 @@ use super::manifest_toml::{BYTE_ORDER_MARK, Document, Value, separated_digits};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The registry schemas this parser reads.
-pub(super) const SCHEMA_VERSIONS: [u32; 2] = [3, 4];
+pub(super) const SCHEMA_VERSIONS: [u32; 3] = [3, 4, 5];
 /// The first schema whose groups and families may carry an `icon`.
 const ICON_SCHEMA_VERSION: u32 = 4;
+/// The first schema whose families may carry a `chroma_ratio`.
+const CHROMA_RATIO_SCHEMA_VERSION: u32 = 5;
 pub(super) const MAX_EXTENSION_COMPONENTS: u8 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,9 +100,10 @@ pub(super) fn parse(source: &str) -> Result<Registry, String> {
     let mut registry = Registry::default();
     let mut top_seen = BTreeSet::new();
     let mut block = None;
-    // Where the first icon was written, so a schema 3 document that uses one is refused
-    // naming the line rather than the field, once the declared schema is known.
-    let mut first_icon: Option<(usize, &str)> = None;
+    // Where each later schema's first field was written, so a document declaring an
+    // older schema that uses one is refused naming the line, once the declared schema is
+    // known: (line, table, field, the schema that introduced it).
+    let mut first_later_field: Vec<(usize, &str, &str, u32)> = Vec::new();
     while document.next_line() {
         let line_number = document.line;
         if document.peek() == Some(b'[') {
@@ -137,7 +143,7 @@ pub(super) fn parse(source: &str) -> Result<Registry, String> {
                     // Presentation, like a family's hue: checked by shape, not retained.
                     "icon" => {
                         let _ = value?.string(line_number)?;
-                        first_icon.get_or_insert((line_number, "group"));
+                        first_later_field.push((line_number, "group", key, ICON_SCHEMA_VERSION));
                     }
                     _ => return Err(format!("line {line_number}: unknown group field {key:?}")),
                 }
@@ -162,12 +168,28 @@ pub(super) fn parse(source: &str) -> Result<Registry, String> {
                     "lightness_rank" => {
                         let _ = value?.finite_number(key, line_number)?;
                     }
+                    // Unlike a lightness rank, which may sit outside its band, a chroma
+                    // ratio has no way out of its band.
+                    "chroma_ratio" => {
+                        let ratio = value?.finite_number(key, line_number)?;
+                        if !(0.0..=1.0).contains(&ratio) {
+                            return Err(format!(
+                                "line {line_number}: chroma_ratio must be in [0, 1]"
+                            ));
+                        }
+                        first_later_field.push((
+                            line_number,
+                            "family",
+                            key,
+                            CHROMA_RATIO_SCHEMA_VERSION,
+                        ));
+                    }
                     "linguist" | "linguist_color" | "deviation" => {
                         let _ = value?.string(line_number)?;
                     }
                     "icon" => {
                         let _ = value?.string(line_number)?;
-                        first_icon.get_or_insert((line_number, "family"));
+                        first_later_field.push((line_number, "family", key, ICON_SCHEMA_VERSION));
                     }
                     _ => return Err(format!("line {line_number}: unknown family field {key:?}")),
                 }
@@ -197,16 +219,18 @@ pub(super) fn parse(source: &str) -> Result<Registry, String> {
     )?;
     if !SCHEMA_VERSIONS.contains(&registry.schema_version) {
         return Err(format!(
-            "unsupported schema_version {}: this engine reads File Rollup registry schema 3 and 4",
+            "unsupported schema_version {}: this engine reads File Rollup registry schema 3, 4, \
+             and 5",
             registry.schema_version
         ));
     }
-    if let Some((line, table)) =
-        first_icon.filter(|_| registry.schema_version < ICON_SCHEMA_VERSION)
+    if let Some((line, table, field, introduced)) = first_later_field
+        .into_iter()
+        .find(|(_, _, _, introduced)| registry.schema_version < *introduced)
     {
         return Err(format!(
-            "line {line}: {table} field \"icon\" requires schema_version \
-             {ICON_SCHEMA_VERSION}; this registry declares {}",
+            "line {line}: {table} field {field:?} requires schema_version {introduced}; this \
+             registry declares {}",
             registry.schema_version
         ));
     }
@@ -227,8 +251,10 @@ fn close(registry: &mut Registry, block: Option<Block>, line: usize) -> Result<(
                     "line {line}: family linguist and linguist_color must be present together"
                 ));
             }
-            if seen.contains("lightness_rank") && !seen.contains("deviation") {
-                return Err(format!("line {line}: family lightness_rank requires a deviation"));
+            for position in ["lightness_rank", "chroma_ratio"] {
+                if seen.contains(position) && !seen.contains("deviation") {
+                    return Err(format!("line {line}: family {position} requires a deviation"));
+                }
             }
             registry.families.push(value);
         }
@@ -454,10 +480,11 @@ fn valid_identity(value: &str, kind: &str) -> Result<(), String> {
 /// Identity of a validated registry's semantic values.
 ///
 /// Only what decides a classification or a browsing position enters it. Presentation --
-/// `hue`, `linguist`, `linguist_color`, `lightness_rank`, `deviation`, and schema 4's
-/// `icon` -- is never retained, so it cannot enter, and neither does `schema_version`: a
-/// registry that repaints a family or moves to schema 4 classifies every file as before,
-/// and a snapshot recorded under the older document stays valid under the newer.
+/// `hue`, `linguist`, `linguist_color`, `lightness_rank`, `deviation`, schema 4's `icon`,
+/// and schema 5's `chroma_ratio` -- is never retained, so it cannot enter, and neither does
+/// `schema_version`: a registry that repaints a family or moves to a later schema
+/// classifies every file as before, and a snapshot recorded under the older document stays
+/// valid under the newer.
 ///
 /// Every value is length-prefixed, and so is every sequence of them: each array and each
 /// section hashes its count before its entries. Without the counts, the byte stream
@@ -714,6 +741,78 @@ priority = 100
         assert_eq!(fingerprint(&registry), fingerprint(&plain()));
     }
 
+    /// `PLAIN` as schema 5, which adds a `chroma_ratio` to families. Like a lightness
+    /// rank, a ratio is a declared departure, so the family says why.
+    fn schema_five(replacements: &[(&str, &str)]) -> String {
+        schema_four(replacements).replace("schema_version = 4", "schema_version = 5").replace(
+            "icon = \"doc\"",
+            "icon = \"doc\"\ndeviation = \"Kept apart from a neighbour.\"\nchroma_ratio = 0.25",
+        )
+    }
+
+    #[test]
+    fn schema_five_reads_a_chroma_ratio_by_shape_and_retains_nothing_new() {
+        let registry = parse(&schema_five(&[])).expect("a schema 5 registry parses");
+        assert_eq!(registry, Registry { schema_version: 5, ..plain() });
+        assert_eq!(fingerprint(&registry), fingerprint(&plain()));
+        // Each bound of the band is in it, and an integer spelling is a number too.
+        for ratio in ["0", "1", "1.0", "0.5e0"] {
+            let source =
+                schema_five(&[]).replace("chroma_ratio = 0.25", &format!("chroma_ratio = {ratio}"));
+            assert_eq!(parse(&source).as_ref(), Ok(&registry), "chroma_ratio = {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_chroma_ratio_needs_schema_five_a_deviation_and_a_place_in_its_band() {
+        for (declared, source) in [
+            (
+                "3",
+                schema_five(&[])
+                    .replace("schema_version = 5", "schema_version = 3")
+                    .replace("icon = \"file\"\n", "")
+                    .replace("icon = \"doc\"\n", ""),
+            ),
+            ("4", schema_five(&[]).replace("schema_version = 5", "schema_version = 4")),
+        ] {
+            let error = parse(&source).expect_err("a chroma ratio before schema 5");
+            assert!(
+                error.contains("family field \"chroma_ratio\" requires schema_version 5")
+                    && error.contains(&format!("declares {declared}")),
+                "schema {declared} gave {error:?}"
+            );
+        }
+        let cases = [
+            (
+                "deviation = \"Kept apart from a neighbour.\"\n",
+                "",
+                "family chroma_ratio requires a deviation",
+            ),
+            ("chroma_ratio = 0.25", "chroma_ratio = 1.5", "chroma_ratio must be in [0, 1]"),
+            ("chroma_ratio = 0.25", "chroma_ratio = -0.1", "chroma_ratio must be in [0, 1]"),
+            ("chroma_ratio = 0.25", "chroma_ratio = nan", "chroma_ratio must be a finite number"),
+            (
+                "chroma_ratio = 0.25",
+                "chroma_ratio = \"0.25\"",
+                "chroma_ratio must be a finite number",
+            ),
+        ];
+        for (from, to, message) in cases {
+            let source = schema_five(&[]);
+            assert_eq!(source.matches(from).count(), 1, "{from:?} names one place");
+            let error = parse(&source.replacen(from, to, 1)).expect_err(to);
+            assert!(error.contains(message), "{to:?} gave {error:?}, not {message:?}");
+        }
+        for (table, from, to) in [
+            ("group", "order = 10\n", "order = 10\nchroma_ratio = 0.5\n"),
+            ("kind", "priority = 100", "priority = 100\nchroma_ratio = 0.5"),
+        ] {
+            let error =
+                parse(&schema_five(&[(from, to)])).expect_err("a chroma ratio off a family");
+            assert!(error.contains(&format!("unknown {table} field \"chroma_ratio\"")), "{error}");
+        }
+    }
+
     /// Presentation is validated by shape and never retained, so it cannot move the
     /// identity a snapshot is recorded under: a registry that only repaints a family
     /// classifies every file exactly as before.
@@ -743,6 +842,11 @@ priority = 100
                 schema_four(&[("icon = \"doc\"", "icon = \"doc\"\ndeviation = \"moved\"")])
                     .replace("hue = 120.5", "hue = 52.3"),
             ),
+            ("a chroma ratio under schema 5", schema_five(&[])),
+            (
+                "schema 5 with another chroma ratio",
+                schema_five(&[]).replace("chroma_ratio = 0.25", "chroma_ratio = 0.9"),
+            ),
         ];
         for (change, source) in cases {
             let registry = parse(source).unwrap_or_else(|error| panic!("{change}: {error}"));
@@ -755,14 +859,14 @@ priority = 100
     }
 
     #[test]
-    fn a_schema_version_other_than_three_or_four_is_refused_by_name() {
-        for version in ["2", "5", "0"] {
+    fn a_schema_version_other_than_three_four_or_five_is_refused_by_name() {
+        for version in ["2", "6", "0"] {
             let line = format!("schema_version = {version}");
             let error = parse(&spelled(&[("schema_version = 3", line.as_str())]))
                 .expect_err("an unsupported schema");
             assert!(
                 error.contains(&format!("unsupported schema_version {version}"))
-                    && error.contains("3 and 4"),
+                    && error.contains("3, 4, and 5"),
                 "{version} gave {error:?}"
             );
         }
