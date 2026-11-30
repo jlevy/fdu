@@ -7,7 +7,8 @@
 **Status:** Draft, for the maintainer’s review.
 Phase 1 is strict improvements: what a read can select and what its rows say.
 Phase 2 is five proposals that each need the maintainer’s decision before work starts.
-Stack #221 already carries three observation fixes as open draft pull requests.
+Stack #228 already carries the three correctness and observation fixes below as open
+draft pull requests.
 [Item States](#item-states) records where each item stands.
 The companion plan,
 [core efficiency and concurrency](plan-2026-11-30-fdu-core-efficiency-and-concurrency.md),
@@ -38,7 +39,7 @@ answer. The gaps are general:
    moves, discovery commits once per directory, so a large paged listing during
    discovery or churn never completes.
 5. **Observation that stalls around an unreadable directory.** Fixed on Linux in stack
-   #221; elsewhere, a directory made readable waits for an unrelated change inside it.
+   #228; elsewhere, a directory made readable waits for an unrelated change inside it.
 
 Phase 1 closes the first three and the last.
 Phase 2 proposes designs for paging, tallies at the registry’s own extension level, a
@@ -101,9 +102,11 @@ Changes that would serve only that host are [out of scope](#non-goals), with the
 
 ## Background
 
-### What stack #221 already fixes
+### What stack #228 already fixes
 
-Three draft pull requests, stacked as #221 and verified against `main` at `9d6dba3`:
+Three draft pull requests in stack #228, verified against `main` at `9d6dba3`. #218 is
+the stack’s bottom layer; #219 and #220 are its top two, above the companion plan’s
+performance layers:
 
 - **#218** reads File Rollup registry schema 5, whose presentation field `chroma_ratio`
   stays outside the registry’s fingerprint (`fdu-qz8h`), and makes a refused watch name
@@ -428,8 +431,8 @@ Nothing listed has merged.
 
 ## Implementation Plan
 
-This plan’s epic is `fdu-jwor`; stack #221’s is `fdu-wytt`. Two phases, each one stack
-of reviewable pull requests stacked above #221.
+This plan’s epic is `fdu-jwor`; the correctness fixes in stack #228 are `fdu-wytt`. Two
+phases, each one stack of reviewable pull requests above stack #228.
 
 ### Phase 1: One Selection Vocabulary and Honest Trees
 
@@ -506,9 +509,9 @@ Phase 2 items each amend this plan with their decision first.
 - [Design principles](../../architecture/fdu-design-principles.md)
 - jlevy/fdu#215, the embedder’s decisions and proposed changes: decision 1, F6, F8, F10,
   F12, F15, F26
-- Stack #221: jlevy/fdu#218, jlevy/fdu#219, jlevy/fdu#220
-- Beads: `fdu-jwor` (epic), `fdu-wytt` (stack #221), `fdu-eru0`, `fdu-dmcv` (pinned
-  reads), `fdu-2ig2`, `fdu-knyw`, `fdu-5hip`, `fdu-or38`
+- Stack #228, bottom to top: jlevy/fdu#218, #222, #224, #225, #226, #227, #219, #220
+- Beads: `fdu-jwor` (epic), `fdu-wytt` (correctness fixes in stack #228), `fdu-eru0`,
+  `fdu-dmcv` (pinned reads), `fdu-2ig2`, `fdu-knyw`, `fdu-5hip`, `fdu-or38`
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

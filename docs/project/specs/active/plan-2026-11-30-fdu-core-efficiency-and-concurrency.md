@@ -6,9 +6,9 @@
 
 **Status:** Draft, for the maintainer’s review.
 Every item keeps each answer identical and makes it cheaper in time, memory, or waiting.
-Several items are in progress on branches and none has merged;
-[Item States](#item-states) records where each one stands.
-The companion plan,
+Five items are open draft pull requests in stack #228, others are in progress on
+branches, and none has merged; [Item States](#item-states) records where each one
+stands. The companion plan,
 [query semantics, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md),
 owns the changes that alter what a read can ask for or return.
 
@@ -452,11 +452,11 @@ results.
 | Item | Bead | Branch or PR | State |
 | --- | --- | --- | --- |
 | 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | `claude/fdu-read-guard` | Its own plan: phase 1 in progress, phases 2 and 3 proposed |
-| 2. A1, select before materializing | `fdu-pcgd` | `claude/metabrowser-up-perf-1-select-first` | In progress: committed, no pull request yet |
-| 3. Work accounting | `fdu-me3z` | `claude/metabrowser-up-perf-2-report-charge` | In progress: committed, no pull request yet |
-| 2. A2, classification without allocation | `fdu-qt5b` | `claude/metabrowser-up-perf-3-classify` | In progress: committed, no pull request yet |
-| 4. Rows as tuples | `fdu-6cmy` | `claude/metabrowser-up-perf-4-python-rows` | In progress: committed, no pull request yet |
-| 2. A7, selected report walks | `fdu-q5e0` | `claude/metabrowser-up-perf-5-report-walks` | In progress: work in progress |
+| 2. A1, select before materializing | `fdu-pcgd` | jlevy/fdu#222 | Open draft pull request |
+| 3. Work accounting | `fdu-me3z` | jlevy/fdu#224 | Open draft pull request |
+| 2. A2, classification without allocation | `fdu-qt5b` | jlevy/fdu#225 | Open draft pull request |
+| 4. Rows as tuples | `fdu-6cmy` | jlevy/fdu#226 | Open draft pull request |
+| 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Open draft pull request |
 | 2. U11, one walk for one read | `fdu-9zjw` | None | Proposed |
 | 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Proposed |
 | 6. Bounded change polls | `fdu-bxrr` | None | Proposed |
@@ -466,7 +466,8 @@ results.
 | 4. Columnar page accessor | `fdu-g20s` | None | Proposed |
 | B1–B3 | None | None | Deferred |
 
-The perf branches build on #218’s head.
+Those five pull requests are layers of stack #228, in this order above #218: #222, #224,
+#225, #226, #227.
 
 ## Implementation Plan
 
@@ -478,11 +479,11 @@ stack, interleaved with Phase 2 as stated below.
 
 ### Phase 1: Reads Cost What They Admit
 
-- [ ] A1: admit flat and aggregate candidates before building rows (`fdu-pcgd`).
-- [ ] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`).
-- [ ] A2: rows share registry strings and size their paths once (`fdu-qt5b`).
-- [ ] Rows cross the binding as tuples (`fdu-6cmy`).
-- [ ] A7: selected report walks near the floor (`fdu-q5e0`).
+- [ ] A1: admit flat and aggregate candidates before building rows (`fdu-pcgd`, #222).
+- [ ] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`, #224).
+- [ ] A2: rows share registry strings and size their paths once (`fdu-qt5b`, #225).
+- [ ] Rows cross the binding as tuples (`fdu-6cmy`, #226).
+- [ ] A7: selected report walks near the floor (`fdu-q5e0`, #227).
 - [ ] A3: serve `types`, `families`, and `recent` from retained state; retire
   `recent_files` and `exact_name_by_directory` unless measurement keeps them.
 - [ ] U11: report projections in one read share one walk.
