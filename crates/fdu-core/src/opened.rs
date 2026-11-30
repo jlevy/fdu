@@ -25,6 +25,8 @@ mod golden_tests;
 mod journal;
 pub(crate) mod read;
 
+pub use journal::ChangeCancel;
+
 /// First ordinal reserved for a minted session; zero never identifies a live owner.
 const FIRST_SESSION_ORDINAL: u64 = 1;
 /// FNV-1a offset used to mix the process and open instance into an opaque identity.
@@ -400,7 +402,23 @@ impl OpenedIndex {
     /// panic is recorded moments later, and [`Self::close`] names it either way.
     pub fn changes(&self, request: crate::ChangeRequest) -> Result<crate::ChangePoll> {
         self.ensure_open()?;
-        journal::poll(self, request)
+        journal::poll(self, request, None)
+    }
+
+    /// [`Self::changes`], and stop waiting when `cancel` is cancelled.
+    ///
+    /// A poll that would wait returns [`crate::ChangeOutcome::Idle`] with its cursor
+    /// unmoved as soon as [`ChangeCancel::cancel`] is called, from any thread, or at once
+    /// if it already was; one that finds retained commits returns them as `changes`
+    /// would. The root stays open and other waiters keep waiting, so this, not
+    /// [`Self::close`], is how one caller stops one poll.
+    pub fn changes_cancellable(
+        &self,
+        request: crate::ChangeRequest,
+        cancel: &ChangeCancel,
+    ) -> Result<crate::ChangePoll> {
+        self.ensure_open()?;
+        journal::poll(self, request, Some(cancel))
     }
 
     /// Verify a bounded set of relative paths and conditionally commit exact changes.
@@ -987,7 +1005,7 @@ impl OpenedState {
             session: self.session,
             joined,
             workers,
-            waiters: self.journal.waiters(),
+            waiters: self.journal.waiting(),
             continuations,
             close,
         }
@@ -3000,6 +3018,152 @@ mod tests {
             poll.outcome,
             crate::ChangeOutcome::Changes { ref commits, .. } if commits.len() == 1
         ));
+        opened.close().expect("close");
+    }
+
+    /// A long timeout, so a poll that returns within the gate's deadline was woken by its
+    /// cancel and did not wait the timeout out.
+    const UNCANCELLED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn spawn_poll(
+        opened: &OpenedIndex,
+        after: crate::EngineVersion,
+        cancel: Option<ChangeCancel>,
+    ) -> std::sync::mpsc::Receiver<Result<crate::ChangePoll>> {
+        let poller = opened.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let request = crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT };
+            let poll = match cancel {
+                Some(cancel) => poller.changes_cancellable(request, &cancel),
+                None => poller.changes(request),
+            };
+            let _ = sender.send(poll);
+        });
+        receiver
+    }
+
+    /// Cancelling wakes the one blocked wait at once, idle with its cursor unmoved, and
+    /// leaves the root open. The cancel is issued while the poll holds the journal lock on
+    /// its way into the wait, the boundary where a wakeup could be lost.
+    #[test]
+    fn a_cancelled_wait_returns_idle_at_once_and_leaves_the_root_open() {
+        let controls = Arc::new(TestControls::default());
+        controls.gate(TestPoint::BeforeJournalWait).arm();
+        let (_root, opened) = opened(Arc::clone(&controls));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        let poll = spawn_poll(&opened, after, Some(cancel.clone()));
+        controls.gate(TestPoint::BeforeJournalWait).wait_reached();
+
+        let handle = cancel.clone();
+        let cancel_thread = thread::spawn(move || handle.cancel());
+        controls.gate(TestPoint::BeforeJournalWait).release();
+        cancel_thread.join().expect("cancel thread");
+
+        let poll = poll
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("the cancel woke the wait")
+            .expect("a cancelled wait is not an error");
+        assert!(matches!(poll.outcome, crate::ChangeOutcome::Idle), "{:?}", poll.outcome);
+        assert_eq!(poll.cursor, after);
+        assert_eq!(poll.version, after);
+        assert!(cancel.is_cancelled());
+
+        let after_cancel = opened.read(crate::ReadRequest::default()).expect("still open");
+        assert_eq!(after_cancel.version, after, "a cancel commits nothing");
+        opened.close().expect("close");
+    }
+
+    /// A cancel ends waiting, never an answer: a cancelled handle stays cancelled, so a
+    /// poll given it never waits, and it still returns commits that are already there.
+    #[test]
+    fn a_cancelled_handle_never_waits_but_still_returns_retained_commits() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        cancel.cancel();
+        cancel.cancel();
+
+        let idle = spawn_poll(&opened, after, Some(cancel.clone()))
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("a cancelled handle does not wait")
+            .expect("idle poll");
+        assert!(matches!(idle.outcome, crate::ChangeOutcome::Idle), "{:?}", idle.outcome);
+        assert_eq!(idle.cursor, after);
+
+        apply_and_notify(
+            &opened,
+            &Observation::new(vec![Op::Upsert {
+                path: PathBuf::from("arrived"),
+                kind: EntryKind::File,
+                attrs: crate::Attrs::default(),
+            }]),
+        );
+        let changes = spawn_poll(&opened, after, Some(cancel))
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("retained commits need no wait")
+            .expect("change poll");
+        assert!(matches!(
+            changes.outcome,
+            crate::ChangeOutcome::Changes { ref commits, .. } if commits.len() == 1
+        ));
+        assert!(changes.cursor.sequence > after.sequence);
+        opened.close().expect("close");
+    }
+
+    /// Cancelling one wait leaves every other waiter waiting: a waiter with no handle and
+    /// one with its own still return only for the commit, and each is woken at most once
+    /// in between, by the cancel's notification, rather than spinning.
+    #[test]
+    fn cancelling_one_wait_leaves_the_other_waiters_waiting() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancelled = ChangeCancel::new();
+        let kept = ChangeCancel::new();
+        let plain = spawn_poll(&opened, after, None);
+        let own = spawn_poll(&opened, after, Some(kept.clone()));
+        let target = spawn_poll(&opened, after, Some(cancelled.clone()));
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.journal.waiting() < 3 {
+            assert!(std::time::Instant::now() < deadline, "three polls never waited");
+            thread::yield_now();
+        }
+        let wakeups = opened.state.journal.wakeups();
+
+        cancelled.cancel();
+        let target = target
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("the cancel woke its wait")
+            .expect("idle poll");
+        assert!(matches!(target.outcome, crate::ChangeOutcome::Idle));
+        assert!(!kept.is_cancelled());
+        assert!(matches!(plain.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert!(matches!(own.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+
+        apply_and_notify(
+            &opened,
+            &Observation::new(vec![Op::Upsert {
+                path: PathBuf::from("arrived"),
+                kind: EntryKind::File,
+                attrs: crate::Attrs::default(),
+            }]),
+        );
+        for waiter in [plain, own] {
+            let poll = waiter
+                .recv_timeout(TEST_GATE_TIMEOUT)
+                .expect("the commit woke the wait")
+                .expect("change poll");
+            assert!(matches!(
+                poll.outcome,
+                crate::ChangeOutcome::Changes { ref commits, .. } if commits.len() == 1
+            ));
+        }
+        // Five wakeups: the cancel wakes all three waits and the commit the two that went
+        // back to waiting. The slack admits the spurious wakeups a condition variable may
+        // deliver; a waiter that spun would exceed it by orders of magnitude.
+        let woken = opened.state.journal.wakeups() - wakeups;
+        assert!((5..=8).contains(&woken), "waiters woke {woken} times");
         opened.close().expect("close");
     }
 

@@ -61,6 +61,7 @@ __all__ = [
     "AggregateResult",
     "Attributes",
     "Bound",
+    "ChangeCancel",
     "ChangeCursorUnavailableError",
     "ChangeOutcome",
     "ChangeOutcomeKind",
@@ -1510,6 +1511,50 @@ def _opened_call(function: Callable[..., Any], /, *args: object, **kwargs: objec
         raise OpenedIndexError(str(error)) from error
 
 
+class ChangeCancel:
+    """Ends a blocked :meth:`OpenedIndex.changes` call without closing the root.
+
+    Pass one as ``changes(..., cancel=handle)`` and call :meth:`cancel` from any thread:
+    the poll stops waiting and returns ``ChangeOutcomeKind.IDLE`` with its cursor
+    unmoved, as a timeout would, while the root, its other waiters, and later polls are
+    unaffected. An async bridge cancels the poll of a cancelled task this way instead of
+    waiting out the timeout or closing the root for every alias::
+
+        cancel = opened.ChangeCancel()
+        waiting = loop.run_in_executor(
+            None, lambda: index.changes(cursor, timeout=30.0, cancel=cancel)
+        )
+        try:
+            poll = await waiting
+        except asyncio.CancelledError:
+            cancel.cancel()
+            raise
+
+    A cancel ends waiting, never an answer: a poll still returns commits that are already
+    retained. A handle stays cancelled, so a cancel issued before the poll starts is not
+    lost and every later poll given the handle returns without waiting; use one per poll.
+    """
+
+    __slots__ = ("_native",)
+
+    def __init__(self) -> None:
+        self._native = _native.ChangeCancel()
+
+    def cancel(self) -> None:
+        """Stop every poll waiting with this handle, and every later one, from waiting."""
+
+        self._native.cancel()
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether :meth:`cancel` has been called."""
+
+        return self._native.cancelled
+
+    def __repr__(self) -> str:
+        return f"ChangeCancel(cancelled={self.cancelled})"
+
+
 class OpenedIndex:
     """Synchronous, long-lived inventory over one filesystem root.
 
@@ -1586,8 +1631,18 @@ class OpenedIndex:
 
         return _read_response(_opened_call(self._native.state))
 
-    def changes(self, after: EngineVersion, *, timeout: float = 0.0) -> ChangePoll:
-        """Wait up to ``timeout`` seconds for exact commits after ``after``."""
+    def changes(
+        self,
+        after: EngineVersion,
+        *,
+        timeout: float = 0.0,
+        cancel: ChangeCancel | None = None,
+    ) -> ChangePoll:
+        """Wait up to ``timeout`` seconds for exact commits after ``after``.
+
+        With ``cancel``, the wait also ends, idle and with its cursor unmoved, when that
+        :class:`ChangeCancel` is cancelled from another thread; see that class.
+        """
 
         if not math.isfinite(timeout) or timeout < 0:
             raise ValueError("timeout must be finite and non-negative")
@@ -1595,7 +1650,12 @@ class OpenedIndex:
         if timeout_ms > 2**64 - 1:
             raise ValueError("timeout is too large")
         return _change_poll(
-            _opened_call(self._native.changes, _version_wire(after), timeout_ms=timeout_ms)
+            _opened_call(
+                self._native.changes,
+                _version_wire(after),
+                timeout_ms=timeout_ms,
+                cancel=cancel._native if cancel is not None else None,
+            )
         )
 
     def refresh(self, paths: Sequence[str | Path]) -> RefreshReceipt:

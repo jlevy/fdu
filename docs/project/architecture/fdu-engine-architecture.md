@@ -904,6 +904,11 @@ that same history; it does not copy commits into a second store.
 `changes(after, timeout)` returns newer commits immediately or waits until a commit,
 close, cancellation, or timeout.
 Timeout is an idle result and does not advance the cursor.
+Cancellation is a `ChangeCancel` handle passed to `changes_cancellable`: cancelling it
+from any thread ends that poll’s wait with the same idle result, and the root, its other
+waiters, and its later polls are unaffected.
+A cancel ends waiting, never an answer, so a poll still returns retained commits, and a
+handle stays cancelled, so a cancel issued before the poll begins is not lost.
 A cursor below the journal floor receives a coherent consumer reset; a foreign or future
 cursor is rejected. State-only commits are observable, and close wakes every waiter.
 
@@ -931,9 +936,9 @@ An async application owns its bridge from blocking change polls to its event loo
 That bridge may own cancellation, host generations, root replacement, and application
 cache invalidation. It may not walk the filesystem, retain an entry replica, rebuild
 roll-ups, reproduce scope or fingerprint rules, or invent paging semantics.
-Cancelling an executor future does not itself cancel native work.
-`OpenedIndex.close()` shuts down the shared root for all aliases rather than cancelling
-one request.
+Cancelling an executor future does not itself cancel native work; the bridge cancels a
+blocked change poll through that poll’s `ChangeCancel`. `OpenedIndex.close()` shuts down
+the shared root for all aliases rather than cancelling one request.
 
 The command line presents engine capability and invents none.
 An additive embedded API does not need to become a default CLI mode before a client has

@@ -9,6 +9,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A blocked change wait over an opened root can be ended without closing the root: Rust
+  `OpenedIndex::changes_cancellable` takes a `ChangeCancel`, and Python
+  `OpenedIndex.changes(..., cancel=opened.ChangeCancel())` does the same.
+  Cancelling the handle from any thread returns that poll idle with its cursor unmoved,
+  as a timeout would, while the root, its other waiters, and later polls are unaffected,
+  so an async bridge stops a cancelled task’s poll without waiting out its timeout.
+  A cancel ends waiting, never an answer: a poll still returns commits already retained,
+  and a handle stays cancelled, so a cancel issued before the poll begins is not lost.
+  Tests place the cancel at the wait boundary, where a wakeup could be lost, and check
+  that other waiters keep waiting and return only for the next commit.
+
 - `fdu.opened` exports every opened-root bound under the engine’s own name and value:
   `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REPORT_VIEWS`,
   `DEFAULT_COUNT_CAP`, `MAX_COUNT_CAP`, `MAX_CONTINUATIONS`,

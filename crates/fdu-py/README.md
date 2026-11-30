@@ -422,7 +422,9 @@ Opened native open/read/state, change polling, refresh, prioritization, and clos
 release the GIL. Report serialization and Python result construction currently hold it.
 An async application adapts them with its own executor policy, keeping task and shutdown
 ownership visible. The package does not run a private event loop or shell out to the
-command line. Cancelling an executor future does not itself cancel native work.
+command line. Cancelling an executor future does not itself cancel native work: pass
+`changes(..., cancel=opened.ChangeCancel())` and cancel that handle when the task is
+cancelled, and the blocked poll returns idle at once, with the root still open.
 Closing an `OpenedIndex` shuts down its shared root for all aliases rather than one
 request.
 

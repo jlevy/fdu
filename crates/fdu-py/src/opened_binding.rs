@@ -23,7 +23,7 @@ use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
 use fdu_core::query::{EntrySelection, Query, Selection};
 use fdu_core::{
-    ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
+    ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
     Impact, ImpactDomain, IndexState, Issue, IssueKind, Knowledge, LifecyclePhase,
     LimitedProjection, OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult,
@@ -1165,6 +1165,32 @@ pub(super) struct PyOpenedIndex {
     inner: OpenedIndex,
 }
 
+/// Ends one blocked change wait without closing the root; see `fdu_core::ChangeCancel`.
+#[pyclass(name = "ChangeCancel", module = "fdu._native", frozen)]
+pub(super) struct PyChangeCancel {
+    inner: ChangeCancel,
+}
+
+#[pymethods]
+impl PyChangeCancel {
+    /// A handle that has not been cancelled.
+    #[new]
+    fn new() -> Self {
+        Self { inner: ChangeCancel::new() }
+    }
+
+    /// Stop every poll waiting with this handle, and every later one, from waiting.
+    fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    /// Whether `cancel` has been called.
+    #[getter]
+    fn cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
 #[pymethods]
 impl PyOpenedIndex {
     /// Open one root and start progressive discovery.
@@ -1262,18 +1288,24 @@ impl PyOpenedIndex {
     }
 
     /// Poll exact commits after a previously returned engine version.
-    #[pyo3(signature = (after, *, timeout_ms = 0))]
+    ///
+    /// With `cancel`, the wait ends idle when that handle is cancelled.
+    #[pyo3(signature = (after, *, timeout_ms = 0, cancel = None))]
     fn changes<'py>(
         &self,
         py: Python<'py>,
         after: &Bound<'py, PyDict>,
         timeout_ms: u64,
+        cancel: Option<&Bound<'py, PyChangeCancel>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let after = parse_version(after)?;
+        let request = ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) };
+        // A clone shares the handle's state, so the wait needs no Python reference.
+        let cancel = cancel.map(|cancel| cancel.get().inner.clone());
         let poll = py
-            .detach(|| {
-                self.inner
-                    .changes(ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) })
+            .detach(|| match &cancel {
+                Some(cancel) => self.inner.changes_cancellable(request, cancel),
+                None => self.inner.changes(request),
             })
             .map_err(opened_py_err)?;
         change_poll_dict(py, &poll)
@@ -1314,6 +1346,7 @@ impl PyOpenedIndex {
 /// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
+    module.add_class::<PyChangeCancel>()?;
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
@@ -1421,6 +1454,53 @@ mod tests {
         });
     }
 
+    /// A Python thread cancels a poll that is waiting with the GIL released, and the poll
+    /// returns idle long before its timeout. The cancel needs the GIL, so this also proves
+    /// the wait released it.
+    #[test]
+    fn a_python_thread_cancels_a_blocked_change_poll() {
+        Python::initialize();
+        let root = TestRoot::new();
+        let opened = open_planned(&root.0, OpenOptions::default()).expect("open test root");
+        let cursor = ready(&opened).change_cursor;
+
+        Python::attach(|py| {
+            let index =
+                Py::new(py, PyOpenedIndex { inner: opened }).expect("allocate opened class");
+            let cancel = Py::new(py, PyChangeCancel::new()).expect("allocate cancel");
+            let canceller = cancel.clone_ref(py);
+            let worker = std::thread::spawn(move || {
+                Python::attach(|py| canceller.bind(py).get().cancel());
+            });
+
+            let after = version_dict(py, cursor).expect("convert cursor");
+            let started = std::time::Instant::now();
+            let poll = index
+                .borrow(py)
+                .changes(py, &after, 600_000, Some(cancel.bind(py)))
+                .expect("cancelled poll");
+            assert!(started.elapsed() < Duration::from_secs(60), "the poll waited out its time");
+            let outcome = poll
+                .get_item("outcome")
+                .expect("read outcome")
+                .expect("outcome present")
+                .cast_into::<PyDict>()
+                .expect("outcome mapping");
+            assert_eq!(
+                outcome
+                    .get_item("kind")
+                    .expect("read kind")
+                    .expect("kind present")
+                    .extract::<String>()
+                    .expect("kind string"),
+                "idle"
+            );
+            assert!(cancel.bind(py).get().cancelled());
+            worker.join().expect("Python canceller thread");
+            index.borrow(py).close(py).expect("close opened index");
+        });
+    }
+
     #[test]
     fn blocking_change_poll_releases_the_gil_for_a_python_thread() {
         Python::initialize();
@@ -1444,8 +1524,10 @@ mod tests {
             });
 
             let cursor = version_dict(py, cursor).expect("convert cursor");
-            let poll =
-                index.borrow(py).changes(py, &cursor, 2_000).expect("poll through Python binding");
+            let poll = index
+                .borrow(py)
+                .changes(py, &cursor, 2_000, None)
+                .expect("poll through Python binding");
             let outcome = poll
                 .get_item("outcome")
                 .expect("read outcome")

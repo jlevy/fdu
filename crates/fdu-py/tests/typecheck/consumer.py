@@ -75,6 +75,6 @@ live_read: opened.ReadResponse = live.read(
 )
 live_cursor: opened.EngineVersion = live_read.change_cursor
 projection_bound: int = opened.MAX_READ_PROJECTIONS
-poll: opened.ChangePoll = live.changes(live_cursor, timeout=0.1)
+poll: opened.ChangePoll = live.changes(live_cursor, timeout=0.1, cancel=opened.ChangeCancel())
 print(poll.state.phase)
 live.close()

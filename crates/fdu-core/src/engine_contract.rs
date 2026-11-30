@@ -1229,7 +1229,8 @@ pub enum ChangeOutcome {
         /// Bounded union of the commits' answer invalidations.
         impact: Impact,
     },
-    /// No newer commit arrived before the timeout.
+    /// No newer commit arrived before the timeout, or before the poll's
+    /// [`crate::ChangeCancel`] was cancelled.
     Idle,
     /// The requested version predates retained history and the consumer must reread.
     Reset {
