@@ -5,7 +5,8 @@ title: Correctness fixes found integrating the opened root into an embedder (#21
 kind: epic
 status: in_progress
 priority: 2
-version: 8
+version: 9
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -17,7 +18,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-11-30T17:36:09.448Z
-updated_at: 2026-11-30T19:50:07.222Z
+updated_at: 2026-11-30T20:23:26.010Z
 started_at: 2026-11-30T17:36:16.198Z
 ---
 Fixes verified against main 9d6dba3 from an embedder's integration review (jlevy/fdu#215). Each is a general improvement: a registry schema the engine refuses, a watch start error that loses its OS error and names the wrong path, observation that a single unreadable directory refuses for the whole root, and reconciled observation gaps that stay in tree status forever. Shipped as a stack of draft PRs.
