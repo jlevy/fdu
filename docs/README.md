@@ -43,6 +43,9 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Codebase analysis: accuracy and incremental improvements](project/research/research-2026-09-26-codebase-analysis.md)
 - [Presentation design and composable display limits](project/research/research-2026-09-26-presentation-design.md)
 - [File-type and content metrics](project/research/research-2026-08-12-fast-file-content-metrics.md)
+- [Source-line counters compared](project/research/research-2026-09-29-sloc-tools-survey.md)
+- [Code structure, symbols, and semantic indexes](project/research/research-2026-11-30-code-structure-and-semantic-indexes.md)
+- [Research index](project/research/README.md): every brief, grouped by line of work
 
 ## Work Status
 

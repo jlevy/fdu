@@ -1,12 +1,13 @@
 # Research: Source-Line Counters Compared with fdu’s Code Analysis
 
-**Date:** 2026-09-29
+**Date:** 2026-09-29 (last updated 2026-11-30)
 
 **Author:** fdu project, with Claude Code
 
 **Status:** Complete.
 The survey read each tool at source; the accuracy differential and the quiet speed
 comparison on Linux v6.12 are measured.
+[Since This Survey](#since-this-survey) records what changed afterward.
 
 ## Overview
 
@@ -36,6 +37,20 @@ The short answers:
 - **fdu does what they do not:** code tallied per directory, a content cache that reads
   only changed files again, each language’s ignored share, and disk usage from the same
   pass.
+
+### Since This Survey
+
+- **Fixed in 0.3.0:** the C header probe (`fdu-0lo2`) and whole-token modeline aliases
+  (`fdu-d0gc`). Line totals were unchanged; only the C/C++ split moved.
+- **Re-measured for 0.3.0:** the first run took 8.20 s against scc 4.1.0’s 1.37 s and
+  tokei 15.0.0’s 2.17 s, and a repeated run 0.55 s, on the same tree and arm
+  ([performance measurements](../../performance-measurements.md)). The cold-path CPU gap
+  is still open as `fdu-xpwv`; 0.6.0 has not been timed against these tools.
+- **Still 15 counted languages** as of 0.6.0, and Lean is not among the recognized
+  types. The
+  [code structure research](research-2026-11-30-code-structure-and-semantic-indexes.md)
+  takes up Lean (epic `fdu-2h8m`) along with symbol extraction; the other languages
+  below are still untracked.
 
 ## Questions to Answer
 
@@ -310,10 +325,10 @@ The code-analysis speed row states the arm and the measured figures, fdu last.
 
 ## Next Steps
 
-- [ ] Fix the C header probe (`fdu-0lo2`) and add kernel-style header fixtures.
+- [x] Fix the C header probe (`fdu-0lo2`) and add kernel-style header fixtures (0.3.0).
 - [ ] Profile the cold code-analysis path on this tree (`fdu-xpwv`): fdu reads the same
   bytes as scc but spends 6.2 times the CPU, and excluding ignored files adds 16%.
-- [ ] Match modeline aliases as whole tokens (`fdu-d0gc`).
+- [x] Match modeline aliases as whole tokens (`fdu-d0gc`) (0.3.0).
 - [ ] Add the next language tier with fixtures: Assembly, Make, and Perl, all common in
   the kernel, then Lua, PowerShell, and Scala; recognize Kconfig and devicetree (`.dts`,
   `.dtsi`) files, and `.inl` as a C++ header.
@@ -401,6 +416,9 @@ The results are in the evidence directory, gzipped:
   [tcount](https://github.com/RRethy/tcount)
 - [Codebase analysis brief](research-2026-09-26-codebase-analysis.md) and its
   [evidence](evidence/codebase-analysis-2026-09-26.json)
+- [Code structure, symbols, and semantic indexes](research-2026-11-30-code-structure-and-semantic-indexes.md),
+  the next tier
+- [0.3.0 re-measurement](../../performance-measurements.md)
 - [Fast file content metrics](research-2026-08-12-fast-file-content-metrics.md)
 - [SLOC engine decision](../reports/report-2026-08-13-code-sloc-engine-decision.md),
   [fixture comparison](../reports/report-2026-08-13-code-sloc-fixture-comparison.md),
