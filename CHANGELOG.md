@@ -27,10 +27,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It decides from the entry’s portable path and retained facts, which are everything a
   selection reads, whether the selection admits it, and builds a native path, a portable
   path, and a classification only for the rows it returns.
-  Counting the 300,002 files of a 301,107-entry synthetic tree fell from 358 to 48 ms
-  and from 2,044,678 allocations to 3, and listing them as full rows from 447 to 315 ms,
-  on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
-  took 25% less time over 15 pairs.
+  An entry such a read skips no longer allocates: counting the 300,002 files of a
+  301,107-entry synthetic tree allocates 3 times on the reading thread, where it
+  allocated 2,044,678 times.
   No answer, `Work` counter, or public API changed.
 - A row an opened root returns, in a flat or tree page, now costs two allocations, its
   native path and its portable path, and no reallocation.
@@ -50,9 +49,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   entry. At the largest work allowance, one million, a filtered files listing was refused
   above about 333,000 entries and a tree with extensions above 250,000; a listing now
   answers until its walk and its matches exceed the allowance.
-  `Work.rows_visited` reports the rows a report read, and a report refused before it
-  reads anything reports none, where it claimed its whole allowance; one the shaping
-  takes over its allowance is refused with the rows it read.
+  A tree is admitted when the children of every directory its walk kept fit the
+  allowance, and charged the children it examined, which its share, depth, and breadth
+  bounds can make fewer; either is at most one pass.
+  A tree over a root still discovering, or one whose scan depth left a subtree unlisted,
+  is also charged the pass that measures its subtrees, which it always made.
+  `Work.rows_visited` reports the rows a report read, and no report reads past its
+  allowance: one refused before it reads anything reports none, where it claimed its
+  whole allowance, and one whose views could shape more than its walk leaves is refused
+  after the walk, before any view shapes it, and reports the walk.
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
   observing opened root) fails naming the path it refused, which for a backend that
