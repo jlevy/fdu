@@ -138,7 +138,7 @@ performance layers:
   The rework narrows it to inotify, to scopes that follow no link, and to fdu
   registering every arriving directory itself, which also stops a link to a directory
   from sharing its target’s watch.
-  Its second review’s fixes are in progress (`fdu-u7q6`): a directory that vanishes
+  Fixes from its latest review are in progress (`fdu-u7q6`): a directory that vanishes
   before its registration (`fdu-cj9i`), arrivals in a shallow directory, and duplicate
   registration.
 - **#220** retires an observation gap once its scope is read again (`fdu-vcr1`), so

@@ -69,8 +69,9 @@ run, because exhausting `fs.inotify.max_user_watches` affects the whole host.
 
 ## The Baseline: How the Embedder Keeps Views Live
 
-Metabrowser’s Python provider (`mb@main`) is the behavior a rebuilt integration has to
-match without host-side workarounds:
+Metabrowser’s Python provider is the behavior a rebuilt integration has to match without
+host-side workarounds.
+Paths in this section are under `mb@main`.
 
 - **One change feed.** Every retained-state write becomes one batch of canonical dirty
   paths, the paths of retained files that became directories or symlinks, and dirty
