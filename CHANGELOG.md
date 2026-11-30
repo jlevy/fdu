@@ -45,6 +45,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It used to follow every link to a directory, so on Linux, where one watch serves every
   path to a directory, that directory’s events could be reported under the link, which
   the index does not read through.
+  Rust `Watcher::for_scope` makes such a watch for a library caller; `Watcher::new`
+  keeps notify’s default.
 
 ## [0.6.0] - 2026-11-12
 
