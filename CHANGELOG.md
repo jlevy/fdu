@@ -53,9 +53,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and returned identical rows.
   No public type or value changed.
 
-- A filtered report walks a retained index faster on every route that walks one: the
-  command line’s filtered reports and `--watch` repaints, Rust `query::report`, Python
-  `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
+- A filtered report does less work per entry on every route that walks a retained index:
+  the command line’s filtered reports and `--watch` repaints, Rust `query::report`,
+  Python `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
   directory, not once per entry, whether its children’s ignore classification is known.
   It spells each child’s path into reused buffers, extending an opened read’s escaped
   path from its parent’s rather than escaping the whole path again, and builds a row
@@ -63,11 +63,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It files each counted file under the extension bucket the index already interned for
   it. A bounded `files`, `largest`, or `recent` view picks its rows without copying and
   sorting every candidate.
-  One read of eight filtered reports (summary, extensions, types, unignored types, the
-  oldest file, and five windowed summaries) took 440 ms instead of 731 over a
-  51,107-entry synthetic tree, and 3.5 s instead of 5.9 s over 301,107 entries, in
-  paired cells of 15 and 7 pairs on a loaded four-core Linux VM, with half the
-  allocations and 44% fewer instructions.
+  On an opened root, one read of eight filtered reports (summary, extensions, and types
+  together; unignored types; the oldest file; and five windowed file summaries) made
+  1,123,419 allocations instead of 2,246,548 over a 51,107-entry synthetic tree and
+  6,590,258 instead of 13,213,387 over 301,107 entries, and ran 790,486,376 instructions
+  instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
 ### Fixed
