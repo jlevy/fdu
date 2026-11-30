@@ -741,8 +741,26 @@ impl Drop for Watcher {
     }
 }
 
-fn notify_error(path: &Path, err: notify::Error) -> Error {
-    Error::io(path, std::io::Error::other(err))
+/// Convert a notify failure into the engine's error, keeping what the system said.
+///
+/// notify names the path it refused, which during a recursive watch is usually a
+/// directory below the one asked for, and an I/O failure carries the operating system's
+/// error. Both are kept: the error names the refused path, and its source is the system's
+/// error, so a caller can match it by kind or number (Python's `FilesystemError.errno`).
+/// Wrapping the whole notify error, as this once did, reported every failure at the
+/// watched root, with no OS error and the refused path only inside the message.
+fn notify_error(watched: &Path, err: notify::Error) -> Error {
+    let path = err.paths.first().cloned().unwrap_or_else(|| watched.to_path_buf());
+    let source = match err.kind {
+        notify::ErrorKind::Io(source) => source,
+        notify::ErrorKind::PathNotFound => {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no such file or directory")
+        }
+        // A watch limit or another backend failure has no system error to keep; its own
+        // message says what it was, now that its path is the error's path.
+        kind => std::io::Error::other(notify::Error::new(kind)),
+    };
+    Error::io(path, source)
 }
 
 fn enqueue_raw(
@@ -1649,6 +1667,68 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("not-there");
         assert!(Watcher::new(&missing, WatchConfig::default()).is_err());
+    }
+
+    /// A watch the system refuses names the path it refused, with the system's error.
+    ///
+    /// The refused path is often a directory below the watched one, and the error used to
+    /// name the watched root instead, carry no OS error (so Python's errno was `None`),
+    /// and mention the refused path only in notify's rendering of its path list.
+    #[test]
+    fn a_refused_watch_names_the_refused_path_and_keeps_the_os_error() {
+        let watched = Path::new("/watched");
+        let refused = watched.join("deep/locked");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let error = notify_error(watched, notify::Error::io(denied).add_path(refused.clone()));
+        let Error::Io { path, source } = &error else { panic!("an I/O error: {error:?}") };
+        assert_eq!(path, &refused);
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!error.to_string().contains("about ["), "{error}");
+        #[cfg(unix)]
+        {
+            const EACCES: i32 = 13;
+            let denied = std::io::Error::from_raw_os_error(EACCES);
+            let error = notify_error(watched, notify::Error::io(denied).add_path(refused.clone()));
+            let Error::Io { source, .. } = &error else { panic!("an I/O error: {error:?}") };
+            assert_eq!(source.raw_os_error(), Some(EACCES), "{error}");
+        }
+
+        let missing = notify_error(watched, notify::Error::path_not_found().add_path(refused));
+        let Error::Io { source, .. } = &missing else { panic!("an I/O error: {missing:?}") };
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+
+        // A failure that names no path is the watched path's, and keeps notify's words.
+        let limit = notify_error(watched, notify::Error::new(notify::ErrorKind::MaxFilesWatch));
+        let Error::Io { path, .. } = &limit else { panic!("an I/O error: {limit:?}") };
+        assert_eq!(path, watched);
+        assert!(limit.to_string().contains("watch limit"), "{limit}");
+    }
+
+    /// The same, from a real backend: a root the process cannot read is refused with the
+    /// operating system's permission error at that root.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_root_refuses_the_watch_with_the_os_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("locked");
+        std::fs::create_dir(&root).expect("root");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000))
+            .expect("make the root unreadable");
+        let refused = Watcher::new(&root, WatchConfig::default());
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            .expect("restore the root");
+        let Err(error @ Error::Io { .. }) = refused else {
+            panic!("an unreadable root refuses the watch with an I/O error");
+        };
+        let Error::Io { path, source } = &error else { unreachable!() };
+        assert_eq!(path, &root.canonicalize().expect("canonical root"), "{error}");
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied, "{error}");
+        assert!(source.raw_os_error().is_some(), "{error}");
     }
 
     #[test]

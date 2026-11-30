@@ -19,6 +19,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
 
+### Fixed
+
+- A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
+  observing opened root) fails naming the path it refused, often a directory below the
+  root, with the system’s error as its source, so Python’s `FilesystemError.errno` is
+  the error number (13 for a permission refusal) and `filename` is that path.
+  It used to name the root, carry no error number, and mention the refused path only in
+  the message, as `about ["…"]`.
+
 ## [0.6.0] - 2026-11-12
 
 fdu 0.6.0 finds what was written recently and puts the disk beside the tree.
