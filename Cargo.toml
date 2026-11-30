@@ -22,10 +22,14 @@ must_use_candidate = "allow"
 too_many_lines = "allow"
 unwrap_used = "deny"
 
+# No `warnings = "deny"` here: these lints ship in the published crates and the source
+# distribution, and every Rust release adds warnings (new lints, deprecations), so a
+# user's build would fail on the first toolchain newer than the one the release was
+# tested with, as fdu 0.6.0's did on Rust 1.100. `.cargo/config.toml` denies warnings
+# for builds in this checkout and CI sets the same RUSTFLAGS; neither reaches a user.
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "deny"
-warnings = "deny"
 
 [profile.release]
 opt-level = 3

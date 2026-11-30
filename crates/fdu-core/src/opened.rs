@@ -50,9 +50,16 @@ impl crate::SessionId {
     fn mint() -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(FIRST_SESSION_ORDINAL);
 
-        let ordinal = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
-            .map_err(|_| Error::OpenedIdentityExhausted)?;
+        // The compare-exchange loop `fetch_update` performs, written out: Rust 1.100
+        // deprecates that method for `try_update`, which is newer than the 1.85 MSRV.
+        let mut ordinal = NEXT.load(Ordering::Relaxed);
+        loop {
+            let next = ordinal.checked_add(1).ok_or(Error::OpenedIdentityExhausted)?;
+            match NEXT.compare_exchange_weak(ordinal, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(current) => ordinal = current,
+            }
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {

@@ -13,6 +13,10 @@ from scripts.release.inspect_artifacts import CRATE_PACKAGES, inspect_directory
 
 VERSION = "0.2.1"
 
+# The lints a release ships: named lints deny, and `warnings` stays a warning.
+WORKSPACE_MANIFEST = b'[workspace.lints.rust]\nmissing_docs = "deny"\nunsafe_code = "deny"\n'
+CRATE_MANIFEST = b'[package]\nname = "fixture"\n\n[lints.rust]\nmissing_docs = "deny"\n'
+
 
 def add_tar(archive: tarfile.TarFile, name: str, content: bytes = b"fixture") -> None:
     """Add one deterministic in-memory file to a tar archive."""
@@ -58,10 +62,13 @@ class InspectArtifactsTests(unittest.TestCase):
             archive.writestr(f"fdu-{VERSION}.dist-info/licenses/LICENSE", "MIT")
             archive.writestr(f"fdu-{VERSION}.dist-info/sboms/fdu.cyclonedx.json", "{}")
 
-    def _write_sdist(self) -> None:
+    def _write_sdist(
+        self, *, manifest: bytes = WORKSPACE_MANIFEST, extra: tuple[str, ...] = ()
+    ) -> None:
         path = self.directory / f"fdu-{VERSION}.tar.gz"
         prefix = f"fdu-{VERSION}/"
         with tarfile.open(path, "w:gz") as archive:
+            add_tar(archive, prefix + "Cargo.toml", manifest)
             for name in (
                 "LICENSE",
                 "README.md",
@@ -71,14 +78,17 @@ class InspectArtifactsTests(unittest.TestCase):
                 "python/fdu/py.typed",
                 "crates/fdu-py/examples/rollup_adapter.py",
                 "crates/fdu-core/src/lib.rs",
+                *extra,
             ):
                 add_tar(archive, prefix + name)
 
-    def _write_crate(self, package: str) -> None:
+    def _write_crate(self, package: str, *, manifest: bytes = CRATE_MANIFEST) -> None:
         path = self.directory / f"{package}-{VERSION}.crate"
         prefix = f"{package}-{VERSION}/"
         with tarfile.open(path, "w:gz") as archive:
-            for name in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md", "src/lib.rs"):
+            add_tar(archive, prefix + "Cargo.toml", manifest)
+            add_tar(archive, prefix + "Cargo.toml.orig", b"[lints]\nworkspace = true\n")
+            for name in ("LICENSE", "README.md", "src/lib.rs"):
                 add_tar(archive, prefix + name)
 
     def test_valid_artifacts_produce_hash_evidence(self) -> None:
@@ -106,9 +116,32 @@ class InspectArtifactsTests(unittest.TestCase):
     def test_a_core_crate_without_its_library_is_rejected(self) -> None:
         path = self.directory / f"fdu-core-{VERSION}.crate"
         with tarfile.open(path, "w:gz") as archive:
-            for name in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md"):
+            add_tar(archive, f"fdu-core-{VERSION}/Cargo.toml", CRATE_MANIFEST)
+            add_tar(archive, f"fdu-core-{VERSION}/Cargo.toml.orig", CRATE_MANIFEST)
+            for name in ("LICENSE", "README.md"):
                 add_tar(archive, f"fdu-core-{VERSION}/{name}")
         with self.assertRaisesRegex(ValueError, f"fdu-core-{VERSION}.crate: missing src/lib.rs"):
+            inspect_directory(self.directory, VERSION)
+
+    def test_a_source_distribution_that_denies_warnings_is_rejected(self) -> None:
+        # Its build fails on the first Rust release that adds a warning, as 0.6.0's did.
+        self._write_sdist(manifest=WORKSPACE_MANIFEST + b'warnings = "deny"\n')
+        with self.assertRaisesRegex(ValueError, "Cargo.toml sets warnings = 'deny'"):
+            inspect_directory(self.directory, VERSION)
+
+    def test_a_crate_that_forbids_warnings_is_rejected(self) -> None:
+        # `cargo install` builds the published crate under its own lints, as a root package.
+        self._write_crate(
+            "fdu", manifest=CRATE_MANIFEST + b'warnings = { level = "forbid", priority = -1 }\n'
+        )
+        with self.assertRaisesRegex(ValueError, f"fdu-{VERSION}.crate: .* warnings = 'forbid'"):
+            inspect_directory(self.directory, VERSION)
+
+    def test_a_source_distribution_carrying_cargo_configuration_is_rejected(self) -> None:
+        # The checkout's .cargo/config.toml denies warnings; shipped, it would apply to the
+        # user's build.
+        self._write_sdist(extra=(".cargo/config.toml",))
+        with self.assertRaisesRegex(ValueError, "ships Cargo configuration"):
             inspect_directory(self.directory, VERSION)
 
     def test_missing_typing_marker_is_rejected(self) -> None:

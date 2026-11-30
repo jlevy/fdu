@@ -1021,9 +1021,17 @@ fn atomic_saturating_add(target: &AtomicU64, value: u64) {
     if value == 0 {
         return;
     }
-    let _ = target.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-        Some(current.saturating_add(value))
-    });
+    // The compare-exchange loop `fetch_update` performs, written out: Rust 1.100
+    // deprecates that method for `try_update`, which is newer than the 1.85 MSRV.
+    let mut current = target.load(Ordering::Relaxed);
+    while let Err(actual) = target.compare_exchange_weak(
+        current,
+        current.saturating_add(value),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    ) {
+        current = actual;
+    }
 }
 
 #[allow(clippy::cast_precision_loss)]

@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import tarfile
+import tomllib
 import zipfile
 from dataclasses import asdict, dataclass
 from email.parser import Parser
@@ -31,6 +32,13 @@ RELEASE_WHEEL_PLATFORMS = {
 # Every published crate, in publication order: `fdu` resolves `fdu-core` from crates.io,
 # so the engine goes first. registry_state.py names the same crates.
 CRATE_PACKAGES = ("fdu-core", "fdu")
+
+# Lint levels that turn a warning into a build failure. A published manifest that gives
+# `warnings` one fails every source build on the first Rust release that adds a warning,
+# and each release adds lints and deprecations: fdu 0.6.0's source distribution and
+# crates failed on Rust 1.100. This checkout denies warnings in .cargo/config.toml and CI
+# in RUSTFLAGS, and neither may ship.
+FAILING_LINT_LEVELS = frozenset({"deny", "forbid"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,11 +103,41 @@ def inspect_wheel(path: Path, version: str) -> None:
         )
 
 
+def require_warnings_stay_warnings(path: Path, archive: tarfile.TarFile) -> None:
+    """Refuse a Rust source artifact whose build would fail on a newer toolchain's warnings.
+
+    Named lints such as `missing_docs` may still deny: each is one rule about the source,
+    while `warnings` is every lint the toolchain has, and grows with each release.
+    """
+    names = sorted(archive.getnames())
+    configs = [name for name in names if "/.cargo/config" in name]
+    require(not configs, f"{path.name}: ships Cargo configuration: {', '.join(configs)}")
+    for name in names:
+        if name.rsplit("/", 1)[-1] not in ("Cargo.toml", "Cargo.toml.orig"):
+            continue
+        member = archive.extractfile(name)
+        if member is None:
+            raise ValueError(f"{path.name}: {name} is not a regular file")
+        try:
+            manifest = tomllib.loads(member.read().decode())
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"{path.name}: {name} is not valid TOML: {error}") from error
+        for lints in (manifest.get("lints", {}), manifest.get("workspace", {}).get("lints", {})):
+            level = lints.get("rust", {}).get("warnings")
+            if isinstance(level, dict):
+                level = level.get("level")
+            require(
+                level not in FAILING_LINT_LEVELS,
+                f"{path.name}: {name} sets warnings = {level!r}, so a newer Rust fails the build",
+            )
+
+
 def inspect_sdist(path: Path, version: str) -> None:
     """Validate that a source build has every workspace and Python input it needs."""
     prefix = f"fdu-{version}/"
     with tarfile.open(path, "r:gz") as archive:
         names = set(archive.getnames())
+        require_warnings_stay_warnings(path, archive)
     required = {
         f"{prefix}LICENSE",
         f"{prefix}README.md",
@@ -122,6 +160,7 @@ def inspect_crate(path: Path, package: str, version: str) -> None:
     prefix = f"{package}-{version}/"
     with tarfile.open(path, "r:gz") as archive:
         names = set(archive.getnames())
+        require_warnings_stay_warnings(path, archive)
     for member in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md", "src/lib.rs"):
         require(f"{prefix}{member}" in names, f"{path.name}: missing {member}")
 
