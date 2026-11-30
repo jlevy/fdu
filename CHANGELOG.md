@@ -19,7 +19,68 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
 
+### Changed
+
+- A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
+  `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
+  an entry it does not return.
+  It decides from the entry’s portable path and retained facts, which are everything a
+  selection reads, whether the selection admits it, and builds a native path, a portable
+  path, and a classification only for the rows it returns.
+  Counting the 300,002 files of a 301,107-entry synthetic tree fell from 358 to 48 ms
+  and from 2,044,678 allocations to 3, and listing them as full rows from 447 to 315 ms,
+  on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
+  took 25% less time over 15 pairs.
+  No answer, `Work` counter, or public API changed.
+
+- A row an opened root returns, in a flat or tree page, now costs two allocations, its
+  native path and its portable path, where it cost about six.
+  Its classification shares the registry’s strings instead of copying up to five of
+  them, so a name copies only a logical extension the registry does not declare; its
+  native path is built in one buffer sized before it is filled; and a File Rollup
+  registry folds a capitalized basename on the stack rather than in a copy.
+  Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
+  290,120 allocations and 99,949 reallocations to 105,139 and none, and took 25% less
+  time over 15 pairs on a loaded four-core Linux VM. No answer or public API changed.
+
+- Python reads an opened root’s rows faster (`OpenedIndex.read` of `Flat`, `Tree`, and
+  `Lookup`). Each row crosses from the native module as a positional tuple and becomes
+  the same frozen `Entry`, `Attributes`, `NameClassification`, and
+  `PartitionRollUpSummary` without its fields being looked up by name and checked again,
+  where it crossed as three dictionaries.
+  Reading the 50,002 files of a 51,107-entry synthetic tree as full rows took 415 ms
+  instead of 720 ms, the medians of three runs of five on a loaded four-core Linux VM,
+  and returned identical rows.
+  No public type or value changed.
+
+- A filtered report walks a retained index faster on every route that walks one: the
+  command line’s filtered reports and `--watch` repaints, Rust `query::report`, Python
+  `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
+  directory, not once per entry, whether its children’s ignore classification is known.
+  It spells each child’s path into reused buffers, extending an opened read’s escaped
+  path from its parent’s rather than escaping the whole path again, and builds a row
+  only for an entry it lists or counts.
+  It files each counted file under the extension bucket the index already interned for
+  it. A bounded `files`, `largest`, or `recent` view picks its rows without copying and
+  sorting every candidate.
+  One read of eight filtered reports (summary, extensions, types, unignored types, the
+  oldest file, and five windowed summaries) took 440 ms instead of 731 over a
+  51,107-entry synthetic tree, and 3.5 s instead of 5.9 s over 301,107 entries, in
+  paired cells of 15 and 7 pairs on a loaded four-core Linux VM, with half the
+  allocations and 44% fewer instructions.
+  No answer changed.
+
 ### Fixed
+
+- A filtered report over an opened root (Rust `ReadProjection::Report`, Python
+  `ReportProjection`) is charged the rows it reads: its walk, then the rows each view
+  shapes from what the walk kept, where each view was charged a full pass over every
+  entry. At the largest work allowance, one million, a filtered files listing was refused
+  above about 333,000 entries and a tree with extensions above 250,000; a listing now
+  answers until its walk and its matches exceed the allowance.
+  `Work.rows_visited` reports the rows a report read, and a report refused before it
+  reads anything reports none, where it claimed its whole allowance; one the shaping
+  takes over its allowance is refused with the rows it read.
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
   observing opened root) fails naming the path it refused, which for a backend that
