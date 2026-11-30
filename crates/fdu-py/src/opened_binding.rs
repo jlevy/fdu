@@ -1248,6 +1248,77 @@ impl PyOpenedIndex {
         read_response_dict(py, &response)
     }
 
+    /// fdu-perf prototype: one `flat` (or `continue`) page as columns instead of one
+    /// nested dict per row. Any other result falls back to the ordinary result dict
+    /// under `"result"`.
+    #[pyo3(signature = (projection, *, expected = None))]
+    fn read_flat_columns<'py>(
+        &self,
+        py: Python<'py>,
+        projection: Bound<'py, PyAny>,
+        expected: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let projection = parse_projection(projection, SystemTime::now())?;
+        let expected = expected.map(parse_version).transpose()?;
+        let response = py
+            .detach(|| self.inner.read(ReadRequest { projections: vec![projection], expected }))
+            .map_err(opened_py_err)?;
+        let out = PyDict::new(py);
+        out.set_item("version", version_dict(py, response.version)?)?;
+        out.set_item("work", work_dict(py, response.work)?)?;
+        let Some(ProjectionResult::Flat(page)) = response.results.first() else {
+            if let Some(result) = response.results.first() {
+                out.set_item("result", projection_result_dict(py, result)?)?;
+            }
+            return Ok(out);
+        };
+        let count = page.rows.len();
+        let paths = PyList::empty(py);
+        let extensions = PyList::empty(py);
+        let mut sizes = Vec::with_capacity(count * 8);
+        let mut mtimes = Vec::with_capacity(count * 8);
+        let mut kinds = Vec::with_capacity(count);
+        let mut ignored = Vec::with_capacity(count);
+        let mut complete = Vec::with_capacity(count);
+        let mut rollups: Vec<u8> = Vec::new();
+        for row in &page.rows {
+            paths.append(row.portable_path.as_str())?;
+            extensions.append(
+                row.classification.as_ref().and_then(fdu_core::classify::NameClassification::logical_extension),
+            )?;
+            sizes.extend_from_slice(&row.attrs.size.to_le_bytes());
+            mtimes.extend_from_slice(&row.attrs.mtime_ns.to_le_bytes());
+            kinds.push(row.kind as u8);
+            ignored.push(u8::from(row.ignored));
+            complete.push(match row.children_complete {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => 2,
+            });
+            if let Some(rollup) = row.rollup {
+                for value in [
+                    rollup.all.files,
+                    rollup.all.bytes,
+                    rollup.unignored.files,
+                    rollup.unignored.bytes,
+                ] {
+                    rollups.extend_from_slice(&value.to_le_bytes());
+                }
+                rollups.extend_from_slice(&rollup.all.newest_mtime_ns.unwrap_or(0).to_le_bytes());
+            }
+        }
+        out.set_item("portable_paths", paths)?;
+        out.set_item("logical_extensions", extensions)?;
+        out.set_item("sizes", pyo3::types::PyBytes::new(py, &sizes))?;
+        out.set_item("mtimes_ns", pyo3::types::PyBytes::new(py, &mtimes))?;
+        out.set_item("kinds", pyo3::types::PyBytes::new(py, &kinds))?;
+        out.set_item("ignored", pyo3::types::PyBytes::new(py, &ignored))?;
+        out.set_item("children_complete", pyo3::types::PyBytes::new(py, &complete))?;
+        out.set_item("directory_rollups", pyo3::types::PyBytes::new(py, &rollups))?;
+        out.set_item("next", page.next.map(|value| continuation_dict(py, value)).transpose()?)?;
+        Ok(out)
+    }
+
     /// Return the current version and state without requesting a projection.
     fn state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let response =

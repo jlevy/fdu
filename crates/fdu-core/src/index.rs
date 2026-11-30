@@ -12550,3 +12550,175 @@ mod tests {
         );
     }
 }
+
+// ---- fdu-perf measurement scaffolding (not for upstream as-is) ----------------------
+impl Index {
+    /// Measurement-only: attribute retained heap bytes to each component by cloning it
+    /// and reading the allocator's live-byte delta through `live`.
+    #[doc(hidden)]
+    #[allow(clippy::pedantic)]
+    pub fn perf_memory_breakdown(&self, live: &dyn Fn() -> (usize, usize)) -> Vec<(String, usize, usize)> {
+        fn measure<T>(live: &dyn Fn() -> (usize, usize), make: impl FnOnce() -> T) -> (usize, usize) {
+            let before = live();
+            let value = make();
+            let after = live();
+            drop(value);
+            (after.0.saturating_sub(before.0), after.1.saturating_sub(before.1))
+        }
+        let mut out: Vec<(String, usize, usize)> = Vec::new();
+        let mut push = |name: &str, v: (usize, usize)| out.push((name.to_string(), v.0, v.1));
+        push("sizeof_Slot", (std::mem::size_of::<Slot>(), 0));
+        push("sizeof_Entry", (std::mem::size_of::<Entry>(), 0));
+        push("sizeof_DirectoryEntry", (std::mem::size_of::<DirectoryEntry>(), 0));
+        push("sizeof_EntryId", (std::mem::size_of::<EntryId>(), 0));
+        push("sizeof_Option_EntryId", (std::mem::size_of::<Option<EntryId>>(), 0));
+        push("sizeof_Attrs", (std::mem::size_of::<Attrs>(), 0));
+        push("sizeof_RecentKey", (std::mem::size_of::<RecentKey>(), 0));
+        push("sizeof_InternedPartitionRollUp", (std::mem::size_of::<InternedPartitionRollUp>(), 0));
+        push("count_arena_len", (self.arena.len(), 0));
+        push("count_arena_capacity", (self.arena.capacity(), 0));
+        push("count_live", (self.live as usize, 0));
+        push("count_journal_commits", (self.journal.len(), 0));
+        push("count_journal_cost_estimate", (self.journal_cost, 0));
+        push("count_journal_capacity", (self.journal_capacity_bytes, 0));
+        let mut name_bytes = 0usize;
+        let mut name_cap = 0usize;
+        let mut dirs = 0usize;
+        let mut mutable_dirs = 0usize;
+        for slot in &self.arena {
+            if let Slot::Occupied { entry, .. } = slot {
+                name_bytes += entry.name.len();
+                name_cap += entry.name.capacity();
+                if let Some(directory) = entry.directory.as_deref() {
+                    dirs += 1;
+                    if matches!(directory.children, DirectoryChildren::Mutable(_)) {
+                        mutable_dirs += 1;
+                    }
+                }
+            }
+        }
+        push("count_dirs", (dirs, 0));
+        push("count_dirs_mutable_children", (mutable_dirs, 0));
+        push("count_name_bytes", (name_bytes, name_cap));
+        push("TOTAL_index_clone", measure(live, || self.clone()));
+        push("arena_deep(clone)", measure(live, || self.arena.clone()));
+        push("arena_slots_only(capacity*sizeof)", (self.arena.capacity() * std::mem::size_of::<Slot>(), 0));
+        // Names measured properly: clone all into a vec of boxed slices' sizes.
+        push(
+            "arena_names_heap(clone into Vec<OsString>)",
+            measure(live, || {
+                let mut names = Vec::new();
+                for slot in &self.arena {
+                    if let Slot::Occupied { entry, .. } = slot {
+                        names.push(entry.name.clone());
+                    }
+                }
+                names.shrink_to_fit();
+                names
+            }),
+        );
+        push(
+            "arena_directory_children_maps(clone)",
+            measure(live, || {
+                let mut maps = Vec::new();
+                for slot in &self.arena {
+                    if let Slot::Occupied { entry, .. } = slot {
+                        if let Some(directory) = entry.directory.as_deref() {
+                            maps.push(directory.children.clone());
+                        }
+                    }
+                }
+                maps
+            }),
+        );
+        push(
+            "arena_directory_rollups(clone)",
+            measure(live, || {
+                let mut rollups = Vec::new();
+                for slot in &self.arena {
+                    if let Slot::Occupied { entry, .. } = slot {
+                        if let Some(directory) = entry.directory.as_deref() {
+                            rollups.push(Box::new(directory.rollup.clone()));
+                        }
+                    }
+                }
+                rollups
+            }),
+        );
+        push("journal(clone)", measure(live, || self.journal.clone()));
+        if let Some(serving) = self.serving.as_deref() {
+            push("serving_TOTAL(clone)", measure(live, || serving.clone()));
+            push("serving.portable_entries(clone)", measure(live, || serving.portable_entries.clone()));
+            push("serving.portable_children(clone)", measure(live, || serving.portable_children.clone()));
+            push("serving.recent_files(clone)", measure(live, || serving.recent_files.clone()));
+            push("serving.semantic_by_directory(clone)", measure(live, || serving.semantic_by_directory.clone()));
+            push(
+                "serving.exact_name_by_directory(clone)",
+                measure(live, || serving.exact_name_by_directory.clone()),
+            );
+            push(
+                "serving.semantic+exact name interners(clone)",
+                measure(live, || {
+                    (
+                        serving.semantic_names.clone(),
+                        serving.semantic_ids.clone(),
+                        serving.exact_name_ids.clone(),
+                        serving.exact_names.clone(),
+                    )
+                }),
+            );
+            push("count_portable_entries", (serving.portable_entries.len(), 0));
+            push("count_recent_files", (serving.recent_files.len(), 0));
+            let portable_bytes: usize = serving.portable_entries.keys().map(|k| k.as_str().len()).sum();
+            push("count_portable_path_bytes", (portable_bytes, 0));
+        }
+        push("controls(clone)", measure(live, || self.controls.clone()));
+        push("content(clone)", measure(live, || self.content.clone()));
+        push(
+            "misc(verified,freshness,issues,ext interner)(clone)",
+            measure(live, || {
+                (
+                    self.verified.clone(),
+                    self.freshness_marks.clone(),
+                    self.issues.clone(),
+                    self.ext_names.clone(),
+                    self.ext_ids.clone(),
+                    self.active_reconciles.clone(),
+                )
+            }),
+        );
+        out
+    }
+}
+
+// ---- fdu-perf prototype P1: select before materializing ------------------------------
+impl Index {
+    /// The facts a selection reads about one retained entry, without building its row.
+    pub(crate) fn candidate_facts_of(&self, id: EntryId) -> (EntryKind, Attrs, bool) {
+        let entry = self.entry(id);
+        (entry.kind, entry.attrs, entry.ignored)
+    }
+
+    /// One retained entry's row from an owned native path and its already-retained
+    /// portable spelling, so neither is copied or re-escaped.
+    pub(crate) fn entry_value_owned(
+        &self,
+        id: EntryId,
+        path: PathBuf,
+        portable_path: crate::PortablePath,
+    ) -> crate::EntryValue {
+        let entry = self.entry(id);
+        let classification = (entry.kind == EntryKind::File && !crate::opened::read::perf_fast())
+            .then(|| self.types.classify_name(path.file_name().unwrap_or_default()));
+        crate::EntryValue {
+            path,
+            portable_path,
+            kind: entry.kind,
+            attrs: entry.attrs,
+            ignored: entry.ignored,
+            classification,
+            rollup: entry.kind.is_dir().then(|| partition_summary(entry.rollup())),
+            children_complete: entry.kind.is_dir().then(|| entry.directory().children_complete),
+        }
+    }
+}

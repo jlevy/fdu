@@ -221,6 +221,17 @@ fn open_fixture(root: &Path, options: OpenOptions) -> Result<OpenedIndex> {
 }
 
 impl OpenedIndex {
+    /// Measurement-only: see [`crate::Index::perf_memory_breakdown`].
+    #[doc(hidden)]
+    pub fn perf_memory_breakdown(
+        &self,
+        live: &dyn Fn() -> (usize, usize),
+    ) -> Result<Vec<(String, usize, usize)>> {
+        self.state.index.read_with(|index| index.perf_memory_breakdown(live))
+    }
+}
+
+impl OpenedIndex {
     /// The basis every opened root holds, stated once for every route into one.
     ///
     /// No analyzers, because an opened root runs none, and control state always observed,

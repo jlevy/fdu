@@ -502,6 +502,7 @@ fn validate_flat_selection(selection: &crate::query::EntrySelection) -> Result<(
 ///
 /// `Path::new` over the portable string splits components on `/` on every platform, and no
 /// portable component holds a separator of the platform that produced it.
+#[allow(dead_code)]
 fn portable_candidate<'a>(
     portable: &'a crate::PortablePath,
     row: &EntryValue,
@@ -779,11 +780,12 @@ fn flat_projection(
                 rows_visited: page.max_work,
             }));
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let mut row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        let (kind, attrs, ignored) = index.candidate_facts_of(*id);
+        if !selection.admits(&portable_candidate_facts(portable, kind, attrs, ignored)) {
             continue;
         }
+        let native = if perf_fast() { PathBuf::from(portable.as_str()) } else { index.path_of(*id).unwrap_or_default() };
+        let mut row = index.entry_value_owned(*id, native, portable.clone());
         if shape == crate::RowShape::Compact {
             row.rollup = None;
             row.children_complete = None;
@@ -846,9 +848,8 @@ fn aggregate_projection(
                 rows_visited: max_work,
             });
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        let (kind, attrs, ignored) = index.candidate_facts_of(*id);
+        if !selection.admits(&portable_candidate_facts(portable, kind, attrs, ignored)) {
             continue;
         }
         if matches == count_cap {
@@ -1359,4 +1360,30 @@ mod tests {
         assert!(filtered.needs_selection_walk());
         assert_eq!(report_work(&index, &filtered).total(), 2 + 2);
     }
+}
+
+/// [`portable_candidate`] from an entry's retained facts, before any row is built.
+fn portable_candidate_facts(
+    portable: &crate::PortablePath,
+    kind: crate::EntryKind,
+    attrs: crate::Attrs,
+    ignored: bool,
+) -> crate::query::Candidate<'_> {
+    let path = portable.as_str();
+    crate::query::Candidate {
+        relative: Path::new(path),
+        name: path.rsplit('/').next().unwrap_or(path),
+        kind,
+        bytes: attrs.size,
+        allocated: attrs.allocated,
+        times: attrs.times(),
+        ignored,
+    }
+}
+
+/// Measurement-only toggle (fdu-perf P1b): skip classification and path rebuild to bound
+/// what a row costs once neither allocates.
+pub(crate) fn perf_fast() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var_os("FDU_PERF_FAST").is_some())
 }
