@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01m8q1w11v0v7hvpc45ppa0ap1
-title: Every requested metric on every row, and a compact columnar format
+title: Every requested metric on every row (report answer model)
 kind: task
 status: open
 priority: 2
-version: 5
+version: 9
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 labels:
   - structure
@@ -15,9 +15,11 @@ dependencies:
   - type: blocks
     target: is-01m8q1w2gmt73w027g1g8w0q8e
   - type: blocks
-    target: is-01m8q1w5qs5sk1hgmyj4xky3ka
+    target: is-01m8qbdbgeqndxjz34yt7wa2eg
+  - type: blocks
+    target: is-01m8qbdd52r4cy045e1b79bqfx
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 created_at: 2026-11-30T20:20:48.823Z
-updated_at: 2026-11-30T20:25:22.022Z
+updated_at: 2026-11-30T23:09:21.518Z
 ---
-Treemap use case. (1) Answer model: list and tree rows carry every requested metric (files, bytes, allocated bytes, and each requested content metric per population: code, comment, blank lines; words), not one sort_value, with optional per-directory language breakdowns; this is the next report schema version. (2) A compact columnar --format that serializes the same answer as named columnar tables with a parent-id directory table, plain, zstd, or gzip, parsing back to the same value as the JSON report (design principle: formats are serializations, not features), and honoring the same display bounds and exact remainders, including a heaviest-first node budget as Metabrowser's treemap uses. Name populations and measures as File Rollup Format v0.1 does so Metabrowser can adopt it directly. Engine first, presented by the CLI and Python in parity. Today's list JSON gives one metric per run at about 761 bytes per row; a columnar encoding measured about 84.
+Treemap use case, first step (PR #229 review A3, A10, A19, A23). List and tree rows carry every requested metric -- files, bytes, allocated bytes, and each requested content metric per population (code, comment, blank lines; words) -- not one sort_value; tree file nodes carry their classification so a tree consumer can color by language; optional per-directory language breakdowns. This is the next report schema version, presented by the CLI and Python in parity. It is new roll-up state, not only output: ContentRollUp holds one total today, and per-population content metrics and a per-directory language mix are new. Measure objects hold additive metrics only; pooled estimates (document_words, pages) go beside them, since they do not partition. Name populations and measures as File Rollup Format v0.1 does. The compact columnar serialization and the row-field projection are split out as fdu-1blp; the Metabrowser path at an opened root is fdu-77wc.
