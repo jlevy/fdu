@@ -120,19 +120,51 @@ std::thread_local! {
 pub const DEFAULT_JOURNAL_CAPACITY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Identifier for an entry within an [`Index`] arena.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+///
+/// Eight bytes, and so is an `Option<EntryId>`: the slot is stored complemented in a
+/// `NonZeroU32`, so the one slot number no arena reaches, `u32::MAX`, is the value that
+/// spells `None`, and every entry's parent link costs no tag. Ids order by slot, then
+/// generation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryId {
-    slot: u32,
-    generation: u64,
+    /// `!slot`, never zero.
+    slot: std::num::NonZeroU32,
+    /// How many times the slot had been freed when this entry took it
+    /// (`Index::free` retires a slot rather than wrap this).
+    generation: u32,
 }
 
 impl EntryId {
     /// The root entry. Always present, never removed.
-    pub const ROOT: EntryId = EntryId { slot: 0, generation: 0 };
+    pub const ROOT: EntryId = EntryId::new(0, 0);
+
+    /// The id of the entry in arena slot `slot` at `generation`.
+    ///
+    /// # Panics
+    ///
+    /// For `u32::MAX`, the one slot number an id cannot name. An arena that long would
+    /// hold four billion entries.
+    const fn new(slot: u32, generation: u32) -> Self {
+        let Some(slot) = std::num::NonZeroU32::new(!slot) else {
+            panic!("index arena exceeded u32 capacity");
+        };
+        Self { slot, generation }
+    }
+
+    /// The id of the entry at an arena position, as [`Self::new`].
+    fn at(slot: usize, generation: u32) -> Self {
+        Self::new(u32::try_from(slot).expect("index arena exceeded u32 capacity"), generation)
+    }
+
+    /// The arena slot as a number.
+    #[inline]
+    const fn slot_number(self) -> u32 {
+        !self.slot.get()
+    }
 
     #[inline]
     const fn idx(self) -> usize {
-        self.slot as usize
+        self.slot_number() as usize
     }
 
     /// The arena slot this id names, for a reader that keeps one value per entry in a
@@ -146,8 +178,48 @@ impl EntryId {
     }
 }
 
+impl PartialOrd for EntryId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EntryId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.slot_number(), self.generation).cmp(&(other.slot_number(), other.generation))
+    }
+}
+
+impl std::fmt::Debug for EntryId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EntryId")
+            .field("slot", &self.slot_number())
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
 /// Index-private extension identity.
 type ExtId = u32;
+
+/// An optional [`ExtId`] in four bytes rather than eight, as each entry stores it: the id
+/// is stored complemented, so the one id the interner never issues, `u32::MAX`, spells
+/// `None`.
+#[derive(Clone, Copy, Debug)]
+struct PackedExtId(Option<std::num::NonZeroU32>);
+
+impl PackedExtId {
+    fn new(id: Option<ExtId>) -> Self {
+        Self(id.map(|id| {
+            std::num::NonZeroU32::new(!id).expect("the extension interner never issues u32::MAX")
+        }))
+    }
+
+    fn get(self) -> Option<ExtId> {
+        self.0.map(|id| !id.get())
+    }
+}
 
 /// Per-extension tally within a roll-up.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -603,7 +675,7 @@ impl<'a> Iterator for ResumedChildren<'a> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
         }
@@ -745,14 +817,28 @@ impl DirectoryEntry {
     }
 }
 
+/// One retained entry: the whole of an occupied arena slot.
+///
+/// Every field is sized for the slot, which every entry of every index pays for
+/// (`reusable_entry_keeps_directory_state_out_of_line` holds the budget): the parent link
+/// and extension take four bytes of tag-free optional each, the name is a boxed slice
+/// without a spare capacity word, and the generation and revision are `u32`s that never
+/// repeat a value (`Index::free`, `Index::bump_revision`).
 #[derive(Clone, Debug)]
 struct Entry {
     parent: Option<EntryId>,
-    name: OsString,
+    name: Box<OsStr>,
+    /// The slot's generation while this entry holds it: the second half of its
+    /// [`EntryId`], kept here so the slot needs no word beside the entry for it.
+    generation: u32,
+    /// Changes on direct metadata updates. Together with the generation this detects
+    /// present-state ABA races. A guard reads it through `Index::revision_stamp`, never
+    /// directly, because the index's revision epoch completes it.
+    revision: u32,
     /// Interned extension, computed once at insert. Files only; `None` elsewhere and
     /// for files without an extension. Precomputing it here is what lets
     /// `contribution` run without a string allocation or an interner borrow.
-    ext_id: Option<ExtId>,
+    ext_id: PackedExtId,
     /// Effective fixed-control classification, including an ignored ancestor.
     ignored: bool,
     /// Where this entry's metadata came from.
@@ -763,9 +849,6 @@ struct Entry {
     source: Source,
     kind: EntryKind,
     attrs: Attrs,
-    /// Changes on direct metadata updates. Together with the arena generation this
-    /// detects present-state ABA races.
-    revision: u64,
     /// Child topology, subtree roll-ups, and discovery state exist only for directories.
     /// Keeping them behind one pointer prevents every file from paying for two roll-up
     /// planes and an empty child map.
@@ -787,15 +870,25 @@ impl Entry {
         let NewEntry { parent, name, ext_id, ignored, source, kind, attrs } = entry;
         Self {
             parent,
-            name,
-            ext_id,
+            name: name.into_boxed_os_str(),
+            // `Index::alloc` sets the generation of the slot it places this entry in.
+            generation: 0,
+            revision: 0,
+            ext_id: PackedExtId::new(ext_id),
             ignored,
             source,
             kind,
             attrs,
-            revision: 0,
             directory: kind.is_dir().then(|| Box::new(DirectoryEntry::new(children_complete))),
         }
+    }
+
+    fn ext_id(&self) -> Option<ExtId> {
+        self.ext_id.get()
+    }
+
+    fn name(&self) -> &OsStr {
+        &self.name
     }
 
     fn new_detached(new_entry: NewEntry, children_complete: bool) -> Self {
@@ -987,10 +1080,13 @@ fn unmerge_semantic_map(
     }
 }
 
+/// One arena position. An occupied slot is exactly its entry, which carries the slot's
+/// generation; a free one keeps the generation its next entry takes. A slot whose
+/// generation is spent is free and on no free list (`Index::free`).
 #[derive(Clone, Debug)]
 enum Slot {
-    Occupied { generation: u64, entry: Entry },
-    Free { generation: u64, next_free: Option<u32> },
+    Occupied(Entry),
+    Free { generation: u32, next_free: Option<u32> },
 }
 
 /// The spare slots an arena keeps once bulk construction ends, as a fraction of its
@@ -1018,8 +1114,8 @@ const fn fitted_arena_capacity(len: usize) -> usize {
 
 fn retained_parent(arena: &[Slot], id: EntryId) -> Option<EntryId> {
     match arena.get(id.idx()) {
-        Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry.parent,
-        Some(Slot::Occupied { .. } | Slot::Free { .. }) | None => {
+        Some(Slot::Occupied(entry)) if entry.generation == id.generation => entry.parent,
+        Some(Slot::Occupied(_) | Slot::Free { .. }) | None => {
             panic!("internal entry handle must be live: {id:?}")
         }
     }
@@ -1235,6 +1331,9 @@ pub struct Index {
     arena: Vec<Slot>,
     free_head: Option<u32>,
     live: u64,
+    /// The high half of every revision stamp (`Self::revision_stamp`): how many times an
+    /// entry's `u32` revision has wrapped.
+    revision_epoch: u64,
     clock: Clock,
     journal: VecDeque<Commit>,
     journal_cost: usize,
@@ -1467,7 +1566,7 @@ impl<'a> Iterator for IndexChildren<'a> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
         }
@@ -1485,7 +1584,7 @@ impl DoubleEndedIterator for IndexChildren<'_> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next_back()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => {
                 children.next_back().map(|(name, id)| (name.as_os_str(), *id))
@@ -2315,10 +2414,7 @@ impl DetachedIndexBuilder {
         gained.sort_unstable();
         gained.dedup();
         for slot in gained {
-            let parent = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: 0,
-            };
+            let parent = EntryId::at(slot, 0);
             self.index.sort_detached_children(parent);
         }
         self.index.folded = Some(folded);
@@ -2333,10 +2429,7 @@ impl DetachedIndexBuilder {
         // bottom-up traversal. Direct contributions were merged during the pipelined
         // build; only completed directory descendants remain to propagate here.
         for slot in (1..self.index.arena.len()).rev() {
-            let id = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: 0,
-            };
+            let id = EntryId::at(slot, 0);
             if !self.index.entry(id).kind.is_dir() {
                 continue;
             }
@@ -2469,8 +2562,9 @@ impl Index {
         Self {
             root_path: root_path.into(),
             scope,
-            arena: vec![Slot::Occupied { generation: 0, entry: root }],
+            arena: vec![Slot::Occupied(root)],
             free_head: None,
+            revision_epoch: 0,
             live: 1,
             clock: Clock::ZERO,
             journal: VecDeque::new(),
@@ -3179,7 +3273,7 @@ impl Index {
                 match transition {
                     DiscoveryTransition::Begin => {
                         for slot in &mut self.arena {
-                            if let Slot::Occupied { entry, .. } = slot {
+                            if let Slot::Occupied(entry) = slot {
                                 if entry.kind == EntryKind::Dir {
                                     entry.directory_mut().children_complete = false;
                                 }
@@ -3684,7 +3778,7 @@ impl Index {
     pub(crate) fn set_initial_freshness(&mut self, complete: bool) {
         if complete {
             for slot in &mut self.arena {
-                if let Slot::Occupied { entry, .. } = slot {
+                if let Slot::Occupied(entry) = slot {
                     if entry.kind == EntryKind::Dir {
                         entry.directory_mut().children_complete = true;
                     }
@@ -3708,10 +3802,10 @@ impl Index {
         }
         debug_assert!(
             self.arena.iter().all(|slot| match slot {
-                Slot::Occupied { entry, .. } if entry.kind.is_dir() => {
+                Slot::Occupied(entry) if entry.kind.is_dir() => {
                     entry.directory().children_complete
                 }
-                Slot::Occupied { .. } | Slot::Free { .. } => true,
+                Slot::Occupied(_) | Slot::Free { .. } => true,
             }),
             "a detached builder allocates every directory as listed in full"
         );
@@ -3744,7 +3838,7 @@ impl Index {
             return;
         }
         for slot in &mut self.arena {
-            if let Slot::Occupied { entry, .. } = slot {
+            if let Slot::Occupied(entry) = slot {
                 if entry.kind.is_dir() {
                     entry.directory_mut().children_complete = false;
                 }
@@ -3772,16 +3866,13 @@ impl Index {
         // directory outside those boundaries therefore has its complete in-scope
         // listing. In particular, never promote descendants of a failed listing.
         for slot in 0..self.arena.len() {
-            let Slot::Occupied { generation, entry } = &self.arena[slot] else {
+            let Slot::Occupied(entry) = &self.arena[slot] else {
                 continue;
             };
             if !entry.kind.is_dir() {
                 continue;
             }
-            let id = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: *generation,
-            };
+            let id = EntryId::at(slot, entry.generation);
             let Some(path) = self.path_of(id) else {
                 continue;
             };
@@ -4042,16 +4133,13 @@ impl Index {
                     .collect()
             };
             for slot in 0..self.arena.len() {
-                let Slot::Occupied { generation, entry } = &self.arena[slot] else {
+                let Slot::Occupied(entry) = &self.arena[slot] else {
                     continue;
                 };
                 if !entry.kind.is_dir() || !entry.directory().children_complete {
                     continue;
                 }
-                let id = EntryId {
-                    slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                    generation: *generation,
-                };
+                let id = EntryId::at(slot, entry.generation);
                 let Some(directory) = self.path_of(id) else {
                     continue;
                 };
@@ -4145,7 +4233,7 @@ impl Index {
             && !self.issues.iter().any(|issue| issue.kind != crate::IssueKind::ObservationGap)
             && self.state.issues.omitted == 0
             && self.arena.iter().all(|slot| {
-                let Slot::Occupied { entry, .. } = slot else {
+                let Slot::Occupied(entry) = slot else {
                     return true;
                 };
                 entry.kind != EntryKind::Dir || entry.directory().children_complete
@@ -4711,7 +4799,7 @@ impl Index {
     ///
     /// `None` for anything else, or for a file an index kept no bucket for.
     pub(crate) fn ext_bucket_of(&self, id: EntryId) -> Option<&str> {
-        let ext_id = self.try_entry(id)?.ext_id?;
+        let ext_id = self.try_entry(id)?.ext_id()?;
         self.ext_names.get(ext_id as usize)?.as_deref()
     }
 
@@ -4804,7 +4892,7 @@ impl Index {
         while let Some(node) = current {
             let entry = self.try_entry(node)?;
             if entry.parent.is_some() {
-                let name = entry.name.as_os_str();
+                let name = entry.name();
                 if let Some(slot) = inline.get_mut(depth) {
                     *slot = name;
                 } else {
@@ -4912,7 +5000,7 @@ impl Index {
     ) -> Option<(T, PathBuf)> {
         let mut least: Option<(T, PathBuf)> = None;
         for (slot, cell) in self.arena.iter().enumerate() {
-            let Slot::Occupied { generation, entry } = cell else { continue };
+            let Slot::Occupied(entry) = cell else { continue };
             if entry.kind != EntryKind::Dir || entry.parent.is_none() {
                 continue;
             }
@@ -4921,8 +5009,7 @@ impl Index {
                 continue;
             }
             let Some(found) = wanted(identity) else { continue };
-            let id =
-                EntryId { slot: u32::try_from(slot).unwrap_or(u32::MAX), generation: *generation };
+            let id = EntryId::at(slot, entry.generation);
             if self.newest_activity_below(id).is_none() {
                 continue;
             }
@@ -5185,7 +5272,7 @@ impl Index {
                 {
                     continue;
                 }
-                if !visit(id, entry.revision, entry.attrs, relative_path) {
+                if !visit(id, self.revision_stamp(entry), entry.attrs, relative_path) {
                     let resume = ListingResume { position, last: name.to_os_string() };
                     walk.listing = Some((parent, parent_path, resume));
                     return;
@@ -5325,7 +5412,7 @@ impl Index {
             return AnalysisApplyOutcome::Stale;
         };
         if entry.kind != EntryKind::File
-            || entry.revision != candidate.revision
+            || self.revision_stamp(entry) != candidate.revision
             || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
         {
             return AnalysisApplyOutcome::Stale;
@@ -5352,7 +5439,7 @@ impl Index {
             return AnalysisApplyOutcome::Stale;
         };
         if entry.kind != EntryKind::File
-            || entry.revision != candidate.revision
+            || self.revision_stamp(entry) != candidate.revision
             || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
             || self.classify(&candidate.relative_path) != candidate.classification
         {
@@ -5382,8 +5469,8 @@ impl Index {
 
     fn try_entry(&self, id: EntryId) -> Option<&Entry> {
         match self.arena.get(id.idx())? {
-            Slot::Occupied { generation, entry } if *generation == id.generation => Some(entry),
-            Slot::Occupied { .. } | Slot::Free { .. } => None,
+            Slot::Occupied(entry) if entry.generation == id.generation => Some(entry),
+            Slot::Occupied(_) | Slot::Free { .. } => None,
         }
     }
 
@@ -5974,16 +6061,37 @@ impl Index {
     fn identity(&self, id: EntryId) -> EntryIdentity {
         let entry = self.entry(id);
         EntryIdentity::new(
-            id.slot,
-            id.generation,
-            entry.revision,
+            id.slot_number(),
+            u64::from(id.generation),
+            self.revision_stamp(entry),
             entry.directory.as_deref().map_or(0, |directory| directory.children_revision),
             entry.kind.is_dir(),
         )
     }
 
-    fn bump_revision(entry: &mut Entry) {
-        entry.revision = entry.revision.checked_add(1).expect("entry revision exhausted");
+    /// The revision a guard captures and compares for one entry: the index's revision
+    /// epoch above the entry's own `u32` revision.
+    ///
+    /// No two states of one entry share a stamp. Within an epoch an entry's revision only
+    /// rises; the update that would wrap any entry's revision starts the next epoch
+    /// instead ([`Self::bump_revision`]), which moves every stamp at once, so a guard
+    /// captured before it fails afterwards even for an entry that did not change, and the
+    /// producer re-observes, as after any race. A stamp could repeat only after 2^32
+    /// epochs, each of them four billion updates of one entry.
+    fn revision_stamp(&self, entry: &Entry) -> u64 {
+        (self.revision_epoch << 32) | u64::from(entry.revision)
+    }
+
+    /// Record one direct metadata update of `id` for its guards.
+    fn bump_revision(&mut self, id: EntryId) {
+        let entry = self.entry_mut(id);
+        if let Some(revision) = entry.revision.checked_add(1) {
+            entry.revision = revision;
+        } else {
+            entry.revision = 0;
+            self.revision_epoch =
+                self.revision_epoch.checked_add(1).expect("entry revision epoch exhausted");
+        }
     }
 
     fn bump_children_revision(entry: &mut Entry) {
@@ -5996,7 +6104,7 @@ impl Index {
         let children = &self.entry(parent).directory.as_deref()?.children;
         match children {
             DirectoryChildren::Sorted(ids) => ids
-                .binary_search_by(|id| self.entry(*id).name.as_os_str().cmp(name))
+                .binary_search_by(|id| self.entry(*id).name().cmp(name))
                 .ok()
                 .map(|position| ids[position]),
             DirectoryChildren::Mutable(children) => children.get(name).copied(),
@@ -6018,8 +6126,10 @@ impl Index {
             DirectoryChildren::Mutable(_) => return,
         };
         let expected = ids.len();
-        let children =
-            ids.into_iter().map(|id| (self.entry(id).name.clone(), id)).collect::<BTreeMap<_, _>>();
+        let children = ids
+            .into_iter()
+            .map(|id| (self.entry(id).name.to_os_string(), id))
+            .collect::<BTreeMap<_, _>>();
         assert_eq!(
             children.len(),
             expected,
@@ -6072,16 +6182,14 @@ impl Index {
         debug_assert!(parent.idx() < child.idx(), "cold parents must precede descendants");
         let (parents, children) = self.arena.split_at_mut(child.idx());
         let child_rollup = match &children[0] {
-            Slot::Occupied { generation, entry } if *generation == child.generation => {
-                entry.rollup()
-            }
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(entry) if entry.generation == child.generation => entry.rollup(),
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("detached child handle must be live: {child:?}")
             }
         };
         let parent_entry = match &mut parents[parent.idx()] {
-            Slot::Occupied { generation, entry } if *generation == parent.generation => entry,
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(entry) if entry.generation == parent.generation => entry,
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("detached parent handle must be live: {parent:?}")
             }
         };
@@ -6105,8 +6213,8 @@ impl Index {
 
     fn entry_mut(&mut self, id: EntryId) -> &mut Entry {
         match self.arena.get_mut(id.idx()) {
-            Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry,
-            Some(Slot::Occupied { .. } | Slot::Free { .. }) | None => {
+            Some(Slot::Occupied(entry)) if entry.generation == id.generation => entry,
+            Some(Slot::Occupied(_) | Slot::Free { .. }) | None => {
                 panic!("internal entry handle must be live: {id:?}")
             }
         }
@@ -6133,37 +6241,48 @@ impl Index {
         self.arena.capacity() <= fitted_arena_capacity(self.arena.len())
     }
 
-    fn alloc(&mut self, entry: Entry) -> EntryId {
+    fn alloc(&mut self, mut entry: Entry) -> EntryId {
         crate::counters::bump(|c| c.entries_allocated += 1);
         self.live += 1;
         if let Some(free_slot) = self.free_head {
             let free_idx = free_slot as usize;
             let (generation, next) = match &self.arena[free_idx] {
                 Slot::Free { generation, next_free } => (*generation, *next_free),
-                Slot::Occupied { .. } => unreachable!("free list pointed at a live slot"),
+                Slot::Occupied(_) => unreachable!("free list pointed at a live slot"),
             };
             self.free_head = next;
-            self.arena[free_idx] = Slot::Occupied { generation, entry };
-            return EntryId { slot: free_slot, generation };
+            entry.generation = generation;
+            self.arena[free_idx] = Slot::Occupied(entry);
+            return EntryId::new(free_slot, generation);
         }
-        let slot = u32::try_from(self.arena.len()).expect("index arena exceeded u32 capacity");
-        let id = EntryId { slot, generation: 0 };
-        self.arena.push(Slot::Occupied { generation: 0, entry });
+        let id = EntryId::at(self.arena.len(), 0);
+        entry.generation = 0;
+        self.arena.push(Slot::Occupied(entry));
         id
     }
 
+    /// Free a live entry's slot for reuse under the next generation.
+    ///
+    /// A slot whose generation is already `u32::MAX` is retired instead: it stays free and
+    /// joins no free list, so no later entry can take an id that an earlier one held. That
+    /// costs one empty slot for each four billion entries a single slot has held, where
+    /// wrapping the generation would let a stale id name a live entry.
     fn free(&mut self, id: EntryId) {
         let next_generation = match &self.arena[id.idx()] {
-            Slot::Occupied { generation, .. } if *generation == id.generation => {
-                generation.checked_add(1).expect("entry generation exhausted")
+            Slot::Occupied(entry) if entry.generation == id.generation => {
+                entry.generation.checked_add(1)
             }
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("internal entry handle must be live: {id:?}")
             }
         };
-        self.arena[id.idx()] =
-            Slot::Free { generation: next_generation, next_free: self.free_head };
-        self.free_head = Some(id.slot);
+        self.arena[id.idx()] = match next_generation {
+            Some(generation) => {
+                let next_free = self.free_head.replace(id.slot_number());
+                Slot::Free { generation, next_free }
+            }
+            None => Slot::Free { generation: id.generation, next_free: None },
+        };
         self.live -= 1;
     }
 
@@ -6328,7 +6447,11 @@ impl Index {
             self.ext_refcounts[slot] = 1;
             id
         } else {
-            let id = ExtId::try_from(self.ext_names.len()).expect("extension interner exhausted");
+            // `ExtId::MAX` is never issued: `PackedExtId` spells `None` with it.
+            let id = ExtId::try_from(self.ext_names.len())
+                .ok()
+                .filter(|id| *id != ExtId::MAX)
+                .expect("extension interner exhausted");
             self.ext_names.push(Some(name.to_string()));
             self.ext_refcounts.push(1);
             id
@@ -6399,7 +6522,7 @@ impl Index {
                 let newest_activity = entry.attrs.times().max(entry.rollup().newest_activity);
                 InternedPartitionRollUp { all, unignored, newest_activity }
             }
-            EntryKind::File => Self::file_contribution(&entry.attrs, entry.ext_id, entry.ignored),
+            EntryKind::File => Self::file_contribution(&entry.attrs, entry.ext_id(), entry.ignored),
             // Counted nowhere but in activity: a symlink or other object holds no bytes a
             // roll-up sums, but creating or changing one is activity in every directory
             // above it.
@@ -6677,7 +6800,7 @@ impl Index {
             let previous = root.attrs;
             root.attrs = attrs;
             root.source = source;
-            Self::bump_revision(root);
+            self.bump_revision(EntryId::ROOT);
             stats.updated += 1;
             effects.change(|| EffectiveChange::Updated {
                 path: PathBuf::new(),
@@ -6736,7 +6859,7 @@ impl Index {
                     let previous = entry.attrs;
                     entry.attrs = attrs;
                     entry.source = source;
-                    Self::bump_revision(entry);
+                    self.bump_revision(id);
                     // Each clock moves on its own: a later time raises the ancestors'
                     // activity, and only an earlier time that was the parent's maximum can
                     // have left one stale ([`Self::may_hold_maximum`]), which queues the
@@ -6774,7 +6897,7 @@ impl Index {
                 let previous = entry.attrs;
                 entry.attrs = attrs;
                 entry.source = source;
-                Self::bump_revision(entry);
+                self.bump_revision(id);
                 let new = self.contribution(id);
                 self.merge_upward(Some(parent), &new);
                 self.insert_serving_entry(path, kind, attrs, id);
@@ -6942,7 +7065,7 @@ impl Index {
                 .expect("removed subtree entry is live")
                 .map(|(name, child)| (name.to_os_string(), child))
                 .collect();
-            let ext_id = entry.ext_id;
+            let ext_id = entry.ext_id();
             for (name, child) in children {
                 queue.push_back((child, path.join(name)));
             }
@@ -7279,19 +7402,24 @@ mod tests {
     use crate::engine_contract::ObservationOp;
     use std::sync::{Arc, Barrier};
 
+    /// Every entry of every index pays for one arena slot, so the slot is exactly its entry
+    /// and the entry holds nothing every file does not need: directory state sits behind
+    /// one pointer, a parent link needs no tag, and the generation lives in the entry.
+    ///
+    /// The budget is the slot diet's (performance-frontier research, finding 6 and H22):
+    /// the public 48-byte `Attrs`, a boxed name, the directory pointer, and the parent
+    /// link, generation, revision, extension, and three one-byte facts at their narrowest.
     #[test]
     fn reusable_entry_keeps_directory_state_out_of_line() {
         let entry_bytes = std::mem::size_of::<Entry>();
-        let slot_bytes = std::mem::size_of::<Slot>();
-
-        assert!(
-            entry_bytes <= 136,
-            "common entry storage must not inline directory-only maps and roll-ups: {entry_bytes} bytes"
+        assert_eq!(
+            std::mem::size_of::<Option<EntryId>>(),
+            std::mem::size_of::<EntryId>(),
+            "a parent link needs no tag"
         );
-        assert!(
-            slot_bytes <= entry_bytes + 16,
-            "the arena slot must not add a second per-entry allocation: entry={entry_bytes}, slot={slot_bytes}"
-        );
+        assert_eq!(std::mem::size_of::<Slot>(), entry_bytes, "an occupied slot is its entry");
+        #[cfg(target_pointer_width = "64")]
+        assert!(entry_bytes <= 96, "an entry fits the slot budget: {entry_bytes} bytes");
     }
 
     /// The maintained activity costs each directory one `i64` per clock, not an
@@ -8726,6 +8854,86 @@ mod tests {
         assert_eq!(outcome.stats.stale, 1);
         assert!(outcome.commit.is_none());
         assert!(index.lookup(Path::new("file.txt")).is_none());
+    }
+
+    /// An entry's `u32` revision may come back to a value a guard captured, after four
+    /// billion updates, and the guard must still fail: the update that wrapped it started a
+    /// new revision epoch, so no two states of one entry share a stamp.
+    #[test]
+    fn a_wrapped_revision_never_matches_a_guard_from_before_the_wrap() {
+        let mut index = Index::new("/root");
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(10, 1),
+        )]));
+        let id = index.lookup(Path::new("file.txt")).expect("file");
+        index.entry_mut(id).revision = u32::MAX;
+        let baseline = index.expectation(Path::new("file.txt"));
+        let delayed = Observation::from_ops(vec![ObservationOp::if_state(
+            upsert("file.txt", EntryKind::File, file_attrs(20, 2)),
+            baseline,
+        )]);
+
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(30, 3),
+        )]));
+        assert_eq!(index.entry(id).revision, 0, "this update wrapped the revision");
+        // Stands in for the four billion updates that bring the revision back to where the
+        // guard saw it, the last of them restoring the attributes it saw too.
+        index.entry_mut(id).revision = u32::MAX - 1;
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(10, 1),
+        )]));
+        assert_eq!(index.entry(id).revision, u32::MAX);
+        let outcome = index.apply_ok(&delayed);
+
+        assert_eq!(outcome.stats.stale, 1);
+        assert!(outcome.commit.is_none());
+        assert_eq!(index.attrs(Path::new("file.txt")).expect("file").size, 10);
+    }
+
+    /// A slot whose generation is spent is retired rather than wrapped: freeing it puts it
+    /// on no free list, so no later entry takes an id that an earlier one held.
+    #[test]
+    fn a_spent_generation_retires_its_slot() {
+        let mut index = Index::new("/root");
+        let floating = |index: &mut Index| {
+            index.alloc(Entry::new(
+                NewEntry {
+                    parent: Some(EntryId::ROOT),
+                    name: OsString::from("floating"),
+                    ext_id: None,
+                    ignored: false,
+                    source: Source::Scanned,
+                    kind: EntryKind::File,
+                    attrs: file_attrs(1, 1),
+                },
+                true,
+            ))
+        };
+        let first = floating(&mut index);
+        index.free(first);
+        let reused = floating(&mut index);
+        assert_eq!(
+            (reused.slot_number(), reused.generation),
+            (first.slot_number(), first.generation + 1),
+            "a freed slot is reused at its next generation"
+        );
+
+        index.entry_mut(reused).generation = u32::MAX;
+        let spent = EntryId::new(reused.slot_number(), u32::MAX);
+        index.free(spent);
+        let fresh = floating(&mut index);
+
+        assert_ne!(fresh.slot_number(), spent.slot_number(), "a spent slot is never reissued");
+        assert!(index.try_entry(spent).is_none());
+        index.free(fresh);
+        assert_eq!(index.len(), 1);
     }
 
     /// A delayed conditional upsert whose baseline moved to exactly its target is no

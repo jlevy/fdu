@@ -85,6 +85,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reserves, as Windows does.
   No answer or public API changed.
 
+- Each entry an index retains takes 96 bytes instead of 136, on every route that keeps
+  one: a detached index, a loaded snapshot, and an opened root.
+  Its parent link, generation, revision, and extension take four bytes each with no tag,
+  its name is stored without a spare capacity word, and its arena slot holds nothing
+  beside it. Guards against a recycled slot or a changed entry hold exactly as before: a
+  slot that has been reused four billion times is retired instead of reused again, and a
+  revision that wraps starts a new epoch, so a guard never matches a state it did not
+  see. Live heap per entry on a 301,108-entry synthetic tree fell from 198 to 149 bytes
+  for a detached index, from 293 to 238 for a loaded snapshot, and from 636 to 550 for
+  an opened root, whose resident memory fell 13%, from 186 to 162 MiB. No answer,
+  snapshot format, or public API changed.
+
 ### Fixed
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python
