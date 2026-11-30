@@ -120,6 +120,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tree does not; and once 64 had accumulated, a later issue that explains a partial
   answer, such as a permission refusal, was counted as omitted instead of shown.
   The change stream still carries each gap as its `invalidate` record.
+  A gap whose cause a read does not repair stays: when a directory’s watch cannot be
+  registered, as at the system’s inotify watch limit, the new reason
+  `WatchRegistrationFailed` (Python `watch_registration_failed`) keeps its
+  `observation_gap` error, and its subtree `stale`, until the directory is watched or
+  removed. Such a failure was reported as `WatchOverflow`, and its subtree read fresh
+  again once it was reconciled.
 
 ## [0.6.0] - 2026-11-12
 

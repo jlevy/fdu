@@ -149,6 +149,15 @@ enum Pending {
     Escalate(InvalidateReason),
 }
 
+impl Pending {
+    const fn escalated(self) -> Option<InvalidateReason> {
+        match self {
+            Self::Verify { .. } => None,
+            Self::Escalate(reason) => Some(reason),
+        }
+    }
+}
+
 /// What a backend's rename events promise about the rename's other side.
 ///
 /// Scoping a rename to the paths it names is sound only when every side of it that lies
@@ -233,8 +242,19 @@ struct CoalescedIntent {
 ///   refusal notify meets there: notify registers it before anything is made inside it,
 ///   and each directory made inside it afterwards arrives as its own create;
 /// - a refused directory again when an event names it (becoming readable is such an event);
+/// - a directory whose registration failed another way, a watch limit among them, again
+///   when an event names it or an escalation covers it ([`Self::failed`]);
 /// - after an escalation, what a shallow directory gained while events were lost, leaving
 ///   every watch in place alone.
+///
+/// A registration that fails another way than a refusal leaves the directory unobserved,
+/// which a read does not repair, so it is reported as
+/// [`InvalidateReason::WatchRegistrationFailed`]: the index keeps the gap, and the scope
+/// `Stale`, until a later registration succeeds and is reported as a registration race
+/// ([`InvalidateReason::WatchSetupRace`]). notify's own runtime registrations, of what is
+/// created or moved into a directory it watches recursively, report their watch limit
+/// without a scope the plan could try again, so the worker reports it for the whole root,
+/// for as long as the watch runs.
 ///
 /// Each directory the plan newly watches is relisted as a registration race, whatever
 /// [`WatchConfig::relist_new_dirs`] says, because its watch came after the batch settled,
@@ -254,6 +274,10 @@ struct WatchPlan {
     deep: BTreeSet<PathBuf>,
     /// Directories the system refused to watch, tried again when an event names one.
     refused: BTreeSet<PathBuf>,
+    /// Directories whose registration failed another way than a refusal, a watch limit
+    /// among them, tried again when an event names one or an escalation covers it. Each
+    /// was reported as not observed, and is reported watched once a registration succeeds.
+    failed: BTreeSet<PathBuf>,
 }
 
 /// Where one failed registration stopped, relative to the directory it was for.
@@ -324,7 +348,7 @@ impl WatchPlan {
     /// Paths order by component, so what is below `path` sorts right after it, one range of
     /// each set.
     fn forget(&mut self, path: &Path) {
-        for set in [&mut self.shallow, &mut self.deep, &mut self.refused] {
+        for set in [&mut self.shallow, &mut self.deep, &mut self.refused, &mut self.failed] {
             let below: Vec<PathBuf> = set
                 .range::<Path, _>((std::ops::Bound::Included(path), std::ops::Bound::Unbounded))
                 .take_while(|planned| planned.starts_with(path))
@@ -465,7 +489,7 @@ enum Look {
     Created,
     /// It was moved in: register it, and find any refusal below it.
     Arrived,
-    /// Register it again; it was refused.
+    /// Register it again; it was refused, or its registration failed.
     Retry,
 }
 
@@ -500,7 +524,7 @@ impl NativeWatch {
             let path = absolute(relative);
             match pending {
                 Pending::Verify { relist_if_dir, renamed } => {
-                    if self.plan.refused.contains(&path) {
+                    if self.plan.refused.contains(&path) || self.plan.failed.contains(&path) {
                         look(path, Look::Retry);
                     } else if *renamed {
                         look(path, Look::Arrived);
@@ -523,6 +547,7 @@ impl NativeWatch {
                             self.plan
                                 .refused
                                 .iter()
+                                .chain(&self.plan.failed)
                                 .filter(|planned| planned.starts_with(&path))
                                 .map(|planned| (planned.clone(), Look::Retry)),
                         )
@@ -594,9 +619,11 @@ impl NativeWatch {
 
     /// Cover one directory, recording a refusal and escalating any other failure.
     fn register(&mut self, root: &Path, path: &Path, relist: bool, intent: &mut CoalescedIntent) {
-        let was_watched = self.plan.watches(path);
+        // Reported not observed before: whatever the plan kept of it, it is not watched.
+        let had_failed = self.plan.failed.contains(path);
+        let was_watched = self.plan.watches(path) && !had_failed;
         let reason = match self.plan.cover(self.backend.as_mut(), path) {
-            Ok(()) if relist && !was_watched => InvalidateReason::WatchSetupRace,
+            Ok(()) if had_failed || (relist && !was_watched) => InvalidateReason::WatchSetupRace,
             // Watched, or gone, which its parent's watch reports.
             Ok(()) | Err(Uncovered::Vanished(_)) => return,
             Err(Uncovered::Refused(_)) => {
@@ -604,15 +631,28 @@ impl NativeWatch {
                 return;
             }
             // A watch limit, or a failure notify cannot place: the directory is not
-            // observed, so it is read again now, as a lost event would be.
-            Err(Uncovered::Failed(_)) => InvalidateReason::WatchOverflow,
+            // observed, which reading it does not repair. It is read again now, as a lost
+            // event would be, reported not observed, and tried again later.
+            Err(Uncovered::Failed(_)) => {
+                self.plan.failed.insert(path.to_path_buf());
+                if had_failed {
+                    return;
+                }
+                InvalidateReason::WatchRegistrationFailed
+            }
         };
         let Some(relative) = relative_to(root, path) else {
             return;
         };
-        if intent.pending.iter().any(|(escalated, pending)| {
-            matches!(pending, Pending::Escalate(_)) && relative.starts_with(escalated)
-        }) {
+        // An escalation above it reads it again already. Whether it is watched is news
+        // that escalation does not carry, so that is recorded whatever is above it.
+        let says_whether_watched =
+            reason == InvalidateReason::WatchRegistrationFailed || had_failed;
+        if !says_whether_watched
+            && intent.pending.iter().any(|(escalated, pending)| {
+                matches!(pending, Pending::Escalate(_)) && relative.starts_with(escalated)
+            })
+        {
             return;
         }
         intent.pending.insert(relative, Pending::Escalate(reason));
@@ -649,7 +689,7 @@ pub struct Watcher {
 pub(crate) struct ScriptedSender {
     root: PathBuf,
     raw: SyncSender<RawMessage>,
-    overflowed: Arc<AtomicBool>,
+    lost: Arc<Loss>,
 }
 
 #[cfg(test)]
@@ -658,7 +698,7 @@ impl ScriptedSender {
         let events =
             scripted_events::parse_script(source, &self.root).map_err(Error::WatchScript)?;
         for event in events {
-            enqueue_raw(&self.raw, &self.overflowed, event);
+            enqueue_raw(&self.raw, &self.lost, event);
         }
         Ok(())
     }
@@ -704,10 +744,10 @@ impl Watcher {
         let (raw_tx, raw_rx) = sync_channel::<RawMessage>(config.event_capacity);
         let (intent_tx, intent_rx) = sync_channel::<CoalescedIntent>(config.intent_capacity);
         let control_tx = raw_tx.clone();
-        let overflowed = Arc::new(AtomicBool::new(false));
-        let callback_overflowed = Arc::clone(&overflowed);
+        let lost = Arc::new(Loss::default());
+        let callback_lost = Arc::clone(&lost);
 
-        let handler = move |result| enqueue_raw(&raw_tx, &callback_overflowed, result);
+        let handler = move |result| enqueue_raw(&raw_tx, &callback_lost, result);
         let notify_config = follow_symlinks.map_or_else(notify::Config::default, |follow| {
             notify::Config::default().with_follow_symlinks(follow)
         });
@@ -727,7 +767,7 @@ impl Watcher {
         let worker_root = root.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
-        let worker_overflowed = Arc::clone(&overflowed);
+        let worker_lost = Arc::clone(&lost);
         let worker_status = Arc::new(AtomicU8::new(WORKER_RUNNING));
         let tracked_status = Arc::clone(&worker_status);
         let renames = RenameReporting::of_recommended_backend();
@@ -742,7 +782,7 @@ impl Watcher {
                         renames,
                         &raw_rx,
                         &intent_tx,
-                        &worker_overflowed,
+                        &worker_lost,
                         &worker_cancelled,
                     );
                 });
@@ -773,15 +813,15 @@ impl Watcher {
         let (raw_tx, raw_rx) = sync_channel::<RawMessage>(config.event_capacity);
         let (intent_tx, intent_rx) = sync_channel::<CoalescedIntent>(config.intent_capacity);
         let control_tx = raw_tx.clone();
-        let overflowed = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(Loss::default());
         for event in scripted {
-            enqueue_raw(&raw_tx, &overflowed, event);
+            enqueue_raw(&raw_tx, &lost, event);
         }
 
         let worker_root = root.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
-        let worker_overflowed = Arc::clone(&overflowed);
+        let worker_lost = Arc::clone(&lost);
         let worker_status = Arc::new(AtomicU8::new(WORKER_RUNNING));
         let tracked_status = Arc::clone(&worker_status);
         // A script replaces the event source only, so it runs under this platform's
@@ -798,18 +838,15 @@ impl Watcher {
                         renames,
                         &raw_rx,
                         &intent_tx,
-                        &worker_overflowed,
+                        &worker_lost,
                         &worker_cancelled,
                     );
                 });
             })
             .map_err(|error| Error::io(&root, error))?;
 
-        let sender = ScriptedSender {
-            root: root.clone(),
-            raw: control_tx.clone(),
-            overflowed: Arc::clone(&overflowed),
-        };
+        let sender =
+            ScriptedSender { root: root.clone(), raw: control_tx.clone(), lost: Arc::clone(&lost) };
         Ok((
             Self {
                 root,
@@ -877,7 +914,7 @@ impl Watcher {
     /// Maximum intents that can represent the raw hints preceding a flush barrier.
     ///
     /// The intent queue supplies the ordinary bound. One additional root invalidation
-    /// may be held as `sticky_overflow` when that queue filled, so the handoff derives
+    /// may be held as the worker's sticky loss when that queue filled, so the handoff derives
     /// its drain work from the configured capacity rather than imposing another
     /// unrelated limit.
     pub(crate) const fn capture_backlog_bound(&self) -> usize {
@@ -1241,14 +1278,51 @@ fn notify_error(watched: &Path, err: notify::Error) -> Error {
     Error::io(path, source)
 }
 
-fn enqueue_raw(
-    sender: &SyncSender<RawMessage>,
-    overflowed: &AtomicBool,
-    event: notify::Result<notify::Event>,
-) {
+/// What the raw event queue had no room for, until the worker reads the whole root again.
+///
+/// A lost event is recovered by that read. A lost report that notify could not register a
+/// watch is not: nothing in the directory it could not watch will report a change, so that
+/// loss is kept apart, and wins wherever the two meet.
+#[derive(Debug, Default)]
+struct Loss(AtomicU8);
+
+impl Loss {
+    const EVENTS: u8 = 1;
+    const REGISTRATION: u8 = 2;
+
+    fn record(&self, event: &notify::Result<notify::Event>) {
+        let lost = if is_registration_failure(event) {
+            Self::EVENTS | Self::REGISTRATION
+        } else {
+            Self::EVENTS
+        };
+        self.0.fetch_or(lost, Ordering::Release);
+    }
+
+    /// Take what was lost since the last call, as the reason the root is read again.
+    fn take(&self) -> Option<InvalidateReason> {
+        match self.0.swap(0, Ordering::AcqRel) {
+            0 => None,
+            lost if lost & Self::REGISTRATION != 0 => {
+                Some(InvalidateReason::WatchRegistrationFailed)
+            }
+            _ => Some(InvalidateReason::WatchOverflow),
+        }
+    }
+}
+
+/// Whether notify reports here that it could not register a watch: the one such failure
+/// it reports while a watch runs is its watch limit, met registering a directory created or
+/// moved in, after which it stops registering any (inotify; no other backend reports one).
+fn is_registration_failure(event: &notify::Result<notify::Event>) -> bool {
+    matches!(event, Err(notify::Error { kind: notify::ErrorKind::MaxFilesWatch, .. }))
+}
+
+fn enqueue_raw(sender: &SyncSender<RawMessage>, lost: &Loss, event: notify::Result<notify::Event>) {
     match sender.try_send(RawMessage::Event(event)) {
         Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-        Err(TrySendError::Full(_)) => overflowed.store(true, Ordering::Release),
+        Err(TrySendError::Full(RawMessage::Event(event))) => lost.record(&event),
+        Err(TrySendError::Full(_)) => unreachable!("only an event was sent"),
     }
 }
 
@@ -1263,24 +1337,25 @@ fn run_worker(
     renames: RenameReporting,
     raw: &Receiver<RawMessage>,
     out: &SyncSender<CoalescedIntent>,
-    overflowed: &AtomicBool,
+    lost: &Loss,
     cancelled: &AtomicBool,
 ) {
     let mut pending: BTreeMap<PathBuf, Pending> = BTreeMap::new();
     let mut batch_started: Option<Instant> = None;
-    let mut sticky_overflow = false;
+    // The reason a root reconciliation is owed that a full intent queue could not take.
+    let mut sticky: Option<InvalidateReason> = None;
 
     loop {
         if cancelled.load(Ordering::Acquire) {
             return;
         }
-        if overflowed.swap(false, Ordering::AcqRel) {
-            collapse_to_overflow(&mut pending);
+        if let Some(reason) = lost.take() {
+            collapse_to_root(&mut pending, reason);
             batch_started.get_or_insert_with(Instant::now);
         }
-        if sticky_overflow {
-            match try_deliver_overflow(out) {
-                Ok(true) => sticky_overflow = false,
+        if let Some(reason) = sticky {
+            match try_deliver_root(out, reason) {
+                Ok(true) => sticky = None,
                 Ok(false) => {}
                 Err(()) => return,
             }
@@ -1293,26 +1368,32 @@ fn run_worker(
             }
             Ok(RawMessage::Event(Err(err))) => {
                 // notify reports a watch failure. It cannot say what was missed, so the
-                // only honest response is to escalate the whole tree.
-                let _ = err;
-                collapse_to_overflow(&mut pending);
+                // only honest response is to escalate the whole tree. At its watch limit it
+                // also stopped registering what was created or moved in, which a read does
+                // not repair, and it names no scope the plan could try again.
+                let reason = if is_registration_failure(&Err(err)) {
+                    InvalidateReason::WatchRegistrationFailed
+                } else {
+                    InvalidateReason::WatchOverflow
+                };
+                collapse_to_root(&mut pending, reason);
                 batch_started.get_or_insert_with(Instant::now);
             }
             Ok(RawMessage::Flush(acknowledge)) => {
-                if overflowed.swap(false, Ordering::AcqRel) {
-                    collapse_to_overflow(&mut pending);
+                if let Some(reason) = lost.take() {
+                    collapse_to_root(&mut pending, reason);
                 }
                 if !pending.is_empty()
-                    && try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err()
+                    && try_deliver_pending(&mut pending, out, &mut sticky).is_err()
                 {
                     return;
                 }
                 // The consumer may have drained the queue while this worker waited
                 // for the barrier. Publish sticky loss before acknowledging; doing it
                 // at the next loop iteration races the consumer's final empty poll.
-                if sticky_overflow {
-                    match try_deliver_overflow(out) {
-                        Ok(true) => sticky_overflow = false,
+                if let Some(reason) = sticky {
+                    match try_deliver_root(out, reason) {
+                        Ok(true) => sticky = None,
                         Ok(false) => {}
                         Err(()) => return,
                     }
@@ -1324,7 +1405,7 @@ fn run_worker(
             Err(RecvTimeoutError::Timeout) => {
                 // Quiet for a full step: the batch has settled.
                 if !pending.is_empty()
-                    && try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err()
+                    && try_deliver_pending(&mut pending, out, &mut sticky).is_err()
                 {
                     return;
                 }
@@ -1333,7 +1414,7 @@ fn run_worker(
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if !cancelled.load(Ordering::Acquire) && !pending.is_empty() {
-                    let _ = try_deliver_pending(&mut pending, out, &mut sticky_overflow);
+                    let _ = try_deliver_pending(&mut pending, out, &mut sticky);
                 }
                 return;
             }
@@ -1341,7 +1422,7 @@ fn run_worker(
 
         // A tree under continuous churn never goes quiet, so cap how long a batch waits.
         if max_hold_elapsed(batch_started, config.max_hold) {
-            if try_deliver_pending(&mut pending, out, &mut sticky_overflow).is_err() {
+            if try_deliver_pending(&mut pending, out, &mut sticky).is_err() {
                 return;
             }
             batch_started = None;
@@ -1467,21 +1548,42 @@ fn queue_pending(
         return;
     }
     if pending.len() >= capacity {
-        collapse_to_overflow(pending);
+        collapse_to_root(pending, InvalidateReason::WatchOverflow);
     } else {
         pending.insert(path, state);
     }
 }
 
-fn collapse_to_overflow(pending: &mut BTreeMap<PathBuf, Pending>) {
+/// Replace everything pending with one reconciliation of the root, for `reason` or for a
+/// registration failure already pending, which a read of the root does not repair.
+fn collapse_to_root(pending: &mut BTreeMap<PathBuf, Pending>, reason: InvalidateReason) {
+    let reason =
+        stronger_loss(Some(reason), pending.values().copied().filter_map(Pending::escalated));
     pending.clear();
-    pending.insert(PathBuf::new(), Pending::Escalate(InvalidateReason::WatchOverflow));
+    pending.insert(PathBuf::new(), Pending::Escalate(reason));
+}
+
+/// The reason a root reconciliation states for losing all of `reasons`, any first: a
+/// registration failure if one is among them, and otherwise lost events.
+fn stronger_loss(
+    first: Option<InvalidateReason>,
+    reasons: impl IntoIterator<Item = InvalidateReason>,
+) -> InvalidateReason {
+    if first
+        .into_iter()
+        .chain(reasons)
+        .any(|reason| reason == InvalidateReason::WatchRegistrationFailed)
+    {
+        InvalidateReason::WatchRegistrationFailed
+    } else {
+        InvalidateReason::WatchOverflow
+    }
 }
 
 fn try_deliver_pending(
     pending: &mut BTreeMap<PathBuf, Pending>,
     out: &SyncSender<CoalescedIntent>,
-    sticky_overflow: &mut bool,
+    sticky: &mut Option<InvalidateReason>,
 ) -> std::result::Result<(), ()> {
     if pending.is_empty() {
         return Ok(());
@@ -1489,17 +1591,23 @@ fn try_deliver_pending(
     let intent = CoalescedIntent { pending: std::mem::take(pending) };
     match out.try_send(intent) {
         Ok(()) => Ok(()),
-        Err(TrySendError::Full(_)) => {
-            *sticky_overflow = true;
+        Err(TrySendError::Full(intent)) => {
+            *sticky = Some(stronger_loss(
+                *sticky,
+                intent.pending.values().copied().filter_map(Pending::escalated),
+            ));
             Ok(())
         }
         Err(TrySendError::Disconnected(_)) => Err(()),
     }
 }
 
-fn try_deliver_overflow(out: &SyncSender<CoalescedIntent>) -> std::result::Result<bool, ()> {
+fn try_deliver_root(
+    out: &SyncSender<CoalescedIntent>,
+    reason: InvalidateReason,
+) -> std::result::Result<bool, ()> {
     let mut pending = BTreeMap::new();
-    collapse_to_overflow(&mut pending);
+    collapse_to_root(&mut pending, reason);
     match out.try_send(CoalescedIntent { pending }) {
         Ok(()) => Ok(true),
         Err(TrySendError::Full(_)) => Ok(false),
@@ -2663,18 +2771,37 @@ mod tests {
         assert!(native.plan.refused.contains(&moved_locked));
 
         // A registration that fails another way is not a refusal: its directory is read
-        // again now, and not retried as one. (One notify makes itself, of a directory
-        // created where it watches recursively, reports its own watch limit; see
-        // `run_worker`.)
-        make_directories(&root, &["d/limited"]);
-        backend.state().limited.insert(root.join("d/limited"));
+        // again now and reported not observed, and it is tried again, not as a refusal, when
+        // an event names it or an escalation covers it; reported again only once it is
+        // watched. (One notify makes itself, of a directory created where it watches
+        // recursively, reports its own watch limit; see `run_worker`.)
+        let limited = root.join("d/limited");
+        make_directories(&root, &["d/limited/inner"]);
+        backend.state().limited.insert(limited.clone());
         let mut intent = intent_of(vec![("d/limited", verify(false, true))]);
         native.maintain(&root, true, &mut intent);
         assert_eq!(
             intent.pending.get(Path::new("d/limited")),
-            Some(&Pending::Escalate(InvalidateReason::WatchOverflow))
+            Some(&Pending::Escalate(InvalidateReason::WatchRegistrationFailed))
         );
-        assert!(!native.plan.refused.contains(&root.join("d/limited")));
+        assert!(!native.plan.refused.contains(&limited));
+        assert!(native.plan.failed.contains(&limited), "{:?}", native.plan);
+        let attempts = backend.state().watch_calls;
+        let mut intent = intent_of(vec![("d/limited", verify(false, false))]);
+        native.maintain(&root, true, &mut intent);
+        assert!(backend.state().watch_calls > attempts, "tried again");
+        assert_eq!(intent.pending.get(Path::new("d/limited")), Some(&verify(false, false)));
+        assert!(native.plan.failed.contains(&limited));
+        backend.state().limited.clear();
+        let mut intent = intent_of(vec![("", Pending::Escalate(InvalidateReason::WatchOverflow))]);
+        native.maintain(&root, true, &mut intent);
+        assert!(native.plan.failed.is_empty(), "{:?}", native.plan);
+        assert!(backend.registered().contains_key(&root.join("d/limited/inner")));
+        assert_eq!(
+            intent.pending.get(Path::new("d/limited")),
+            Some(&Pending::Escalate(InvalidateReason::WatchSetupRace)),
+            "reported watched, though the root is read again already"
+        );
 
         // Gone: forgotten, so a plan does not grow with every directory made and removed
         // in a shallow one.
@@ -2684,6 +2811,82 @@ mod tests {
         let mut intent = intent_of(vec![("d/m/s2", verify(false, false))]);
         native.maintain(&root, true, &mut intent);
         assert!(!native.plan.watches(&gone), "{:?}", native.plan);
+    }
+
+    /// A directory whose watch could not be registered stays reported as not observed after
+    /// the reconciliation that read it, with its scope `Stale`, until it is watched.
+    ///
+    /// The read verifies what the directory holds, but nothing in it reports a change
+    /// afterwards, so retiring the gap with the read, as a lost event's gap is retired, left
+    /// an answer that read Fresh, Complete, with no error, while the directory went
+    /// unobserved.
+    #[test]
+    fn a_failed_registration_stays_reported_until_the_directory_is_watched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["d"]);
+        let config = crate::ScanConfig::default();
+        let (index, _) = crate::scan::scan_into_index(&root, &config).expect("scan");
+        let handle = crate::IndexHandle::new(index);
+        let backend = WalkingBackend::default();
+        let mut native = planned(&backend, &root);
+        let apply = |native: &mut NativeWatch, pending: Vec<(&str, Pending)>| {
+            let mut intent = intent_of(pending);
+            native.maintain(&root, true, &mut intent);
+            apply_intent(&handle, &root, WatchConfig::default(), &intent, &config, &mut |_| {})
+                .expect("apply")
+        };
+        let gap_at = |path: &str| {
+            handle.issues().expect("issues").iter().any(|issue| {
+                issue.kind == crate::IssueKind::ObservationGap
+                    && issue.path.as_deref() == Some(Path::new(path))
+                    && issue.message.ends_with("WatchRegistrationFailed")
+            })
+        };
+
+        // Moved in, and refused registration as at the watch limit.
+        let new = root.join("d/new");
+        make_directories(&root, &["d/new/sub"]);
+        fs::write(new.join("sub/f.txt"), b"x").expect("file");
+        backend.state().limited.insert(new.clone());
+        let report = apply(&mut native, vec![("d/new", verify(false, true))]);
+        assert!(report.reconciliation.is_complete(), "{report:?}");
+        assert!(handle.kind(Path::new("d/new/sub/f.txt")).expect("lookup").is_some());
+        assert!(gap_at("d/new"), "{:?}", handle.issues());
+        assert_eq!(
+            handle.freshness_at(Path::new("d/new")).expect("freshness"),
+            crate::Freshness::Stale
+        );
+        assert_eq!(handle.state().expect("state").freshness, crate::Freshness::Stale);
+        assert_eq!(handle.state().expect("state").coverage, crate::Coverage::Complete);
+
+        // A later reconciliation of the root reads it again, and the watch still fails.
+        let report =
+            apply(&mut native, vec![("", Pending::Escalate(InvalidateReason::WatchOverflow))]);
+        assert!(report.reconciliation.is_complete(), "{report:?}");
+        assert!(gap_at("d/new"), "{:?}", handle.issues());
+        assert_eq!(handle.state().expect("state").freshness, crate::Freshness::Stale);
+        assert_eq!(handle.issues().expect("issues").len(), 1, "{:?}", handle.issues());
+
+        // Watched at last: reported so, read again, and the gap and the staleness go.
+        backend.state().limited.clear();
+        fs::write(new.join("sub/g.txt"), b"y").expect("unobserved write");
+        let report = apply(&mut native, vec![("d/new", verify(false, false))]);
+        assert!(report.reconciliation.is_complete(), "{report:?}");
+        assert!(handle.kind(Path::new("d/new/sub/g.txt")).expect("lookup").is_some());
+        assert!(handle.issues().expect("issues").is_empty(), "{:?}", handle.issues());
+        assert_eq!(handle.state().expect("state").freshness, crate::Freshness::Fresh);
+
+        // A directory gone needs no watch: its removal ends what was said of it.
+        make_directories(&root, &["d/other"]);
+        backend.state().limited.insert(root.join("d/other"));
+        apply(&mut native, vec![("d/other", verify(false, true))]);
+        assert!(gap_at("d/other"));
+        assert_eq!(handle.state().expect("state").freshness, crate::Freshness::Stale);
+        fs::remove_dir_all(root.join("d/other")).expect("remove");
+        apply(&mut native, vec![("d/other", verify(false, false))]);
+        assert_eq!(handle.state().expect("state").freshness, crate::Freshness::Fresh);
+        assert!(native.plan.failed.is_empty(), "{:?}", native.plan);
     }
 
     /// Restores a directory's mode however a test ends, so its tree can be removed.
@@ -3248,12 +3451,64 @@ mod tests {
     #[test]
     fn backend_enqueue_is_nonblocking_and_marks_overflow() {
         let (sender, receiver) = sync_channel(1);
-        let overflowed = AtomicBool::new(false);
-        enqueue_raw(&sender, &overflowed, Ok(notify::Event::new(EventKind::Any)));
-        enqueue_raw(&sender, &overflowed, Ok(notify::Event::new(EventKind::Any)));
+        let lost = Loss::default();
+        enqueue_raw(&sender, &lost, Ok(notify::Event::new(EventKind::Any)));
+        enqueue_raw(&sender, &lost, Ok(notify::Event::new(EventKind::Any)));
 
-        assert!(overflowed.load(Ordering::Acquire));
+        assert_eq!(lost.take(), Some(InvalidateReason::WatchOverflow));
+        assert_eq!(lost.take(), None);
         assert!(matches!(receiver.try_recv(), Ok(RawMessage::Event(Ok(_)))));
+
+        // notify's report that it stopped registering, dropped for want of room, is not
+        // a plain loss of events: a read of the root does not repair it.
+        enqueue_raw(&sender, &lost, Ok(notify::Event::new(EventKind::Any)));
+        enqueue_raw(&sender, &lost, Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)));
+        enqueue_raw(&sender, &lost, Ok(notify::Event::new(EventKind::Any)));
+        assert_eq!(lost.take(), Some(InvalidateReason::WatchRegistrationFailed));
+    }
+
+    /// notify's report that it met its watch limit asks for the root to be read again, as
+    /// any loss does, and says that a read does not repair it; a loss of events after it in
+    /// the same batch does not take that back.
+    #[test]
+    fn a_registration_failure_escalates_the_root_as_one() {
+        let (control, raw) = sync_channel(8);
+        let (output, intents) = sync_channel(8);
+        let (acknowledge, acknowledged) = sync_channel(1);
+        let limit = notify::Error::new(notify::ErrorKind::MaxFilesWatch)
+            .add_path(PathBuf::from("/root/d/new"));
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        for message in [
+            RawMessage::Event(Ok(notify::Event::new(EventKind::Create(
+                notify::event::CreateKind::Folder,
+            ))
+            .add_path(PathBuf::from("/root/d/new")))),
+            RawMessage::Event(Err(limit)),
+            RawMessage::Event(Ok(rescan)),
+            RawMessage::Flush(acknowledge),
+            RawMessage::Stop,
+        ] {
+            control.send(message).expect("queue");
+        }
+        run_worker(
+            Path::new("/root"),
+            WatchConfig::default(),
+            RenameReporting::EachSide,
+            &raw,
+            &output,
+            &Loss::default(),
+            &AtomicBool::new(false),
+        );
+        acknowledged.try_recv().expect("the flush was acknowledged");
+        let delivered = intents.try_recv().expect("one intent");
+        assert_eq!(
+            delivered.pending,
+            BTreeMap::from([(
+                PathBuf::new(),
+                Pending::Escalate(InvalidateReason::WatchRegistrationFailed)
+            )])
+        );
+        assert!(intents.try_recv().is_err(), "one intent only");
     }
 
     #[test]
@@ -3264,14 +3519,29 @@ mod tests {
             PathBuf::from("lost.txt"),
             Pending::Verify { relist_if_dir: false, renamed: false },
         )]);
-        let mut sticky_overflow = false;
+        let mut sticky = None;
 
-        try_deliver_pending(&mut pending, &sender, &mut sticky_overflow).expect("connected");
+        try_deliver_pending(&mut pending, &sender, &mut sticky).expect("connected");
         assert!(pending.is_empty());
-        assert!(sticky_overflow);
+        assert_eq!(sticky, Some(InvalidateReason::WatchOverflow));
+
+        // An intent that could not be delivered with a registration failure in it leaves
+        // that failure as the reason, whatever is lost after it.
+        let mut failed = BTreeMap::from([(
+            PathBuf::new(),
+            Pending::Escalate(InvalidateReason::WatchRegistrationFailed),
+        )]);
+        try_deliver_pending(&mut failed, &sender, &mut sticky).expect("connected");
+        let mut later = BTreeMap::from([(
+            PathBuf::from("later.txt"),
+            Pending::Verify { relist_if_dir: false, renamed: false },
+        )]);
+        try_deliver_pending(&mut later, &sender, &mut sticky).expect("connected");
+        assert_eq!(sticky, Some(InvalidateReason::WatchRegistrationFailed));
+        let mut sticky = Some(InvalidateReason::WatchOverflow);
 
         receiver.try_recv().expect("make output capacity");
-        assert!(try_deliver_overflow(&sender).expect("connected"));
+        assert!(try_deliver_root(&sender, sticky.take().expect("sticky")).expect("connected"));
         let intent = receiver.try_recv().expect("sticky overflow intent");
         let observation = verify_intent(
             Path::new("/unused"),
@@ -3307,8 +3577,8 @@ mod tests {
         let worker_cancelled = Arc::clone(&cancelled);
         let status = Arc::new(AtomicU8::new(WORKER_RUNNING));
         let tracked_status = Arc::clone(&status);
-        let overflowed = Arc::new(AtomicBool::new(false));
-        let worker_overflowed = Arc::clone(&overflowed);
+        let lost = Arc::new(Loss::default());
+        let worker_lost = Arc::clone(&lost);
         let worker_root = root.clone();
         let worker = std::thread::spawn(move || {
             run_tracked_worker(&tracked_status, || {
@@ -3318,7 +3588,7 @@ mod tests {
                     RenameReporting::EachSide,
                     &raw,
                     &output,
-                    &worker_overflowed,
+                    &worker_lost,
                     &worker_cancelled,
                 );
             });

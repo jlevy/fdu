@@ -258,6 +258,7 @@ class InvalidateReason(StrEnum):
     WATCH_OVERFLOW = "watch_overflow"
     UNPAIRED_RENAME = "unpaired_rename"
     WATCH_SETUP_RACE = "watch_setup_race"
+    WATCH_REGISTRATION_FAILED = "watch_registration_failed"
     PERIODIC_SWEEP = "periodic_sweep"
     VERIFICATION_FAILED = "verification_failed"
     UNKNOWN_ANCESTRY = "unknown_ancestry"

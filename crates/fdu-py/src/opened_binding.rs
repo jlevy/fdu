@@ -513,6 +513,7 @@ fn invalidation_reason_label(value: fdu_core::InvalidateReason) -> &'static str 
         fdu_core::InvalidateReason::WatchOverflow => "watch_overflow",
         fdu_core::InvalidateReason::UnpairedRename => "unpaired_rename",
         fdu_core::InvalidateReason::WatchSetupRace => "watch_setup_race",
+        fdu_core::InvalidateReason::WatchRegistrationFailed => "watch_registration_failed",
         fdu_core::InvalidateReason::PeriodicSweep => "periodic_sweep",
         fdu_core::InvalidateReason::VerificationFailed => "verification_failed",
         fdu_core::InvalidateReason::UnknownAncestry => "unknown_ancestry",

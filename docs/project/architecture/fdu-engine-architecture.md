@@ -777,6 +777,18 @@ issue it disproves, so a watched answer’s tree status is the cold answer’s o
 scope is read again; the `Invalidated` change in the history records that the gap
 happened. A gap opened while a reconciliation runs is not one it read past, and stays.
 
+A failed watch registration is the exception, because a read does not repair it: the
+read verifies what the directory holds, and nothing in it reports a change afterwards.
+The observer reports it as `WatchRegistrationFailed`, and its gap survives every
+reconciliation, with its scope `Stale`, until the observer reports the scope watched (a
+`WatchSetupRace` at or above it, which the reconciliation it requests then retires) or
+the scope is removed.
+The plan tries a directory whose registration failed again when an event names it or an
+escalation covers it.
+notify’s own runtime registrations name no scope to try again when they meet the watch
+limit, so the worker reports that for the whole root, which then stays `Stale` for as
+long as the watch runs.
+
 ### Reads, Queries, and Paging
 
 Queries are pure readers.
