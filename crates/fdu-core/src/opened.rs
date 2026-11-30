@@ -3686,11 +3686,19 @@ mod tests {
             (b"deep/a/b/c.py", 1, 150),
             (b".gitignore", 0, 160),
         ];
-        for (path, size, seconds) in files {
-            let path = native(path);
-            std::fs::create_dir_all(path.parent().expect("a fixture file has a parent"))
-                .expect("fixture directory");
-            std::fs::write(&path, vec![b'x'; size]).expect("fixture file");
+        for (bytes, size, seconds) in files {
+            let path = native(bytes);
+            let parent = path.parent().expect("a fixture file has a parent");
+            // A filesystem that holds only Unicode names (APFS) refuses the undecodable
+            // ones; the escaped `%` names still cover the portable spelling there.
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture directory: {error}");
+                continue;
+            }
+            if let Err(error) = std::fs::write(&path, vec![b'x'; size]) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture file: {error}");
+                continue;
+            }
             std::fs::File::options()
                 .write(true)
                 .open(&path)
