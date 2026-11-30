@@ -70,6 +70,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   allocations and 44% fewer instructions.
   No answer changed.
 
+- An index no longer keeps the empty entry slots its own growth left behind.
+  A walk, an opened root’s discovery, and a snapshot load add entries one at a time to
+  an arena that doubles as they arrive, and each used to leave it up to half empty for
+  as long as the index lived.
+  Each now fits it where its growth ends, or reserves it once from a known record count,
+  keeping a thirty-second of its length spare for the changes that follow.
+  Live heap per entry on a 301,108-entry synthetic tree fell from 295 to 198 bytes for a
+  detached index (the command line’s, Rust `scan_into_index`, Python `Index`) and from
+  733 to 636 for an opened root, and at 51,108 entries from 279 to 245 and from 816 to
+  782 bytes respectively.
+  The empty slots were never written, so resident memory on Linux does not change; what
+  returns is address space, and commit charge where the allocator commits what it
+  reserves, as Windows does.
+  No answer or public API changed.
+
 ### Fixed
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python

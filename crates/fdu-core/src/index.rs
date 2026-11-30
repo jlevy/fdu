@@ -993,6 +993,29 @@ enum Slot {
     Free { generation: u64, next_free: Option<u32> },
 }
 
+/// The spare slots an arena keeps once bulk construction ends, as a fraction of its
+/// length: `len / ARENA_HEADROOM_DIVISOR`.
+///
+/// A walk, a discovery, or a snapshot load inserts entries one at a time, and the arena
+/// doubles as they arrive, so when the growth stops up to half its capacity holds nothing.
+/// At 301,105 entries it had reserved 524,288 slots: 223,183 empty ones, each the full
+/// size of an entry, held as address space and commit charge for as long as the index
+/// lives. Each producer fits the arena where its growth ends
+/// ([`DetachedIndexBuilder::finish`], the transition that ends an opened root's discovery)
+/// or reserves it once where it knows the count up front (a snapshot load).
+///
+/// The headroom is for the changes that follow. Removing an entry frees a slot that the
+/// next insert reuses first, so only net growth consumes the headroom, and growth past it
+/// doubles the arena again. A thirty-second keeps the spare under about 3% of the arena,
+/// while a settled tree can still gain about 3% more entries (9,400 at 300,000) before
+/// that doubling.
+const ARENA_HEADROOM_DIVISOR: usize = 32;
+
+/// The capacity an arena of `len` entries keeps once bulk construction ends.
+const fn fitted_arena_capacity(len: usize) -> usize {
+    len.saturating_add(len / ARENA_HEADROOM_DIVISOR)
+}
+
 fn retained_parent(arena: &[Slot], id: EntryId) -> Option<EntryId> {
     match arena.get(id.idx()) {
         Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry.parent,
@@ -2329,6 +2352,7 @@ impl DetachedIndexBuilder {
                 counts.baseline_accepted_ops.saturating_add(self.inserted);
         });
         self.index.establish_baseline();
+        self.index.fit_storage();
         self.index
     }
 }
@@ -3147,6 +3171,11 @@ impl Index {
             }
 
             if let Some(transition) = discovery.transition {
+                // Every transition but these two ends discovery's bulk growth.
+                let ends_discovery = !matches!(
+                    transition,
+                    DiscoveryTransition::Begin | DiscoveryTransition::Inaccessible { .. }
+                );
                 match transition {
                     DiscoveryTransition::Begin => {
                         for slot in &mut self.arena {
@@ -3212,6 +3241,9 @@ impl Index {
                         self.state.freshness = Freshness::Partial;
                         self.retain_issue(issue);
                     }
+                }
+                if ends_discovery {
+                    self.fit_storage();
                 }
             }
         }
@@ -6078,6 +6110,27 @@ impl Index {
                 panic!("internal entry handle must be live: {id:?}")
             }
         }
+    }
+
+    /// Reserve the arena for `count` entries in all, plus the settled headroom, so a
+    /// producer that knows its count before inserting never regrows it geometrically.
+    ///
+    /// `count` must already be bounded by input that is actually present, as a snapshot's
+    /// record count is by its payload length.
+    pub(crate) fn reserve_entries(&mut self, count: usize) {
+        let additional = fitted_arena_capacity(count).saturating_sub(self.arena.len());
+        self.arena.reserve_exact(additional);
+    }
+
+    /// Release the arena capacity bulk construction over-reserved, keeping the settled
+    /// headroom. A no-op when the arena already holds no more than that.
+    fn fit_storage(&mut self) {
+        self.arena.shrink_to(fitted_arena_capacity(self.arena.len()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arena_is_fitted(&self) -> bool {
+        self.arena.capacity() <= fitted_arena_capacity(self.arena.len())
     }
 
     fn alloc(&mut self, entry: Entry) -> EntryId {
@@ -12608,5 +12661,20 @@ mod tests {
             batch.iter().map(|candidate| candidate.relative_path.clone()).collect::<Vec<_>>(),
             [PathBuf::from("two.rs")]
         );
+    }
+
+    /// A detached walk returns its arena fitted, not left up to half empty by the doubling
+    /// that grew it. 150 files make 151 entries, which doubling leaves in 256 slots.
+    #[test]
+    fn a_detached_walk_returns_a_fitted_arena() {
+        let root = tempfile::tempdir().expect("root");
+        for sequence in 0..150 {
+            std::fs::write(root.path().join(format!("file-{sequence:03}.txt")), b"x")
+                .expect("file");
+        }
+        let (index, _) =
+            crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
+        assert_eq!(index.len(), 151);
+        assert!(index.arena_is_fitted(), "capacity {} for {}", index.arena.capacity(), index.len());
     }
 }

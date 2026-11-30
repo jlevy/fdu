@@ -5860,6 +5860,22 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// Discovery ends with its arena fitted, not left up to half empty by the doubling that
+    /// grew it. 150 files make 151 entries, which doubling leaves in 256 slots.
+    #[test]
+    fn discovery_ends_with_a_fitted_arena() {
+        let root = tempfile::tempdir().expect("temp root");
+        for sequence in 0..150 {
+            std::fs::write(root.path().join(format!("file-{sequence:03}.txt")), b"x")
+                .expect("file");
+        }
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).coverage, crate::Coverage::Complete);
+        let fitted = opened.state.index.read_with(Index::arena_is_fitted).expect("read");
+        assert!(fitted, "discovery fits the arena where its growth ends");
+        opened.close().expect("close");
+    }
+
     /// Refreshing a path whose entry was removed, or moved in from outside the tree, also
     /// re-reads its directory's own time, which moved with it and which no listing in
     /// the refresh reads: the opened root then ages that directory as a cold walk of the

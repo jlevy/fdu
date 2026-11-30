@@ -839,8 +839,12 @@ fn parse_stream(
     index.set_applying_source(Source::Cached, writing_pass_started_at_ns);
     // The record count is validated against the bytes actually present above, so it is
     // safe to size from: reserving here removes the geometric regrowth of a 450k-element
-    // vector without letting a corrupt count drive the allocation.
-    let mut ids: Vec<EntryId> = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    // vector without letting a corrupt count drive the allocation. The arena is reserved
+    // from the same count, so it is fitted from the start instead of being left up to
+    // half empty by doubling.
+    let records = usize::try_from(count).unwrap_or(0);
+    let mut ids: Vec<EntryId> = Vec::with_capacity(records);
+    index.reserve_entries(records);
     // Roll-ups are u64 totals and every record is merged into them as it lands, so an
     // image whose file sizes sum past u64 is corrupt however sound its checksum: it is
     // refused before the record that would carry a total out of range is inserted, and
@@ -2278,6 +2282,9 @@ mod tests {
             restored.attrs(Path::new("child-4095.dat")),
             original.attrs(Path::new("child-4095.dat"))
         );
+        // Reserved once from the record count: 4,097 entries, which doubling would have
+        // left in 8,192 slots.
+        assert!(restored.arena_is_fitted(), "a loaded arena is reserved from its count");
     }
 
     #[test]
