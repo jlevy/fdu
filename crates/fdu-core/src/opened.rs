@@ -314,6 +314,13 @@ impl OpenedIndex {
     /// This is a bounded best-effort scheduling hint. It does not change scope, facts,
     /// lifecycle state, or the index clock, and paths that are already complete simply
     /// have no effect.
+    ///
+    /// Each call replaces the whole priority set rather than adding to it: the paths an
+    /// earlier call named stop being prioritized, and an empty slice clears the set. One
+    /// call takes at most [`MAX_PRIORITY_PATHS`] paths, and more is refused with
+    /// [`crate::Error::PriorityPathLimit`] rather than truncated, so a caller with a longer
+    /// list cannot chunk it across calls: only the last chunk would count. A prioritized
+    /// path pulls its ancestors and its whole pending subtree ahead of other work.
     pub fn prioritize(&self, paths: &[PathBuf]) -> Result<()> {
         self.ensure_open()?;
         if paths.len() > MAX_PRIORITY_PATHS {
@@ -4200,6 +4207,95 @@ mod tests {
             };
             assert_eq!(rows(second_page), ["c.rs"], "max_work {max_work}");
             assert!(second_page.next.is_none(), "max_work {max_work}");
+        }
+        opened.close().expect("close");
+    }
+
+    /// The work bound is inclusive: reaching it is not a refusal.
+    ///
+    /// A projection stays complete until admissible work is actually refused, as
+    /// `PageRequest::max_work` documents, so an allowance equal to the work an answer needs
+    /// returns that answer whole: no continuation, no limit, no lower bound. One row less
+    /// stops it. A provider that stopped at `>=` would report the same budget incomplete.
+    #[test]
+    fn a_projection_whose_work_meets_its_budget_exactly_is_complete() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let file = |name: &str| Op::Upsert {
+            path: PathBuf::from(name),
+            kind: EntryKind::File,
+            attrs: crate::Attrs::default(),
+        };
+        let mut ops = vec![file("a0.rs"), file("a1.rs")];
+        ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
+        ops.push(file("c.rs"));
+        opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
+        let selection = crate::query::EntrySelection {
+            query: crate::query::Selection {
+                include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
+                ..crate::query::Selection::default()
+            },
+            ..crate::query::EntrySelection::default()
+        };
+        let page = |max_work| crate::PageRequest { limit: crate::MAX_PAGE_ROWS, max_work };
+        let projection = |name: &str, max_work: u64| match name {
+            "flat" => crate::ReadProjection::Flat {
+                selection: selection.clone(),
+                shape: crate::RowShape::Compact,
+                page: page(max_work),
+            },
+            "aggregate" => crate::ReadProjection::Aggregate {
+                selection: selection.clone(),
+                count_cap: crate::DEFAULT_COUNT_CAP,
+                max_work,
+            },
+            _ => crate::ReadProjection::Tree {
+                path: PathBuf::new(),
+                depth: crate::query::Bound::All,
+                include_ignored: true,
+                page: page(max_work),
+            },
+        };
+        let read = |projection| {
+            opened
+                .read(crate::ReadRequest { projections: vec![projection], ..Default::default() })
+                .expect("bounded read")
+        };
+        // The complete answer, or `None` when the projection stopped short of one.
+        let complete = |result: &crate::ProjectionResult| match result {
+            crate::ProjectionResult::Flat(page) if page.next.is_none() => Some(format!("{page:?}")),
+            crate::ProjectionResult::Aggregate(count @ crate::CountResult::Exact(_)) => {
+                Some(format!("{count:?}"))
+            }
+            crate::ProjectionResult::Tree(crate::Knowledge::Present(page))
+                if page.next.is_none() =>
+            {
+                Some(format!("{page:?}"))
+            }
+            _ => None,
+        };
+
+        for name in ["flat", "aggregate", "tree"] {
+            let unbounded = read(projection(name, crate::MAX_PAGE_WORK));
+            let answer = complete(&unbounded.results[0]).expect("an unbounded answer");
+            let needed = unbounded.work.rows_visited;
+            assert!(needed > 1, "{name}: the fixture must cost more than one row");
+
+            let exact = read(projection(name, needed));
+            assert_eq!(
+                complete(&exact.results[0]).as_ref(),
+                Some(&answer),
+                "{name}: an allowance of exactly {needed} rows stopped: {:?}",
+                exact.results[0]
+            );
+            assert_eq!(exact.work.rows_visited, needed, "{name}");
+
+            let short = read(projection(name, needed - 1));
+            assert_eq!(
+                complete(&short.results[0]),
+                None,
+                "{name}: an allowance of {} rows answered whole",
+                needed - 1
+            );
         }
         opened.close().expect("close");
     }

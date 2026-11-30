@@ -206,7 +206,9 @@ pub struct ScanConfig {
     /// the exact control state it exposes and a watch maintains -- which entries are
     /// ignored, and the ignored and unignored partitions of every roll-up -- and a one-shot
     /// report from [`crate::prepare_report`] shows the ignored share of every row
-    /// (fdu-elnn). It costs a read of every `.gitignore` in the tree. A file past the
+    /// (fdu-elnn). It costs a read of every `.gitignore` in the tree: those at or below the
+    /// root and none above it, with no repository detection, as the [`crate::control`]
+    /// module documentation states. A file past the
     /// [`Self::control_limits`] is refused and named in [`Index::control_coverage`] rather
     /// than ending the scan; a file that cannot be read is an error at its path, which
     /// makes the result partial.
@@ -10969,6 +10971,47 @@ mod tests {
             let partitions = index.partition_total().expect("control state observed");
             assert_eq!(partitions.all.files, 3);
             assert_eq!(partitions.unignored.files, 2);
+        }
+    }
+
+    /// The contract in the `crate::control` module documentation: the rules come from the
+    /// root down, and no repository decides where they start. A `.gitignore` above the
+    /// root applies to nothing, even beside a `.git` that makes it a repository's top-level
+    /// file git would apply, and the root's own rules apply either way.
+    #[test]
+    fn ignore_rules_come_from_the_root_down_and_never_from_a_repository() {
+        for repository in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            if repository {
+                fs::create_dir_all(dir.path().join(".git")).expect("repository marker");
+            }
+            write_file(&dir.path().join(".gitignore"), b"*.log\n");
+            let root = dir.path().join("proj");
+            write_file(&root.join(".gitignore"), b"build/\n");
+            write_file(&root.join("trace.log"), b"above-the-root rule");
+            write_file(&root.join("build/out.o"), b"root rule");
+
+            for threads in [1, 4] {
+                let config = ScanConfig {
+                    read_controls: true,
+                    threads: Some(threads),
+                    ..ScanConfig::default()
+                };
+                let (index, report) = scan_into_index(&root, &config).expect("scan");
+                let case = format!("repository {repository}, threads {threads}");
+
+                assert!(report.is_complete(), "{case}: {:?}", report.errors);
+                assert_eq!(
+                    index.is_ignored(Path::new("trace.log")).expect("control state observed"),
+                    Some(false),
+                    "{case}: a rule above the root applied"
+                );
+                assert_eq!(
+                    index.is_ignored(Path::new("build/out.o")).expect("control state observed"),
+                    Some(true),
+                    "{case}: the root's own rule did not apply"
+                );
+            }
         }
     }
 

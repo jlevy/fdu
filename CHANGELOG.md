@@ -21,6 +21,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Three contracts that held but were unstated are now documented, with no behavior
+  changed. Ignore rules come from the `.gitignore` files at or below the root and none
+  above it, with no repository detection: a root outside any repository applies its
+  files, where git applies none, and a repository subdirectory does not apply the files
+  above it, where git does (the usage guide, `fdu --skill`, the `fdu_core::control`
+  documentation, and Python `ScanOptions.read_controls`). An opened root’s work
+  allowance, `max_work` on Rust `PageRequest`, `ReadProjection::Aggregate`, and
+  `ReportRequest` and on Python `Page`, `Aggregate`, and `ReportProjection`, is
+  inclusive: a projection that needs exactly its allowance answers whole, and only one
+  that needs more stops.
+  And each `OpenedIndex.prioritize` call replaces the priority set, of at most 64 paths,
+  so a longer list cannot be chunked across calls.
+  New tests pin the first two.
+
 - A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
   `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
   an entry it does not return.

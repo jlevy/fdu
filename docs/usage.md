@@ -676,6 +676,12 @@ Unignored means what the observed rules leave.
 fdu does not read trackedness, `.git/info/exclude`, `core.excludesFile`, or a global
 ignore file. `.git` itself is unignored unless a rule names it.
 
+The rules are the `.gitignore` files at or below the root you name, and none above it.
+fdu never looks for a repository, so the same tree gets the same ignored set wherever it
+sits. Two cases differ from git: outside any repository fdu still applies the tree’s
+`.gitignore` files, where git applies none, and for a subdirectory of a repository fdu
+does not apply the `.gitignore` files above it, where git does.
+
 Each directory’s rules come from `<dir>/.gitignore` as git opens it.
 On a case-insensitive volume, which macOS and Windows use by default, a `.GITIGNORE` is
 that file and its rules apply, as they do for git there; on a case-sensitive volume only

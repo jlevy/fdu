@@ -295,6 +295,16 @@ reconciliation that removes a stale `.gitignore` entry after a case-only rename 
 the variant’s rules in the same batch.
 The `crate::control` module documentation states the rule.
 
+The rules that apply are the `.gitignore` files at or below the root, and none above it.
+The engine never detects a repository: a root outside any repository applies its own
+files, where git would apply none, and a root inside one does not apply the files above
+it, where git would.
+That is a contract rather than an approximation of git, because guessing a repository
+boundary would make the ignored set depend on where the root sits instead of on the tree
+under it, which
+[Ignore Rules Are Observed by Default, and Never Guessed](fdu-design-principles.md#ignore-rules-are-observed-by-default-and-never-guessed)
+forbids.
+
 A detached index may retain bounded exact history for a nonblocking `since` API. That
 history has no live session identity, waiter, worker, or continuation authority and is
 never persisted. A cloned `Index` is a separate value.
@@ -696,6 +706,8 @@ the retained set; the caller reopens with a larger budget.
 
 `prioritize(paths)` may reorder pending discovery.
 It never changes scope, retained facts, query semantics, or the engine version.
+Each call replaces the whole priority set, of at most `MAX_PRIORITY_PATHS` (64) paths,
+so a longer list cannot be chunked across calls, and an empty call clears it.
 Progress reports committed counters and coverage, not incidental queue order.
 
 #### Snapshot Reconciliation and Explicit Refresh
@@ -797,6 +809,9 @@ Repeated exact aggregates are maintained at commit time only when their read fre
 and measured cost justify mutation and memory overhead.
 An unmaintained compound total is `exact(n)` or `at_least(n)` under a request count cap,
 or `Limit` when it exhausts its work allowance before reaching either answer.
+A work allowance (`max_work`) is inclusive, and reaching it is not exhausting it: as
+with the discovery budget, a projection stays complete until admissible work is actually
+refused, so one that needs exactly its allowance answers whole.
 
 A flat page or a count decides whether its selection admits an entry from the entry’s
 portable path and retained facts, which are everything a selection reads, before it

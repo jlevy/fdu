@@ -499,7 +499,17 @@ class Continuation:
 
 @dataclass(frozen=True, slots=True)
 class Page:
+    """Output and work bounds for one resumable page."""
+
+    #: Rows to return at most, excluding the projection's fixed envelope.
     limit: int = 256
+    #: Retained-index rows to inspect at most. The bound is inclusive, and reaching it is
+    #: not a refusal: a projection stays complete until admissible work is actually
+    #: refused, so one that needs exactly ``max_work`` rows returns its whole answer, and
+    #: only one that needs a row more stops short, with a continuation or a
+    #: :class:`LimitResult`. A page that inspected ``max_work`` rows and came back with no
+    #: continuation omits nothing. ``Aggregate`` and ``ReportProjection`` follow the same
+    #: rule.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -616,6 +626,8 @@ class Flat:
 class Aggregate:
     selection: EntrySelection = field(default_factory=EntrySelection)
     count_cap: int = 10_000
+    #: Portable index rows to inspect at most, inclusive: a count that needs exactly
+    #: ``max_work`` rows is exact, as :attr:`Page.max_work` states.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -627,6 +639,8 @@ class Aggregate:
 class ReportProjection:
     query: Query = field(default_factory=Query)
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    #: Index rows the report may read, inclusive: a report that needs exactly ``max_work``
+    #: rows is answered whole, as :attr:`Page.max_work` states.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -1535,7 +1549,15 @@ class OpenedIndex:
         return _refresh_receipt(_opened_call(self._native.refresh, list(paths)))
 
     def prioritize(self, paths: Sequence[str | Path]) -> None:
-        """Move pending progressive discovery toward a bounded path set."""
+        """Move pending progressive discovery toward a bounded path set.
+
+        Each call replaces the whole priority set rather than adding to it: the paths an
+        earlier call named stop being prioritized, and an empty sequence clears the set.
+        One call takes at most 64 paths, and more raises :class:`OpenedIndexLimitError`
+        rather than being truncated, so a longer list cannot be chunked across calls: only
+        the last chunk would count. A prioritized path pulls its ancestors and its whole
+        pending subtree ahead of other work.
+        """
 
         if isinstance(paths, (str, Path)):
             raise TypeError("prioritize takes a sequence of paths; wrap one path in a tuple")

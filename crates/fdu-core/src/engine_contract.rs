@@ -812,7 +812,14 @@ impl ContinuationId {
 pub struct PageRequest {
     /// Maximum variable rows to return, excluding the projection's fixed envelope.
     pub limit: usize,
-    /// Maximum retained-index rows to inspect.
+    /// Maximum retained-index rows to inspect, from 1 to [`MAX_PAGE_WORK`].
+    ///
+    /// The bound is inclusive, and reaching it is not a refusal. A projection stays
+    /// complete until admissible work is actually refused: one that needs exactly
+    /// `max_work` rows returns its whole answer, and only one that needs a row more stops
+    /// short, with a continuation or a [`ProjectionResult::Limit`]. So a page that inspected
+    /// `max_work` rows and came back with no continuation omits nothing. The same rule holds
+    /// for [`ReadProjection::Aggregate`]'s and [`ReportRequest`]'s `max_work`.
     pub max_work: u64,
 }
 
@@ -982,7 +989,8 @@ pub enum ReadProjection {
         selection: crate::query::EntrySelection,
         /// Maximum matches counted before returning a lower bound.
         count_cap: u64,
-        /// Maximum portable index rows inspected.
+        /// Maximum portable index rows inspected, inclusive: a count that needs exactly
+        /// this many is exact, as [`PageRequest::max_work`] states.
         max_work: u64,
     },
     /// Evaluate the existing pure fdu query/report machinery at this read boundary.
@@ -1069,7 +1077,9 @@ pub struct ReportRequest {
     ///
     /// Caller-supplied, keeping the projection deterministic.
     pub now: std::time::SystemTime,
-    /// Maximum retained-index and maintained-index rows read by the report.
+    /// Maximum retained-index and maintained-index rows read by the report, inclusive: a
+    /// report that needs exactly this many is answered whole, as
+    /// [`PageRequest::max_work`] states.
     pub max_work: u64,
 }
 

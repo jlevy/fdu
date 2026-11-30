@@ -455,7 +455,9 @@ class ScanOptions:
     #: Observe ``.gitignore`` control state, as the engine's ``ScanConfig.read_controls``.
     #: On by default for :func:`fdu.open`, :func:`fdu.scan`, :func:`fdu.report`, and a
     #: watch, so an index keeps the exact control state and every report row carries its
-    #: ignored share. Off, no control file is read, rows carry ``ignored=None`` rather than
+    #: ignored share. The files read are the ``.gitignore`` files at or below the root and
+    #: none above it, with no repository detection, whether or not the root is in a
+    #: repository. Off, no control file is read, rows carry ``ignored=None`` rather than
     #: a zero share, a selection by ``IgnoredEntries`` is refused, and the snapshot is of a
     #: separate scope. The command line spells it ``--no-gitignore``.
     read_controls: bool = _native.DEFAULT_READ_CONTROLS

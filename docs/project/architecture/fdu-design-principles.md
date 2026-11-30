@@ -1025,6 +1025,17 @@ selected afterwards.
 Selecting by ignored state over such a scan is refused rather than answered with every
 entry or none.
 
+Which rules apply is not guessed either.
+fdu reads the `.gitignore` files at or below the root and none above it, and it never
+detects a repository, so the ignored set depends on the tree under the root and never on
+where the root sits.
+That departs from git in two places, and the departure is the contract: a root outside
+any repository applies its files, where git applies none, and a root inside one does not
+apply the files above it, where git does.
+Matching git would mean inferring a boundary from a `.git` that may be absent, nested,
+or moved, and a tree copied out of a repository would then answer differently from the
+same tree in place.
+
 ### A Roll-Up Partitions What It Reports On
 
 Every grouped view divides the selected set into buckets, so its rows sum to the total
