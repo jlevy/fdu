@@ -752,6 +752,12 @@ Provider loss and consumer lag are different recovery boundaries:
 
 They never share one reset flag.
 
+Observer loss is an `observation_gap` issue only while its scope is unverified.
+The reconciliation that reads past it retires it, as that reconciliation retires any
+issue it disproves, so a watched answer’s tree status is the cold answer’s once its
+scope is read again; the `Invalidated` change in the history records that the gap
+happened. A gap opened while a reconciliation runs is not one it read past, and stays.
+
 ### Reads, Queries, and Paging
 
 Queries are pure readers.

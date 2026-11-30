@@ -37,6 +37,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A directory refused while the watch runs, or one that vanishes while the backend
   registers its parent, is watched around the same way; until now, everything the
   backend would have registered after it went unwatched, silently.
+- An observation gap leaves a watched answer’s tree status once the reconciliation it
+  requested has read its path again (`fdu --watch`, Python `Index.watch()`, and an
+  observing opened root).
+  Every directory created under observation added an `observation_gap` error
+  (`WatchSetupRace`) that never cleared, even after the relist that closed it and after
+  the directory was deleted, so a watched answer reported errors a cold run of the same
+  tree does not; and once 64 had accumulated, a later issue that explains a partial
+  answer, such as a permission refusal, was counted as omitted instead of shown.
+  The change stream still carries each gap as its `invalidate` record.
 
 ## [0.6.0] - 2026-11-12
 

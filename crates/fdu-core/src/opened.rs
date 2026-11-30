@@ -6912,9 +6912,10 @@ mod tests {
 
         let state = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
         assert_eq!(state.freshness, crate::Freshness::Fresh);
-        assert!(state.issues.retained > 0);
         let since = opened.state.index.since(crate::Clock::ZERO).expect("journal");
         assert!(!since.truncated);
+        // The overflow is in the history as the invalidation that opened it; the
+        // reconciliation that closed it read `src` again, so no gap remains to report.
         assert!(since.commits.iter().any(|commit| commit.changes.iter().any(|change| {
             matches!(
                 change,
@@ -6924,15 +6925,7 @@ mod tests {
                 } if path == Path::new("src")
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         opened.close().expect("close");
     }
 
@@ -7061,15 +7054,8 @@ mod tests {
                 crate::StateTransition::Freshness { current: crate::Freshness::Fresh, .. }
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        // Fresh because the root was read again, which is also what retires the gap.
+        assert_eq!(opened.state.index.issues().expect("issues"), []);
         opened.close().expect("close");
     }
 
@@ -7199,6 +7185,9 @@ mod tests {
     /// Re-walking one unreadable boundary retains one issue per cause, and a clean re-walk
     /// drops the cause it disproved.
     ///
+    /// Each re-walk follows an observation gap at the boundary, and reads past it as far as
+    /// it can: the gap is closed, and what the walk could not read is the permission issue.
+    ///
     /// Every provider gap over an unreadable directory retained another `ObservationGap`
     /// and another `Permission` issue, so a few dozen routine gaps filled the bounded list
     /// with copies and every later distinct issue was omitted with no text. The permission
@@ -7265,17 +7254,15 @@ mod tests {
         assert_eq!(state.phase, crate::LifecyclePhase::Watching);
         assert_eq!(permission.len(), 1, "{permission:?}");
         assert_eq!(permission[0].path.as_deref(), Some(Path::new("blocked")), "{permission:?}");
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].path.as_deref(), Some(Path::new("blocked")), "{gaps:?}");
-        assert_eq!(state.issues, crate::IssueSummary { retained: 2, omitted: 0 });
+        assert_eq!(gaps, [], "each re-walk closed the gap before it");
+        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
 
         // Readable again: the next re-walk completes, which disproves the permission issue.
-        // The gap stays, because it records that observation lost precision there.
         rescan_then_wait();
         let state = opened.state.index.state().expect("state");
         assert_eq!(issues_of(crate::IssueKind::Permission), []);
-        assert_eq!(issues_of(crate::IssueKind::ObservationGap).len(), 1);
-        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
+        assert_eq!(issues_of(crate::IssueKind::ObservationGap), []);
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         assert_eq!(state.freshness, crate::Freshness::Fresh);
         assert_eq!(
             opened.state.index.kind(Path::new("blocked/secret")).expect("lookup"),
