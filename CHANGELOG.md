@@ -110,6 +110,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the index does not read through.
   Rust `Watcher::for_scope` makes such a watch for a library caller; `Watcher::new`
   keeps notify’s default.
+
 - An observation gap leaves a watched answer’s tree status once the reconciliation it
   requested has read its path again (`fdu --watch`, Python `Index.watch()`, and an
   observing opened root).
