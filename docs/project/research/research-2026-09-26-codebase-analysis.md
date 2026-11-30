@@ -11,8 +11,12 @@ See [Outcome](#outcome) for what landed and which documents continue the work.
 
 ## Outcome
 
-Every increment in [Next Steps](#next-steps) except the optional branching estimate has
-shipped; the beads it names are closed.
+Increments 1 to 3 in [Next Steps](#next-steps) have shipped, and the beads they name are
+closed. Increment 4, language and classification coverage, has not: fdu still counts 15
+languages, and the
+[source-line counters survey](research-2026-09-29-sloc-tools-survey.md#since-this-survey)
+carries that gap, with Lean taken up separately.
+Increment 5, the optional branching estimate, has not started.
 
 - Analyzer v3 fixed the Rust, multiline-literal, heredoc, and JavaScript regex cases
   (`fdu-ov8o`, `fdu-lr38`, `fdu-f1m3`).

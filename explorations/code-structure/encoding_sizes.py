@@ -3,7 +3,8 @@
 Usage: python3 -I encoding_sizes.py TREE OUTPUT_DIR
 
 Walks TREE without following links, writes the same facts (directory names and
-parents, file names and apparent sizes) in five encodings to OUTPUT_DIR, compresses
+parents, file names and apparent sizes) in seven encodings to OUTPUT_DIR (three nested
+forms, JSON Lines, row arrays, columnar arrays, and SQLite), compresses
 each with gzip -6, zstd -3, and zstd -19 when those tools are on PATH, and prints a
 Markdown table of sizes. It measures encoding overhead only: no symbols, no line
 counts, no timing. Written for the code-structure research brief
@@ -77,6 +78,24 @@ def write_encodings(dirs, files, out: str) -> list[str]:
         written.append(name)
 
     dump("nested.json", nest(0))
+
+    # The minimal d3 `hierarchy` form: a name, children for folders, a value for files.
+    def nest_minimal(did: int) -> dict:
+        kids: list = [nest_minimal(c) for c in children[did]]
+        kids.extend({"name": n, "value": s} for n, s in files_by_dir[did])
+        return {"name": dirs[did][2], "children": kids}
+
+    dump("nested-minimal.json", nest_minimal(0))
+
+    # Metabrowser's compact rollup shape: folders as objects, files as positional entries.
+    def nest_positional(did: int) -> dict:
+        return {
+            "name": dirs[did][2],
+            "dirs": [nest_positional(c) for c in children[did]],
+            "files": [[n, s] for n, s in files_by_dir[did]],
+        }
+
+    dump("nested-positional.json", nest_positional(0))
 
     with open_atomic(os.path.join(out, "paths.jsonl"), "w") as fh:
         for did, name, size in files:
