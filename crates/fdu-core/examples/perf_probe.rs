@@ -1658,7 +1658,7 @@ fn opened_second_report(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
 
     let request = ReadRequest {
         projections: vec![ReadProjection::Report(ReportRequest {
-            query: Query { views: vec![ViewSpec::Tree], ..Query::default() },
+            query: Query { views: vec![ViewSpec::Tree], ..Query::default() }.into(),
             now: std::time::SystemTime::now(),
             max_work: fdu_core::MAX_PAGE_WORK,
         })],
@@ -1839,7 +1839,7 @@ fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
     };
     let report = |views: Vec<ViewSpec>, selection: Selection| {
         ReadProjection::Report(ReportRequest {
-            query: Query { views, selection, ..Query::default() },
+            query: Query { views, selection, ..Query::default() }.into(),
             now,
             max_work: fdu_core::MAX_PAGE_WORK,
         })

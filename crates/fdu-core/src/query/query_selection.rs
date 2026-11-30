@@ -668,23 +668,46 @@ impl EntrySelection {
 
     /// Whether this portable entry selection constrains any row.
     pub fn is_unfiltered(&self) -> bool {
-        self.query.is_unfiltered()
-            && self.max_size.is_none()
-            && !self.exclude_ignored
-            && self.logical_extensions.is_empty()
-            && self.exact_names.is_empty()
-            && self.terminal_extensions.is_empty()
-            && self.ancestor_names.is_empty()
-            && !self.selects_classification()
+        self.query.is_unfiltered() && !self.refines()
+    }
+
+    /// Whether any predicate beyond the base [`Selection`] constrains a row: the ones only
+    /// an opened read evaluates.
+    pub(crate) fn refines(&self) -> bool {
+        self.max_size.is_some()
+            || self.exclude_ignored
+            || !self.logical_extensions.is_empty()
+            || !self.exact_names.is_empty()
+            || !self.terminal_extensions.is_empty()
+            || !self.ancestor_names.is_empty()
+            || self.selects_classification()
     }
 
     /// Whether an entry passes the base query and every opened-row predicate but the
     /// classification filter, which needs the entry's classification
     /// ([`Self::admits_classified`]).
     pub fn admits(&self, candidate: &Candidate<'_>) -> bool {
-        if !self.query.admits(candidate) {
-            return false;
-        }
+        self.query.admits(candidate) && self.admits_beyond_query(candidate)
+    }
+
+    /// Whether an entry passes every predicate beyond the base [`Selection`], the
+    /// classification filter included, classifying the entry only when every other one
+    /// admits it and the selection names a kind, family, or group.
+    ///
+    /// For a reader that has already judged the base selection itself: a report walk,
+    /// which prunes and covers subtrees by it.
+    pub(crate) fn admits_beyond_query_classified(
+        &self,
+        candidate: &Candidate<'_>,
+        classification: impl FnOnce() -> Option<crate::classify::NameClassification>,
+    ) -> bool {
+        self.admits_beyond_query(candidate)
+            && (!self.selects_classification()
+                || self.admits_classification(candidate.kind, classification().as_ref()))
+    }
+
+    /// [`Self::admits`] without the base [`Selection`].
+    fn admits_beyond_query(&self, candidate: &Candidate<'_>) -> bool {
         if let Some(max_size) = self.max_size {
             if self.query.size_of(candidate) > max_size {
                 return false;

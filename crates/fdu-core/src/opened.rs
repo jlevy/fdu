@@ -3541,10 +3541,10 @@ mod tests {
             let expected: std::collections::BTreeSet<String> =
                 expected.iter().map(ToString::to_string).collect();
             let report = crate::ReadProjection::Report(crate::ReportRequest {
-                query: crate::query::Query {
+                query: crate::ReportQuery {
                     views: vec![crate::query::ViewSpec::Files],
-                    selection: selection.query.clone(),
-                    ..crate::query::Query::default()
+                    selection: selection.clone(),
+                    ..crate::ReportQuery::default()
                 },
                 now: std::time::SystemTime::UNIX_EPOCH,
                 max_work: 1_000,
@@ -3583,14 +3583,9 @@ mod tests {
                 "aggregate: {case}: {:?}",
                 response.results[1]
             );
-            // A report carries only the base selection, so it is compared where that is
-            // the whole question.
-            if selection.exact_names.is_empty()
-                && selection.ancestor_names.is_empty()
-                && selection.terminal_extensions.is_empty()
-            {
-                assert_eq!(admitted_files(&response.results[2]), expected, "report: {case}");
-            }
+            // One selection, so one answer: the report takes the entry selection the page
+            // and the count take, opened predicates and all.
+            assert_eq!(admitted_files(&response.results[2]), expected, "report: {case}");
         }
         opened.close().expect("close");
     }
@@ -5530,7 +5525,8 @@ mod tests {
                     query: crate::query::Query {
                         views: vec![crate::query::ViewSpec::Summary; crate::MAX_REPORT_VIEWS + 1],
                         ..crate::query::Query::default()
-                    },
+                    }
+                    .into(),
                     now: std::time::UNIX_EPOCH,
                     max_work: crate::MAX_PAGE_WORK,
                 })],
@@ -5560,7 +5556,8 @@ mod tests {
                     query: crate::query::Query {
                         views: vec![crate::query::ViewSpec::Volumes],
                         ..crate::query::Query::default()
-                    },
+                    }
+                    .into(),
                     now: std::time::SystemTime::now(),
                     max_work: crate::MAX_PAGE_WORK,
                 })],
@@ -5601,7 +5598,8 @@ mod tests {
                     query: crate::query::Query {
                         views: vec![crate::query::ViewSpec::Volumes],
                         ..crate::query::Query::default()
-                    },
+                    }
+                    .into(),
                     now: std::time::SystemTime::now(),
                     max_work: crate::MAX_PAGE_WORK,
                 })],
@@ -5774,7 +5772,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
-                    query: query.clone(),
+                    query: query.clone().into(),
                     now: std::time::UNIX_EPOCH,
                     max_work: 1,
                 })],
@@ -5799,7 +5797,8 @@ mod tests {
                         },
                         views: vec![crate::query::ViewSpec::Summary],
                         ..crate::query::Query::default()
-                    },
+                    }
+                    .into(),
                     now: std::time::UNIX_EPOCH,
                     max_work: 1,
                 })],

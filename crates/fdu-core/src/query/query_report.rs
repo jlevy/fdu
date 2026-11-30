@@ -29,7 +29,8 @@ use crate::engine_contract::{EntryKind, ScanScope, TimeBasis, Times};
 use crate::index::{EntryId, ExtTally, Index, RollUpScalars};
 use crate::query::query_request::{Basis, NamedRoot, Request, RequestError, Roots};
 use crate::query::query_selection::{
-    Bound, IgnoredEntries, NameIdentity, Selection, ShareThreshold, SizeMetric, SortKey, TimeWindow,
+    Bound, EntrySelection, IgnoredEntries, NameIdentity, Selection, ShareThreshold, SizeMetric,
+    SortKey, TimeWindow,
 };
 use crate::query::query_subtrees::newer_times;
 use crate::query::{Rejection, ReportProvenance, TreeStatus, query_subtrees, query_volumes};
@@ -2013,35 +2014,51 @@ pub fn report(
     generated_at: std::time::SystemTime,
     capacity: Option<&crate::query::VolumesObservation>,
 ) -> crate::Result<Report> {
-    report_in(index, request, generated_at, NameIdentity::Native, capacity)
+    read_roots(&[index], None, request, generated_at, Reader::OneShot, capacity, None)
 }
 
-/// [`report`], with the selection evaluated against the named spelling of each path.
-///
-/// A one-shot report matches native names; an opened-root read matches portable ones, so
-/// its report projection agrees with its flat and aggregate projections over one query.
-pub(crate) fn report_in(
-    index: &Index,
-    request: &Request,
-    generated_at: std::time::SystemTime,
-    identity: NameIdentity,
-    capacity: Option<&crate::query::VolumesObservation>,
-) -> crate::Result<Report> {
-    read_roots(&[index], None, request, generated_at, identity, capacity, None)
+/// Who reads an index, which decides the spelling a selection matches and the predicates
+/// it evaluates.
+#[derive(Clone, Copy)]
+pub(crate) enum Reader<'a> {
+    /// A one-shot report or a watch, which matches native names.
+    OneShot,
+    /// An opened-root read, which matches portable names, so its report agrees with its
+    /// flat and aggregate projections over one selection, and adds this entry selection's
+    /// opened predicates to the query's. The request's selection is this one's `query`.
+    Opened(&'a EntrySelection),
 }
 
-/// [`report_in`], with the rows its views shaped from a filtered walk's retained result
-/// ([`RootRead::shaped_rows`]), which an opened read charges after the walk.
+impl<'a> Reader<'a> {
+    /// The spelling of each path the selection is evaluated against.
+    const fn identity(self) -> NameIdentity {
+        match self {
+            Self::OneShot => NameIdentity::Native,
+            Self::Opened(_) => NameIdentity::Portable,
+        }
+    }
+
+    /// The entry selection whose opened predicates constrain the read, when any does.
+    fn refinement(self) -> Option<&'a EntrySelection> {
+        match self {
+            Self::Opened(selection) if selection.refines() => Some(selection),
+            Self::OneShot | Self::Opened(_) => None,
+        }
+    }
+}
+
+/// [`report`] for `reader`, with the rows its views shaped from a filtered walk's retained
+/// result ([`RootRead::shaped_rows`]), which an opened read charges after the walk.
 pub(crate) fn report_in_shaped(
     index: &Index,
     request: &Request,
     generated_at: std::time::SystemTime,
-    identity: NameIdentity,
+    reader: Reader<'_>,
     capacity: Option<&crate::query::VolumesObservation>,
 ) -> crate::Result<(Report, u64)> {
     let mut shaped = 0;
     let report =
-        read_roots(&[index], None, request, generated_at, identity, capacity, Some(&mut shaped))?;
+        read_roots(&[index], None, request, generated_at, reader, capacity, Some(&mut shaped))?;
     Ok((report, shaped))
 }
 
@@ -2121,7 +2138,7 @@ pub fn report_roots(
         }
     }
     let labels = roots.is_several().then_some(roots);
-    read_roots(indexes, labels, request, generated_at, NameIdentity::Native, capacity, None)
+    read_roots(indexes, labels, request, generated_at, Reader::OneShot, capacity, None)
 }
 
 /// [`report_roots`] for the engine's own runs, which built each index from its root and
@@ -2133,7 +2150,7 @@ pub(crate) fn read_indexes(
     generated_at: std::time::SystemTime,
 ) -> crate::Result<Report> {
     let capacity = crate::query::observe_volumes(indexes, request);
-    read_roots(indexes, roots, request, generated_at, NameIdentity::Native, capacity.as_ref(), None)
+    read_roots(indexes, roots, request, generated_at, Reader::OneShot, capacity.as_ref(), None)
 }
 
 /// One root's part of a read: its index, and everything the reader derives from that index
@@ -2168,7 +2185,7 @@ impl<'a> RootRead<'a> {
         root: usize,
         index: &'a Index,
         request: &Request,
-        identity: NameIdentity,
+        reader: Reader<'_>,
     ) -> crate::Result<Self> {
         // What this index holds is what it can be read for. Every surface validates before
         // it scans, in the vocabulary its own caller uses; this is the library path, and the
@@ -2176,7 +2193,9 @@ impl<'a> RootRead<'a> {
         request.validate_read(&Basis::held_by(index)).map_err(crate::Error::InvalidRequest)?;
 
         let query = &request.query;
-        let needs_walk = query.needs_selection_walk();
+        let identity = reader.identity();
+        let refinement = reader.refinement();
+        let needs_walk = query.needs_selection_walk() || refinement.is_some();
         let tree_views = query.views.iter().any(|view| query.tree_for(*view));
         // A tree row's age needs its newest activity and whether its subtree was listed in
         // full. Over a complete index with no scan depth every subtree is complete, so an
@@ -2196,8 +2215,8 @@ impl<'a> RootRead<'a> {
                     || query.selection.kinds.contains(&EntryKind::Dir))))
         .then(|| query_subtrees::measure(index, &query.selection, identity));
         // One traversal serves every filtered view in the request.
-        let walked =
-            needs_walk.then(|| walk(index, &query.selection, identity, directories.as_ref()));
+        let walked = needs_walk
+            .then(|| walk(index, &query.selection, identity, refinement, directories.as_ref()));
         // Unfiltered metric and file views share one `FileRow` walk only when more than one
         // section consumes it. A single section keeps ownership of its one traversal, so a
         // bounded file view does not clone every path before sorting and truncating it.
@@ -2369,7 +2388,7 @@ fn read_roots(
     roots: Option<&Roots>,
     request: &Request,
     generated_at: std::time::SystemTime,
-    identity: NameIdentity,
+    reader: Reader<'_>,
     capacity: Option<&crate::query::VolumesObservation>,
     shaped: Option<&mut u64>,
 ) -> crate::Result<Report> {
@@ -2380,7 +2399,7 @@ fn read_roots(
     let reads = indexes
         .iter()
         .enumerate()
-        .map(|(root, index)| RootRead::new(root, index, request, identity))
+        .map(|(root, index)| RootRead::new(root, index, request, reader))
         .collect::<crate::Result<Vec<_>>>()?;
     combined_totals_fit(&reads)?;
     let labels = roots.map(Roots::as_slice);
@@ -2982,12 +3001,18 @@ fn unfiltered_summary(index: &Index, id: EntryId, path: &Path) -> SummaryRow {
 
 /// Walk the retained index once, aggregating only what the selection admits.
 ///
+/// `refinement` is an opened read's entry selection, when its opened predicates constrain
+/// anything: an entry is admitted when `selection`, which is that selection's own `query`,
+/// and those predicates both admit it, as a flat page admits it. They judge each entry by
+/// itself and prune nothing, so `selection` alone decides what the walk skips.
+///
 /// Iterative rather than recursive: this engine is built for trees deep enough that a
 /// recursive post-order would exhaust the stack.
 fn walk(
     index: &Index,
     selection: &Selection,
     identity: NameIdentity,
+    refinement: Option<&EntrySelection>,
     directories: Option<&BTreeMap<EntryId, query_subtrees::SubtreeValues>>,
 ) -> Walked {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to be filtered");
@@ -3104,12 +3129,20 @@ fn walk(
                 times,
                 ignored,
                 |candidate| {
+                    let refined = || {
+                        refinement.is_none_or(|refinement| {
+                            refinement.admits_beyond_query_classified(&candidate, || {
+                                index.classification_of(child)
+                            })
+                        })
+                    };
                     (
                         query_subtrees::pruned(selection, &candidate),
-                        selection.admits(&candidate),
+                        selection.admits(&candidate) && refined(),
                         kind == EntryKind::File
                             && !status_observed
-                            && unwindowed.as_ref().is_some_and(|rest| rest.admits(&candidate)),
+                            && unwindowed.as_ref().is_some_and(|rest| rest.admits(&candidate))
+                            && refined(),
                     )
                 },
             );
@@ -3130,8 +3163,18 @@ fn walk(
             let matches = matches
                 && classification_admitted
                 && (!time_bounded || subtree.is_none_or(|subtree| subtree.complete));
+            // An entry under a directory the selection admits counts toward that subtree's
+            // totals. Of the opened predicates, only ignored exclusion can admit a
+            // directory and refuse what lies beneath it, so it is applied here as the
+            // query's own ignored axis is: a suffix, name, or classification admits no
+            // directory, and a directory within a size bound or below an ancestor name
+            // holds only entries that are too.
             let counted = matches
-                || (covered && classification_admitted && selection.ignored.admits(ignored));
+                || (covered
+                    && classification_admitted
+                    && selection.ignored.admits(ignored)
+                    && !(ignored
+                        && refinement.is_some_and(|refinement| refinement.exclude_ignored)));
             // Built only for an entry that is listed or is a member, the two places a row is
             // kept.
             let row = (matches || (counted && kind == EntryKind::File)).then(|| FileRow {

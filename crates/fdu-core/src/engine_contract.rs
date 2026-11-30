@@ -1063,14 +1063,79 @@ pub enum CountResult {
 /// composes the two for validation.
 #[derive(Clone, Debug)]
 pub struct ReportRequest {
-    /// Existing selection and view vocabulary shared by one-shot surfaces.
-    pub query: crate::query::Query,
+    /// The views, and the selection every other opened projection takes.
+    ///
+    /// A one-shot [`Query`](crate::query::Query) converts with `.into()`, as a report that
+    /// uses no predicate only an opened read has.
+    pub query: ReportQuery,
     /// The instant this read resolves against, which is also the report's `generated_at`.
     ///
     /// Caller-supplied, keeping the projection deterministic.
     pub now: std::time::SystemTime,
     /// Maximum retained-index and maintained-index rows read by the report.
     pub max_work: u64,
+}
+
+/// What an opened-root report asks: a one-shot [`Query`](crate::query::Query) whose
+/// selection is the [`EntrySelection`](crate::query::EntrySelection) that `Flat` and
+/// `Aggregate` take.
+///
+/// One root has one filter vocabulary: a question asked of a page can be asked of a report,
+/// with the same predicates evaluated against the same portable names. The selection's
+/// `query` carries the one-shot predicates and the display bounds (depth, breadth, limit,
+/// share, sort) exactly as a query's selection does; the rest are the opened predicates
+/// (maximum size, ignored exclusion, logical extensions and exact names, terminal suffixes,
+/// ancestor names, and classification ids), which a one-shot report cannot evaluate.
+///
+/// The other fields are a [`Query`](crate::query::Query)'s, field for field. It is its own
+/// type rather than a query beside a selection so that a report has one selection, never
+/// two to reconcile; converting each way destructures every field, so a field added to
+/// `Query` does not compile until it is added here.
+#[derive(Clone, Debug)]
+pub struct ReportQuery {
+    /// Which entries the report reads, and how its views are bounded and ordered.
+    pub selection: crate::query::EntrySelection,
+    /// Which views to report, in the order they were requested.
+    pub views: Vec<crate::query::ViewSpec>,
+    /// Presentation requested before projecting retained entries.
+    pub format: crate::report_format::Format,
+    /// Views `full` had to drop because the requested analyzers cannot answer them.
+    pub omitted_views: Vec<crate::query::ViewSpec>,
+    /// What the requesting surface calls the axes its diagnostics name.
+    pub axes: &'static crate::query::AxisNames,
+    /// Fixed logical-word denominator used to derive page equivalents after aggregation.
+    pub words_per_page: u64,
+}
+
+impl Default for ReportQuery {
+    fn default() -> Self {
+        crate::query::Query::default().into()
+    }
+}
+
+impl From<crate::query::Query> for ReportQuery {
+    fn from(query: crate::query::Query) -> Self {
+        let crate::query::Query { selection, views, format, omitted_views, axes, words_per_page } =
+            query;
+        Self { selection: selection.into(), views, format, omitted_views, axes, words_per_page }
+    }
+}
+
+impl ReportQuery {
+    /// The one-shot query this report runs, and the selection whose opened predicates the
+    /// read adds to it: the query's selection is the entry selection's own.
+    pub(crate) fn split(self) -> (crate::query::Query, crate::query::EntrySelection) {
+        let Self { selection, views, format, omitted_views, axes, words_per_page } = self;
+        let query = crate::query::Query {
+            selection: selection.query.clone(),
+            views,
+            format,
+            omitted_views,
+            axes,
+            words_per_page,
+        };
+        (query, selection)
+    }
 }
 
 /// Projection whose deterministic work allowance was exhausted.

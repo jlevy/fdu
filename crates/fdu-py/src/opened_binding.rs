@@ -227,8 +227,14 @@ fn parse_entry_selection(
     let Some(dict) = dict else {
         return Ok(EntrySelection::default());
     };
+    entry_selection_over(parse_selection(Some(dict), now)?, dict)
+}
+
+/// A Python `EntrySelection`'s opened predicates, read from `dict` over the base
+/// selection `query` already read from it.
+fn entry_selection_over(query: Selection, dict: &Bound<'_, PyDict>) -> PyResult<EntrySelection> {
     let mut selection = EntrySelection {
-        query: parse_selection(Some(dict), now)?,
+        query,
         max_size: dict
             .get_item("max_size")?
             .filter(|value| !value.is_none())
@@ -359,8 +365,19 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     // drifts tomorrow, and this one already said `words_per_page must be positive` where
     // every other route said `invalid words_per_page "0"`.
     let format: Option<String> = optional_string(dict, "format")?;
-    let query =
-        opened_read(selection.as_ref(), views, format.as_deref(), words_per_page, generated_at)?;
+    let mut query = fdu_core::ReportQuery::from(opened_read(
+        selection.as_ref(),
+        views,
+        format.as_deref(),
+        words_per_page,
+        generated_at,
+    )?);
+    // The report's selection is an `EntrySelection`, as a flat page's is: its base, read
+    // above through the request model with the views beside it, and its opened predicates.
+    if let Some(dict) = selection.as_ref() {
+        let base = std::mem::take(&mut query.selection.query);
+        query.selection = entry_selection_over(base, dict)?;
+    }
     Ok(fdu_core::ReportRequest {
         query,
         // The instant this read resolves against, which is also what it reports as its

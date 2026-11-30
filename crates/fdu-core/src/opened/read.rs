@@ -273,7 +273,10 @@ fn observe_report_capacity(
     let entered = opened.state.index.read_with(|index| {
         reports
             .iter()
-            .any(|report| report_work(index, &report.query).total() <= report.max_work)
+            .any(|report| {
+                let (read, selection) = read_request(report);
+                report_work(index, &read.query, &selection).total() <= report.max_work
+            })
             .then(|| {
                 let root_devices = crate::query::root_keys(&[index], &live);
                 let entries = crate::query::volume_entries(&[index], &root_devices);
@@ -295,7 +298,12 @@ fn report_projection(
 ) -> Result<ProjectionResult> {
     validate_report(request)?;
 
-    let charge = report_work(index, &request.query);
+    // The same identity rule as every other projection: a report's selection inside an
+    // opened read matches portable names, where a one-shot report matches native ones,
+    // and it is the entry selection `Flat` and `Aggregate` take, whose opened predicates
+    // the walk adds to the query's.
+    let (read, selection) = read_request(request);
+    let charge = report_work(index, &read.query, &selection);
     if charge.total() > request.max_work {
         // Refused on its prediction, before reading anything: no row was examined.
         return Ok(ProjectionResult::Limit(QueryLimit {
@@ -305,17 +313,14 @@ fn report_projection(
         }));
     }
 
-    // The same identity rule as every other projection: a report's selection inside an
-    // opened read matches portable names, where a one-shot report matches native ones.
-    // Capacity was observed before this read took its guard
-    // ([`observe_report_capacity`]), and only a report that names `volumes` reads it.
-    let read = read_request(request);
+    // Capacity was observed before this read took its guard ([`observe_report_capacity`]),
+    // and only a report that names `volumes` reads it.
     let capacity = capacity.filter(|_| read.query.views.contains(&crate::query::ViewSpec::Volumes));
     let (report, shaped) = crate::query::report_in_shaped(
         index,
         &read,
         request.now,
-        crate::query::NameIdentity::Portable,
+        crate::query::Reader::Opened(&selection),
         capacity,
     )?;
     // What was read: the walk as performed, and each view's shaping of what it retained.
@@ -336,15 +341,19 @@ fn report_projection(
 }
 
 /// The whole request one opened-root read makes: the root's own basis, plus the query and
-/// the instant this read supplies.
+/// the instant this read supplies, beside the entry selection whose opened predicates the
+/// read adds to the query's.
 ///
 /// A caller names neither root, scope, nor analyzers, because an opened root owns them for
 /// its lifetime; composing them here is what lets one rule refuse a read that the root
 /// cannot answer. The basis is [`OpenedIndex::basis`](crate::OpenedIndex::basis), the one
 /// statement of what an opened root holds, rather than a second reading of the index this
 /// read already validated against.
-fn read_request(request: &crate::ReportRequest) -> crate::query::Request {
-    crate::query::Request::new(crate::OpenedIndex::basis(), request.query.clone(), request.now)
+fn read_request(
+    request: &crate::ReportRequest,
+) -> (crate::query::Request, crate::query::EntrySelection) {
+    let (query, selection) = request.query.clone().split();
+    (crate::query::Request::new(crate::OpenedIndex::basis(), query, request.now), selection)
 }
 
 fn validate_report(request: &crate::ReportRequest) -> Result<()> {
@@ -362,7 +371,10 @@ fn validate_report(request: &crate::ReportRequest) -> Result<()> {
     // `documents` view is refused here rather than answered with zero words, because
     // nothing analyzed a file, and the refusal says an opened root runs no analyzer rather
     // than naming an option its constructor does not take.
-    read_request(request).validate_opened().map_err(Error::InvalidRequest)
+    let (read, selection) = read_request(request);
+    read.validate_opened().map_err(Error::InvalidRequest)?;
+    // The opened predicates, by the rules every flat page and count is held to.
+    selection.validate()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -387,9 +399,13 @@ impl ReportWork {
 /// here: a view that lists a thousand matches of a million entries reads the thousand.
 /// Charging each view a full pass made the walk itself refuse a files listing above about
 /// 333,000 entries, or a tree with extensions above 250,000, at the largest allowance.
-fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork {
+fn report_work(
+    index: &crate::Index,
+    query: &crate::query::Query,
+    selection: &crate::query::EntrySelection,
+) -> ReportWork {
     let entries = index.len().saturating_sub(1);
-    if query.needs_selection_walk() {
+    if query.needs_selection_walk() || selection.refines() {
         let shaping = query.views.iter().fold(0_u64, |total, view| {
             let rows = match view {
                 crate::query::ViewSpec::Summary => 1,
@@ -553,10 +569,8 @@ fn admits(
     id: EntryId,
 ) -> bool {
     let candidate = portable_candidate(index, portable, id);
-    selection.admits(&candidate)
-        && (!selection.selects_classification()
-            || selection
-                .admits_classification(candidate.kind, index.classification_of(id).as_ref()))
+    selection.query.admits(&candidate)
+        && selection.admits_beyond_query_classified(&candidate, || index.classification_of(id))
 }
 
 /// A render depth of zero asks for a page that can hold nothing.
@@ -1270,7 +1284,7 @@ mod tests {
         // `charge` accepted would pass under any pricing formula at all. A directory
         // selection over two entries walks them twice, the measurement and the selection;
         // the list then shapes the one directory the walk kept, after the walk.
-        let walk = report_work(&index, &query).total();
+        let walk = report_work(&index, &query, &crate::query::EntrySelection::default()).total();
         assert_eq!(walk, 2 * 2, "two passes over two entries, before any view shapes");
         let state = crate::IndexState {
             phase: crate::LifecyclePhase::Ready,
@@ -1281,8 +1295,11 @@ mod tests {
             issues: crate::IssueSummary::default(),
         };
         let read = |max_work: u64| {
-            let request =
-                crate::ReportRequest { query: query.clone(), now: std::time::UNIX_EPOCH, max_work };
+            let request = crate::ReportRequest {
+                query: query.clone().into(),
+                now: std::time::UNIX_EPOCH,
+                max_work,
+            };
             let mut work = Work::default();
             let result =
                 report_projection(&index, &request, state, None, &mut work).expect("bounded read");
@@ -1349,7 +1366,8 @@ mod tests {
                         ..crate::query::Selection::default()
                     },
                     ..crate::query::Query::default()
-                },
+                }
+                .into(),
                 now: std::time::UNIX_EPOCH,
                 max_work: crate::MAX_PAGE_WORK,
             };
@@ -1429,13 +1447,24 @@ mod tests {
             views,
             ..crate::query::Query::default()
         };
-        assert_eq!(report_work(&index, &views(vec![crate::query::ViewSpec::Volumes])).total(), 4);
+        assert_eq!(
+            report_work(
+                &index,
+                &views(vec![crate::query::ViewSpec::Volumes]),
+                &crate::query::EntrySelection::default()
+            )
+            .total(),
+            4
+        );
         // Under a selection walk: two passes for the walk, then the view's two.
         let mut filtered = views(vec![crate::query::ViewSpec::Volumes]);
         filtered.selection.kinds = vec![crate::EntryKind::File];
         filtered.selection.min_size = Some(1);
         assert!(filtered.needs_selection_walk());
-        assert_eq!(report_work(&index, &filtered).total(), 2 + 4);
+        assert_eq!(
+            report_work(&index, &filtered, &crate::query::EntrySelection::default()).total(),
+            2 + 4
+        );
     }
 
     /// A one-filesystem walk entered no filesystem but its root's, so a `volumes` view finds
@@ -1463,11 +1492,22 @@ mod tests {
             views,
             ..crate::query::Query::default()
         };
-        assert_eq!(report_work(&index, &views(vec![crate::query::ViewSpec::Volumes])).total(), 2);
+        assert_eq!(
+            report_work(
+                &index,
+                &views(vec![crate::query::ViewSpec::Volumes]),
+                &crate::query::EntrySelection::default()
+            )
+            .total(),
+            2
+        );
         let mut filtered = views(vec![crate::query::ViewSpec::Volumes]);
         filtered.selection.kinds = vec![crate::EntryKind::File];
         filtered.selection.min_size = Some(1);
         assert!(filtered.needs_selection_walk());
-        assert_eq!(report_work(&index, &filtered).total(), 2 + 2);
+        assert_eq!(
+            report_work(&index, &filtered, &crate::query::EntrySelection::default()).total(),
+            2 + 2
+        );
     }
 }
