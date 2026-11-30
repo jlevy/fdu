@@ -1711,6 +1711,7 @@ mod tests {
     /// and never consult the permissions of what is below it, so on them a directory the
     /// process cannot read is watched like any other. Asked at run time, as
     /// [`RenameReporting::of_recommended_backend`] is.
+    #[cfg(unix)]
     fn backend_registers_each_directory() -> bool {
         matches!(
             <RecommendedWatcher as NotifyWatcher>::kind(),
