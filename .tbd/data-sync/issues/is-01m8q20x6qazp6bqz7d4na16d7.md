@@ -5,7 +5,7 @@ title: Opened-root query semantics, paging, and observation (#215 follow-up)
 kind: epic
 status: open
 priority: 2
-version: 12
+version: 30
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 labels: []
 dependencies: []
@@ -20,7 +20,25 @@ child_order_hints:
   - is-01m8q21tt18ec7s67ehmh547db
   - is-01m8q21vjerkkgwd1g2sgsmaht
   - is-01m8q21wdyrr4ef51514vjmcaj
+  - is-01m8qaqd90a6gza2c6tb22j3n1
+  - is-01m8qaqdmxyy08rsvxgw9vjqx7
+  - is-01m8qaqe1xz4h52p7b74bf5fq8
+  - is-01m8qaqefc0g8bs18vcbm3nm54
+  - is-01m8qaqew57e5smg5zccn1dw45
+  - is-01m8qaqf9sqh9x79em6a34dj8j
+  - is-01m8qaqfs1cr6j3t4k0c3ysbba
+  - is-01m8qaqg9n5yy2s5zpsmpwn00v
+  - is-01m8qaqgsh9xqyeywkyaqzah86
+  - is-01m8qaqha5f2h7r0ceb24skemz
+  - is-01m8qaqhvdnsdy3s3jpp1mw1t1
+  - is-01m8qaqjbhfwx2rs3bcv7990kp
+  - is-01m8qaqjw0es4s6hxf7jcv9647
+  - is-01m8qaqkc9fpprf23h1tx1zst9
+  - is-01m8qaqkynp2y5m6q7z6j7w89z
+  - is-01m8qaqmdd3xqjbssc5pcgmnm1
+  - is-01m8qaqn4hh9j9xgyx12dwrdrq
+  - is-01m8qaqnm5fs8f5m173899hhwn
 created_at: 2026-11-30T20:23:28.727Z
-updated_at: 2026-11-30T20:32:15.600Z
+updated_at: 2026-11-30T22:55:43.237Z
 ---
 General improvements to what an opened-root read can select and what its rows and trees say, plus decision-gated proposals for paging, extension-level tallies, a folder's dominant key, a node-budgeted tree, and listing-derived watch registrations. Motivated by an embedder's audit (jlevy/fdu#215); every item is framed for any fdu caller. The observation fixes already in review are layers of stack #228 (#218, #219, #220; epic fdu-wytt).
