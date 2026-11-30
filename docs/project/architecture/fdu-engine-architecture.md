@@ -300,10 +300,13 @@ history has no live session identity, waiter, worker, or continuation authority 
 never persisted. A cloned `Index` is a separate value.
 
 The current storage keeps entries inline and directory payloads separate from file
-facts. A detached builder stores each directory’s children as sorted entry identifiers,
+facts. A detached builder, and a snapshot load while its records arrive in name order as every
+snapshot writes them, store each directory’s children as sorted entry identifiers,
 borrowing names from those entries.
 A structural mutation promotes only the affected directory to keyed mutable children; it
 does not rebuild the index or change the public mutation contract.
+An opened root’s serving orders share one allocation per portable path, and its tree
+page’s child keys are the ends of those paths.
 These are private representation choices, not requirements on callers or future
 backends.
 

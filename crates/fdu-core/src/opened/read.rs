@@ -896,7 +896,7 @@ fn collect_children(
     index: &crate::Index,
     parent: &Path,
     depth: u32,
-    children: &BTreeMap<String, EntryId>,
+    children: &BTreeMap<crate::index::PortableName, EntryId>,
     partition: ChildPartition,
     start: Option<&str>,
     include_ignored: bool,
@@ -906,12 +906,15 @@ fn collect_children(
     next_level_first: &mut Option<PathBuf>,
 ) -> Option<ChildPosition> {
     // Child names, not portable paths: one component, no separators, already relative to
-    // `parent`. Keeping them `String` is what orders this map by canonical bytes, which is
+    // `parent`. Ordering them as strings is what orders this map by canonical bytes, which is
     // also what puts uppercase before lowercase without a rule saying so.
-    let iterator: Box<dyn Iterator<Item = (&String, &EntryId)> + '_> = match start {
-        Some(start) => Box::new(children.range(start.to_string()..)),
-        None => Box::new(children.iter()),
-    };
+    let iterator: Box<dyn Iterator<Item = (&crate::index::PortableName, &EntryId)> + '_> =
+        match start {
+            Some(start) => {
+                Box::new(children.range::<str, _>((Bound::Included(start), Bound::Unbounded)))
+            }
+            None => Box::new(children.iter()),
+        };
     for (name, id) in iterator {
         *spent = spent.saturating_add(1);
         // A budget says where to stop, not whether to start. `spent` begins at the cost of
@@ -924,7 +927,7 @@ fn collect_children(
                 parent: parent.to_path_buf(),
                 depth,
                 partition,
-                name: Some(name.clone()),
+                name: Some(name.as_str().to_owned()),
                 next_level_first: next_level_first.clone(),
             });
         }
@@ -937,15 +940,14 @@ fn collect_children(
         if !include_ignored && index.opened_is_ignored(*id) {
             continue;
         }
-        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
+        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name.as_str()));
         // Noticed in passing, not searched for: this row is a directory one level down,
         // and the first such row is that level's first parent. Recorded before the push
         // so the same pruning rule that decides the row decides the descent.
         if partition == ChildPartition::Directories && next_level_first.is_none() {
             *next_level_first = Some(path.clone());
         }
-        let portable = portable_path(&path);
-        rows.push(index.entry_value_at(*id, path, portable));
+        rows.push(index.entry_value_at(*id, path, name.path().clone()));
     }
     None
 }
@@ -959,13 +961,19 @@ fn first_directory_child(
     spent: &mut u64,
 ) -> Option<PathBuf> {
     let children = index.portable_children(parent)?;
-    let iterator: Box<dyn Iterator<Item = (&String, &EntryId)> + '_> = match after {
-        Some(after) => Box::new(children.directories.range(after.to_string()..).skip(1)),
-        None => Box::new(children.directories.iter()),
-    };
+    let iterator: Box<dyn Iterator<Item = (&crate::index::PortableName, &EntryId)> + '_> =
+        match after {
+            Some(after) => Box::new(
+                children
+                    .directories
+                    .range::<str, _>((Bound::Included(after), Bound::Unbounded))
+                    .skip(1),
+            ),
+            None => Box::new(children.directories.iter()),
+        };
     for (name, id) in iterator {
         *spent = spent.saturating_add(1);
-        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name));
+        let path = index.path_of(*id).unwrap_or_else(|| parent.join(name.as_str()));
         if !include_ignored && index.opened_is_ignored(*id) {
             // Pruning the subtree, not the row: an excluded directory is never expanded,
             // so none of its descendants can reach a later level either.
@@ -1094,6 +1102,12 @@ fn coverage_reason(coverage: Coverage) -> CoverageReason {
 /// surrogate escapes, the `file://` URIs that LSP and the desktop file managers exchange
 /// — makes the derived name total. None of them tells a caller that a file has no name.
 pub(crate) fn portable_path(path: &Path) -> crate::PortablePath {
+    crate::PortablePath::new(portable_string(path))
+}
+
+/// [`portable_path`]'s spelling as a plain string, for a caller that only reads it and so
+/// needs no shared [`crate::PortablePath`] allocation.
+pub(crate) fn portable_string(path: &Path) -> String {
     // The native length is the escaped length unless a component needs escaping, so the
     // common path fills this without growing it.
     let mut portable = String::with_capacity(path.as_os_str().len());
@@ -1106,7 +1120,7 @@ pub(crate) fn portable_path(path: &Path) -> crate::PortablePath {
         }
         push_component(&mut portable, component);
     }
-    crate::PortablePath::new(portable)
+    portable
 }
 
 /// The canonical form of one path component, escaped by the same rules.

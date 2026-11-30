@@ -50,8 +50,8 @@ pub(super) fn with_candidate<T>(
     evaluate: impl FnOnce(Candidate<'_>) -> T,
 ) -> T {
     let portable =
-        (identity == NameIdentity::Portable).then(|| crate::opened::read::portable_path(path));
-    let relative = portable.as_ref().map_or(path, |path| Path::new(path.as_str()));
+        (identity == NameIdentity::Portable).then(|| crate::opened::read::portable_string(path));
+    let relative = portable.as_deref().map_or(path, Path::new);
     with_spelled_candidate(relative, kind, attrs, times, ignored, evaluate)
 }
 

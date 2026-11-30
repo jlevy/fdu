@@ -664,7 +664,7 @@ struct ListingResume {
 enum ResumedChildren<'a> {
     Empty,
     Sorted { index: &'a Index, ids: std::slice::Iter<'a, EntryId> },
-    Mutable(std::collections::btree_map::Range<'a, OsString, EntryId>),
+    Mutable(std::collections::btree_map::Range<'a, ChildName, EntryId>),
 }
 
 impl<'a> Iterator for ResumedChildren<'a> {
@@ -677,7 +677,7 @@ impl<'a> Iterator for ResumedChildren<'a> {
                 let id = *ids.next()?;
                 Some((index.entry(id).name(), id))
             }
-            Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
+            Self::Mutable(children) => children.next().map(|(name, id)| (&**name, *id)),
         }
     }
 }
@@ -771,12 +771,16 @@ impl InternedRollUp {
     }
 }
 
+/// A key of a directory's keyed children: its name without the spare capacity word an
+/// `OsString` carries, since a key is never extended.
+type ChildName = Box<OsStr>;
+
 #[derive(Clone, Debug)]
 enum DirectoryChildren {
     /// Name order without a second copy of each retained name.
     Sorted(Vec<EntryId>),
     /// Incrementally mutable topology for opened and arbitrary public indexes.
-    Mutable(BTreeMap<OsString, EntryId>),
+    Mutable(BTreeMap<ChildName, EntryId>),
 }
 
 impl DirectoryChildren {
@@ -919,8 +923,81 @@ impl Entry {
 /// Portable direct children retained in the order interactive tree pages emit them.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct PortableChildren {
-    pub(crate) directories: BTreeMap<String, EntryId>,
-    pub(crate) nondirectories: BTreeMap<String, EntryId>,
+    pub(crate) directories: BTreeMap<PortableName, EntryId>,
+    pub(crate) nondirectories: BTreeMap<PortableName, EntryId>,
+}
+
+/// One child's portable name, the last component of its portable path, held as that
+/// path's tail: a child map keyed by it shares the allocation `portable_entries` holds
+/// instead of keeping a copy of every name.
+///
+/// It compares, orders, and borrows as the name alone, so a map of them orders and is
+/// searched by `&str` exactly as a map of `String` names was.
+#[derive(Clone)]
+pub(crate) struct PortableName {
+    path: crate::PortablePath,
+    /// Where the last component starts in `path`.
+    start: usize,
+}
+
+impl PortableName {
+    /// The name of the entry whose portable path is `path`.
+    fn of(path: crate::PortablePath) -> Self {
+        let start = Self::start_of(path.as_str());
+        Self { path, start }
+    }
+
+    /// Where the last component of a portable path starts: after its last `/`, a byte no
+    /// portable component contains.
+    fn start_of(path: &str) -> usize {
+        path.rfind('/').map_or(0, |slash| slash + 1)
+    }
+
+    /// The last component of a portable path.
+    fn tail(path: &str) -> &str {
+        &path[Self::start_of(path)..]
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.path.as_str()[self.start..]
+    }
+
+    /// The child's whole portable path, shared rather than copied.
+    pub(crate) const fn path(&self) -> &crate::PortablePath {
+        &self.path
+    }
+}
+
+impl PartialEq for PortableName {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for PortableName {}
+
+impl PartialOrd for PortableName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PortableName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::borrow::Borrow<str> for PortableName {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Debug for PortableName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), formatter)
+    }
 }
 
 /// Commit-maintained orders and diagnostics used only while serving an opened root.
@@ -1505,7 +1582,7 @@ pub(crate) struct ReconcileFinish {
 
 enum ChildIds<'a> {
     Sorted(std::slice::Iter<'a, EntryId>),
-    Mutable(std::collections::btree_map::Values<'a, OsString, EntryId>),
+    Mutable(std::collections::btree_map::Values<'a, ChildName, EntryId>),
 }
 
 impl Iterator for ChildIds<'_> {
@@ -1545,7 +1622,7 @@ impl ExactSizeIterator for ChildIds<'_> {
 enum IndexChildren<'a> {
     Empty,
     Sorted { index: &'a Index, ids: std::slice::Iter<'a, EntryId> },
-    Mutable(std::collections::btree_map::Iter<'a, OsString, EntryId>),
+    Mutable(std::collections::btree_map::Iter<'a, ChildName, EntryId>),
 }
 
 impl<'a> IndexChildren<'a> {
@@ -1568,7 +1645,7 @@ impl<'a> Iterator for IndexChildren<'a> {
                 let id = *ids.next()?;
                 Some((index.entry(id).name(), id))
             }
-            Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
+            Self::Mutable(children) => children.next().map(|(name, id)| (&**name, *id)),
         }
     }
 
@@ -1586,9 +1663,7 @@ impl DoubleEndedIterator for IndexChildren<'_> {
                 let id = *ids.next_back()?;
                 Some((index.entry(id).name(), id))
             }
-            Self::Mutable(children) => {
-                children.next_back().map(|(name, id)| (name.as_os_str(), *id))
-            }
+            Self::Mutable(children) => children.next_back().map(|(name, id)| (&**name, *id)),
         }
     }
 }
@@ -4500,19 +4575,23 @@ impl Index {
                 }
             }
         }
+        // One allocation for the path, held by all three orders.
         let portable = crate::opened::read::portable_path(path);
         serving.portable_entries.insert(portable.clone(), id);
         if kind == EntryKind::File {
             serving.recent_files.insert(RecentKey {
                 mtime_ns: attrs.mtime_ns,
-                portable_path: portable,
+                portable_path: portable.clone(),
                 id,
             });
         }
         let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
-        let Some(name) = path.file_name().map(crate::opened::read::portable_component) else {
-            return;
-        };
+        let name = PortableName::of(portable);
+        debug_assert_eq!(
+            Some(name.as_str()),
+            path.file_name().map(crate::opened::read::portable_component).as_deref(),
+            "a portable path's last component is its name's portable form"
+        );
         let children = serving.portable_children.entry(parent).or_default();
         if kind.is_dir() {
             children.directories.insert(name, id);
@@ -4533,18 +4612,17 @@ impl Index {
         if kind == EntryKind::File {
             serving.recent_files.remove(&RecentKey {
                 mtime_ns: attrs.mtime_ns,
-                portable_path: portable,
+                portable_path: portable.clone(),
                 id,
             });
         }
         let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
         let remove_parent = if let Some(children) = serving.portable_children.get_mut(&parent) {
-            if let Some(name) = path.file_name().map(crate::opened::read::portable_component) {
-                if kind.is_dir() {
-                    children.directories.remove(&name);
-                } else {
-                    children.nondirectories.remove(&name);
-                }
+            let name = PortableName::tail(portable.as_str());
+            if kind.is_dir() {
+                children.directories.remove(name);
+            } else {
+                children.nondirectories.remove(name);
             }
             children.directories.is_empty() && children.nondirectories.is_empty()
         } else {
@@ -6126,10 +6204,8 @@ impl Index {
             DirectoryChildren::Mutable(_) => return,
         };
         let expected = ids.len();
-        let children = ids
-            .into_iter()
-            .map(|id| (self.entry(id).name.to_os_string(), id))
-            .collect::<BTreeMap<_, _>>();
+        let children =
+            ids.into_iter().map(|id| (self.entry(id).name.clone(), id)).collect::<BTreeMap<_, _>>();
         assert_eq!(
             children.len(),
             expected,
@@ -6144,7 +6220,7 @@ impl Index {
         let DirectoryChildren::Mutable(children) = &mut entry.directory_mut().children else {
             unreachable!("child promotion produces mutable storage")
         };
-        children.insert(name, child);
+        children.insert(name.into_boxed_os_str(), child);
         Self::bump_children_revision(entry);
     }
 
@@ -6154,6 +6230,22 @@ impl Index {
             unreachable!("detached directories retain sorted child storage")
         };
         children.reserve(additional);
+    }
+
+    /// Whether `name` sorts after every child `parent` holds in compact storage, so that
+    /// appending it keeps that storage in name order. A directory with no children yet
+    /// takes compact storage for it; one already keyed stays keyed.
+    fn appends_in_name_order(&mut self, parent: EntryId, name: &OsStr) -> bool {
+        let (appends, empty_keyed) = match &self.entry(parent).directory().children {
+            DirectoryChildren::Sorted(ids) => {
+                (ids.last().is_none_or(|last| self.entry(*last).name() < name), false)
+            }
+            DirectoryChildren::Mutable(children) => (children.is_empty(), children.is_empty()),
+        };
+        if empty_keyed {
+            self.entry_mut(parent).directory_mut().children = DirectoryChildren::Sorted(Vec::new());
+        }
+        appends
     }
 
     fn push_detached_child(&mut self, parent: EntryId, child: EntryId) {
@@ -6981,17 +7073,27 @@ impl Index {
         kind: EntryKind,
         attrs: Attrs,
     ) -> Option<EntryId> {
-        let parent_entry = self.try_entry(parent)?;
-        if parent_entry.kind != EntryKind::Dir || self.child(parent, &name).is_some() {
+        if self.try_entry(parent)?.kind != EntryKind::Dir {
+            return None;
+        }
+        // A snapshot writes each directory's children in name order, so they append to
+        // compact storage, which keeps each name once, on its entry, as a detached walk's
+        // directories do; a later mutation promotes only the directory it touches. A
+        // record out of order is inserted keyed instead, which is also what still refuses
+        // a name the directory already holds.
+        let appends = self.appends_in_name_order(parent, &name);
+        if !appends && self.child(parent, &name).is_some() {
             return None;
         }
         let source = self.applying_source;
         let ext_id =
             (kind == EntryKind::File).then(|| self.intern_ext(&crate::classify::ext_bucket(&name)));
-        let id = self.alloc(Entry::new(
+        let (entry_name, keyed_name) =
+            if appends { (name, None) } else { (name.clone(), Some(name)) };
+        let id = self.alloc(Entry::new_detached(
             NewEntry {
                 parent: Some(parent),
-                name: name.clone(),
+                name: entry_name,
                 ext_id,
                 ignored: false,
                 source,
@@ -7000,7 +7102,10 @@ impl Index {
             },
             true,
         ));
-        self.insert_child(parent, name, id);
+        match keyed_name {
+            None => self.push_detached_child(parent, id),
+            Some(name) => self.insert_child(parent, name, id),
+        }
         // Roll-ups stay eager. The same profile put `merge_upward` at about 3.5%, so
         // deferring it to a bottom-up pass would buy little and would introduce a window
         // in which the index is structurally complete but numerically wrong.
@@ -7828,7 +7933,7 @@ mod tests {
                 if kind == EntryKind::File {
                     recent_files.insert(RecentKey {
                         mtime_ns: index.attrs(&path).expect("live child has attributes").mtime_ns,
-                        portable_path: portable,
+                        portable_path: portable.clone(),
                         id,
                     });
                 }
@@ -7871,7 +7976,12 @@ mod tests {
                     }
                 }
                 let partition = children.entry(parent_path.clone()).or_default();
-                let portable_name = crate::opened::read::portable_component(&name);
+                let portable_name = PortableName::of(portable.clone());
+                assert_eq!(
+                    portable_name.as_str(),
+                    crate::opened::read::portable_component(&name),
+                    "a child key is its own name"
+                );
                 if kind.is_dir() {
                     partition.directories.insert(portable_name, id);
                 } else {
@@ -7958,6 +8068,16 @@ mod tests {
             .collect();
         assert_eq!(actual_refcounts, semantic_refcounts);
         assert_eq!(serving.portable_children, children);
+        // A key compares as its name alone, so the equality above cannot see the path it
+        // shares, which tree rows return as theirs: it must be the entry's path now.
+        for (key, id) in serving
+            .portable_children
+            .values()
+            .flat_map(|children| children.directories.iter().chain(&children.nondirectories))
+        {
+            let path = index.path_of(*id).expect("a served child is live");
+            assert_eq!(key.path(), &crate::opened::read::portable_path(&path), "{key:?}");
+        }
 
         // Every retained entry has a portable name, and the names are unique. The second
         // half is what the escaping has to earn: `%` is escaped in every name precisely so
@@ -8265,6 +8385,39 @@ mod tests {
 
         assert!(index.serving.is_none());
         assert!(index.portable_children(Path::new("dir")).is_none());
+    }
+
+    /// A load keeps each name once, on its entry, while records arrive in name order, as a
+    /// snapshot writes them. A repeated name is still refused and a record out of order is
+    /// still accepted, keyed, so what a load accepts is unchanged.
+    #[test]
+    fn loaded_children_stay_compact_while_records_arrive_in_name_order() {
+        let mut index = Index::new("/root");
+        let load = |index: &mut Index, name: &str| {
+            index.insert_loaded_child(
+                EntryId::ROOT,
+                OsString::from(name),
+                EntryKind::File,
+                file_attrs(1, 1),
+            )
+        };
+        let compact = |index: &Index| index.entry(EntryId::ROOT).directory().children.is_sorted();
+        assert!(load(&mut index, "a").is_some());
+        assert!(load(&mut index, "b").is_some());
+        assert!(compact(&index), "records in name order append");
+        assert!(load(&mut index, "b").is_none(), "the last name again is refused");
+        assert!(load(&mut index, "a").is_none(), "an earlier name again is refused");
+        assert!(compact(&index), "a refused record changes nothing");
+
+        assert!(load(&mut index, "0").is_some(), "a record out of order is accepted");
+        assert!(!compact(&index), "keyed, as a later mutation would make it");
+        assert!(load(&mut index, "a").is_none(), "and a keyed directory still refuses a name");
+        let names: Vec<_> = index
+            .children_of(EntryId::ROOT)
+            .expect("root")
+            .map(|(name, _)| name.to_os_string())
+            .collect();
+        assert_eq!(names, ["0", "a", "b"]);
     }
 
     #[test]

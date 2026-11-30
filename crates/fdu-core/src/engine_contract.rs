@@ -847,13 +847,17 @@ pub struct PageRequest {
 ///
 /// Distinct from the unrelated structural question of whether a path is relative and
 /// never ascends. A path can satisfy either condition and fail the other.
+///
+/// One immutable shared string, so a clone costs a reference count rather than a copy:
+/// an opened root's path order, its recency order, and every row and continuation that
+/// names a retained entry all hold the same allocation.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PortablePath(String);
+pub struct PortablePath(std::sync::Arc<str>);
 
 impl PortablePath {
     /// Wrap an already-canonical portable string.
     pub(crate) fn new(path: String) -> Self {
-        Self(path)
+        Self(std::sync::Arc::from(path))
     }
 
     /// The canonical POSIX-relative form, for transport and ordering only.
@@ -862,8 +866,10 @@ impl PortablePath {
     }
 
     /// Consume the wrapper, yielding the canonical POSIX-relative form.
+    ///
+    /// Copies the string: other holders may share it.
     pub fn into_string(self) -> String {
-        self.0
+        String::from(&*self.0)
     }
 
     /// Heap payload retained when a continuation record owns this path.
@@ -871,9 +877,10 @@ impl PortablePath {
     /// Named to match `Selection::retained_heap_bytes` and
     /// `EntrySelection::retained_heap_bytes`, because all three feed one cap and a
     /// component that accounts for itself differently is how a bound silently stops
-    /// holding.
+    /// holding. The whole shared allocation, its two reference counts included, counts
+    /// against the record: a record can outlive every other holder.
     pub(crate) fn retained_heap_bytes(&self) -> usize {
-        self.0.capacity()
+        self.0.len().saturating_add(2 * std::mem::size_of::<usize>())
     }
 }
 
