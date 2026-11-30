@@ -9,8 +9,13 @@ Every item keeps each answer identical and makes it cheaper in time, memory, or 
 Five items are open draft pull requests in stack #228, others are in progress on
 branches, and none has merged; [Item States](#item-states) records where each one
 stands. The companion plan,
-[query semantics, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md),
-owns the changes that alter what a read can ask for or return.
+[query semantics, change following, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md),
+owns the changes that alter what a read can ask for or return, and holds the
+[recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
+and the
+[open questions](plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans)
+for both plans. The evidence behind both is the
+[upstream gap ledger](../../reviews/review-2026-11-30-embedder-gap-ledger.md).
 
 ## Overview
 
@@ -27,18 +32,21 @@ Measured under a long-lived host, three things break the bargain:
    the selection is tested, classification allocates, paths are re-escaped from scratch,
    and `recent` sorts every file to return fifty.
 3. **The opened index costs 733 bytes per entry.** Names are stored three times, paths
-   twice, the arena holds 74% more slots than entries, and the largest single structure,
-   a recency order of 125 bytes per entry, is maintained on every commit and read by
-   nothing.
+   twice, the arena holds 74% more slots than entries, and the largest serving
+   structure, a recency order of 125 bytes per entry, is maintained on every commit and
+   read by nothing.
 
 Each is fixed at its cause: reads take a version pin instead of holding the lock (the
 pinned-reads plan, `fdu-dmcv`, which this plan composes with), walks stop materializing
 what they reject, and retained state stores each fact once.
-It also corrects how a read’s work is counted, and bounds the two Python crossings that
-cost more than the engine work they carry: row decoding and journal polls.
+It also corrects how a read’s work is counted, bounds the journal polls that cost more
+than the engine work they carry, and lists opened discovery on macOS through the bulk
+reader one-shot scans already use.
 
 None of this changes an answer.
-It applies to every caller that retains an index: the command line’s one-shot reports
+In particular, A3 serves `recent` in the order the view answers today; whether `recent`
+should rank ignored entries last is a decision the companion plan owns (G9, Q2). The
+items apply to every caller that retains an index: the command line’s one-shot reports
 (the walk improvements), the Python `Index` API, and opened roots, whether one-shot jobs
 or long-lived services.
 
@@ -48,6 +56,10 @@ An interactive file browser is the motivating case: a host that opens a root onc
 serves a lazily expanded folder tree, per-folder breakdowns, recent files, a quick-open
 file list, and filtered views from it, while discovery and then observation keep
 committing. Metabrowser is such a host, and its integration measured everything below.
+That integration is being closed and will be rebuilt on fdu once the items it depends on
+land, so no item here exists for its current composition: each one stands on its own for
+any caller, and an item whose only measured demand is that composition waits under
+[Awaiting a Second Caller or a Measurement](#awaiting-a-second-caller-or-a-measurement).
 
 What such a host needs from fdu is general:
 
@@ -71,22 +83,24 @@ reports over a cached index all pay the same costs today.
   answers from one version.
 - A selected report costs at most one pass, pruned where the selection allows, at a
   per-entry cost near the `ages` floor, on every surface that walks.
-- Unfiltered `types` and `families` over an opened root cost their output, and ranked
-  `recent` over any index costs the directories it must visit, not a pass.
+- Unfiltered `types` and `families` over an opened root cost their output, and `recent`
+  over any index costs the directories it must visit, not a pass.
 - `Work.rows_visited` reports rows examined, and the work ceiling refuses only reads
   that would examine more than their allowance.
 - The opened index retains each fact once: from 733 B/entry toward roughly 350 B/entry,
   with no unread maintained structure.
-- A Python page costs its rows, without the decoding that is half a catalog read today,
-  and a change poll can be bounded by the caller.
+- A Python page costs its rows, and a change poll can be bounded by the caller.
+- Opened discovery lists through each platform’s fastest reader.
 - Each item is a strict improvement: identical answers, goldens, and parity, with every
   speed or memory claim measured under
-  [the performance loop](../../guides/performance-loop.md).
+  [the performance loop](../../guides/performance-loop.md) on a job that reads through
+  an fdu surface.
 
 ## Non-Goals
 
 - **Changing an answer or adding a query.** Selection predicates, row shapes, symlink
-  accounting, tallies, paging, and observation are the companion plan’s.
+  accounting, tallies, recency ranking, paging, change following, and observation are
+  the companion plan’s.
 - **A new maintained index.** The opened-root plan admits a maintained structure only
   with measured work it removes; this plan serves from structures that exist and retires
   one that no read uses.
@@ -101,9 +115,9 @@ reports over a cached index all pay the same costs today.
 
 ## Background
 
-The measurements were taken on fdu 0.6.0 (`4450be7`, whose `crates/` equal `main` at
-`9d6dba3`) on a shared 4-CPU Linux host, CPython 3.13, over synthetic trees of 51,105
-and 301,105 entries.
+The measurements were taken on fdu 0.6.0 (`4450be7`, whose `crates/` differ from `main`
+at `9d6dba3` only in pytest configuration) on a shared 4-CPU Linux host, CPython 3.13,
+over synthetic trees of 51,105 and 301,105 entries.
 Causal claims rest on load-independent counts: allocations, callgrind instructions per
 entry, and live heap bytes.
 Wall times moved by up to 2× under load and are quoted as ratios.
@@ -131,6 +145,8 @@ One thread looping a read, a second timing a one-file commit, and a third timing
 
 A commit waits out the walk in progress; a `Lookup` stalls when it queues behind that
 waiting commit. A committing writer slowed 10 to 23 times while reads looped.
+The read shapes are one host’s, but the stall depends only on how long a walk holds the
+guard, which any filtered report on a large root does.
 The query-bound watch has the same shape: `IndexHandle::snapshot` clones the whole index
 under the guard for each report (`fdu-xhge`).
 
@@ -165,11 +181,11 @@ A repeated 50,000-row catalog read through `fdu.opened`:
 | `fdu.opened`: dictionaries re-validated into dataclasses | 437 | 49% |
 | Host conversion and accumulation | 258 | 29% |
 
-The engine is 7% of the call.
-A prototype handing identical records over as columns returned them in 122 ms.
-Change polls have the same shape: a poll returns every retained commit as dictionaries
-then dataclasses, 10,000 to 25,000 changes per poll during discovery, at about 26 µs per
-change: 775 ms of decoding to follow discovery at 51k and 2.6 s at 301k.
+The engine is 7% of the call; the binding and decoding rows are fdu’s, and the last row
+is the host’s own.
+Change polls have the same shape: a poll returns every retained commit
+as dictionaries then dataclasses, 10,000 to 25,000 changes per poll during discovery, at
+about 26 µs per change: 775 ms of decoding to follow discovery at 51k and 2.6 s at 301k.
 
 ### Where the memory goes
 
@@ -210,8 +226,8 @@ a tree with extensions.
 
 ## Design
 
-Six items, each stated as its general API shape across `fdu-core`, the command line, and
-Python; why any caller gains; what is retained and how it is updated; and how it is
+Seven items, each stated as its general API shape across `fdu-core`, the command line,
+and Python; why any caller gains; what is retained and how it is updated; and how it is
 verified.
 
 ### 1. Reads Walk a Pinned Version, Not the Lock
@@ -235,6 +251,9 @@ are unchanged. It lands in three phases:
 | Pinned pages | `fdu-v19o` | The serving orders join the pin, so every projection runs off the guard |
 | Shallow copies and other holders | `fdu-rztb` | Directory payloads copy shallowly; `IndexHandle::snapshot` comes from a pin where the index is shared; pins are offered to other `IndexHandle` callers if one needs them |
 
+Phase 1’s work is on `claude/wip-wt-fdu-lock` and is based on `main`, not on the stack;
+it reaches the stack by merging forward, never by rebasing.
+
 Three consequences for this plan:
 
 - **Faster walks complement pins; they do not replace them.** Items 2 and 5 shorten the
@@ -251,9 +270,9 @@ Three consequences for this plan:
   is what makes a chunk copy cheap, so `fdu-v19o` lands after A4 (`fdu-moka`).
 
 Pinned reports also replace the single arena vector for opened roots with chunks that
-leave at most one chunk spare, which is A6 for opened roots; A6 here covers detached
-indexes. This answers `fdu-r27g`, which deferred any change to the single-writer lock
-until contention was measured.
+leave at most one chunk spare, which is A6 for opened roots.
+This answers `fdu-r27g`, which deferred any change to the single-writer lock until
+contention was measured.
 
 ### 2. A Walk Costs What It Admits
 
@@ -269,28 +288,27 @@ sized in advance. Public accessors are unchanged.
 Gains every surface that classifies a row: opened rows, report views, and Python.
 
 **A7, selected report walks.** No API change.
-Each cost in the table above has its own fix:
+Each cost in the table above has its own fix; #227 carries the first three, and the rest
+are open:
 
 - `RootRead::new` reuses the path it already holds (the portable key in an opened root,
   an incrementally built native path in a detached one) instead of rebuilding and
-  re-escaping it per entry.
-- The control lookup moves from per entry to per directory, where the fact lives.
-- `recent` keeps a bounded set of the best `limit` keys and builds rows only for the
-  survivors, instead of an owned row per file and a full sort; item 5 then removes the
-  walk for unfiltered `recent` altogether.
-- Glob matching iterates components without allocating.
+  re-escaping it per entry (#227).
+- The control lookup moves from per entry to per directory, where the fact lives (#227).
+- `recent` keeps a bounded set of the best `limit` keys instead of sorting every file
+  (#227).
+- A filtered `recent` still builds an owned row for every listed entry and copies the
+  survivors; it builds rows only for the survivors (`fdu-gz6f`). Item 5 removes the walk
+  for unfiltered `recent` altogether.
+- Glob matching iterates components without allocating (`fdu-uat2`).
 - `ignored=exclude` prunes each ignored subtree as the walk reaches it, and
-  `ignored=only` walks only below ignored heads, instead of adding passes.
+  `ignored=only` walks only below ignored heads, instead of adding passes (`fdu-uat2`,
+  once callgrind shows where the passes are).
 
 The walk is shared report machinery, so the command line’s `--include`, `--since`, and
 `--min-size` reports and Python’s `Index.report` gain wherever they pay the same costs.
 
-**U11, one walk for one read.** When one opened read carries several report projections
-that each need a selection walk, they share one traversal and test each selection per
-entry. No API change; a read bundling a grouped view of up to `MAX_READ_PROJECTIONS`
-selections then costs one pass, not one per selection.
-
-**Retained:** nothing new in any of the four.
+**Retained:** nothing new in any of the three.
 
 **Verified:** generated-selection tests hold each read to its old definition (build
 every row, then admit) at every page size; allocation guards in
@@ -307,6 +325,10 @@ the walk’s result. `Work.rows_visited` is the rows examined.
 A report refused on its prediction reports zero rows visited; one that its shaping takes
 over its allowance is refused with the rows it read, as a page past its budget is.
 Python’s `Work` carries the same values; the command line reports no opened work.
+#224 carries this item; its review fixes (each section’s charge checked before the
+section is built, a walked tree’s shaping charged by the rows it reads, and an uncharged
+measurement pass in a files-only tree over a partial index) are in progress
+(`fdu-izps`).
 
 **Why any caller gains:** the ceiling refuses only a read that would exceed its
 allowance, raising the largest root a filtered report answers at `MAX_PAGE_WORK` by 1.5
@@ -319,9 +341,10 @@ versions.
 and selection shape; a predicted refusal reports zero; the opened-root session goldens
 change only in work values, each reviewed.
 
-Unfiltered reports keep a pass per view until item 5 serves them from maintained state
-and charges `maintained_index_work`. Whether reports should keep `MAX_PAGE_WORK` once
-reads walk a pin is an [open question](#open-questions).
+Unfiltered reports keep a pass per view, and `extensions` is charged its entries though
+it reads the interned tally, until item 5 serves them from maintained state and charges
+`maintained_index_work`. Whether reports keep `MAX_PAGE_WORK` once reads walk a pin is
+Q10.
 
 ### 4. A Python Row Costs Its Fields
 
@@ -329,26 +352,21 @@ reads walk a pin is an [open question](#open-questions).
 dataclasses’ field order, and `fdu.opened` builds the same frozen, slotted dataclasses
 positionally, without re-validating what the engine produced.
 The public types, equality, hashing, `replace`, and `asdict` are unchanged.
+The tuple is internal to the wheel: the binding and `fdu.opened` ship together, so a new
+row field changes both in one release.
 This is the row half of `fdu-1yxw`.
 
-**A columnar page accessor.** An additive accessor returns a page’s fields as columns (a
-list per field) for callers that process many rows and want no per-row objects.
-Rows stay the default.
-It needs a lossless path encoding, the page’s version and coverage, and no lock held
-while the caller iterates, the conditions `fdu-g20s` sets; whether a packed buffer earns
-its place beyond plain columns is that bead’s measurement.
-Native row objects (`#[pyclass]`) are adopted only if they keep every dataclass behavior
-callers rely on, which `dataclasses.replace` and `asdict` make unlikely; otherwise they
-are recorded as rejected.
-
-**Why any caller gains:** decoding is 49% of a catalog read today, and every page of
+**Why any caller gains:** decoding was most of a Python page’s cost, and every page of
 every opened read pays it.
 
 **Retained:** nothing; pages are owned values.
 
 **Verified:** a field-by-field test against facts each fixture fixed; installed-wheel
 tests; the public-loop benchmark (`fdu-88o1`) with inventory size and result size varied
-independently; columns equal the rows they replace.
+independently.
+
+A columnar page accessor waits for a second caller; see
+[Awaiting a Second Caller or a Measurement](#awaiting-a-second-caller-or-a-measurement).
 
 ### 5. Retained State Stores Each Fact Once
 
@@ -363,37 +381,42 @@ to `maintained_index_work`.
   difference: work in distinct types, not entries.
   The walk stays the definition, so a detached index, which keeps no serving state,
   answers identically by walking.
-- Ranked `recent` descends best-first over the newest-file times every directory already
+- `recent` descends best-first over the newest-file times every directory already
   maintains, on both clocks and in both partitions: it visits directories in order of
-  their newest file, stops once its `limit`-th row is newer than every unvisited
-  directory, and visits unignored bounds before ignored ones, as the ranking requires.
-  This needs no global order, serves change time and modification time alike (the
+  their newest file and stops once its `limit`-th row is newer than every unvisited
+  directory. It reproduces the view’s order today, time descending then path, whatever an
+  entry’s ignored state.
+  If the companion plan’s recency decision (G9, Q2) adopts ignored-last selection, the
+  descent visits unignored bounds first, which the maintained partitions make free; that
+  change ships with the decision’s golden review, not with this item.
+  The descent needs no global order, serves change time and modification time alike (the
   [time basis](../../architecture/fdu-engine-architecture.md#core-models) promises that
   either clock reads the same fast paths), and works over every index, detached ones
   included. `recent_files`, which is keyed by modification time alone and read by
   nothing, is then no longer maintained: 125 B/entry and its commit work.
   If the descent’s measured worst cases (one wide directory of equally recent files)
-  miss the bound, the order is kept instead, one per clock, sharing A4’s paths.
+  miss the bound, the order is kept instead, one per clock, sharing A4’s paths (Q13).
 - `exact_name_by_directory` is retired unless a view is shown to need a key the semantic
   type tally cannot give; a declared exact name already has its own type identity.
 - Window counts and `ages` keep their single pass, which is the floor.
 
-**A6, fit the arena.** When a detached build returns, the arena shrinks to its length
-plus bounded headroom.
-For opened roots, pinned reports (`fdu-p7q1`) replace the single vector with chunks,
-which is the fit. Measured gap: 101 B/entry at 301k.
+**A6, fit the arena** (`fdu-5d6e`). Wherever bulk construction ends (a walk, opened
+discovery, a snapshot load), the arena shrinks to its length plus bounded headroom, or
+is reserved once from a known count.
+Measured gap: 101 B/entry at 301k. For opened roots, pinned reports (`fdu-p7q1`) then
+replace the single vector with chunks.
 
-**A5, a smaller slot.** `EntryId` gains a niche so `Option<EntryId>` stops costing 24
-bytes, revisions and generations become `u32` with the wrap argument stated beside them,
-and the name moves behind a thin pointer: 136 toward about 96 bytes per slot.
-This is H22, with the name half of H19 and H20, from `fdu-prph`, applied to the slot
-both lifecycles share.
+**A5, a smaller slot** (`fdu-xp09`). `EntryId` gains a niche so `Option<EntryId>` stops
+costing 24 bytes, revisions and generations become `u32` with the wrap argument stated
+beside them, and the name moves behind a thin pointer: 136 toward about 96 bytes per
+slot. This is H22, with the name half of H19 and H20, from `fdu-prph`, applied to the
+slot both lifecycles share.
 A compile-time size assertion holds the result.
 
-**A4, one string per name and per path.** `PortablePath` holds `Arc<str>`; one name
-allocation is shared by the entry, its parent’s child map, and `portable_children`
-whenever the portable spelling equals the native one (valid UTF-8 without `%`); a
-recency key, if one survives A3, shares the path.
+**A4, one string per name and per path** (`fdu-moka`). `PortablePath` holds `Arc<str>`;
+one name allocation is shared by the entry, its parent’s child map, and
+`portable_children` whenever the portable spelling equals the native one (valid UTF-8
+without `%`); a recency key, if one survives A3, shares the path.
 Estimated 110 to 160 B/entry, more on real trees with longer names than the synthetic
 corpus.
 
@@ -421,19 +444,75 @@ paths (already bounded by `MAX_DIRTY_PATHS`), and the resulting state, without c
 bodies. Python’s `changes` takes the same two arguments.
 The command line’s watch drives a session, not the journal, and is unaffected.
 
+An impact poll loses nothing a reread cannot recover: a path whose kind changed is in
+its commit’s impact, and its `Lookup` answers the new kind.
+Exact changed paths separate from ancestors, and a removal named by its root, change
+what a dirty path means; they are the companion plan’s G2, awaiting jlevy/fdu#215’s
+decision 9 (Q4), and extend the impact detail once decided.
+
 **Why any caller gains:** a follower that rereads by impact, which is what the journal
 is for, stops decoding thousands of change records it discards, and a poll’s GIL hold is
 bounded by the caller rather than by journal occupancy.
 
 **Retained:** nothing; the journal is unchanged.
 
+**Compatibility:** `ChangeRequest` is an exhaustive struct with public fields that
+callers build as struct literals, so the two fields are a breaking Rust change
+(`cargo-semver-checks` reports `constructible_struct_adds_field`) in the minor release
+that carries them.
+Q3 decides whether that release also makes it `#[non_exhaustive]` with
+a constructor, so later fields are additive.
+In Python the two keyword arguments with defaults are additive.
+
 **Verified:** concatenated bounded polls equal one unbounded poll; an impact poll’s
 union equals the union of the full commits’ impacts; reset and close behave identically;
 the opened-root sessions gain one bounded-poll scenario.
 
-The other parts of jlevy/fdu#215’s F7 (exact changed paths separate from ancestors, and
-a removal named by its root) change what a dirty path means, so they await that issue’s
-decision 9 and are not in this plan.
+### 7. Opened Discovery Lists Through the Platform’s Bulk Reader
+
+**Shape:** no API change.
+Opened discovery lists each directory through the reader a one-shot scan uses on the
+same platform: `linux_dents` on glibc Linux, as today, and the `getattrlistbulk` reader
+(`scan/macos_bulk.rs`) on macOS, where opened discovery today reads a directory and then
+stats each entry (`fdu-5ymf`, jlevy/fdu#215’s F16).
+
+**Why any caller gains:** every surface that opens a root on macOS reads each
+directory’s entries and metadata in bulk, as one-shot scans already do, so it should
+reach complete coverage sooner; the measurement below decides whether it does.
+
+**Retained:** nothing.
+
+**Verified:** identical facts, partial-coverage results, and opened-root session goldens
+on macOS; an opened-discovery ledger job records the effect in macOS cells under the
+performance loop, since nothing measures opened discovery on macOS today.
+
+### Awaiting a Second Caller or a Measurement
+
+Two items rest on measurements of one host’s read pattern.
+Each comes back only under the condition stated.
+
+**U11, one walk for one read** (`fdu-9zjw`). When one opened read carries several report
+projections that each need a selection walk, they would share one traversal and test
+each selection per entry, with no API change.
+The cost U11 removes is fdu’s own: a read bundles up to `MAX_READ_PROJECTIONS`
+projections so they answer at one version, and each filtered report among them walks the
+root. But its only measured demand is one host’s grouped and navigation reads, no fdu
+surface sends several differently selected reports in one read, and cheaper general
+items remove most of that cost first: pinned reports take the walks off the writer, A3
+serves the unfiltered tallies, U6 scopes a report to its subtree, and a group tally (the
+companion plan’s G15) answers a grouped breakdown in one walk.
+**Comes back when** the opened-root ledger jobs show a read of several filtered reports
+still dominated by repeated walks after those land (Q14).
+
+**A columnar page accessor** (`fdu-g20s`). An additive accessor would return a page’s
+fields as columns for callers that process many rows and want no per-row objects.
+Its motivation was a host materializing a 50,000-row catalog on every read, which is
+host-side work by this plan’s non-goals, and rows as tuples (item 4) already removed the
+decoding layer. **Comes back when** a second caller, or an fdu surface, processes whole
+pages in bulk and an installed-wheel job (`fdu-88o1`) shows per-row objects dominate its
+cost (Q18). It then needs a lossless path encoding, the page’s version and coverage, and
+no lock held while the caller iterates, as `fdu-g20s` sets out, with plain columns
+before packed buffers.
 
 ### Trade-offs Decided Later
 
@@ -447,54 +526,73 @@ decision 9 and are not in this plan.
 
 States as of this plan.
 No item has merged, and the measured figures above are evidence of cause, not promised
-results.
+results. Wall-time effects of the stack’s layers are unrecorded (see
+[Testing Strategy](#testing-strategy)).
 
 | Item | Bead | Branch or PR | State |
 | --- | --- | --- | --- |
-| 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | `claude/fdu-read-guard` | Its own plan: phase 1 in progress, phases 2 and 3 proposed |
+| 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | Plan on `claude/fdu-read-guard`; phase 1 work on `claude/wip-wt-fdu-lock`, based on `main` | Its own plan: phase 1 in progress, phases 2 and 3 proposed |
 | 2. A1, select before materializing | `fdu-pcgd` | jlevy/fdu#222 | Open draft pull request |
-| 3. Work accounting | `fdu-me3z` | jlevy/fdu#224 | Open draft pull request |
+| 3. Work accounting | `fdu-me3z`; review fixes `fdu-izps` | jlevy/fdu#224 | Open draft pull request; review fixes in progress |
 | 2. A2, classification without allocation | `fdu-qt5b` | jlevy/fdu#225 | Open draft pull request |
 | 4. Rows as tuples | `fdu-6cmy` | jlevy/fdu#226 | Open draft pull request |
-| 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Open draft pull request |
-| 2. U11, one walk for one read | `fdu-9zjw` | None | Proposed |
+| 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Partial: #227 carries three of six fixes |
+| 2. A7, glob matching and ignored passes | `fdu-uat2` | None | Proposed |
+| 2. A7, rows only for `recent` survivors | `fdu-gz6f` | None | Proposed |
+| Ledger jobs for opened roots | `fdu-u9mr` | None | Proposed; lands before or with A3 |
 | 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Proposed |
-| 6. Bounded change polls | `fdu-bxrr` | None | Proposed |
-| 5. A6, fit the arena | `fdu-g24h` | `claude/fdu-memory-1-arena-fit` | In progress: branch started, nothing committed; opened roots covered by `fdu-p7q1` |
-| 5. A5, a smaller slot | `fdu-z5ko` | None | Proposed |
-| 5. A4, shared strings | `fdu-moka` | None | Proposed |
-| 4. Columnar page accessor | `fdu-g20s` | None | Proposed |
+| 6. Bounded change polls | `fdu-bxrr` | None | Proposed; waits for Q3 |
+| 5. A6, fit the arena | `fdu-5d6e` | `claude/fdu-memory-1-arena-fit` (`8ef2db2d`) | In progress; opened roots also covered by `fdu-p7q1` |
+| 5. A5, a smaller slot | `fdu-xp09` | `claude/fdu-memory-2-slot-diet` (`a20034c3`) | In progress |
+| 5. A4, shared strings | `fdu-moka` | `claude/wip-wt-fdu-mem` (`39b5d892`, unreviewed snapshot) | In progress |
+| 7. Opened discovery on macOS | `fdu-5ymf` | None | Proposed |
+| U11, one walk for one read | `fdu-9zjw` | None | Awaiting a measurement |
+| Columnar page accessor | `fdu-g20s` | None | Awaiting a second caller |
 | B1–B3 | None | None | Deferred |
 
 Those five pull requests are layers of stack #228, in this order above #218: #222, #224,
-#225, #226, #227.
+#225, #226, #227. Python packaging gaps found beside this work, an sdist that failed on
+new Rust and no free-threaded wheel, belong to the release-packaging plan (`fdu-q81h`,
+`fdu-8fu0`).
 
 ## Implementation Plan
 
 The epic is `fdu-360v`. Two phases, each one stack of reviewable pull requests.
 Phase 1 shortens every walk, which is also the only relief for the lock until pinned
-reports land. Phase 2 shrinks retained state.
-The pinned-reads plan (`fdu-dmcv`) removes the dependence of commits on reads in its own
+reports land. Phase 2 shrinks retained state and speeds opened discovery on macOS. The
+pinned-reads plan (`fdu-dmcv`) removes the dependence of commits on reads in its own
 stack, interleaved with Phase 2 as stated below.
+The companion plan’s
+[recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
+places these items among the other plan’s.
 
 ### Phase 1: Reads Cost What They Admit
 
 - [ ] A1: admit flat and aggregate candidates before building rows (`fdu-pcgd`, #222).
-- [ ] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`, #224).
+- [ ] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`, #224),
+  with its review fixes (`fdu-izps`).
 - [ ] A2: rows share registry strings and size their paths once (`fdu-qt5b`, #225).
 - [ ] Rows cross the binding as tuples (`fdu-6cmy`, #226).
-- [ ] A7: selected report walks near the floor (`fdu-q5e0`, #227).
-- [ ] A3: serve `types`, `families`, and `recent` from retained state; retire
-  `recent_files` and `exact_name_by_directory` unless measurement keeps them.
-- [ ] U11: report projections in one read share one walk.
-- [ ] Bounded and impact-only change polls.
+- [ ] A7, first part: paths in place, per-directory control lookups, bounded `recent`
+  selection (`fdu-q5e0`, #227).
+- [ ] Ledger jobs that read an opened root through fdu’s surfaces (`fdu-u9mr`), before
+  or with A3.
+- [ ] A7, rest: glob matching without allocation and ignored pruning (`fdu-uat2`); rows
+  only for `recent` survivors (`fdu-gz6f`).
+- [ ] A3: serve `types`, `families`, and `recent` from retained state, in today’s order;
+  retire `recent_files` and `exact_name_by_directory` unless measurement keeps them.
+- [ ] Bounded and impact-only change polls, once Q3 is decided.
 
 ### Phase 2: Smaller Retained State
 
-- [ ] A6: fit a detached index’s arena at build return (`fdu-g24h`).
-- [ ] A5: a smaller slot (`fdu-z5ko`).
+- [ ] A6: fit the arena where bulk construction ends (`fdu-5d6e`).
+- [ ] A5: a smaller slot (`fdu-xp09`).
 - [ ] A4: one shared string per name and per path (`fdu-moka`).
-- [ ] Columnar page accessor, if `fdu-g20s`’s measurement keeps it.
+- [ ] Opened discovery through the bulk reader on macOS (`fdu-5ymf`).
+
+Conditional, as stated under
+[Awaiting a Second Caller or a Measurement](#awaiting-a-second-caller-or-a-measurement):
+U11 and the columnar accessor.
 
 Ordering with the pinned-reads plan:
 
@@ -524,43 +622,52 @@ a faster route must give the cold answer.
 - **Speed.** Every speed claim goes through `make perf-compare` and `make perf-record`,
   kept only at a median improvement of at least 3% with the 95% interval below zero.
   None of it is in `make check`.
+- **Workloads from fdu’s surfaces.** The deciding jobs read through fdu, not through one
+  host’s read mix: a command-line filtered report and a `--watch` repaint, Python’s
+  `Index.report`, an opened root’s paged listing, a change follower that rereads each
+  commit’s impact, and opened discovery (`fdu-u9mr`). No stack layer has recorded such a
+  job yet: their timings came from synthetic trees on a loaded four-core VM, so the
+  stack’s pull requests are being changed to claim only the figures their tests guard
+  (allocation and instruction counts), and recorded comparisons follow the jobs.
 
 ## Rollout Plan
 
 No public API is removed.
-Item 6 adds two optional fields to `ChangeRequest` and item 4 adds an accessor; both are
-additive in Rust and Python.
+Item 6 adds two fields to `ChangeRequest`, an exhaustive public struct, so in Rust it is
+a breaking change, named in the changelog of the minor release that carries it, and Q3
+settles how such structs evolve before it starts; in Python its two keyword arguments
+with defaults are additive.
 `Work` values change meaning to match their documentation, which the changelog states.
 Retiring `recent_files` and `exact_name_by_directory` changes no public type.
 The command line’s output is unchanged throughout.
 
 ## Open Questions
 
-1. **The report ceiling after pinned reads.** `MAX_PAGE_WORK` bounds a page’s rows and
-   GIL hold, and a report’s walk under the lock.
-   Once a walk runs on a pin, the second reason is gone, and a filtered report on a root
-   above roughly one million entries still cannot be answered at all.
-   Recommendation: keep the page bound, and give reports their own documented maximum,
-   re-derived from what it then protects (a caller’s latency, which the caller chooses).
-2. **One recency order or none.** Recommendation: the best-first descent, retiring
-   `recent_files`, unless its measured worst case exceeds the bound; the alternative is
-   one order per clock sharing A4’s paths.
-3. **Columns or buffers.** Plain columns first; packed buffers only if `fdu-g20s` shows
-   a caller that needs them.
+The decisions both plans depend on are numbered in one list, in the companion plan’s
+[Open Questions (Both Plans)](plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans).
+This plan’s items depend on these:
+
+- **Q2, recency ranking:** which order A3’s descent serves.
+- **Q3, how public structs evolve:** before item 6.
+- **Q10, the report work maximum once reads walk a pin.**
+- **Q13, one recency order or none:** A3’s fallback.
+- **Q14, U11:** whether a measurement brings it back.
+- **Q18, the columnar accessor:** whether a second caller brings it back.
 
 ## References
 
 - Pinned reads: `plan-2026-11-30-fdu-pinned-reads.md`, on branch `claude/fdu-read-guard`
   until it merges
-- [Query semantics, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md)
+- [Query semantics, change following, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md)
+- [Upstream gap ledger](../../reviews/review-2026-11-30-embedder-gap-ledger.md)
 - [Opened-root inventory engine](plan-2026-08-25-fdu-opened-root-inventory-engine.md)
 - [Engine architecture](../../architecture/fdu-engine-architecture.md)
 - [Surface architecture](../../architecture/fdu-surface-architecture.md)
 - [Design principles](../../architecture/fdu-design-principles.md)
 - [Performance frontier research](../../research/research-2026-08-10-performance-frontier.md)
-- jlevy/fdu#215, the embedder’s proposed changes: F7, F9–F11, F14, F17
+- jlevy/fdu#215, the embedder’s proposed changes: F7, F9–F11, F14, F16, F17
 - Beads: `fdu-360v` (epic), `fdu-dmcv` (pinned reads), `fdu-a0cf`, `fdu-r27g`,
-  `fdu-xhge`, `fdu-1yxw`, `fdu-g20s`, `fdu-88o1`, `fdu-prph`, `fdu-f67r`
+  `fdu-xhge`, `fdu-1yxw`, `fdu-g20s`, `fdu-88o1`, `fdu-u9mr`, `fdu-prph`, `fdu-f67r`
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
