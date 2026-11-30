@@ -4278,6 +4278,13 @@ impl Index {
         self.entry(id).ignored
     }
 
+    /// What an opened-root selection reads about one live entry besides its path: its
+    /// kind, attributes, and ignored state, without building its row.
+    pub(crate) fn selection_facts_of(&self, id: EntryId) -> (EntryKind, &Attrs, bool) {
+        let entry = self.entry(id);
+        (entry.kind, &entry.attrs, entry.ignored)
+    }
+
     /// Capture one retained entry without repeating path lookup in a consumer.
     pub(crate) fn entry_value(&self, path: &Path) -> Option<crate::EntryValue> {
         let id = self.lookup(path)?;
@@ -4285,15 +4292,34 @@ impl Index {
     }
 
     pub(crate) fn entry_value_of(&self, id: EntryId, path: &Path) -> crate::EntryValue {
+        self.entry_value_at(id, path.to_path_buf(), crate::opened::read::portable_path(path))
+    }
+
+    /// One retained entry's row, from the native path and portable spelling the caller
+    /// already holds, so neither is copied or derived again.
+    ///
+    /// `portable_path` must be the portable spelling of `path`: an ordered read passes the
+    /// key it iterated, which is exactly that.
+    pub(crate) fn entry_value_at(
+        &self,
+        id: EntryId,
+        path: PathBuf,
+        portable_path: crate::PortablePath,
+    ) -> crate::EntryValue {
+        debug_assert_eq!(
+            portable_path,
+            crate::opened::read::portable_path(&path),
+            "a row's portable path is the spelling of its native path"
+        );
         let entry = self.entry(id);
         crate::EntryValue {
-            path: path.to_path_buf(),
-            portable_path: crate::opened::read::portable_path(path),
+            classification: (entry.kind == EntryKind::File)
+                .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
+            path,
+            portable_path,
             kind: entry.kind,
             attrs: entry.attrs,
             ignored: entry.ignored,
-            classification: (entry.kind == EntryKind::File)
-                .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
             rollup: entry.kind.is_dir().then(|| partition_summary(entry.rollup())),
             children_complete: entry.kind.is_dir().then(|| entry.directory().children_complete),
         }

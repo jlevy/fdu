@@ -19,6 +19,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
 
+### Changed
+
+- A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
+  `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
+  an entry it does not return.
+  It decides from the entry’s portable path and retained facts, which are everything a
+  selection reads, whether the selection admits it, and builds a native path, a portable
+  path, and a classification only for the rows it returns.
+  Counting the 300,002 files of a 301,107-entry synthetic tree fell from 358 to 48 ms
+  and from 2,044,678 allocations to 3, and listing them as full rows from 447 to 315 ms,
+  on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
+  took 25% less time over 15 pairs.
+  No answer, `Work` counter, or public API changed.
+
 ### Fixed
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an

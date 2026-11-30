@@ -7,9 +7,9 @@ use std::path::{Component, Path, PathBuf};
 use super::OpenedIndex;
 use super::continuation::{ChildPartition, ChildPosition, ContinuationKind, ContinuationRecord};
 use crate::{
-    Coverage, CoverageReason, EngineVersion, EntryId, EntryValue, Error, Knowledge,
-    LimitedProjection, PageRequest, ProjectionRefusal, ProjectionResult, QueryLimit, ReadRequest,
-    ReadResponse, Result, TreePage, Work,
+    Coverage, CoverageReason, EngineVersion, EntryId, Error, Knowledge, LimitedProjection,
+    PageRequest, ProjectionRefusal, ProjectionResult, QueryLimit, ReadRequest, ReadResponse,
+    Result, TreePage, Work,
 };
 
 /// Answer every projection of one request at one version.
@@ -502,19 +502,25 @@ fn validate_flat_selection(selection: &crate::query::EntrySelection) -> Result<(
 ///
 /// `Path::new` over the portable string splits components on `/` on every platform, and no
 /// portable component holds a separator of the platform that produced it.
+///
+/// Everything else a selection reads is a retained fact of the entry, so a read decides
+/// admission before it builds a row: a rejected entry costs no native path, no
+/// classification, and no allocation, and only an admitted one becomes a row.
 fn portable_candidate<'a>(
+    index: &crate::Index,
     portable: &'a crate::PortablePath,
-    row: &EntryValue,
+    id: EntryId,
 ) -> crate::query::Candidate<'a> {
     let path = portable.as_str();
+    let (kind, attrs, ignored) = index.selection_facts_of(id);
     crate::query::Candidate {
         relative: Path::new(path),
         name: path.rsplit('/').next().unwrap_or(path),
-        kind: row.kind,
-        bytes: row.attrs.size,
-        allocated: row.attrs.allocated,
-        times: row.attrs.times(),
-        ignored: row.ignored,
+        kind,
+        bytes: attrs.size,
+        allocated: attrs.allocated,
+        times: attrs.times(),
+        ignored,
     }
 }
 
@@ -779,11 +785,11 @@ fn flat_projection(
                 rows_visited: page.max_work,
             }));
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let mut row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        if !selection.admits(&portable_candidate(index, portable, *id)) {
             continue;
         }
+        let native = index.path_of(*id).unwrap_or_default();
+        let mut row = index.entry_value_at(*id, native, portable.clone());
         if shape == crate::RowShape::Compact {
             row.rollup = None;
             row.children_complete = None;
@@ -846,9 +852,7 @@ fn aggregate_projection(
                 rows_visited: max_work,
             });
         }
-        let native = index.path_of(*id).unwrap_or_default();
-        let row = index.entry_value_of(*id, &native);
-        if !selection.admits(&portable_candidate(portable, &row)) {
+        if !selection.admits(&portable_candidate(index, portable, *id)) {
             continue;
         }
         if matches == count_cap {

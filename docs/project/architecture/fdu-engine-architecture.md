@@ -766,6 +766,14 @@ and measured cost justify mutation and memory overhead.
 An unmaintained compound total is `exact(n)` or `at_least(n)` under a request count cap,
 or `Limit` when it exhausts its work allowance before reaching either answer.
 
+A flat page or a count decides whether its selection admits an entry from the entry’s
+portable path and retained facts, which are everything a selection reads, before it
+builds anything for that entry.
+Only a returned row pays for a native path and a classification, so an entry a count
+tallies or a page skips costs no allocation;
+[`opened_read_allocations.rs`](../../../crates/fdu-core/tests/opened_read_allocations.rs)
+holds both routes to that.
+
 Every ordered page has a **total** order: two providers answering one query at one
 version return the same rows in the same sequence, with no tie left to insertion order,
 hash iteration, or a stable sort’s input order.
