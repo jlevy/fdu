@@ -27,10 +27,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It decides from the entry’s portable path and retained facts, which are everything a
   selection reads, whether the selection admits it, and builds a native path, a portable
   path, and a classification only for the rows it returns.
-  Counting the 300,002 files of a 301,107-entry synthetic tree fell from 358 to 48 ms
-  and from 2,044,678 allocations to 3, and listing them as full rows from 447 to 315 ms,
-  on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
-  took 25% less time over 15 pairs.
+  An entry such a read skips no longer allocates: counting the 300,002 files of a
+  301,107-entry synthetic tree allocates 3 times on the reading thread, where it
+  allocated 2,044,678 times.
   No answer, `Work` counter, or public API changed.
 
 ### Fixed
