@@ -915,8 +915,9 @@ hardcoded bound) or as a host contract that differs from fdu’s.
    fixes in progress: #224’s work charge (`fdu-izps`), #219’s walk around a directory
    that vanishes before registration (`fdu-cj9i`), and the watch-limit loss inside #219
    and #220 (G21, `fdu-30of`). The stack’s claims are the figures its tests guard.
-2. **Q1 to Q9 decided.** Most need little or no code; deciding them first means a
-   rebuilt host adopts fdu’s rules instead of translating them.
+2. **Q1 to Q9 decided** (done 2026-11-30, each as recommended).
+   Most need little or no code; deciding them first means a rebuilt host adopts fdu’s
+   rules instead of translating them.
 3. **Pinned reports** (`fdu-p7q1`), merged forward from `claude/wip-wt-fdu-lock` onto
    the stack. Without them every walking read stalls commits.
 4. **One selection model:** U1 per Q1, with U2 and U6 in the same layer.
@@ -967,10 +968,17 @@ not a workaround.
 ## Open Questions (Both Plans)
 
 One numbered list for both plans.
-Q1 to Q9 are needed before an embedder integration is rebuilt; the rest can be decided
-as their items come up.
+Q1 to Q9 were needed before an embedder integration is rebuilt, and the maintainer
+decided all nine on 2026-11-30, each as recommended; the rest can be decided as their
+items come up.
 
-### Needed Before an Embedder Integration Is Rebuilt
+The maintainer’s rule for every decision here: choose the best design, wherever it comes
+from, and adapt the other side to it.
+fdu does not take an embedder’s behavior because an embedder has it, and an embedder
+adapts where fdu’s behavior is better (Q7, Q8); where fdu’s own design is the weaker
+one, fdu changes (Q9).
+
+### Decided Before an Embedder Integration Is Rebuilt
 
 1. **What the selection model keeps (U1, G10).** Promote `EntrySelection`, or design one
    filter from fdu’s predicates?
@@ -981,6 +989,8 @@ as their items come up.
    refuses every filter that admits nothing; presentation bounds off the filter.
    The one-shot query adopts the same filter in the same minor release if the
    command-line flags are ready, otherwise the next, so one vocabulary remains.
+   **Decided 2026-11-30:** as recommended.
+
 2. **Recency ranking (G9).** Rank ignored entries last on every route, or keep pure
    recency and drop the demotion from the architecture?
    Recommendation: rank ignored entries last on every route, stating the demotion in the
@@ -988,6 +998,8 @@ as their items come up.
    changed recently”, holds for every caller, and one contract on every route is what it
    requires. The command line’s `--view recent` output changes where ignored files are
    newer, and its goldens are re-read.
+   **Decided 2026-11-30:** as recommended.
+
 3. **How public structs evolve.** `ChangeRequest`, `ReportRequest`, and `RollUpSummary`
    are exhaustive structs with public fields, so every planned field breaks callers.
    Recommendation: in the minor release that first extends them (companion item 6, U1,
@@ -997,29 +1009,40 @@ as their items come up.
    `make semver-check` confirms.
    Documenting `Default` plus `..` as the way to build them would leave every addition a
    reported breaking change.
+   **Decided 2026-11-30:** as recommended.
+
 4. **Dirty-path semantics (G2; #215 decision 9).** Recommendation: jlevy/fdu#215’s
    preferred form, as G2 proposes, with kind changes recovered by reread rather than a
-   field of their own.
+   field of their own. **Decided 2026-11-30:** as recommended.
+
 5. **Position-resumable continuations (U9, G6; #215 decision 1).** Recommendation: adopt
    the opt-in `Resume` with `Fail` the default, amending the opened-root plan’s and the
    engine architecture’s paging rules together.
    Decide it before the rebuild so a host designs its assembly around it; the
    implementation can follow, because the default is unchanged.
+   **Decided 2026-11-30:** as recommended.
+
 6. **Observation degrades instead of failing (G19, G20; #215 decision 7).**
    Recommendation: yes, as proposed, with `failed` kept for engine failure.
+   **Decided 2026-11-30:** as recommended.
+
 7. **Ignore rules at the repository boundary (G13, G14; #215 decision 8, the embedder’s
    D2).** Recommendation: keep fdu’s rule outside a repository and document it as a
    contract, with no code; design caller-named ancestor rules as G14 proposes, which can
-   follow.
+   follow. **Decided 2026-11-30:** as recommended.
+
 8. **The work-budget edge (ledger G17; the embedder’s `mb-8lc3`).** fdu keeps a
    projection complete until admissible work is actually refused; a provider that stops
    at `>=` reports incompleteness at the same budget.
    Recommendation: keep fdu’s rule, which claims absence only when coverage is complete,
    and state it beside `max_work`; no code.
+   **Decided 2026-11-30:** as recommended.
+
 9. **Backslash escaping (G12; #215 decision 6, the embedder’s D10 and F2).**
    Recommendation: escape, in one breaking minor release before an embedder stores
    portable identities, so a portable path holds no byte a supported platform treats as
    a separator and every entry can be named in a filter.
+   **Decided 2026-11-30:** as recommended.
 
 ### Can Be Decided Later
 
