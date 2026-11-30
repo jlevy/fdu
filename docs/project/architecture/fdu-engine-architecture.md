@@ -398,18 +398,19 @@ Directory report filters use eligible subtree bytes and activity; raw entry proj
 retain inode attributes.
 Matching directories cover contents once for aggregate views, while flat rows retain
 every matching root, including overlapping ones.
-Opened report budgets charge the subtree-measurement pass as well as selection and
-shaping.
-The default unfiltered tree still reads maintained roll-ups without constructing
-a flat inventory. Its age column reads each row’s newest activity from a maximum the
-index maintains per directory beside the roll-up, on both clocks, so either `--time`
-reads the same path and a retained index’s repeated reports cost their rows, not a pass:
-it counts directories and symlinks, which the roll-up’s files-only recency leaves out,
-and in a folded index, which kept only the largest files as entries, the times of the
-files it folded. That read serves a complete index with no scan depth, where every
-subtree is complete.
-An index that may hold an unlisted subtree takes one pass over the index by entry id
-instead, without paths, which also proves which subtrees are complete.
+Opened report budgets charge the subtree-measurement pass and the selection walk before
+the read, and each view’s shaping after it, by the rows that view read from the walk’s
+retained result. A report refused before it reads anything visited no row, and a report
+the shaping took over its budget is refused with the rows it read.
+The default unfiltered tree still reads maintained roll-ups without constructing a flat
+inventory. Its age column reads each row’s newest activity from a maximum the index
+maintains per directory beside the roll-up, on both clocks, so either `--time` reads the
+same path and a retained index’s repeated reports cost their rows, not a pass: it counts
+directories and symlinks, which the roll-up’s files-only recency leaves out, and in a
+folded index, which kept only the largest files as entries, the times of the files it
+folded. That read serves a complete index with no scan depth, where every subtree is
+complete. An index that may hold an unlisted subtree takes one pass over the index by
+entry id instead, without paths, which also proves which subtrees are complete.
 A filtered tree folds the same maximum in its selection walk.
 See [machine output](../../machine-output.md) for age/reference fields and conversion
 rules.
@@ -796,6 +797,14 @@ Repeated exact aggregates are maintained at commit time only when their read fre
 and measured cost justify mutation and memory overhead.
 An unmaintained compound total is `exact(n)` or `at_least(n)` under a request count cap,
 or `Limit` when it exhausts its work allowance before reaching either answer.
+
+A flat page or a count decides whether its selection admits an entry from the entry’s
+portable path and retained facts, which are everything a selection reads, before it
+builds anything for that entry.
+Only a returned row pays for a native path and a classification, so an entry a count
+tallies or a page skips costs no allocation;
+[`opened_read_allocations.rs`](../../../crates/fdu-core/tests/opened_read_allocations.rs)
+holds both routes to that.
 
 Every ordered page has a **total** order: two providers answering one query at one
 version return the same rows in the same sequence, with no tie left to insertion order,

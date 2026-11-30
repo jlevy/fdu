@@ -976,40 +976,48 @@ def _partition_rollup(value: object) -> PartitionRollUpSummary:
     return PartitionRollUpSummary(all=_rollup(raw["all"]), unignored=_rollup(raw["unignored"]))
 
 
+_ENTRY_KINDS: dict[str, EntryKind] = {kind.value: kind for kind in EntryKind}
+
+type _RollUpWire = tuple[int, int, int, int, int | None, int | None]
+type _ClassificationWire = tuple[str | None, str | None, str | None, str | None, str | None, str]
+type _EntryWire = tuple[
+    str,
+    str,
+    str,
+    tuple[int, int, int, int, int, int],
+    bool,
+    _ClassificationWire | None,
+    tuple[_RollUpWire, _RollUpWire] | None,
+    bool | None,
+]
+
+
 def _entry(value: object) -> Entry:
-    raw = _mapping(value, "entry")
-    rollup = raw.get("rollup")
-    raw_classification = raw.get("classification")
-    classification = (
-        _name_classification(raw_classification) if raw_classification is not None else None
+    """Build one row from the positional tuple the native module writes for it.
+
+    A read returns rows in bulk, so they cross as nested tuples in ``Entry``'s field order
+    rather than as dictionaries, and each field arrives already a ``str``, ``int``,
+    ``bool``, or ``None``. The native module ships in this wheel, so the order is checked
+    where it is written, and nothing here looks up a key or converts a field again: those
+    steps were most of what a page of rows cost a caller.
+    """
+
+    path, portable_path, kind, attrs, ignored, classification, rollup, complete = cast(
+        _EntryWire, value
     )
     return Entry(
-        path=Path(raw["path"]),
-        portable_path=str(raw["portable_path"]),
-        kind=EntryKind(str(raw["kind"])),
-        attrs=_attrs(raw["attrs"]),
-        ignored=bool(raw["ignored"]),
-        classification=classification,
-        rollup=_partition_rollup(rollup) if rollup is not None else None,
-        children_complete=(
-            bool(raw["children_complete"]) if raw["children_complete"] is not None else None
+        Path(path),
+        portable_path,
+        _ENTRY_KINDS[kind],
+        Attributes(*attrs),
+        ignored,
+        NameClassification(*classification) if classification is not None else None,
+        (
+            PartitionRollUpSummary(RollUpSummary(*rollup[0]), RollUpSummary(*rollup[1]))
+            if rollup is not None
+            else None
         ),
-    )
-
-
-def _name_classification(value: object) -> NameClassification:
-    raw = _mapping(value, "name classification")
-    return NameClassification(
-        logical_extension=(
-            str(raw["logical_extension"]) if raw["logical_extension"] is not None else None
-        ),
-        canonical_extension=(
-            str(raw["canonical_extension"]) if raw["canonical_extension"] is not None else None
-        ),
-        kind_id=str(raw["kind_id"]) if raw["kind_id"] is not None else None,
-        family_id=str(raw["family_id"]) if raw["family_id"] is not None else None,
-        group_id=str(raw["group_id"]) if raw["group_id"] is not None else None,
-        content_family=str(raw["content_family"]),
+        complete,
     )
 
 

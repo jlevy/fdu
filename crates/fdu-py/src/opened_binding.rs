@@ -668,41 +668,47 @@ fn partition_rollup_dict(
     Ok(out)
 }
 
-fn entry_dict<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    out.set_item("path", entry.path.as_os_str())?;
-    out.set_item("portable_path", entry.portable_path.as_str())?;
-    out.set_item("kind", entry_kind_label(entry.kind))?;
-    out.set_item("attrs", attrs_dict(py, entry.attrs)?)?;
-    out.set_item("ignored", entry.ignored)?;
-    out.set_item(
-        "classification",
-        entry
-            .classification
-            .as_ref()
-            .map(|classification| classification_dict(py, classification))
-            .transpose()?,
-    )?;
-    out.set_item(
-        "rollup",
-        entry.rollup.map(|rollup| partition_rollup_dict(py, rollup)).transpose()?,
-    )?;
-    out.set_item("children_complete", entry.children_complete)?;
-    Ok(out)
-}
-
-fn classification_dict<'py>(
-    py: Python<'py>,
-    classification: &fdu_core::classify::NameClassification,
-) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    out.set_item("logical_extension", classification.logical_extension())?;
-    out.set_item("canonical_extension", classification.canonical_extension())?;
-    out.set_item("kind_id", classification.kind_id())?;
-    out.set_item("family_id", classification.family_id())?;
-    out.set_item("group_id", classification.group_id())?;
-    out.set_item("content_family", classification.content_family().as_str())?;
-    Ok(out)
+/// One retained entry as the positional tuple `fdu.opened._entry` decodes.
+///
+/// A row is the one value a read returns in bulk, so it crosses as nested tuples in
+/// field order rather than as three dictionaries of named keys: the package and this
+/// module ship in one wheel, so the order is the contract, and `_entry` builds the public
+/// dataclasses from it without looking up or re-checking a key. The fields and nesting
+/// are `Entry`'s, `Attributes`', `NameClassification`'s, and `PartitionRollUpSummary`'s.
+fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, PyAny>> {
+    let attrs = entry.attrs;
+    let classification = entry.classification.as_ref().map(|classification| {
+        (
+            classification.logical_extension(),
+            classification.canonical_extension(),
+            classification.kind_id(),
+            classification.family_id(),
+            classification.group_id(),
+            classification.content_family().as_str(),
+        )
+    });
+    let summary = |rollup: RollUpSummary| {
+        (
+            rollup.files,
+            rollup.dirs,
+            rollup.bytes,
+            rollup.allocated,
+            rollup.newest_mtime_ns,
+            rollup.newest_changed_ns,
+        )
+    };
+    let rollup = entry.rollup.map(|rollup| (summary(rollup.all), summary(rollup.unignored)));
+    let row = (
+        entry.path.as_os_str(),
+        entry.portable_path.as_str(),
+        entry_kind_label(entry.kind),
+        (attrs.size, attrs.allocated, attrs.mtime_ns, attrs.ctime_ns, attrs.inode, attrs.dev),
+        entry.ignored,
+        classification,
+        rollup,
+        entry.children_complete,
+    );
+    Ok(row.into_pyobject(py)?.into_any())
 }
 
 fn issue_dict<'py>(py: Python<'py>, issue: &Issue) -> PyResult<Bound<'py, PyDict>> {
@@ -853,10 +859,10 @@ fn commit_dict<'py>(py: Python<'py>, commit: &fdu_core::Commit) -> PyResult<Boun
 
 fn tree_page_dict<'py>(py: Python<'py>, page: &fdu_core::TreePage) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("directory", entry_dict(py, &page.directory)?)?;
+    out.set_item("directory", entry_row(py, &page.directory)?)?;
     let rows = PyList::empty(py);
     for row in &page.rows {
-        rows.append(entry_dict(py, row)?)?;
+        rows.append(entry_row(py, row)?)?;
     }
     out.set_item("rows", rows)?;
     out.set_item("next", page.next.map(|value| continuation_dict(py, value)).transpose()?)?;
@@ -868,7 +874,7 @@ fn flat_page_dict<'py>(py: Python<'py>, page: &fdu_core::FlatPage) -> PyResult<B
     let out = PyDict::new(py);
     let rows = PyList::empty(py);
     for row in &page.rows {
-        rows.append(entry_dict(py, row)?)?;
+        rows.append(entry_row(py, row)?)?;
     }
     out.set_item("rows", rows)?;
     out.set_item("next", page.next.map(|value| continuation_dict(py, value)).transpose()?)?;
@@ -924,7 +930,7 @@ fn lookup_result_dict<'py>(
     match knowledge {
         Knowledge::Present(entry) => {
             out.set_item("knowledge", "present")?;
-            out.set_item("value", entry_dict(py, entry)?)?;
+            out.set_item("value", entry_row(py, entry)?)?;
         }
         Knowledge::Absent => {
             out.set_item("knowledge", "absent")?;

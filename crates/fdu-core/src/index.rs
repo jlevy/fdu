@@ -55,6 +55,12 @@ use crate::engine_contract::{
 /// `Cached`, so the bound costs precision, never correctness.
 const MAX_VERIFIED_INTERVALS: usize = 256;
 
+/// Path components [`Index::path_of`] gathers on the stack before spilling to the heap.
+///
+/// 512 bytes of references. A deeper path is still built, at the cost of one more
+/// allocation, so this bounds nothing but where the names wait while the path is sized.
+const PATH_OF_INLINE_DEPTH: usize = 32;
+
 fn same_issue_cause(left: &Issue, right: &Issue) -> bool {
     left.kind == right.kind && left.path == right.path && (right.path.is_some() || left == right)
 }
@@ -4289,6 +4295,13 @@ impl Index {
         self.entry(id).ignored
     }
 
+    /// What an opened-root selection reads about one live entry besides its path: its
+    /// kind, attributes, and ignored state, without building its row.
+    pub(crate) fn selection_facts_of(&self, id: EntryId) -> (EntryKind, &Attrs, bool) {
+        let entry = self.entry(id);
+        (entry.kind, &entry.attrs, entry.ignored)
+    }
+
     /// Capture one retained entry without repeating path lookup in a consumer.
     pub(crate) fn entry_value(&self, path: &Path) -> Option<crate::EntryValue> {
         let id = self.lookup(path)?;
@@ -4296,15 +4309,31 @@ impl Index {
     }
 
     pub(crate) fn entry_value_of(&self, id: EntryId, path: &Path) -> crate::EntryValue {
+        self.entry_value_at(id, path.to_path_buf(), crate::opened::read::portable_path(path))
+    }
+
+    /// One retained entry's row, from the native path and portable spelling the caller
+    /// already holds, so neither is copied or derived again.
+    ///
+    /// `portable_path` must be the portable spelling of `path`: an ordered read passes the
+    /// key it iterated, which the serving index derived from the same path. Not asserted
+    /// here, since checking it costs the copy this saves; the flat equivalence test in
+    /// `opened` compares such rows with rows that derived it.
+    pub(crate) fn entry_value_at(
+        &self,
+        id: EntryId,
+        path: PathBuf,
+        portable_path: crate::PortablePath,
+    ) -> crate::EntryValue {
         let entry = self.entry(id);
         crate::EntryValue {
-            path: path.to_path_buf(),
-            portable_path: crate::opened::read::portable_path(path),
+            classification: (entry.kind == EntryKind::File)
+                .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
+            path,
+            portable_path,
             kind: entry.kind,
             attrs: entry.attrs,
             ignored: entry.ignored,
-            classification: (entry.kind == EntryKind::File)
-                .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
             rollup: entry.kind.is_dir().then(|| partition_summary(entry.rollup())),
             children_complete: entry.kind.is_dir().then(|| entry.directory().children_complete),
         }
@@ -4656,6 +4685,15 @@ impl Index {
         self.try_entry(id).map(|entry| entry.ignored)
     }
 
+    /// The extension bucket a regular file was tallied under when it was retained, as
+    /// [`crate::classify::ext_bucket`] names it, borrowed from the index's interner.
+    ///
+    /// `None` for anything else, or for a file an index kept no bucket for.
+    pub(crate) fn ext_bucket_of(&self, id: EntryId) -> Option<&str> {
+        let ext_id = self.try_entry(id)?.ext_id?;
+        self.ext_names.get(ext_id as usize)?.as_deref()
+    }
+
     /// The entry's own ignore flag, for a caller that already knows its parent's
     /// classification is known ([`Self::children_classification_known`]): what
     /// [`Self::ignored_classification_of`] answers for it without re-deriving that.
@@ -4732,18 +4770,40 @@ impl Index {
     }
 
     /// Reconstruct an entry's path relative to the root by walking parent pointers.
+    ///
+    /// One allocation, the path itself, sized before it is filled: the names are gathered
+    /// leaf to root on the stack, which holds [`PATH_OF_INLINE_DEPTH`] of them before a
+    /// deeper path spills to the heap. Collecting them into a vector and the path into a
+    /// growing buffer cost three to five allocations a row on every opened read.
     pub fn path_of(&self, id: EntryId) -> Option<PathBuf> {
-        let mut parts = Vec::new();
+        let mut inline = [OsStr::new(""); PATH_OF_INLINE_DEPTH];
+        let mut spilled: Vec<&OsStr> = Vec::new();
+        let (mut depth, mut bytes) = (0_usize, 0_usize);
         let mut current = Some(id);
         while let Some(node) = current {
             let entry = self.try_entry(node)?;
             if entry.parent.is_some() {
-                parts.push(entry.name.as_os_str());
+                let name = entry.name.as_os_str();
+                if let Some(slot) = inline.get_mut(depth) {
+                    *slot = name;
+                } else {
+                    if spilled.is_empty() {
+                        spilled.extend_from_slice(&inline);
+                    }
+                    spilled.push(name);
+                }
+                depth += 1;
+                bytes += name.len();
             }
             current = entry.parent;
         }
-        parts.reverse();
-        Some(parts.iter().collect())
+        let names = if spilled.is_empty() { &inline[..depth] } else { spilled.as_slice() };
+        // One separator between each pair of names.
+        let mut path = PathBuf::with_capacity(bytes + depth.saturating_sub(1));
+        for name in names.iter().rev() {
+            path.push(name);
+        }
+        Some(path)
     }
 
     /// Owned, self-describing roll-up state for an entry id, if it is a directory.
