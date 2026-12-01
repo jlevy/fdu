@@ -523,11 +523,14 @@ existing view.
 ignored state, time descending, and path; presentation by time descending and path.
 A page that left out a newer ignored row says so in machine output, and the text
 report’s epilogue names the demotion, as every bound states itself.
-Pure recency over every entry stays reachable by not observing ignore rules
-(`--no-gitignore`, `read_controls=False`), which is a scope; over an opened root, which
-always observes them, it takes two reads.
-Keeping pure recency and dropping the demotion from the architecture was rejected: the
-architecture’s reason, that a dependency install should not answer “what changed
+`recent` is therefore its own ranked view (files ranked by recency, ignored entries
+last), not a preset of `files --sort time`, which stays a pure time sort because an
+explicit sort key means what it says (decided 2026-12-01, review E3 on jlevy/fdu#235).
+Pure recency is one read on every route, an opened root included: `files --sort time`.
+Not observing ignore rules (`--no-gitignore`, `read_controls=False`) also gives it, as a
+scope.
+Keeping pure recency and dropping the demotion from the architecture was rejected:
+the architecture’s reason, that a dependency install should not answer “what changed
 recently”, holds for every caller.
 
 **Cost:** the command line’s `--view recent` output changes wherever an ignored file is
@@ -1133,6 +1136,8 @@ one, fdu changes (Q9).
    requires. The command line’s `--view recent` output changes where ignored files are
    newer, and its goldens are re-read.
    **Decided 2026-11-30:** as recommended.
+   Refined 2026-12-01 (review E3 on #235): `recent` is its own ranked view, and
+   `files --sort time` stays a pure time sort, the one-read route to pure recency.
 
 3. **How public types evolve.** The plans extend these exhaustive public types, so every
    planned field or variant breaks callers (locations under `crates/fdu-core/src/` at
