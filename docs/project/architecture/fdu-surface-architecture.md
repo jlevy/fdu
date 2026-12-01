@@ -311,8 +311,9 @@ decode dictionaries and lists, and build typed Python models eagerly.
 The returned report retains both the wire graph and an immutable native rendering
 handle. `as_dict()` additionally copies its nested containers.
 Scalar values can be shared, so these representations do not imply a fixed memory
-multiplier. Tree and flat opened pages also allocate dictionaries, lists, and typed
-Python values. Neither path is a zero-copy export.
+multiplier. Tree and flat opened pages also allocate a list of rows, each a nested
+positional tuple decoded straight into typed Python values without re-checking its
+fields. Neither path is a zero-copy export.
 Python `Report.render(JSONL)` returns a complete string.
 
 Paging trades more calls and cursor handling for smaller responses.
@@ -338,7 +339,7 @@ avoids an inventory transfer, but does not expose its storage as a Python buffer
 | --- | --- | --- |
 | `open()` / `scan()` | Move the owned Rust index into its handle | A handle, without one Python metadata object per file |
 | `OpenedIndex` ownership | Shared native authority; native handle clones share state | A native handle, without an exported inventory |
-| Opened Tree/Flat/Lookup | Construct owned requested rows and path/attribute values, not borrowed views of live entries | Dictionaries/lists and typed models; ordinary models do not retain the whole temporary conversion graph |
+| Opened Tree/Flat/Lookup | Construct owned requested rows and path/attribute values, not borrowed views of live entries | Positional row tuples in a list, then typed models; ordinary models do not retain the temporary tuples |
 | Aggregate/state | Owned small answers and envelopes | Small dictionaries and models; no per-inventory-row export |
 | Reports | Own the selected projection; opened conversion additionally clones the selected report | Rust JSON string converted to Python string, decoded containers, and models; wire graph and native report remain retained |
 | `Report.as_dict()` | No further native report clone | Copies every nested dictionary/list container; immutable keys and scalar values can remain shared |
@@ -361,10 +362,11 @@ Query-bound watch snapshots are explicit in `Session::report` and
 
 Future improvements are tracked independently: native/lazy report ownership
 (`fdu-5ve4`), query-bound watch snapshots (`fdu-xhge`), optional bulk buffers or
-columnar export (`fdu-g20s`), and public-boundary measurements (`fdu-88o1`). Owned
-page/change conversion can also be simplified after measuring its temporary containers
-(`fdu-1yxw`). A packed immutable batch may copy data once from the index and then share
-its finished buffers with Python without another data copy.
+columnar export (`fdu-g20s`), and public-boundary measurements (`fdu-88o1`). Opened rows
+cross as positional tuples rather than dictionaries; change conversion can be simplified
+the same way after measuring its temporary containers (`fdu-1yxw`). A packed immutable
+batch may copy data once from the index and then share its finished buffers with Python
+without another data copy.
 That would make that handoff zero-copy, not the entire query.
 Any such API needs explicit lifetime after refresh/close, release ownership,
 retained-memory accounting, and lossless path/version/coverage semantics.

@@ -119,7 +119,7 @@ coordinator assembly, route integration, and full application gate.
 | Architecture and implementation map | Complete | The durable architecture, PR #44 and #47 reconciliation, direct-API correction, file/function map, test design, and reuse ledger are committed and reviewed. |
 | Phase 1: exact engine kernel | Complete | Checkpoints 1A through 1D passed their local gates and the cumulative cross-platform PR gate. |
 | Phase 2: opened-root vertical slice | Complete | The native lifecycle and five transparent session goldens are green. The direct `PyO3` handle, exhaustive value conversion, immutable `fdu.opened` API, typed errors, GIL-detached operations, strict downstream typing fixture, installed-wheel lifecycle, source distribution, CLI parity, and cross-target lint all pass. |
-| Phase 3: MetaBrowser adoption | Checkpoint 3C in progress | MetaBrowser commit `2743064` measures the unchanged contract against the exact fdu wheel from `0583a1a`; `45266a8` completes the shared bounded contract and Python oracle. fdu `a286145` completes the approved optional serving-index set, and `27aeed0` completes the bounded continuation authority with green CI. The current native checkpoint parses the actual File Rollup registry (schema 3 or 4) without adding a dependency, projects classification on demand, and adds the selection predicates needed by catalog and filtered reads. Python registry input is done (`OpenedOptions.type_rules`); the bounded projection readers and thin production adapter remain open. |
+| Phase 3: MetaBrowser adoption | Checkpoint 3C in progress | MetaBrowser commit `2743064` measures the unchanged contract against the exact fdu wheel from `0583a1a`; `45266a8` completes the shared bounded contract and Python oracle. fdu `a286145` completes the approved optional serving-index set, and `27aeed0` completes the bounded continuation authority with green CI. The current native checkpoint parses the actual File Rollup registry (schema 3, 4, or 5) without adding a dependency, projects classification on demand, and adds the selection predicates needed by catalog and filtered reads. Python registry input is done (`OpenedOptions.type_rules`); the bounded projection readers and thin production adapter remain open. |
 | Phase 4: control-state scale | In progress | The control limits degrade: a `.gitignore` past the budget or the line limit is refused and named, sizes stay exact, and nothing ends the scan (`fdu-1onj`). Identical sources are charged once (`fdu-szkg`), and each limit is liftable on its own on every surface (`fdu-okne`). Memory on `~/Library`-shaped trees, the peer-memory gap, and the macOS re-measurement remain. Epic `fdu-2lkf`. |
 | Phase 5: composed proof | Not started | Cross-provider conformance, route and lifecycle integration, installed-wheel proof, and final performance and size acceptance remain required. |
 
@@ -400,15 +400,17 @@ versioned reducer behavior; it does not concatenate hashes asserted by the calle
 MetaBrowser must pass the actual File Rollup registry document at open.
 Each provider parses and validates that document and derives the registry fingerprint it
 returns. A caller-supplied fingerprint is never accepted as proof of content.
-fdu reads registry schema 3 and schema 4 and refuses any other version by name.
-Schema 4 adds `icon` to groups and families, which is presentation, like `hue`,
-`linguist_color`, `lightness_rank`, and `deviation`: each is validated by shape, none is
-retained, and none enters the fingerprint, nor does `schema_version`. One registry
-written in either schema, or repainted, is therefore one classification identity, and a
-snapshot recorded under one is served under the other.
-An `icon` in a schema 3 document is refused rather than ignored.
-The Python and fdu providers must agree on normalized registry identity through the
-shared conformance packet.
+fdu reads registry schemas 3, 4, and 5 and refuses any other version by name.
+Schema 4 adds `icon` to groups and families, and schema 5 adds `chroma_ratio` to
+families, both presentation, like `hue`, `linguist_color`, `lightness_rank`, and
+`deviation`: each is validated by shape, none is retained, and none enters the
+fingerprint, nor does `schema_version`. One registry written in any of the three
+schemas, or repainted, is therefore one classification identity, and a snapshot recorded
+under one is served under the others.
+A field in a document that declares an older schema than the one that introduced it, an
+`icon` under schema 3 or a `chroma_ratio` under schema 3 or 4, is refused rather than
+ignored. The Python and fdu providers must agree on normalized registry identity through
+the shared conformance packet.
 
 The first adapter admits files, directories, and non-followed symlinks.
 Other filesystem objects remain available to ordinary fdu callers but are outside the
