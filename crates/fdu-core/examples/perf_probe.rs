@@ -101,6 +101,9 @@ enum Mode {
     MarkdownProse,
     OpenedDiscovery,
     OpenedSecondReport,
+    OpenedFlatSelected,
+    OpenedAggregateSelected,
+    OpenedOverviewReports,
     IndexSecondReport,
     Query,
     RenderJson,
@@ -146,6 +149,9 @@ impl Mode {
             "markdown-prose" => Ok(Self::MarkdownProse),
             "opened-discovery" => Ok(Self::OpenedDiscovery),
             "opened-second-report" => Ok(Self::OpenedSecondReport),
+            "opened-flat-selected" => Ok(Self::OpenedFlatSelected),
+            "opened-aggregate-selected" => Ok(Self::OpenedAggregateSelected),
+            "opened-overview-reports" => Ok(Self::OpenedOverviewReports),
             "index-second-report" => Ok(Self::IndexSecondReport),
             "query" => Ok(Self::Query),
             "render-json" => Ok(Self::RenderJson),
@@ -192,6 +198,9 @@ impl Mode {
             Self::MarkdownProse => "markdown-prose",
             Self::OpenedDiscovery => "opened-discovery",
             Self::OpenedSecondReport => "opened-second-report",
+            Self::OpenedFlatSelected => "opened-flat-selected",
+            Self::OpenedAggregateSelected => "opened-aggregate-selected",
+            Self::OpenedOverviewReports => "opened-overview-reports",
             Self::IndexSecondReport => "index-second-report",
             Self::Query => "query",
             Self::RenderJson => "render-json",
@@ -371,8 +380,14 @@ impl Arguments {
                 "--child-roots names the subdirectories of one --root, not of several".into(),
             ));
         }
-        if let (Mode::OpenedDiscovery | Mode::OpenedSecondReport, Some(flag)) =
-            (mode, walk_only_flag)
+        if let (
+            Mode::OpenedDiscovery
+            | Mode::OpenedSecondReport
+            | Mode::OpenedFlatSelected
+            | Mode::OpenedAggregateSelected
+            | Mode::OpenedOverviewReports,
+            Some(flag),
+        ) = (mode, walk_only_flag)
         {
             // OpenOptions has no such setting: an opened root discovers its whole scope
             // with one breadth-first producer, always observes control state, and has no
@@ -536,6 +551,9 @@ fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
         Mode::DeltaApplyBatched => delta_apply_batched(arguments),
         Mode::OpenedDiscovery => opened_discovery(arguments),
         Mode::OpenedSecondReport => opened_second_report(arguments),
+        Mode::OpenedFlatSelected => opened_selected_read(arguments, SelectedRead::Flat),
+        Mode::OpenedAggregateSelected => opened_selected_read(arguments, SelectedRead::Aggregate),
+        Mode::OpenedOverviewReports => opened_selected_read(arguments, SelectedRead::Overview),
         Mode::IndexSecondReport => index_second_report(arguments),
         Mode::MarkdownProse | Mode::TextProse => content_analysis(arguments, document_request()),
         Mode::Query => query(arguments),
@@ -1702,6 +1720,218 @@ fn opened_second_report(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
     summary.errors = terminal.issues.retained.saturating_add(terminal.issues.omitted);
     summary.complete = terminal.coverage == Coverage::Complete;
     Ok(ProbeOutput::new(arguments.mode, "opened-retained", component, summary))
+}
+
+/// Which selected opened-root read [`opened_selected_read`] times.
+#[derive(Clone, Copy)]
+enum SelectedRead {
+    /// Every `Flat` page of full rows, followed through its continuations.
+    Flat,
+    /// One exact `Aggregate` count.
+    Aggregate,
+    /// One read of the selected reports an overview of the root asks for together.
+    Overview,
+}
+
+/// Selected `Flat`, `Aggregate`, or `Report` reads of a Ready opened root, as a browser's
+/// catalog, count, or overview asks them.
+///
+/// Opening and discovery are setup. The timed component is `--queries` repetitions of the
+/// read alone (default 1,000, as for `query`; pass `--queries 1` for one read of a large
+/// tree): every page of a full-row flat listing of regular files, one exact count of them,
+/// or [`overview_reports`]. A files-only selection is the narrowest one that still rejects
+/// entries, so the component pays for both the rows it returns and the entries it looks
+/// at and skips; the summary's query observations are the rows or count the last
+/// repetition returned.
+fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResult<ProbeOutput> {
+    let options = OpenOptions {
+        batch_size: arguments.scan.batch_size,
+        follow_symlinks: arguments.scan.follow_symlinks,
+        one_filesystem: arguments.scan.one_filesystem,
+        hidden: arguments.scan.hidden.clone(),
+        exclude_special: arguments.scan.exclude_special,
+        types: arguments.scan.types.clone(),
+        journal_capacity_bytes: OPENED_PROBE_JOURNAL_CAPACITY_BYTES,
+        ..OpenOptions::default()
+    };
+    let opened = open_planned(&arguments.root, options)?;
+    let initial = match opened.read(ReadRequest::default()) {
+        Ok(initial) => initial,
+        Err(error) => {
+            close_after_error(&opened);
+            return Err(error.into());
+        }
+    };
+    let cursor = fdu_core::EngineVersion { sequence: Clock::ZERO, ..initial.version };
+    let (terminal, cursor, _commits) = settle_opened(
+        &opened,
+        cursor,
+        "opened selected read did not settle before timeout",
+        "opened selected read outran the probe's exact journal capacity",
+    )?;
+    if matches!(terminal.phase, LifecyclePhase::Failed | LifecyclePhase::Stopped) {
+        close_after_error(&opened);
+        return Err(ProbeError(
+            "opened selected read settled Failed or Stopped; not a valid retained-read cell".into(),
+        ));
+    }
+
+    let selection = fdu_core::query::EntrySelection::from(Selection {
+        kinds: vec![EntryKind::File],
+        ..Selection::default()
+    });
+    // This thread's counts, not the process's: the reads run here, and a discovery worker
+    // that flushes its counts as it exits after settling would otherwise be charged to
+    // them.
+    let counters = fdu_core::counters::enabled().then(fdu_core::counters::thread_snapshot);
+    let started = Instant::now();
+    let mut observed = 0_u64;
+    for _ in 0..arguments.queries {
+        let result = match read {
+            SelectedRead::Flat => selected_flat_rows(&opened, &selection),
+            SelectedRead::Aggregate => selected_count(&opened, &selection),
+            SelectedRead::Overview => overview_reports(&opened),
+        };
+        observed = match result {
+            Ok(observed) => observed,
+            Err(error) => {
+                close_after_error(&opened);
+                return Err(error);
+            }
+        };
+    }
+    black_box(observed);
+    let component = started.elapsed();
+    let counters = counters.map(|before| {
+        CounterSummary::between(&before, &fdu_core::counters::thread_snapshot(), None)
+    });
+
+    let summary = if arguments.oracle_enabled {
+        summarize_opened(&opened, cursor)
+    } else {
+        Ok(Summary::default())
+    };
+    opened.close()?;
+    let mut summary = summary?;
+    summary.dirs_read = terminal.progress.directories_complete;
+    summary.errors = terminal.issues.retained.saturating_add(terminal.issues.omitted);
+    summary.complete = terminal.coverage == Coverage::Complete;
+    summary.counters = counters;
+    summary.query_iterations = u64::try_from(arguments.queries).unwrap_or(u64::MAX);
+    summary.query_observations = observed;
+    Ok(ProbeOutput::new(arguments.mode, "opened-retained", component, summary))
+}
+
+/// The selected reports an interactive overview of a root reads together, at one
+/// version: the summary, extensions, and types of everything; the types of what no
+/// `.gitignore` rule ignores; the oldest file; and a file summary for each of five
+/// windows back from now. Every one walks the index under a selection, so the read is
+/// as long as the walks, and the index's read guard is held for all of it. Returns the
+/// rows the reports returned.
+fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
+    const WINDOWS_SECONDS: [i64; 5] = [60, 3_600, 86_400, 7 * 86_400, 30 * 86_400];
+    let now = std::time::SystemTime::now();
+    let now_ns = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
+        .ok_or_else(|| ProbeError("the clock is outside the range a window can hold".into()))?;
+    let every = Some(Bound::All);
+    let base = || Selection {
+        size: fdu_core::query::SizeMetric::Apparent,
+        time: fdu_core::TimeBasis::Modified,
+        ..Selection::default()
+    };
+    let ranked = || Selection {
+        limit: every,
+        min_share: fdu_core::query::ShareThreshold::parse("0%"),
+        ..base()
+    };
+    let report = |views: Vec<ViewSpec>, selection: Selection| {
+        ReadProjection::Report(ReportRequest {
+            query: Query { views, selection, ..Query::default() },
+            now,
+            max_work: fdu_core::MAX_PAGE_WORK,
+        })
+    };
+    let mut projections = vec![
+        report(vec![ViewSpec::Summary, ViewSpec::Extensions, ViewSpec::Types], ranked()),
+        report(
+            vec![ViewSpec::Types],
+            Selection { ignored: fdu_core::query::IgnoredEntries::Exclude, ..ranked() },
+        ),
+        report(
+            vec![ViewSpec::Recent],
+            Selection {
+                limit: Some(Bound::Limit(1)),
+                reverse: true,
+                kinds: vec![EntryKind::File],
+                ..base()
+            },
+        ),
+    ];
+    projections.extend(WINDOWS_SECONDS.map(|seconds| {
+        let since = now_ns.saturating_sub(seconds.saturating_mul(1_000_000_000));
+        report(
+            vec![ViewSpec::Summary],
+            Selection {
+                kinds: vec![EntryKind::File],
+                window: fdu_core::query::TimeWindow { since: Some(since), before: None },
+                ..base()
+            },
+        )
+    }));
+    let response = opened.read(ReadRequest { projections, expected: None })?;
+    if let Some(other) =
+        response.results.iter().find(|result| !matches!(result, ProjectionResult::Report(_)))
+    {
+        return Err(ProbeError(format!("an overview report did not answer: {other:?}")));
+    }
+    black_box(&response.results);
+    Ok(response.work.rows_returned)
+}
+
+/// Every full row `selection` admits, page by page; returns how many there were.
+fn selected_flat_rows(
+    opened: &OpenedIndex,
+    selection: &fdu_core::query::EntrySelection,
+) -> ProbeResult<u64> {
+    let page = PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK };
+    let mut projection =
+        ReadProjection::Flat { selection: selection.clone(), shape: RowShape::Full, page };
+    let mut rows = 0_u64;
+    loop {
+        let response =
+            opened.read(ReadRequest { projections: vec![projection], expected: None })?;
+        let [ProjectionResult::Flat(flat)] = response.results.as_slice() else {
+            return Err(ProbeError("opened selected read returned no complete flat page".into()));
+        };
+        rows = rows.saturating_add(u64::try_from(flat.rows.len()).unwrap_or(u64::MAX));
+        black_box(&flat.rows);
+        let Some(continuation) = flat.next else {
+            return Ok(rows);
+        };
+        projection = ReadProjection::Continue { continuation, page };
+    }
+}
+
+/// The exact number of entries `selection` admits.
+fn selected_count(
+    opened: &OpenedIndex,
+    selection: &fdu_core::query::EntrySelection,
+) -> ProbeResult<u64> {
+    let response = opened.read(ReadRequest {
+        projections: vec![ReadProjection::Aggregate {
+            selection: selection.clone(),
+            count_cap: fdu_core::MAX_COUNT_CAP,
+            max_work: fdu_core::MAX_PAGE_WORK,
+        }],
+        expected: None,
+    })?;
+    match response.results.as_slice() {
+        [ProjectionResult::Aggregate(fdu_core::CountResult::Exact(count))] => Ok(*count),
+        _ => Err(ProbeError("opened selected read returned no exact count".into())),
+    }
 }
 
 /// Second `query::report` on a retained detached `Index`.
@@ -3009,6 +3239,9 @@ mod tests {
         "text-prose",
         "validate-index",
         "opened-second-report",
+        "opened-flat-selected",
+        "opened-aggregate-selected",
+        "opened-overview-reports",
         "index-second-report",
         // opened-discovery is covered by opened_discovery_refuses_walk_flags_it_cannot_apply.
     ];

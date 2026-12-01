@@ -3652,6 +3652,224 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// Admitting before building a row changes nothing a flat or aggregate read returns.
+    ///
+    /// The oracle is the definition those reads had before they admitted from retained
+    /// facts: build every entry's full row from its native path, decide admission from
+    /// that row, and keep the admitted rows in portable order. Generated selections over a
+    /// tree holding every name shape a predicate reads -- escaped, not UTF-8, uppercase,
+    /// compound, unrecognized, ignored -- must get the same rows and counts from both, at
+    /// every page size, and a drain must be charged once per entry however it was paged.
+    #[cfg(unix)]
+    #[test]
+    fn admitting_before_building_returns_the_rows_every_built_row_admitted() {
+        use std::os::unix::ffi::OsStrExt;
+
+        const SELECTIONS: usize = 160;
+        let root = tempfile::tempdir().expect("temp root");
+        let native = |bytes: &[u8]| root.path().join(std::ffi::OsStr::from_bytes(bytes));
+        let files: [(&[u8], usize, u64); 16] = [
+            (b"src/lib.rs", 40, 10),
+            (b"src/Main.RS", 7, 20),
+            (b"src/archive.tar.gz", 900, 30),
+            (b"src/release.v2.zip", 64, 40),
+            (b"README", 12, 50),
+            (b"Makefile", 3, 60),
+            (b"docs/guide.md", 300, 70),
+            (b"docs/file.c++", 18, 80),
+            (b"100%.txt", 5, 90),
+            (b"x\xff/inner.txt", 9, 100),
+            (b"x\xff/caf\xe9.rs", 33, 110),
+            (b"build/out.o", 4_000, 120),
+            (b"build/gen/made.rs", 2, 130),
+            (b"app.log", 77, 140),
+            (b"deep/a/b/c.py", 1, 150),
+            (b".gitignore", 0, 160),
+        ];
+        for (bytes, size, seconds) in files {
+            let path = native(bytes);
+            let parent = path.parent().expect("a fixture file has a parent");
+            // A filesystem that holds only Unicode names (APFS) refuses the undecodable
+            // ones; the escaped `%` names still cover the portable spelling there.
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture directory: {error}");
+                continue;
+            }
+            if let Err(error) = std::fs::write(&path, vec![b'x'; size]) {
+                assert!(std::str::from_utf8(bytes).is_err(), "fixture file: {error}");
+                continue;
+            }
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| {
+                    file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                    )
+                })
+                .expect("fixture mtime");
+        }
+        std::fs::write(root.path().join(".gitignore"), "*.log\nbuild/\n").expect("controls");
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).coverage, crate::Coverage::Complete);
+
+        // Every entry's row built from its native path, with admission read off that row.
+        let built: Vec<crate::EntryValue> = opened
+            .state
+            .index
+            .read_with(|index| {
+                index
+                    .portable_entries()
+                    .values()
+                    .map(|id| {
+                        let path = index.path_of(*id).expect("a served entry has a path");
+                        index.entry_value_of(*id, &path)
+                    })
+                    .collect()
+            })
+            .expect("read the oracle rows");
+        let admitted_by_row =
+            |selection: &crate::query::EntrySelection| -> Vec<&crate::EntryValue> {
+                built
+                    .iter()
+                    .filter(|row| {
+                        let portable = row.portable_path.as_str();
+                        selection.admits(&crate::query::Candidate {
+                            relative: Path::new(portable),
+                            name: portable.rsplit('/').next().unwrap_or(portable),
+                            kind: row.kind,
+                            bytes: row.attrs.size,
+                            allocated: row.attrs.allocated,
+                            times: row.attrs.times(),
+                            ignored: row.ignored,
+                        })
+                    })
+                    .collect()
+            };
+
+        let mut state = 0x5eed_u64;
+        let mut next = |bound: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(state >> 33).expect("31 bits fit") % bound
+        };
+        let patterns = ["*.rs", "src/**", "**/inner.txt", "x%FF/*", "*.MD", "deep/**/*.py"];
+        let extensions = [".rs", ".gz", ".tar.gz", ".v2.zip", ".zip", ".md", ".txt"];
+        let names = ["readme", "Makefile", "100%25.txt", "lib.rs"];
+        let terminals = [".rs", ".zip", ".o", ".txt"];
+        let ancestors = ["src", "x%FF", "a", "build", "gen"];
+        let kinds = [EntryKind::File, EntryKind::Dir];
+        for case in 0..SELECTIONS {
+            let mut selection = crate::query::EntrySelection::default();
+            let query = &mut selection.query;
+            if next(3) == 0 {
+                query.kinds.push(kinds[next(kinds.len())]);
+            }
+            if next(4) == 0 {
+                query.include.push(
+                    crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
+                );
+            }
+            if next(5) == 0 {
+                query.exclude.push(
+                    crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
+                );
+            }
+            if next(4) == 0 {
+                query.min_size = Some([1, 10, 64][next(3)]);
+            }
+            if next(4) == 0 {
+                query.time = crate::TimeBasis::Modified;
+                query.window = crate::query::TimeWindow {
+                    since: (next(2) == 0).then(|| [0, 45, 95][next(3)] * 1_000_000_000),
+                    before: (next(2) == 0).then(|| [60, 125, 200][next(3)] * 1_000_000_000),
+                };
+            }
+            query.ignored = [
+                crate::query::IgnoredEntries::Include,
+                crate::query::IgnoredEntries::Exclude,
+                crate::query::IgnoredEntries::Only,
+            ][next(5).min(2)];
+            if next(5) == 0 {
+                query.size = crate::query::SizeMetric::Allocated;
+            }
+            if next(4) == 0 {
+                selection.max_size = Some([0, 40, 512][next(3)]);
+            }
+            selection.exclude_ignored = next(6) == 0;
+            if next(3) == 0 {
+                selection.logical_extensions.push(extensions[next(extensions.len())].into());
+            }
+            if next(5) == 0 {
+                selection.exact_names.push(names[next(names.len())].into());
+            }
+            if next(4) == 0 {
+                selection
+                    .admit_terminal_extension(terminals[next(terminals.len())])
+                    .expect("terminal suffix");
+            }
+            if next(4) == 0 {
+                selection.admit_ancestor_name(ancestors[next(ancestors.len())]).expect("ancestor");
+            }
+
+            let expected = admitted_by_row(&selection);
+            let shape = [crate::RowShape::Full, crate::RowShape::Compact][next(2)];
+            let page =
+                crate::PageRequest { limit: [1, 3, 64][next(3)], max_work: crate::MAX_PAGE_WORK };
+            let mut projection =
+                crate::ReadProjection::Flat { selection: selection.clone(), shape, page };
+            let (mut rows, mut charged) = (Vec::new(), 0_u64);
+            loop {
+                let response = opened
+                    .read(crate::ReadRequest { projections: vec![projection], expected: None })
+                    .expect("flat page");
+                charged += response.work.rows_visited;
+                let [crate::ProjectionResult::Flat(flat)] = response.results.as_slice() else {
+                    panic!("case {case}: a flat page: {:?}", response.results)
+                };
+                assert_eq!(response.work.rows_returned, flat.rows.len() as u64, "case {case}");
+                rows.extend(flat.rows.iter().cloned());
+                let Some(continuation) = flat.next else { break };
+                projection = crate::ReadProjection::Continue { continuation, page };
+            }
+            let shaped: Vec<crate::EntryValue> = expected
+                .iter()
+                .map(|row| {
+                    let mut row = (*row).clone();
+                    if shape == crate::RowShape::Compact {
+                        row.rollup = None;
+                        row.children_complete = None;
+                    }
+                    row
+                })
+                .collect();
+            assert_eq!(rows, shaped, "case {case}: {selection:?}");
+            assert_eq!(charged, built.len() as u64, "case {case}: each entry charged once");
+
+            let count_cap = [1, 2, crate::MAX_COUNT_CAP][next(3)];
+            let response = opened
+                .read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Aggregate {
+                        selection: selection.clone(),
+                        count_cap,
+                        max_work: crate::MAX_PAGE_WORK,
+                    }],
+                    expected: None,
+                })
+                .expect("aggregate");
+            let matches = expected.len() as u64;
+            let count = if selection.is_unfiltered() || matches <= count_cap {
+                crate::CountResult::Exact(matches)
+            } else {
+                crate::CountResult::AtLeast(count_cap)
+            };
+            let [crate::ProjectionResult::Aggregate(counted)] = response.results.as_slice() else {
+                panic!("case {case}: an aggregate: {:?}", response.results)
+            };
+            assert_eq!(*counted, count, "case {case}: {selection:?}");
+        }
+        opened.close().expect("close");
+    }
+
     /// A selection a constructor would refuse is refused by a read too, before any answer.
     #[test]
     fn a_read_refuses_a_hand_written_selection_the_constructors_would_refuse() {
@@ -5254,6 +5472,66 @@ mod tests {
         let row = &volumes.rows[0];
         assert!(row.capacity.as_ref().is_some_and(|capacity| capacity.capacity_bytes > 0));
         assert_eq!(row.counted.files, 1);
+        opened.close().expect("close");
+    }
+
+    /// A filtered `volumes` report refused after its walk counts the capacity pass made
+    /// before its read beside the walk, as the report that answers is charged it (review C1
+    /// on #224): neither the refusal nor the answer understates what was read.
+    #[test]
+    fn a_volumes_report_refused_after_its_walk_counts_the_capacity_pass() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        apply_and_notify(
+            &opened,
+            &Observation::new(
+                (0..64_u64)
+                    .map(|n| Op::Upsert {
+                        path: PathBuf::from(format!("f-{n:02}.bin")),
+                        kind: EntryKind::File,
+                        attrs: crate::Attrs {
+                            size: n + 1,
+                            allocated: 512,
+                            ..crate::Attrs::default()
+                        },
+                    })
+                    .collect(),
+            ),
+        );
+        let one_filesystem =
+            opened.state.index.read_with(|index| index.scope().one_filesystem).expect("guard");
+        assert!(!one_filesystem, "the default scope crosses filesystems, so a capacity pass runs");
+        let read_at = |max_work: u64| {
+            opened
+                .read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![
+                                crate::query::ViewSpec::Volumes,
+                                crate::query::ViewSpec::Files,
+                            ],
+                            selection: crate::query::Selection {
+                                kinds: vec![EntryKind::File],
+                                ..crate::query::Selection::default()
+                            },
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work,
+                    })],
+                    ..crate::ReadRequest::default()
+                })
+                .expect("read")
+        };
+        // The walk (64) and the capacity pass (64) fit 200; the views' shaping does not.
+        let refused = read_at(200);
+        match &refused.results[0] {
+            crate::ProjectionResult::Limit(limit) => assert_eq!(limit.rows_visited, 128),
+            other => panic!("expected a refusal after the walk, got {other:?}"),
+        }
+        assert_eq!(refused.work.rows_visited, 128);
+        let answered = read_at(256);
+        assert!(matches!(answered.results[0], crate::ProjectionResult::Report(_)));
+        assert_eq!(answered.work.rows_visited, 256);
         opened.close().expect("close");
     }
 
