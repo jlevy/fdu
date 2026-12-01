@@ -102,7 +102,8 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
   const target = join(scratch, "target");
   const stamp = join(target, ".fdu-checkout");
   // Cargo's layout: each package's units under `<profile>/build/<package>/<hash>/`, a
-  // cross target's under `<triple>/<profile>/build/`. The next test asks cargo itself.
+  // cross target's under `<triple>/<profile>/build/`. scripts/target-owner.test.mjs asks
+  // the pinned cargo itself.
   const workspace = [
     join(target, "debug", "build", "fdu-core", "0123456789abcdef"),
     join(target, "debug", "build", "fdu", "fedcba9876543210"),
@@ -148,59 +149,6 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "");
     assert.equal(readFileSync(join(fresh, ".fdu-checkout"), "utf8").trim(), ROOT);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
-
-test("cargo rebuilds a workspace crate once the guard runs for another checkout (fdu-u8r9)", () => {
-  // The layout planted above is only what cargo did when it was written. Moving the pin
-  // to 1.100 moved cargo's fingerprints, and the guard went on passing that test while
-  // it removed nothing. So ask the pinned cargo itself: run from this checkout, where
-  // rust-toolchain.toml selects it, build a crate named like a workspace package, and
-  // require it to compile again after the guard.
-  const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-cargo-"));
-  const crate = join(scratch, "fdu-probe");
-  const target = join(scratch, "target");
-  mkdirSync(join(crate, "src"), { recursive: true });
-  writeFileSync(
-    join(crate, "Cargo.toml"),
-    '[package]\nname = "fdu-probe"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n',
-  );
-  writeFileSync(join(crate, "src", "lib.rs"), "pub fn probe() {}\n");
-  // Cargo's JSON messages say whether it compiled the probe, whatever CARGO_TERM_COLOR
-  // (CI's is `always`) does to the status lines.
-  const compiles = () => {
-    const result = spawnSync(
-      "cargo",
-      [
-        "build",
-        "--offline",
-        "--message-format=json",
-        "--manifest-path",
-        join(crate, "Cargo.toml"),
-      ],
-      { cwd: ROOT, encoding: "utf8", env: { ...process.env, CARGO_TARGET_DIR: target } },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const artifact = result.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line))
-      .find(
-        (message) => message.reason === "compiler-artifact" && message.target?.name === "fdu_probe",
-      );
-    assert(artifact, `cargo reported no artifact for the probe:\n${result.stdout}`);
-    return !artifact.fresh;
-  };
-  try {
-    assert(compiles(), "the first build compiles the probe");
-    assert(!compiles(), "an unchanged probe is fresh, so a rebuild below is the guard's doing");
-    writeFileSync(join(target, ".fdu-checkout"), "/elsewhere/other-worktree\n");
-    const result = ownerRun(target);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /last built from \/elsewhere\/other-worktree/);
-    assert(compiles(), "the guard left another checkout's build of a workspace crate fresh");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

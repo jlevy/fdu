@@ -32,8 +32,8 @@ DEBUG_FDU = $(CARGO_TARGET)/debug/fdu
 # `<profile>/build/<package>/`, and a cross target's under `<triple>/<profile>/build/`.
 # Cargo 1.97, the pin before 1.100, kept fingerprints in `<profile>/.fingerprint/`
 # instead, and this guard, looking only there, silently removed nothing once the pin moved
-# (fdu-u8r9). scripts/cargo-target.test.mjs builds a crate with the pinned cargo and fails
-# if the guard leaves it fresh, so the next layout change fails `make check` instead of
+# (fdu-u8r9). `make target-owner-check` builds a crate with the pinned cargo and fails if
+# the guard leaves it fresh, so the next layout change fails `make check` instead of
 # quietly disabling the guard.
 TARGET_OWNER_STAMP = $(CARGO_TARGET)/.fdu-checkout
 
@@ -50,6 +50,12 @@ target-owner:
 	fi; \
 	mkdir -p "$$target" && printf '%s\n' "$(CURDIR)" > "$$stamp"
 
+# The guard against the pinned cargo rather than a planted layout. It builds a crate, so
+# CI runs it in the test job, where the pinned toolchain is installed, and not with the
+# supply-chain tests.
+target-owner-check:
+	$(NODE) --test scripts/target-owner.test.mjs
+
 # Every target whose recipe compiles a workspace crate, through cargo or maturin; the
 # recipe-coverage test in scripts/cargo-target.test.mjs keeps this list complete.
 TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-golden \
@@ -59,7 +65,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -83,6 +89,7 @@ help:
 	@echo "make cli-animate-check  Typecheck and unit-test the terminal-recording tool"
 	@echo "make cli-animate-e2e    End-to-end cli-animate test (needs asciinema, Chromium, ffmpeg)"
 	@echo "make supply-chain  Verify release age, provenance, pins, and CI trust controls"
+	@echo "make target-owner-check  Check the target-directory guard against the pinned cargo"
 	@echo "make rust-module-names  Check Rust source filenames for ambiguity"
 	@echo "make admission-sites  Check every filesystem producer routes through admission"
 	@echo "make atomic-writes  Check every file is written whole, through the atomic helpers"
@@ -222,7 +229,7 @@ $(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
-check: uv-version wheel-python supply-chain rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
+check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
 
 # The uv.toml files express the supply-chain cool-off as a relative `exclude-newer`
 # ("14 days"). uv releases older than this cannot parse that form: they abort with
