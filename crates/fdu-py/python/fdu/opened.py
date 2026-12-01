@@ -1551,13 +1551,17 @@ class ChangeCancel:
         self._native.cancel()
 
     @property
-    def cancelled(self) -> bool:
-        """Whether :meth:`cancel` has been called."""
+    def is_cancelled(self) -> bool:
+        """Whether :meth:`cancel` has been called.
 
-        return self._native.cancelled
+        A property, as the Rust ``is_cancelled`` and :attr:`ControlObservation.is_complete`
+        are named, not ``asyncio.Future.cancelled()``'s method.
+        """
+
+        return self._native.is_cancelled
 
     def __repr__(self) -> str:
-        return f"ChangeCancel(cancelled={self.cancelled})"
+        return f"ChangeCancel(is_cancelled={self.is_cancelled})"
 
 
 class OpenedIndex:

@@ -1185,13 +1185,17 @@ impl PyChangeCancel {
     }
 
     /// Stop every poll waiting with this handle, and every later one, from waiting.
-    fn cancel(&self) {
-        self.inner.cancel();
+    ///
+    /// Detached: waking a poll takes its root's journal lock, which a poll holds across an
+    /// index read, so a cancel from the event-loop thread could otherwise stall every
+    /// Python thread behind a commit.
+    fn cancel(&self, py: Python<'_>) {
+        py.detach(|| self.inner.cancel());
     }
 
-    /// Whether `cancel` has been called.
+    /// Whether `cancel` has been called, as `fdu_core::ChangeCancel::is_cancelled`.
     #[getter]
-    fn cancelled(&self) -> bool {
+    fn is_cancelled(&self) -> bool {
         self.inner.is_cancelled()
     }
 }
@@ -1410,15 +1414,26 @@ mod tests {
         }
     }
 
+    /// How long a tiny root may take to finish discovery before a test fails.
+    ///
+    /// A deadline, not a count of polls: 10,000 `yield_now` calls ran out in well under a
+    /// second on a loaded host, failing 14 of 240 runs under six parallel loops. The bound
+    /// only decides how long a real failure takes to report, so it is generous.
+    const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
     fn ready(opened: &OpenedIndex) -> ReadResponse {
-        for _ in 0..10_000 {
+        let deadline = std::time::Instant::now() + READY_TIMEOUT;
+        loop {
             let response = opened.read(ReadRequest::default()).expect("read opened state");
             if response.state.coverage == Coverage::Complete {
                 return response;
             }
-            std::thread::yield_now();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tiny opened root did not complete discovery within {READY_TIMEOUT:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("tiny opened root did not complete discovery")
     }
 
     /// Every bound `fdu.opened` re-exports is the engine's constant under the engine's
@@ -1475,7 +1490,7 @@ mod tests {
             let cancel = Py::new(py, PyChangeCancel::new()).expect("allocate cancel");
             let canceller = cancel.clone_ref(py);
             let worker = std::thread::spawn(move || {
-                Python::attach(|py| canceller.bind(py).get().cancel());
+                Python::attach(|py| canceller.bind(py).get().cancel(py));
             });
 
             let after = version_dict(py, cursor).expect("convert cursor");
@@ -1500,8 +1515,11 @@ mod tests {
                     .expect("kind string"),
                 "idle"
             );
-            assert!(cancel.bind(py).get().cancelled());
-            worker.join().expect("Python canceller thread");
+            assert!(cancel.bind(py).get().is_cancelled());
+            // Joined detached: the canceller re-attaches when its detached cancel returns,
+            // so joining it with the GIL held deadlocks whenever this thread took the GIL
+            // back first.
+            py.detach(move || worker.join()).expect("Python canceller thread");
             index.borrow(py).close(py).expect("close opened index");
         });
     }
@@ -1548,7 +1566,7 @@ mod tests {
                     .expect("kind string"),
                 "changes"
             );
-            worker.join().expect("Python producer thread");
+            py.detach(move || worker.join()).expect("Python producer thread");
             index.borrow(py).close(py).expect("close opened index");
         });
     }

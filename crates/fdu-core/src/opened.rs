@@ -3182,6 +3182,35 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// Close still wins over a cancellable wait: closing the root ends it with
+    /// `OpenedIndexClosed`, as it ends every waiter, and cancelling the handle afterwards
+    /// is harmless. A later poll given the handle is refused as closed, not answered idle.
+    #[test]
+    fn closing_the_root_ends_a_cancellable_wait_as_closed() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        let poll = spawn_poll(&opened, after, Some(cancel.clone()));
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.journal.waiting() < 1 {
+            assert!(std::time::Instant::now() < deadline, "the poll never waited");
+            thread::yield_now();
+        }
+
+        opened.close().expect("close");
+        let closed = poll.recv_timeout(TEST_GATE_TIMEOUT).expect("close woke the wait");
+        assert!(matches!(closed, Err(Error::OpenedIndexClosed)), "{closed:?}");
+        assert!(!cancel.is_cancelled());
+
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+        let later = opened.changes_cancellable(
+            crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT },
+            &cancel,
+        );
+        assert!(matches!(later, Err(Error::OpenedIndexClosed)), "{later:?}");
+    }
+
     #[test]
     fn progressive_discovery_notifies_the_same_change_poll() {
         let root = tempfile::tempdir().expect("temp root");
