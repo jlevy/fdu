@@ -399,11 +399,11 @@ jobs:
   # first Rust release after it, 1.100, because its manifests denied warnings and it
   # called a method that release deprecated, and no job built it on anything newer than
   # the pin. These legs build and install it as a user's installer does: from the archive,
-  # outside the checkout, without CI's `-D warnings`, on the newest stable and on a beta,
-  # each past the cool-off. The stable leg is the pin while the pin is current, and holds
-  # the user's build to the newest stable while it is not; the beta leg is the release a
-  # user meets next. Both are inventoried in supply-chain-policy.json; move them forward
-  # together after each Rust release.
+  # outside the checkout, with RUSTFLAGS unset rather than CI's `-D warnings`, on the
+  # newest stable and on a beta, each past the cool-off. The stable leg is the pin while
+  # the pin is current, and holds the user's build to the newest stable while it is not;
+  # the beta leg is the release a user meets next. Both are inventoried in
+  # supply-chain-policy.json; move them forward together after each Rust release.
   sdist-newer-rust:
     name: Source distribution on Rust ${{ matrix.toolchain }}
     needs: supply-chain
@@ -415,8 +415,11 @@ jobs:
           - toolchain: 1.100.0
           - toolchain: beta-2026-11-14
     env:
-      # A user's build inherits neither CI's warnings policy nor the checkout's pin.
-      RUSTFLAGS: ""
+      # A user's build does not inherit the checkout's pin. Nor does it inherit CI's
+      # warnings policy, which the build step unsets rather than empties: cargo reads a
+      # set RUSTFLAGS, even an empty one, in place of any Cargo configuration, so an empty
+      # one would hide a `.cargo/config.toml` the archive shipped, which a user's build
+      # would obey.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -440,4 +443,4 @@ jobs:
       - name: Show the toolchain the source build uses
         run: rustc --version && cargo --version
       - name: Build, install, and smoke-test the source distribution
-        run: make python-sdist-smoke
+        run: env -u RUSTFLAGS make python-sdist-smoke

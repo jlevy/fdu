@@ -212,6 +212,12 @@ distribution builds (and a path dependency or an unpacked crate).
 fdu 0.6.0’s source distribution failed on Rust 1.100 that way, so the published
 manifests deny no warnings: this checkout denies them in `.cargo/config.toml` and CI in
 `RUSTFLAGS`, and neither ships.
+Cargo reads one source of flags, so a `RUSTFLAGS` in your environment, even an empty
+one, replaces the file’s `-D warnings`, as do `CARGO_ENCODED_RUSTFLAGS` and
+`CARGO_TARGET_<triple>_RUSTFLAGS`. The test targets’ `warnings-policy` preflight refuses
+any of them that lacks `-D warnings`, so that `make check` still predicts CI. A
+`target.<triple>.rustflags` in a personal Cargo configuration replaces it too, and
+nothing checks for that.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
 installer does, on the newest stable and a beta, and the release inspector refuses an
 artifact whose manifests deny warnings.

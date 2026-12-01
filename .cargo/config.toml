@@ -11,6 +11,8 @@
 # manifests deny warnings.
 #
 # A RUSTFLAGS variable replaces this setting rather than adding to it: cargo reads one
-# source of flags. CI's RUSTFLAGS is `-D warnings`, so the policy holds there either way.
+# source of flags. CI's RUSTFLAGS is `-D warnings`, so the policy holds there either way,
+# and the Makefile's `warnings-policy` preflight refuses to run the test targets under a
+# RUSTFLAGS that lacks it.
 [build]
 rustflags = ["-D", "warnings"]
