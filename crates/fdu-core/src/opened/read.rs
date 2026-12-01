@@ -720,7 +720,11 @@ fn tree_projection(
         };
         parent = stepped_parent;
         parent_depth = stepped_depth;
-        if spent > page.max_work {
+        // The same rule as `collect_children`: a page that has returned no row reads on.
+        // Stopping here would still move the cursor, but a resumed page whose first
+        // parents are empty, or hold only pruned children, came back with no rows and a
+        // continuation, which a caller could read as the end.
+        if spent > page.max_work && !rows.is_empty() {
             // Arrived at a parent with none of its children emitted yet, so the exact
             // resume position is the start of its first partition. Breaking here with no
             // cursor is what returned a truncated tree as a finished one: `next: None`
