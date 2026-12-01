@@ -194,7 +194,15 @@ Moving the pin touches `channel` in `rust-toolchain.toml`, `rust-version` in
 `Cargo.toml`, every `toolchain:` input in `.github/workflows/`, and the `rustToolchains`
 inventory in [supply-chain-policy.json](supply-chain-policy.json), whose manifest digest
 and release date `make supply-chain` verifies against static.rust-lang.org.
-Move the `sdist-newer-rust` job’s stable and beta legs forward in the same change.
+It also moves the minimum Rust that [README.md](README.md) states twice and
+[crates/fdu/README.md](crates/fdu/README.md) once, and two comments that cite the floor:
+the one on the `windows-sys` dependency in `crates/fdu-core/Cargo.toml` (std still
+exposes no change time or file identity on Windows) and the std stat audit in
+`crates/fdu-core/src/scan/linux_dents.rs`. Re-check each comment’s claim against the new
+release’s standard library before changing its number.
+`make release-test` fails until `rust-version` and each of these name the pinned
+release. Move the `sdist-newer-rust` job’s stable and beta legs forward in the same
+change.
 
 What the floor cannot cover is a newer Rust.
 A source distribution or `cargo install` builds with the user’s toolchain, usually newer
@@ -212,7 +220,9 @@ Install these up front rather than discovering them one target at a time:
 curl -LsSf https://astral.sh/uv/0.12.1/install.sh | sh       # match UV_MIN_VERSION
 cargo install cargo-deny --locked --version 0.20.2            # make audit
 rustup toolchain install                                      # what rust-toolchain.toml pins
-rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc  # make cross-lint
+rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc \
+  i686-unknown-linux-gnu x86_64-unknown-linux-musl \
+  aarch64-unknown-linux-gnu                                   # CROSS_TARGETS: make cross-lint
 ```
 
 Run the `rustup` commands inside the checkout, where `rust-toolchain.toml` selects the

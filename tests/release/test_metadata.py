@@ -435,8 +435,60 @@ class MetadataTests(unittest.TestCase):
         target = makefile.split("\nsemver-check:", 1)[1].split("\n\n", 1)[0]
         self.assertIn("python scripts/release/semver_check.py", target)
 
+    def test_the_minimum_supported_rust_is_the_pinned_toolchain(self) -> None:
+        # Every build and test runs on the pin, so the floor is proven only while it is
+        # the pin: that equality is why there is no separate MSRV gate. A pin moved
+        # without `rust-version` would leave the manifests promising a release nothing
+        # builds any more, and CI would stay green.
+        workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        toolchain = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+        self.assertEqual(rust_floor_problems(workspace, toolchain), [])
+        for member in tomllib.loads(workspace)["workspace"]["members"]:
+            package = tomllib.loads((ROOT / member / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertEqual(
+                package["package"].get("rust-version"), {"workspace": True}, f"{member} floor"
+            )
+
+        manifest = '[workspace.package]\nrust-version = "{}"\n'
+        pin = '[toolchain]\nchannel = "{}"\n'
+        for floor, channel in [("1.100", "1.100.0"), ("1.100", "1.100.1"), ("1.100.0", "1.100.0")]:
+            self.assertEqual(rust_floor_problems(manifest.format(floor), pin.format(channel)), [])
+        for floor, channel, problem in [
+            ("1.97", "1.100.0", "rust-version 1.97 is not the pinned 1.100"),
+            ("1.100", "1.101.0", "rust-version 1.100 is not the pinned 1.101"),
+            ("1.100", "stable", "rust-toolchain.toml pins no numbered release: stable"),
+            ("1.100", "beta-2026-11-14", "rust-toolchain.toml pins no numbered release"),
+        ]:
+            problems = rust_floor_problems(manifest.format(floor), pin.format(channel))
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(problem, problems[0])
+        self.assertEqual(
+            rust_floor_problems("[workspace.package]\n", pin.format("1.100.0")),
+            ["Cargo.toml sets no [workspace.package] rust-version"],
+        )
+
+    def test_every_document_that_names_the_floor_names_the_pin(self) -> None:
+        # These name the floor as a number, so moving the pin must move them. The two code
+        # comments state what std did at that release: re-check each claim against the new
+        # release's source before changing its number.
+        floor = rust_minor(pinned_toolchain())
+        for path, pattern in FLOOR_MENTIONS.items():
+            text = (ROOT / path).read_text(encoding="utf-8")
+            named = [rust_minor(found) for found in re.findall(pattern, text)]
+            self.assertTrue(named, f"{path} no longer matches {pattern!r}")
+            self.assertEqual(set(named), {floor}, path)
+
 
 PUBLISH_JOB = "publish"
+
+# Every place outside the build settings that names the Rust floor, as a pattern whose
+# group is the release it names. AGENTS.md (Toolchain Versions) lists them too.
+FLOOR_MENTIONS = {
+    "README.md": r"Rust (\d+\.\d+) or newer",
+    "crates/fdu/README.md": r"Rust (\d+\.\d+) or newer",
+    "crates/fdu-core/Cargo.toml": r"Stable Rust \((\d+\.\d+)\)",
+    "crates/fdu-core/src/scan/linux_dents.rs": r"at (\d+\.\d+\.\d+), the toolchain floor",
+}
 
 # How every release script runs, in the workflow as in the Makefile's release targets.
 UV_PYTHON = "uv run --no-project --python 3.12 python"
@@ -652,6 +704,33 @@ def pinned_toolchain() -> str:
     """The Rust toolchain rust-toolchain.toml pins, which every release job builds with."""
     toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
     return toolchain["toolchain"]["channel"]
+
+
+def rust_minor(release: str) -> str:
+    """A numbered Rust release as `major.minor`, the precision `rust-version` states."""
+    match = re.fullmatch(r"(\d+\.\d+)(?:\.\d+)?", release)
+    if match is None:
+        raise ValueError(f"not a numbered Rust release: {release}")
+    return match[1]
+
+
+def rust_floor_problems(workspace_manifest: str, toolchain_file: str) -> list[str]:
+    """
+    How the workspace's `rust-version` differs from the release `rust-toolchain.toml` pins,
+    compared at `major.minor`; empty when the floor is the pin.
+    """
+    channel = tomllib.loads(toolchain_file)["toolchain"]["channel"]
+    package = tomllib.loads(workspace_manifest).get("workspace", {}).get("package", {})
+    floor = package.get("rust-version")
+    if floor is None:
+        return ["Cargo.toml sets no [workspace.package] rust-version"]
+    try:
+        pinned = rust_minor(channel)
+    except ValueError:
+        return [f"rust-toolchain.toml pins no numbered release: {channel}"]
+    if rust_minor(floor) != pinned:
+        return [f"rust-version {floor} is not the pinned {pinned} ({channel})"]
+    return []
 
 
 def semver_tool_version() -> str:
