@@ -279,9 +279,15 @@ export function parseActionUses(workflows) {
  * `cache-workspace-crates` and `cache-all-crates` false, `cache-targets` true,
  * `cache-provider` github, and `lookup-only` false. Its target cleanup keeps the build
  * scripts and libraries of every package outside the workspace and removes the workspace
- * crates'. A new revision can change any of that while no workflow line changes, so any
- * other revision is refused: read the new revision's `action.yml` and `src/cleanup.ts`
- * before moving this pin together with the workflows'.
+ * crates'. It matches entries by package name, both cargo 1.97's `<package>-<hash>` and
+ * the per-package directories of 1.100's `<profile>/build/<package>/<hash>/`, so it
+ * relies on no dependency being named like a workspace package, which
+ * scripts/target-owner.test.mjs checks. In the 1.100 layout it can drop a dependency's
+ * superseded units only with the whole package directory, when the restore of an older
+ * entry finds that directory a week old; the restore key carries every installed rustc,
+ * so each pin move starts the cache empty. A new revision can change any of that while
+ * no workflow line changes, so any other revision is refused: read the new revision's
+ * `action.yml` and `src/cleanup.ts` before moving this pin together with the workflows'.
  */
 export const RUST_CACHE_REVISION = "d1527c8f67ef9af357290475d4af4b0fab8f12e0";
 
