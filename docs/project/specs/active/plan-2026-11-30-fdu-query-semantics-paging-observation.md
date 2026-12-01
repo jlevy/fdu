@@ -442,9 +442,15 @@ existing fixtures.
 
 #### G1: One Lookup Reads Many Paths
 
-**Core:** `Lookup` takes a list of paths and answers each with its three-valued
+**Core:** a batched lookup takes a list of paths and answers each with its three-valued
 knowledge at the read’s version, bounded by a documented maximum near 1,024 paths and
 charged per path.
+It is a new variant of `ReadProjection`, such as `LookupMany`, with its
+own `ProjectionResult` variant, and single-path `Lookup` is unchanged.
+The public-types step (#242) marks both enums `#[non_exhaustive]`, as
+[review A2 on #242](https://github.com/jlevy/fdu/pull/242#issuecomment-7328900401) asks,
+so the new variants are additive; turning `Lookup`’s one `path` into a list would remove
+a field, which no marking makes additive.
 
 **Python:** the same, as a list of paths.
 **Command line:** none.
@@ -507,8 +513,8 @@ copying them.
 
 #### G5: A Lookup Can Evaluate a Selection
 
-**Core:** on top of G1 and U1, `Lookup` takes an optional filter and reports, per path,
-whether the filter admits the entry.
+**Core:** on top of G1 and U1, a lookup, single or batched, takes an optional filter and
+reports, per path, whether the filter admits the entry.
 
 **Python:** the same.
 **Command line:** none.
@@ -748,14 +754,20 @@ would remove; G15 saves the walks.
 
 #### U4: Tallies at the Registry’s Own Extension Level
 
-**Decided 2026-12-01 (Q15):** the `extensions` view gains
-`level: raw | logical | canonical`, raw the default so output is unchanged
-(`--extension-level` on the command line, a field in Python), answered at first by the
-walk, which is correct on every surface.
-Q15 also decided maintenance, by measurement: canonical keys are bounded by the
-registry, so they are maintained; logical keys would key the opened root’s per-directory
-tally by classifier key (kind id plus logical extension), so they are maintained only if
-their measured cardinality is bounded.
+**Decided 2026-12-01 (Q15):** the `extensions` view gains a level,
+`raw | logical | canonical`, raw the default so output is unchanged (`--extension-level`
+on the command line, a field in Python), answered at first by the walk, which is correct
+on every surface.
+The level is a field on `Selection`, which the public-types step (#242)
+makes additive, and the already non-exhaustive `Section::Extensions` reports it.
+It cannot be a field of `ViewSpec::Extensions`: that is a unit variant callers
+construct, so a field breaks every expression and pattern outside the crate that names
+it, and marking the variant `#[non_exhaustive]` would stop callers outside the crate
+from constructing it at all (review A4 on #242). Q15 also decided maintenance, by
+measurement: canonical keys are bounded by the registry, so they are maintained; logical
+keys would key the opened root’s per-directory tally by classifier key (kind id plus
+logical extension), so they are maintained only if their measured cardinality is
+bounded.
 
 **Case against maintaining logical keys:** a logical extension is two free components
 (`frame.0001.png` is `.0001.png`), so the key set per directory and per ancestor is
@@ -896,7 +908,7 @@ in the [recommended order](#recommended-order-both-plans).
 | Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open pull request, approved in review and marked ready for review; earlier review fixes in |
 | Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open pull request above #219, approved in review and marked ready for review |
 | A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#220 (`c676f62d`) | Fixed on #220 |
-| How public types evolve, per Q3 | — | `fdu-o7xt` | jlevy/fdu#242 | Decided; open draft pull request above #235 in stack #228, under review; lands in the minor release that carries #235 |
+| How public types evolve, per Q3 | — | `fdu-o7xt` | jlevy/fdu#242 | Decided; open draft pull request above #235 in stack #228, under review; the stack merges through it, never #235 alone, so it ships with #235 |
 | U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Decided (Q1); not started on the decided design, which reworks that snapshot |
 | U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet; moves to U1’s filter |
 | U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Decided (Q1); not started; with U1 |
@@ -1013,10 +1025,12 @@ changelog of the minor release that carries it:
   Replacing a type stays a breaking change.
 - U8 and G16 add fields to `RollUpSummary` and `TreeNode`, and to Python’s
   `RollUpSummary` dataclass.
-- G1 and G5 extend the `Lookup` projection, U9 extends `Continue`, G2 extends `Impact`,
-  and G11 extends `RowShape` and the rows.
-- G15 adds a `groups` view and section, U4 a level on the `extensions` view, and the
-  node budget a tree bound; G19, G20, and G25 may add issue causes.
+- G1 adds a batched lookup as new `ReadProjection` and `ProjectionResult` variants, G5
+  extends the lookups, U9 extends `Continue`, G2 extends `Impact`, and G11 extends
+  `RowShape` and the rows.
+- G15 adds a `groups` view and section, U4 a level on `Selection` that
+  `Section::Extensions` reports, and the node budget a tree bound; G19, G20, and G25 may
+  add issue causes.
 
 In Python, new dataclass fields are appended with defaults; the positional row tuple
 between the binding and `fdu.opened` is internal to the wheel.
@@ -1088,9 +1102,10 @@ request yet.
    #230 states Q7’s and Q8’s rules.
 3. **Public types evolve per Q3** (`fdu-o7xt`), once, in the minor release that carries
    #235: #242, the layer above #235 in stack #228, an open draft under review.
-   Every type Q3 lists becomes `#[non_exhaustive]`, with constructors for request
-   structs and caller-built variants, before item 6, U1, U8, G16, G1, or any other item
-   extends one.
+   The stack merges through #242, never #235 alone, so Q3’s break ships with #235’s
+   change to `Section`. Every type Q3 lists becomes `#[non_exhaustive]`, with
+   constructors for request structs and caller-built variants, before item 6, U1, U8,
+   G16, G1, or any other item extends one.
 4. **Pinned reports** (`fdu-p7q1`), brought from `claude/wip-wt-fdu-lock` up to `main`
    by merging. Without them every walking read stalls commits.
 5. **Backslash escaping** (G12) per Q9, before U1 or in the same minor release: U1’s
@@ -1169,7 +1184,8 @@ As of 2026-12-01, these items have no pull request, in the order above:
 
 - The public-types step comes before every item that extends a public type, so callers
   break once, in the release that carries #235, whose `Section::Files` is the first
-  extension (review A3, then review B3 on #223).
+  extension (review A3, then review B3 on #223). #242 sits above #235, and the stack
+  merges through #242, never #235 alone, so the two ship together.
 - G12 lands before or with U1, so U1’s validation of a literal is final from its first
   release and a stored filter never changes what it admits (review B9).
 - U1 is a filter designed from fdu’s predicates, not `EntrySelection` promoted (review
@@ -1261,13 +1277,15 @@ one, fdu changes (Q9).
    the stack top `43c0ae32`):
    - request structs callers build: `ChangeRequest` (`engine_contract.rs:1197`, item 6),
      `ReportRequest` (`engine_contract.rs:1065`, U1 and G11), and the one-shot
-     `Selection` (`query/query_selection.rs:309`, U1’s one-shot adoption under Q1);
-   - caller-built enum variants: `ReadProjection::Lookup` (`engine_contract.rs:943`, G1
-     and G5) and `ReadProjection::Continue` (`engine_contract.rs:991`, U9);
-   - enums that gain variants or options: `RowShape` (`engine_contract.rs:1033`, G11),
-     `ViewSpec` (`query/query_report.rs:39`, G15’s `groups` view and U4’s level),
-     `IssueKind` (`engine_contract.rs:591`, wherever G19, G20, and G25 add a cause), and
-     `Section` (`query/query_report.rs:1417`), whose `Files` variant #235 extends with
+     `Selection` (`query/query_selection.rs:309`, U1’s one-shot adoption under Q1, and
+     U4’s level);
+   - caller-built enum variants: `ReadProjection::Lookup` (`engine_contract.rs:943`, G5)
+     and `ReadProjection::Continue` (`engine_contract.rs:991`, U9);
+   - enums that gain variants or options: `ReadProjection` and `ProjectionResult` (G1’s
+     batched lookup), `RowShape` (`engine_contract.rs:1033`, G11), `ViewSpec`
+     (`query/query_report.rs:39`, G15’s `groups` view), `IssueKind`
+     (`engine_contract.rs:591`, wherever G19, G20, and G25 add a cause), and `Section`
+     (`query/query_report.rs:1417`), whose `Files` variant #235 extends with
      `ignored_demoted` and which G15 extends with a groups section;
    - returned values: `RollUpSummary` (`index.rs:216`, U8 and G16), `EntryValue`
      (`engine_contract.rs:903`, G16 and G11), `FileRow` (`query/query_report.rs:1344`,
@@ -1291,6 +1309,10 @@ one, fdu changes (Q9).
    The decision named `ChangeRequest`, `ReportRequest`, and `RollUpSummary`; review B on
    #223 found the other types above, the items decided on 2026-12-01 added `ViewSpec`,
    `IssueKind`, and `TreeDisplayLimits`, and the same rule covers them all.
+   Review A on #242 placed two more: G1’s batched lookup needs `ReadProjection` and
+   `ProjectionResult` themselves `#[non_exhaustive]` (A2), and U4’s level goes on
+   `Selection` and is reported on `Section::Extensions`, since a field on the unit
+   variant `ViewSpec::Extensions` is not additive (A4).
 
 4. **Dirty-path semantics (G2; #215 decision 9).** Recommendation: jlevy/fdu#215’s
    preferred form, as G2 proposes, with kind changes recovered by reread rather than a
