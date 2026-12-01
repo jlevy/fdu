@@ -599,6 +599,9 @@ export function validateWorkflowSecurity(workflows) {
       if (header) {
         currentJob = { name: header[1], body: "" };
         jobs.push(currentJob);
+      } else if (/^ {2}[^\s#]/.test(line)) {
+        // A job this reader cannot name would escape every per-job rule below.
+        fail(`${workflow.path}: write each job's name unquoted on a line of its own, not \`${line.trim()}\``);
       } else if (currentJob) {
         currentJob.body += `${line}\n`;
       }
@@ -620,6 +623,12 @@ export function validateWorkflowSecurity(workflows) {
     for (const job of jobs) {
       if (job.name !== "supply-chain" && !/^ {4}needs:\s*supply-chain\s*$/m.test(job.body)) {
         fail(`${workflow.path}: job ${job.name} must wait for the supply-chain gate`);
+      }
+      // Without one, a hung job holds its runner for GitHub's six-hour default, as a
+      // supply-chain job did on 2026-11-30. The value comes from measured durations, as
+      // ci.yml records beside each; this checks only that one is set.
+      if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
+        fail(`${workflow.path}: job ${job.name} must set a timeout-minutes measured from its run times`);
       }
     }
   }

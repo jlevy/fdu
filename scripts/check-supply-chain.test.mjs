@@ -222,6 +222,7 @@ permissions:
 jobs:
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.7 min
     steps:
       - uses: actions/checkout@${revision}
         with:
@@ -233,6 +234,7 @@ jobs:
   test:
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@${revision}
         with:
@@ -299,6 +301,44 @@ jobs:
       ]),
     /cache writes are forbidden/,
   );
+  // Every job carries a timeout, so a hang fails in minutes rather than holding a runner
+  // for GitHub's six-hour default. A step's timeout is not the job's.
+  const untimed = valid.replace("    timeout-minutes: 35\n", "");
+  assert.throws(
+    () => validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: untimed }]),
+    /job test must set a timeout-minutes/,
+  );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: untimed.replace(
+            "      - run: npm ci --ignore-scripts",
+            "      - run: npm ci --ignore-scripts\n        timeout-minutes: 5",
+          ),
+        },
+      ]),
+    /job test must set a timeout-minutes/,
+  );
+  for (const value of ["0", "${{ inputs.minutes }}", "ten"]) {
+    assert.throws(
+      () =>
+        validateWorkflowSecurity([
+          { path: ".github/workflows/ci.yml", text: valid.replace("timeout-minutes: 35", `timeout-minutes: ${value}`) },
+        ]),
+      /job test must set a timeout-minutes/,
+      value,
+    );
+  }
+  // A job whose header the reader cannot name would escape every per-job rule.
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        { path: ".github/workflows/ci.yml", text: valid.replace("\n  test:\n", '\n  "test":\n') },
+      ]),
+    /write each job's name unquoted/,
+  );
 });
 
 // A pull-request workflow whose test job runs `step` before its build.
@@ -312,6 +352,7 @@ permissions:
 jobs:
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - run: node --test scripts/check-supply-chain.test.mjs
       - run: node scripts/check-supply-chain.mjs
@@ -320,6 +361,7 @@ jobs:
   test:
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
 ${step}
       - run: cargo test --locked
