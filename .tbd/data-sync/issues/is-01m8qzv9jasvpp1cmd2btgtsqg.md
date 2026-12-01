@@ -3,9 +3,9 @@ type: is
 id: is-01m8qzv9jasvpp1cmd2btgtsqg
 title: "Address stack #228 follow-up reviews: PR #220 review D, #230 review B, #231 review B, #233 review F, #235 review H"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 11
+version: 12
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -21,8 +21,12 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-01T05:04:42.058Z
-updated_at: 2026-12-01T07:23:33.167Z
+updated_at: 2026-12-01T16:53:05.366Z
 started_at: 2026-12-01T05:05:14.956Z
+closed_at: 2026-12-01T16:53:05.366Z
+close_reason: "All follow-up review findings on #220, #230, #231, #233, #235 fixed, re-reviewed (E, C, C, G, I) and green on current heads."
+resolution: null
+duplicate_of: null
 ---
 Follow-up review findings on formal stack #228 (#220 -> #230 -> #231 -> #232 -> #233 -> #234 -> #235). Reviews: https://github.com/jlevy/fdu/pull/220#issuecomment-7300776567 (D), https://github.com/jlevy/fdu/pull/230#issuecomment-7300776845 (B), https://github.com/jlevy/fdu/pull/231#issuecomment-7300777099 (B), https://github.com/jlevy/fdu/pull/233#issuecomment-7300807189 (F), https://github.com/jlevy/fdu/pull/235#issuecomment-7300807725 (H).
 

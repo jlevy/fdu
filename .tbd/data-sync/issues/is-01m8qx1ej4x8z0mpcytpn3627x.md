@@ -3,9 +3,9 @@ type: is
 id: is-01m8qx1ej4x8z0mpcytpn3627x
 title: "PR #237 A4: no check enforces timeout-minutes on every pull-request workflow job"
 kind: bug
-status: open
+status: closed
 priority: 3
-version: 5
+version: 7
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -13,8 +13,12 @@ parent_id: is-01m8qx12kxy39wa3784f82pm0m
 hold: null
 hold_until: null
 created_at: 2026-12-01T04:15:38.052Z
-updated_at: 2026-12-01T04:42:15.907Z
+updated_at: 2026-12-01T16:21:43.638Z
 started_at: 2026-12-01T04:15:45.855Z
+closed_at: 2026-12-01T16:21:43.638Z
+close_reason: "Done on claude/fdu-ci-fast: f94019ee cherry-picked as 7ea7c156 after merging main (4ca70f9c); 60c25fe8 extends the timeout check to every workflow and gives release.yml's eight untimed jobs measured limits; 533a96a2 updates the reviewed release-job copies. make check passed at 533a96a2."
+resolution: null
+duplicate_of: null
 ---
 Low. .github/workflows/ci.yml:237 (msrv) has none; sdist-newer-rust in #236. Enforce in validateWorkflowSecurity with a negative test; lands after #236 deletes msrv. PR #237, review https://github.com/jlevy/fdu/pull/237#issuecomment-7300432508
 

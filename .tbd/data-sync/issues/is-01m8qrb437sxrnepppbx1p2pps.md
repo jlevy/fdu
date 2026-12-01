@@ -3,9 +3,9 @@ type: is
 id: is-01m8qrb437sxrnepppbx1p2pps
 title: "CI: cancel superseded PR runs, cache dependency builds, time out hangs"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 delegate: claude-code@vm
 labels:
   - ci
@@ -13,8 +13,12 @@ dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-01T02:53:32.135Z
-updated_at: 2026-12-01T04:42:06.941Z
+updated_at: 2026-12-01T19:46:35.367Z
 started_at: 2026-12-01T02:53:35.798Z
+closed_at: 2026-12-01T19:46:35.367Z
+close_reason: "PR #237 merged into main at 6f90fac0; post-merge CI verified (cache saves/restores, cancellation, timeouts). Follow-ups: fdu-9cr0, fdu-ej13, fdu-rxdv, fdu-2pgc, fdu-5amw."
+resolution: null
+duplicate_of: null
 ---
 Make fdu CI fast and consistent (maintainer request). Quick pushes to stacked PR
 branches each started the full matrix, macOS and Windows included; ci.yml had no

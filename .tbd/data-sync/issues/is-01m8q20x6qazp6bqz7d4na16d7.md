@@ -5,8 +5,9 @@ title: Opened-root query semantics, paging, and observation (#215 follow-up)
 kind: epic
 status: open
 priority: 2
-version: 30
+version: 33
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
+delegate: null
 labels: []
 dependencies: []
 child_order_hints:
@@ -38,7 +39,10 @@ child_order_hints:
   - is-01m8qaqmdd3xqjbssc5pcgmnm1
   - is-01m8qaqn4hh9j9xgyx12dwrdrq
   - is-01m8qaqnm5fs8f5m173899hhwn
+hold: null
+hold_until: null
 created_at: 2026-11-30T20:23:28.727Z
-updated_at: 2026-11-30T22:55:43.237Z
+updated_at: 2026-12-01T17:57:10.977Z
+started_at: 2026-12-01T17:56:44.053Z
 ---
-General improvements to what an opened-root read can select and what its rows and trees say, plus decision-gated proposals for paging, extension-level tallies, a folder's dominant key, a node-budgeted tree, and listing-derived watch registrations. Motivated by an embedder's audit (jlevy/fdu#215); every item is framed for any fdu caller. The observation fixes already in review are layers of stack #228 (#218, #219, #220; epic fdu-wytt).
+General improvements to what an opened-root read can select and what its rows and trees say, plus the designs that change a stated rule, each decided by the maintainer on 2026-11-30 or 2026-12-01 (the plan's Decisions section): recency ranking, exact changed paths, observation that degrades instead of failing, backslash escaping, position-resumable continuations, ignore rules at a repository boundary, an ignored-from row field, a groups tally, extension-level tallies, a node-budgeted tree, listing-derived watch registrations, remote-filesystem detection, panic mapping in Python, prioritize's depth, and a registry classification profile. A folder's dominant key (U10) is parked by decision until a second caller. Motivated by an embedder's audit (jlevy/fdu#215); every item is framed for any fdu caller. The plan's Pull Request Map names the pull request that carries each item; the observation fixes are layers of stack #228 (#218, merged; #219 and #220, open; epic fdu-wytt).
