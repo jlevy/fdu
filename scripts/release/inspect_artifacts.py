@@ -109,7 +109,10 @@ def require_newer_rust_builds(path: Path, archive: tarfile.TarFile) -> None:
 
     `warnings` is every lint the compiler has, a set each Rust release extends with new
     lints and deprecations, so a published manifest that denies it fails the first build
-    on a newer toolchain: fdu 0.6.0's source distribution and crates did on Rust 1.100.
+    on a newer toolchain wherever Cargo builds the package from a local path, which caps
+    no lints: fdu 0.6.0's source distribution did on Rust 1.100. A crate is capped when
+    Cargo downloads it, as `cargo install` does, but not when it is a path dependency or
+    built unpacked, so the crates are held to the same rule.
     Named lints such as `missing_docs` may still deny, since each is one rule about the
     source. This checkout denies warnings in `.cargo/config.toml`, which must not ship
     either, and neither may its toolchain pin.

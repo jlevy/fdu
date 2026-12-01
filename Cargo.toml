@@ -23,10 +23,12 @@ too_many_lines = "allow"
 unwrap_used = "deny"
 
 # No `warnings = "deny"` here. These lints are copied into the published crates and the
-# source distribution, where a user's newer Rust turns each warning it adds (a new lint,
-# a deprecation) into a failed install: fdu 0.6.0's source build failed that way on Rust
-# 1.100. Builds in this checkout deny warnings through `.cargo/config.toml`, and CI
-# through RUSTFLAGS; neither reaches a user.
+# source distribution. Cargo caps the lints of a crate it downloads, but wherever it
+# builds one from a local path (the source distribution, a path dependency, an unpacked
+# crate) a user's newer Rust turns each warning it adds (a new lint, a deprecation) into
+# a failed build: fdu 0.6.0's source distribution failed that way on Rust 1.100. Builds
+# in this checkout deny warnings through `.cargo/config.toml`, and CI through RUSTFLAGS;
+# neither reaches a user.
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "deny"

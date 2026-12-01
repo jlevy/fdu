@@ -101,12 +101,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the message, as `about ["…"]`.
 
 - **Build and packaging.** Source builds work on every stable Rust from the floor up.
-  fdu 0.6.0’s Python source distribution and `cargo install fdu` failed on Rust 1.100,
-  the first release after it: the published manifests turned every compiler warning into
-  an error, and fdu called `fetch_update`, which Rust 1.100 deprecates.
-  The manifests now leave warnings as warnings (the repository still denies them in its
-  own builds and CI), fdu calls `update` and `try_update` instead, and CI builds the
-  source distribution as an installer does on the newest stable Rust and on a beta.
+  fdu 0.6.0’s Python source distribution failed to build on Rust 1.100, the first
+  release after it, as did a build of its source tree: the published manifests turned
+  every compiler warning into an error, and fdu called `fetch_update`, which Rust 1.100
+  deprecates. `cargo install fdu` was unaffected, because Cargo caps the lints of a crate
+  it downloads. The manifests now leave warnings as warnings (the repository still denies
+  them in its own builds and CI), fdu calls `update` and `try_update` instead, and CI
+  builds the source distribution as an installer does on the newest stable Rust and on a
+  beta.
 
 ## [0.6.0] - 2026-11-12
 

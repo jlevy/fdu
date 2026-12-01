@@ -129,7 +129,8 @@ class InspectArtifactsTests(unittest.TestCase):
             inspect_directory(self.directory, VERSION)
 
     def test_a_crate_that_forbids_warnings_is_rejected(self) -> None:
-        # `cargo install` builds the published crate under its own lints, as a root package.
+        # Cargo caps a downloaded crate's lints, but not those of one it builds from a local
+        # path: a path dependency or an unpacked crate.
         self._write_crate(
             "fdu", manifest=CRATE_MANIFEST + b'warnings = { level = "forbid", priority = -1 }\n'
         )

@@ -205,9 +205,13 @@ release. Move the `sdist-newer-rust` job’s stable and beta legs forward in the
 change.
 
 What the floor cannot cover is a newer Rust.
-A source distribution or `cargo install` builds with the user’s toolchain, usually newer
-than the pin, so the published manifests deny no warnings: this checkout denies them in
-`.cargo/config.toml` and CI in `RUSTFLAGS`, and neither ships.
+A source build uses the user’s toolchain, usually newer than the pin.
+Cargo caps the lints of a crate it downloads, so `cargo install fdu` never fails on a
+new warning, but not of a package it builds from a local path, which is how the source
+distribution builds (and a path dependency or an unpacked crate).
+fdu 0.6.0’s source distribution failed on Rust 1.100 that way, so the published
+manifests deny no warnings: this checkout denies them in `.cargo/config.toml` and CI in
+`RUSTFLAGS`, and neither ships.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
 installer does, on the newest stable and a beta, and the release inspector refuses an
 artifact whose manifests deny warnings.
