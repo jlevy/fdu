@@ -6523,7 +6523,7 @@ mod tests {
             commits[0].changes.as_slice(),
             [crate::EffectiveChange::Updated { path, .. }] if path == Path::new("stable.txt")
         ));
-        assert!(commits[1].changes.is_empty());
+        assert_eq!(commits[1].changes, Vec::<crate::EffectiveChange>::new());
         assert!(
             commits
                 .iter()
