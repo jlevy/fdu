@@ -101,6 +101,39 @@ The engine must not acquire the command line’s dependencies, including argumen
 or its styling types.
 Rendering is an engine capability available to library callers.
 
+## How Public Rust Types Evolve
+
+A capability reaches the other surfaces through `fdu-core`’s public types, so how those
+types grow decides whether each new capability is a breaking release.
+A public type that a planned change will extend is `#[non_exhaustive]` from its first
+release, with a constructor where callers build it.
+Adding a field to an exhaustive struct, or a variant to an exhaustive enum, breaks every
+caller that builds or matches it, so each later item would break callers again.
+fdu took that break once, for every type the opened-root and query plans extend, in the
+release that carries the `recent` ranking (decision Q3, `fdu-o7xt`); a type born
+non-exhaustive never needs it.
+
+- A request type gets a constructor for its required fields, or `Default` when every
+  field is optional, and callers set its other public fields after it.
+  A variant callers build is non-exhaustive only with a constructor function, since
+  nothing outside the crate can build it otherwise; a non-exhaustive enum still lets
+  callers build each of its variants.
+- A returned value, and an enum that gains variants, is non-exhaustive, as is each of
+  its variants with named fields that a later field may extend.
+- A list of an enum’s values is a slice (`ViewSpec::ALL`), not an array, whose length is
+  part of its type, and `make semver-check` does not report that break.
+- A wire label lives on the engine type (`IssueKind::as_str`). A binding that decodes
+  labels by value is held to the engine’s list by a test (`IssueKind::ALL` through
+  `contract()`), because a wildcard arm compiles whether or not the binding is behind,
+  and its own wildcard arms raise rather than guess.
+- An option goes where adding it is additive: a per-view or per-query setting, such as
+  an extension level or a tree’s node budget, goes on `query::Selection`, not on a
+  `ViewSpec` variant callers build, nor on `query::Query`.
+
+Types nothing plans to extend stay exhaustive, so callers keep building them as struct
+literals: `query::Query`, `PageRequest`, and `ReadRequest` among them.
+Adding a field to one is a break its release names, and `make semver-check` reports it.
+
 ## How Agreement Is Enforced
 
 `tests/golden/*.tryscript.md` records complete command-line product sessions.
