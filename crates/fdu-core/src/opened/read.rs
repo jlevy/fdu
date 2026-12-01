@@ -326,12 +326,15 @@ fn report_projection(
     )?
     else {
         // The walk fit, and what it retained showed the views could shape more than the
-        // allowance leaves, so no section was built. The walk was read, and nothing else.
-        work.rows_visited = work.rows_visited.saturating_add(charge.walk);
+        // allowance leaves, so no section was built. The walk was read, and so was the
+        // capacity pass a `volumes` view made before this read took its guard, if it made
+        // one ([`observe_report_capacity`]); nothing else.
+        let read = charge.walk.saturating_add(capacity.map_or(0, |_| capacity_pass(index)));
+        work.rows_visited = work.rows_visited.saturating_add(read);
         return Ok(ProjectionResult::Limit(QueryLimit {
             projection: LimitedProjection::Report,
             max_work: request.max_work,
-            rows_visited: charge.walk,
+            rows_visited: read,
         }));
     };
     // What was read: the walk, what no walk changes, and each view's shaping, which the
@@ -471,6 +474,15 @@ fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork 
 /// ([`crate::query::volume_entries`]), and only the report's is charged.
 fn volumes_passes(index: &crate::Index, entries: u64) -> u64 {
     if index.scope().one_filesystem { entries } else { entries.saturating_mul(2) }
+}
+
+/// The rows of the pass [`observe_report_capacity`] makes before a `volumes` report's
+/// read, to find where the root enters each filesystem: none for a one-filesystem walk,
+/// otherwise every entry. [`volumes_passes`] charges it to a report that answers; a report
+/// refused after its walk ([`report_projection`]) has read it too.
+fn capacity_pass(index: &crate::Index) -> u64 {
+    let entries = index.len().saturating_sub(1);
+    volumes_passes(index, entries).saturating_sub(entries)
 }
 
 fn report_rows(report: &crate::query::Report) -> u64 {

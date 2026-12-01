@@ -405,7 +405,8 @@ shapes it: a listing its matches, a grouped view its counted files, extensions i
 buckets, and a tree the children of every directory the walk kept, of which it is
 charged the ones it examined.
 No report reads past its budget: one refused on its prediction visited no row, and one
-refused after its walk visited the walk’s rows.
+refused after its walk visited the walk’s rows, with the capacity pass a `volumes` view
+made before the read when it made one.
 The default unfiltered tree still reads maintained roll-ups without constructing a flat
 inventory. Its age column reads each row’s newest activity from a maximum the index
 maintains per directory beside the roll-up, on both clocks, so either `--time` reads the

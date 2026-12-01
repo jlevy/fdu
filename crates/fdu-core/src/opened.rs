@@ -5477,6 +5477,66 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// A filtered `volumes` report refused after its walk counts the capacity pass made
+    /// before its read beside the walk, as the report that answers is charged it (review C1
+    /// on #224): neither the refusal nor the answer understates what was read.
+    #[test]
+    fn a_volumes_report_refused_after_its_walk_counts_the_capacity_pass() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        apply_and_notify(
+            &opened,
+            &Observation::new(
+                (0..64_u64)
+                    .map(|n| Op::Upsert {
+                        path: PathBuf::from(format!("f-{n:02}.bin")),
+                        kind: EntryKind::File,
+                        attrs: crate::Attrs {
+                            size: n + 1,
+                            allocated: 512,
+                            ..crate::Attrs::default()
+                        },
+                    })
+                    .collect(),
+            ),
+        );
+        let one_filesystem =
+            opened.state.index.read_with(|index| index.scope().one_filesystem).expect("guard");
+        assert!(!one_filesystem, "the default scope crosses filesystems, so a capacity pass runs");
+        let read_at = |max_work: u64| {
+            opened
+                .read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![
+                                crate::query::ViewSpec::Volumes,
+                                crate::query::ViewSpec::Files,
+                            ],
+                            selection: crate::query::Selection {
+                                kinds: vec![EntryKind::File],
+                                ..crate::query::Selection::default()
+                            },
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work,
+                    })],
+                    ..crate::ReadRequest::default()
+                })
+                .expect("read")
+        };
+        // The walk (64) and the capacity pass (64) fit 200; the views' shaping does not.
+        let refused = read_at(200);
+        match &refused.results[0] {
+            crate::ProjectionResult::Limit(limit) => assert_eq!(limit.rows_visited, 128),
+            other => panic!("expected a refusal after the walk, got {other:?}"),
+        }
+        assert_eq!(refused.work.rows_visited, 128);
+        let answered = read_at(256);
+        assert!(matches!(answered.results[0], crate::ProjectionResult::Report(_)));
+        assert_eq!(answered.work.rows_visited, 256);
+        opened.close().expect("close");
+    }
+
     /// A report that names `volumes` observes capacity holding no index guard, so a
     /// filesystem slow to answer delays that report alone, never a refresh or the readers
     /// queued behind one (review F2 on #209).
