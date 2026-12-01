@@ -21,10 +21,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a labelled pull request supersedes the runs for the previous one.
+# A new push to a labelled pull request supersedes the runs for the previous one. The
+# weekly and on-demand runs are each a group of their own, as in ci.yml, so neither
+# cancels the other.
 concurrency:
-  group: path-independence-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,6 +39,7 @@ jobs:
     name: Supply-chain provenance
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'path-independence-full')
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # the same job as in ci.yml: p95 0.7 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

@@ -15,6 +15,8 @@ reviewed version.
 It also checks that pull-request jobs use read-only permissions, do not
 persist checkout credentials, do not write reusable caches, and do not execute project
 dependencies before the provenance job succeeds.
+The one cache a pull-request workflow may restore is a Rust dependency cache that only a
+push to `main` saves, with no executables or workspace crates in it.
 GitHub API checks use `GITHUB_TOKEN` or `GH_TOKEN` when explicitly provided and
 otherwise reuse the local GitHub CLI credential without invoking a shell or printing it.
 CI passes only its read-only workflow token to the provenance step, avoiding the shared

@@ -246,6 +246,19 @@ runbook’s refusal pass, and checks on real filesystems) is the
 [Linux host gate](docs/project/guides/linux-host-gate.md), which a pull request that
 changes what a walk records or which system calls a report makes passes before merge.
 
+### CI Runs and Caches
+
+A new push to a pull request cancels that pull request’s older CI run; a run on `main`
+is never cancelled or replaced.
+Every push still starts the whole matrix, macOS and Windows included, so push a branch,
+and each layer of a stack, when its commits are ready rather than one commit at a time.
+The jobs that compile restore third-party dependency builds that only a push to `main`
+saves. A pull request reads that cache and never writes it, and it holds neither
+executables nor the workspace crates, so it changes how long a job takes and never what
+it checks; the supply-chain gate refuses a cache step in any other shape.
+Each job’s timeout comes from measured run times, as `ci.yml` records; raise one only
+with a new measurement.
+
 ## Performance Work
 
 To run one more iteration, start at

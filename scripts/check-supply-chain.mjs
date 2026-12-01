@@ -272,6 +272,91 @@ export function parseActionUses(workflows) {
   return actions;
 }
 
+/**
+ * The `save-if` a Rust cache step in a pull-request workflow must carry, verbatim.
+ *
+ * `event_name` is part of it because a ref test alone is not enough: a
+ * `pull_request_target` run reports the base branch as its ref while running for the
+ * pull request.
+ */
+export const RUST_CACHE_SAVE_IF = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
+
+/**
+ * The lines of the workflow step that the `uses:` line at `index` belongs to.
+ *
+ * The step starts at the nearest `- ` left of that `uses:` (the same line when the step
+ * starts with it) and ends before the next non-blank line at or left of that dash.
+ */
+function stepLines(lines, index) {
+  const usesIndent = lines[index].match(/^\s*/)[0].length;
+  let start = index;
+  while (start >= 0) {
+    const dash = lines[start].match(/^(\s*)-\s/);
+    if (dash && dash[1].length < usesIndent + (start === index ? 1 : 0)) {
+      break;
+    }
+    start -= 1;
+  }
+  if (start < 0) {
+    return [lines[index]];
+  }
+  const dashIndent = lines[start].match(/^\s*/)[0].length;
+  const block = [lines[start]];
+  for (let next = start + 1; next < lines.length; next += 1) {
+    if (lines[next].trim() && lines[next].match(/^\s*/)[0].length <= dashIndent) {
+      break;
+    }
+    block.push(lines[next]);
+  }
+  return block;
+}
+
+/**
+ * Accept a Rust build cache in a pull-request workflow only in the shape that keeps it
+ * performance-only and unwritable by a pull request.
+ *
+ * Whatever a cache holds, a later run builds from it without the provenance this gate
+ * verifies, so the only writer may be a push to main, which runs reviewed, merged code.
+ * GitHub confines a pull request's own writes to that pull request, so the remaining
+ * requirement is that the step never saves outside a push to main. The cache must also
+ * not carry `~/.cargo/bin`, which a restore would put on PATH as unverified executables,
+ * or the workspace crates, which would let a stale build of this repository's own code
+ * stand in for the checkout. What remains is third-party dependency builds keyed by the
+ * lockfile and toolchain, which cargo rebuilds when they do not match: a hit, a miss, or
+ * an eviction changes how long a job takes and never what it checks.
+ */
+function validateRustCacheSteps(workflowPath, text) {
+  const lines = text.split("\n");
+  let checked = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/^\s*(?:-\s+)?uses:\s*["']?swatinem\/rust-cache\b/i.test(lines[index])) {
+      continue;
+    }
+    checked += 1;
+    const inputs = new Map();
+    for (const line of stepLines(lines, index)) {
+      const entry = line.replace(/^(\s*)-\s+/, "$1  ").match(/^\s*([A-Za-z0-9_-]+):\s*(.*?)\s*$/);
+      if (entry) {
+        inputs.set(entry[1], entry[2]);
+      }
+    }
+    if (inputs.get("save-if") !== RUST_CACHE_SAVE_IF) {
+      fail(`${workflowPath}: Swatinem/rust-cache must save only on a push to main (save-if: ${RUST_CACHE_SAVE_IF})`);
+    }
+    if (!/^(?:false|"false"|'false')$/.test(inputs.get("cache-bin") ?? "")) {
+      fail(`${workflowPath}: Swatinem/rust-cache must not cache executables (cache-bin: "false")`);
+    }
+    if (/^["']?true["']?$/i.test(inputs.get("cache-workspace-crates") ?? "")) {
+      fail(`${workflowPath}: Swatinem/rust-cache must not cache the workspace crates`);
+    }
+  }
+  // A flow-style step (`- { uses: ..., with: { ... } }`) is valid YAML that the line
+  // reading above cannot see into, so any use it did not examine fails closed.
+  if ((text.match(/uses:\s*["']?swatinem\/rust-cache\b/gi)?.length ?? 0) !== checked) {
+    fail(`${workflowPath}: write each Swatinem/rust-cache step in block style so its inputs can be checked`);
+  }
+}
+
 export function validateWorkflowSecurity(workflows) {
   for (const workflow of workflows) {
     const { text } = workflow;
@@ -288,12 +373,13 @@ export function validateWorkflowSecurity(workflows) {
       fail(`${workflow.path}: pull-request workflows must grant only contents: read`);
     }
     if (
-      /uses:\s+(?:Swatinem\/rust-cache|actions\/cache(?:\/|@))/.test(text) ||
+      /uses:\s+["']?actions\/cache(?:\/|@)/i.test(text) ||
       /^\s+cache:\s*/m.test(text) ||
       /^\s+enable-cache:\s*true\s*$/m.test(text)
     ) {
       fail(`${workflow.path}: reusable cache writes are forbidden in pull-request jobs`);
     }
+    validateRustCacheSteps(workflow.path, text);
     for (const line of text.matchAll(/^\s*- run:\s*npm ci(.*)$/gm)) {
       if (!line[1].includes("--ignore-scripts")) {
         fail(`${workflow.path}: npm ci must explicitly disable lifecycle scripts`);

@@ -12,6 +12,7 @@ import {
   parseActionUses,
   parseCargoLock,
   parseUvLock,
+  RUST_CACHE_SAVE_IF,
   selectGithubToken,
   validateBootstrapPin,
   validateCargoToolPins,
@@ -270,6 +271,111 @@ jobs:
         },
       ]),
     /must authenticate with the least-privilege workflow token/,
+  );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: valid.replace("      - run: npm ci", `      - uses: actions/cache@${revision}\n      - run: npm ci`),
+        },
+      ]),
+    /cache writes are forbidden/,
+  );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: valid.replace(
+            "      - run: npm ci",
+            `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: true\n      - run: npm ci`,
+          ),
+        },
+      ]),
+    /cache writes are forbidden/,
+  );
+});
+
+test("a Rust cache in a pull-request workflow restores only what a push to main saved", () => {
+  const revision = "d1527c8f67ef9af357290475d4af4b0fab8f12e0";
+  const workflow = (step) => `name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node --test scripts/check-supply-chain.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+  test:
+    needs: supply-chain
+    runs-on: ubuntu-latest
+    steps:
+${step}
+      - run: cargo test --locked
+`;
+  const check = (step) => () =>
+    validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: workflow(step) }]);
+  const cache = (inputs) =>
+    [`      - uses: Swatinem/rust-cache@${revision} # v2.9.3`, "        with:"]
+      .concat(inputs.map((line) => `          ${line}`))
+      .join("\n");
+  const saveIf = `save-if: ${RUST_CACHE_SAVE_IF}`;
+
+  assert.doesNotThrow(check(cache([saveIf, 'cache-bin: "false"'])));
+  // A key that separates matrix legs, and the step written with its name first.
+  assert.doesNotThrow(check(cache(["key: python-${{ matrix.python }}", saveIf, "cache-bin: false"])));
+  assert.doesNotThrow(
+    check(
+      [
+        "      - name: Restore dependency builds",
+        `        uses: Swatinem/rust-cache@${revision}`,
+        "        with:",
+        `          ${saveIf}`,
+        '          cache-bin: "false"',
+      ].join("\n"),
+    ),
+  );
+
+  // The action's default saves on every run, pull requests included.
+  assert.throws(check(cache(['cache-bin: "false"'])), /must save only on a push to main/);
+  assert.throws(check(cache(["save-if: true", 'cache-bin: "false"'])), /must save only on a push to main/);
+  // A ref test alone admits pull_request_target, whose ref is the base branch.
+  assert.throws(
+    check(cache(["save-if: ${{ github.ref == 'refs/heads/main' }}", 'cache-bin: "false"'])),
+    /must save only on a push to main/,
+  );
+  // Another step's input does not count for this one.
+  assert.throws(
+    check(
+      [`      - uses: actions/setup-node@${revision}`, "        with:", `          ${saveIf}`]
+        .concat(cache(['cache-bin: "false"']))
+        .join("\n"),
+    ),
+    /must save only on a push to main/,
+  );
+  assert.throws(check(cache([saveIf])), /must not cache executables/);
+  assert.throws(check(cache([saveIf, "cache-bin: true"])), /must not cache executables/);
+  assert.throws(
+    check(cache([saveIf, 'cache-bin: "false"', 'cache-workspace-crates: "true"'])),
+    /must not cache the workspace crates/,
+  );
+  // GitHub owner names are case-insensitive, so spelling is no way around the check.
+  assert.throws(
+    check([`      - uses: swatinem/rust-cache@${revision}`, "        with:", '          cache-bin: "false"'].join("\n")),
+    /must save only on a push to main/,
+  );
+  // A flow-style step is valid YAML whose inputs the line reading cannot see.
+  assert.throws(
+    check(`      - { uses: Swatinem/rust-cache@${revision}, with: { ${saveIf}, cache-bin: "false" } }`),
+    /block style/,
   );
 });
 
