@@ -13,8 +13,22 @@ authoritative services.
 A workflow may `cargo install` only a tool the policy inventories, locked, at its
 reviewed version.
 It also checks that pull-request jobs use read-only permissions, do not
-persist checkout credentials, do not write reusable caches, and do not execute project
-dependencies before the provenance job succeeds.
+persist checkout credentials, do not write reusable caches, do not execute project
+dependencies before the provenance job succeeds, and call no reusable workflow, whose
+jobs those checks would not read.
+The one cache a pull-request workflow may restore is a Rust dependency cache.
+It holds no installed tools (`~/.cargo/bin`) and none of the workspace crates, but it
+does hold compiled third-party build scripts and proc macros, which a later build runs
+without rebuilding them from the `Cargo.lock` checksums.
+It is safe only because a push to `main`, which runs reviewed and merged code, is its
+one writer. A pull request cannot write it: every cache step saves only on a push to
+`main` (a ref test alone would admit `pull_request_target`, which runs in `main`’s
+scope), and a pull request that edits its workflow to save anyway writes a cache GitHub
+scopes to that pull request, which `main` and other pull requests never restore.
+The validator holds each cache step to that shape at the cache action’s reviewed
+revision, refusing any step line it cannot read, and refuses every cache in a workflow
+without a `pull_request` trigger, such as `release.yml`, which must also set
+`cache-mode: none` so that GitHub refuses one as well.
 GitHub API checks use `GITHUB_TOKEN` or `GH_TOKEN` when explicitly provided and
 otherwise reuse the local GitHub CLI credential without invoking a shell or printing it.
 CI passes only its read-only workflow token to the provenance step, avoiding the shared
