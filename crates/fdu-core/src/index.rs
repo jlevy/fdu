@@ -1339,6 +1339,9 @@ pub(crate) struct ReconcileErrors<'a> {
 #[derive(Clone, Debug)]
 struct ActiveReconcile {
     path: PathBuf,
+    // Whether this pass marked its scope reconciling, at its start or once its walk found a
+    // directory (`Index::announce_reconcile`).
+    announced: bool,
     // One scope per entry present when this pass began. This bounds concurrent
     // verification history by retained state, including on a root-only index.
     scope_budget: usize,
@@ -1863,6 +1866,10 @@ impl IndexHandle {
         closes: &[ReconcileClose<'_>],
     ) -> crate::Result<ReconcileFinish> {
         self.write_index()?.finish_reconciles(closes)
+    }
+
+    pub(crate) fn announce_reconcile(&self, started_at: u64) -> crate::Result<Option<Commit>> {
+        self.write_index()?.announce_reconcile(started_at)
     }
 
     pub(crate) fn finish_reconcile(
@@ -3886,7 +3893,9 @@ impl Index {
     /// what it finds in several steps. Under [`ReconcileAnnouncement::RetainedDirectories`]
     /// a pass over a path the index holds as anything but a directory -- a file, a symlink,
     /// a path it does not hold -- has no retained descendant to re-verify, so it is opened
-    /// unannounced and costs no commit. The returned epochs are in `paths` order.
+    /// unannounced and costs no commit. If its walk then finds a directory there, the walk
+    /// lists it in several commits, and [`Self::announce_reconcile`] marks the scope before
+    /// the first. The returned epochs are in `paths` order.
     pub(crate) fn begin_reconciles(
         &mut self,
         paths: &[PathBuf],
@@ -3918,6 +3927,7 @@ impl Index {
                 epoch,
                 ActiveReconcile {
                     path: path.clone(),
+                    announced,
                     scope_budget: usize::try_from(self.len()).unwrap_or(usize::MAX),
                     evidence: ReconcileEvidence::Scopes(BTreeSet::new()),
                 },
@@ -3943,6 +3953,54 @@ impl Index {
             self.publish_effects(next_clock, effects, Work::default(), true)
         });
         Ok((epochs, commit))
+    }
+
+    /// Announce a pass [`Self::begin_reconciles`] opened unannounced, once its walk finds a
+    /// directory at its path: a new directory, or one that replaced a file.
+    ///
+    /// The walk lists that directory and commits what it finds in several steps, so its
+    /// scope reads [`Freshness::Reconciling`] until the pass closes, as every directory walk
+    /// does, and discovery and the observer agree on what a walk in progress looks like. The
+    /// mark takes the pass's own epoch rather than a new one, so the pass's close retires it
+    /// as it retires a mark made at the start, and it never replaces a newer mark at the
+    /// path. A pass already announced, or closed, commits nothing.
+    pub(crate) fn announce_reconcile(&mut self, started_at: u64) -> crate::Result<Option<Commit>> {
+        let Some(active) = self.active_reconciles.get(&started_at) else {
+            return Ok(None);
+        };
+        if active.announced {
+            return Ok(None);
+        }
+        let path = active.path.clone();
+        let next_clock = self.clock.checked_next().ok_or(crate::Error::ClockExhausted)?;
+        if let Some(active) = self.active_reconciles.get_mut(&started_at) {
+            active.announced = true;
+        }
+        if self.freshness_marks.get(&path).is_some_and(|mark| mark.epoch > started_at) {
+            return Ok(None);
+        }
+        let previous_index_state = self.state;
+        let previous = self.freshness_at(&path);
+        self.freshness_marks.insert(
+            path.clone(),
+            FreshnessMark { state: Freshness::Reconciling, epoch: started_at },
+        );
+        let current = self.freshness_at(&path);
+        self.state.freshness = self.published_freshness();
+        let mut state = Vec::new();
+        if previous != current {
+            state.push(StateTransition::Freshness { path, previous, current });
+        }
+        if previous_index_state != self.state {
+            state.push(StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+        Ok((!state.is_empty()).then(|| {
+            let effects = ExactConsequences { state, ..ExactConsequences::default() };
+            self.publish_effects(next_clock, effects, Work::default(), true)
+        }))
     }
 
     /// Close one reconciliation opened by [`Self::begin_reconcile`].

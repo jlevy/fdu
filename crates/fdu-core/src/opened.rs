@@ -435,12 +435,13 @@ impl OpenedIndex {
     /// when another producer committed concurrently.
     ///
     /// A refresh commits what it finds and then closes in one commit that records each
-    /// verified path. Only a walk of a directory the root holds is announced first, in one
-    /// commit marking those scopes [`crate::Freshness::Reconciling`], because only such a
-    /// walk re-verifies retained descendants and can commit in several steps. A file, a
-    /// symlink, or a path the root does not hold is verified in one step, so a refresh that
-    /// walks no directory and finds nothing changed moves the version once, with no fact
-    /// changed.
+    /// verified path. Every directory walk is announced before it commits anything, by
+    /// marking its scope [`crate::Freshness::Reconciling`], because it can commit in several
+    /// steps: a walk of a directory the root holds is announced at the start, all of them in
+    /// one commit, and a path the root held as a file, a symlink, or nothing is announced
+    /// only if its walk finds a directory there. A file or a missing path is verified in one
+    /// step, so a refresh that walks no directory and finds nothing changed moves the
+    /// version once, with no fact changed.
     pub fn refresh(&self, paths: &[PathBuf]) -> Result<crate::RefreshResult> {
         let _active = self.state.begin_refresh()?;
         if paths.len() > MAX_REFRESH_PATHS {
@@ -6306,6 +6307,131 @@ mod tests {
                 commits[1].state
             );
         }
+        opened.close().expect("close");
+    }
+
+    /// A refresh that finds a directory where the root held none, a directory made since or
+    /// one that replaced a file, walks it in several commits. Its pass opens unannounced,
+    /// since the root holds no directory there to re-verify, and announces itself once the
+    /// walk finds one, before its first commit, as every directory walk is announced. So no
+    /// reader sees the directory held but unlisted while the index reads fresh: every
+    /// commit that changes a fact lands while it reads reconciling, and the closing commit
+    /// returns the path and the index to fresh.
+    #[test]
+    fn a_refresh_that_finds_a_new_directory_announces_its_walk() {
+        let new_directory = |root: &Path| {
+            for sub in ["s0", "s1", "s2"] {
+                std::fs::create_dir_all(root.join("n").join(sub)).expect("new directory");
+                std::fs::write(root.join("n").join(sub).join("f.txt"), b"f").expect("file");
+            }
+            "n"
+        };
+        let replaced_file = |root: &Path| {
+            std::fs::remove_file(root.join("stable.txt")).expect("remove file");
+            for sub in ["s0", "s1"] {
+                std::fs::create_dir_all(root.join("stable.txt").join(sub)).expect("directory");
+                std::fs::write(root.join("stable.txt").join(sub).join("f.txt"), b"f")
+                    .expect("file");
+            }
+            "stable.txt"
+        };
+        for (case, make) in [
+            ("a new directory", &new_directory as &dyn Fn(&Path) -> &'static str),
+            ("a file replaced by a directory", &replaced_file),
+        ] {
+            let (root, opened) = quiet_fixture();
+            let path = PathBuf::from(make(root.path()));
+            let commits = refresh_commits(&opened, &[path.to_str().expect("utf-8")]);
+
+            let freshness_of = |commit: &crate::Commit| {
+                commit.state.iter().find_map(|transition| match transition {
+                    crate::StateTransition::Freshness { path: marked, previous, current }
+                        if *marked == path =>
+                    {
+                        Some((*previous, *current))
+                    }
+                    _ => None,
+                })
+            };
+            let (first, last) = (&commits[0], &commits[commits.len() - 1]);
+            assert!(commits.len() >= 3, "{case}: {commits:#?}");
+            assert!(first.changes.is_empty(), "{case}: the announcement changed a fact");
+            assert_eq!(
+                freshness_of(first),
+                Some((crate::Freshness::Fresh, crate::Freshness::Reconciling)),
+                "{case}: the walk was not announced first: {first:#?}"
+            );
+            assert_eq!(
+                freshness_of(last),
+                Some((crate::Freshness::Reconciling, crate::Freshness::Fresh)),
+                "{case}: the close did not return the path to fresh: {last:#?}"
+            );
+            assert!(
+                last.state.contains(&crate::StateTransition::Verified { path: path.clone() }),
+                "{case}: {last:#?}"
+            );
+            // The index-level freshness each commit leaves, replayed from its transitions.
+            let mut index_freshness = crate::Freshness::Fresh;
+            for commit in &commits {
+                for transition in &commit.state {
+                    if let crate::StateTransition::IndexState { current, .. } = transition {
+                        index_freshness = current.freshness;
+                    }
+                }
+                if !commit.changes.is_empty() {
+                    assert_eq!(
+                        index_freshness,
+                        crate::Freshness::Reconciling,
+                        "{case}: a fact changed while the index read fresh: {commit:#?}"
+                    );
+                }
+            }
+            assert_eq!(index_freshness, crate::Freshness::Fresh, "{case}");
+            assert!(
+                commits[1..commits.len() - 1].iter().all(|commit| freshness_of(commit).is_none()),
+                "{case}: the walk was announced or closed twice"
+            );
+            assert_eq!(
+                opened.state.index.kind(&path.join("s1/f.txt")).expect("lookup"),
+                Some(EntryKind::File),
+                "{case}"
+            );
+            opened.close().expect("close");
+        }
+    }
+
+    /// A pass opened unannounced still retires the marks older than it in its scope: a file
+    /// marked stale before a refresh of it reads fresh again in the refresh's one commit.
+    #[test]
+    fn an_unannounced_refresh_clears_an_older_stale_mark() {
+        let (_root, opened) = quiet_fixture();
+        opened
+            .state
+            .index
+            .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                path: PathBuf::from("stable.txt"),
+                reason: crate::InvalidateReason::UnpairedRename,
+            }]))
+            .expect("mark stale");
+        assert_eq!(
+            opened.state.index.freshness_at(Path::new("stable.txt")).expect("freshness"),
+            crate::Freshness::Stale
+        );
+
+        let commits = refresh_commits(&opened, &["stable.txt"]);
+        assert_eq!(commits.len(), 1, "{commits:#?}");
+        assert!(
+            commits[0].state.contains(&crate::StateTransition::Freshness {
+                path: PathBuf::from("stable.txt"),
+                previous: crate::Freshness::Stale,
+                current: crate::Freshness::Fresh,
+            }),
+            "{commits:#?}"
+        );
+        assert_eq!(
+            opened.state.index.freshness_at(Path::new("stable.txt")).expect("freshness"),
+            crate::Freshness::Fresh
+        );
         opened.close().expect("close");
     }
 

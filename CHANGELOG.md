@@ -50,9 +50,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version once, recording only that its paths were verified, where it moved it twice per
   path: each path was bracketed by a commit marking it reconciling and one marking it
   fresh again, which invalidated every version-keyed cache and pin downstream twice.
-  A refresh now closes all its paths in one commit, and announces a walk as reconciling
-  only for a directory the root holds, in one commit for all of them, because only such
-  a walk re-verifies retained descendants and can commit in several steps.
+  A refresh now closes all its paths in one commit and announces only a directory walk
+  as reconciling, because only a directory walk can commit in several steps: directories
+  the root holds in one commit at the start, and a new directory, or one that replaced a
+  file, once its walk finds it.
   A refresh that finds a change still commits it first.
   Journal followers see fewer commits and no `Freshness` transitions for a file refresh;
   the opened-session goldens record the new sequences.

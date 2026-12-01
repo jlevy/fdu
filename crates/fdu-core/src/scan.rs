@@ -1293,6 +1293,17 @@ impl ReconcileTarget<'_> {
         }
     }
 
+    fn announce_reconcile(&mut self, started_at: u64) -> Result<Option<Commit>> {
+        match self {
+            Self::Direct(index) => index.announce_reconcile(started_at),
+            Self::Shared(handle) => handle.announce_reconcile(started_at),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.announce_reconcile(started_at)
+            }
+        }
+    }
+
     fn finish_reconciles(&mut self, closes: &[ReconcileClose<'_>]) -> Result<ReconcileFinish> {
         match self {
             Self::Direct(index) => index.finish_reconciles(closes),
@@ -6315,6 +6326,15 @@ fn reconcile_target_inner(
             attrs
         };
         subtree_dev = listed_device(attrs, subtree_dev);
+        if kind.is_dir() {
+            // A refresh opens a pass over a path the index did not hold as a directory
+            // unannounced. Found to be one, it is walked like any directory, in several
+            // commits, so it is announced before the first (fdu-37a3); a pass already
+            // announced commits nothing here.
+            if let Some(commit) = target.announce_reconcile(started_at)? {
+                sink(&commit);
+            }
+        }
         report.scan.observe(kind, attrs);
         push_reconcile_upsert(target, subtree, kind, attrs, baseline, &mut batch, &mut report);
         // A retained control file at the root of the walk reads its rules here, as the
