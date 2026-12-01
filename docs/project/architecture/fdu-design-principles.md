@@ -640,11 +640,11 @@ cannot be expressed as a composition of what exists.
 `largest` passes that test only as a named preset over `files`
 (`files --sort size --limit 20`, restricted to regular files), never as separate
 machinery. `recent` passes it as its own view, because it is the one that cannot be
-composed: ranked recency, regular files by time with gitignored ones ranked last, so
-that a dependency install does not answer “what changed recently?”, is a rule no axis
-expresses.
-`files --sort time` stays time order alone, because an explicit sort key means
-what it says.
+composed: a heuristic ranked view for what you changed lately, which with no sort chosen
+fills its rows with files no rule ignores before gitignored ones, so that a dependency
+install does not answer “what changed recently?”, a rule no axis expresses.
+`--sort` is strict: an explicit key gives exactly that order on every view, `recent`
+included, because a heuristic must never override an order the caller asked for.
 
 ### Six Axes, No One-Off Flags
 

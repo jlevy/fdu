@@ -118,9 +118,9 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 /// and tree rows, and both raw clocks (`mtime_ns`, `changed_ns`) on list rows; and the
 /// envelope gives what the selection admitted and the scan retained (`selected`,
 /// `scanned`).
-/// `fdu.report/13` ranks gitignored files last in a bounded `recent` section, which then
-/// counts the newer gitignored files it left out in `ignored_demoted`, present only when
-/// that is more than zero.
+/// `fdu.report/13` ranks gitignored files last in a bounded `recent` section with no sort
+/// chosen, which then counts the newer gitignored files it left out in `ignored_demoted`,
+/// present only when that is more than zero.
 pub const REPORT_SCHEMA: &str = "fdu.report/13";
 /// Machine-output schema identity for cache status.
 ///

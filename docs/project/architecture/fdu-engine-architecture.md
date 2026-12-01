@@ -915,15 +915,16 @@ The path is the final key in both, which is what makes each total.
 Ignored entries rank last during selection because installing dependencies writes
 thousands of files at once, and pure recency would answer “what changed recently” with a
 page of vendored output.
-The demotion must apply in every branch: applying it only when a page overflows gives
-one query name two ranking contracts.
-The `recent` report view meets this contract on every route, one-shot, retained, and
-opened, through the one flat-row reader they share, and states what it costs: a section
-that passed over ignored files ordering ahead of its last row counts them
-(`ignored_demoted`), and the report notes it, as every bound states itself.
-A request that does not observe ignore rules has no ignored state to rank by, so it is
-the scope that ranks by time alone; `--sort time` on `files` is a listing, not ranked
-recency.
+For the `recent` view with no sort chosen, the demotion must apply in every branch:
+applying it only when a page overflows gives one query name two ranking contracts.
+That view meets this contract on every route, one-shot, retained, and opened, through
+the one flat-row reader they share, and states what it costs: a section that passed over
+ignored files ordering ahead of its last row counts them (`ignored_demoted`), and the
+report notes it, as every bound states itself.
+A request that does not observe ignore rules has no ignored state to rank by, so it
+ranks by time alone.
+An explicit sort is strict on every view, `recent` included, so `--sort time` is time
+order alone, not ranked recency.
 
 Excluding ignored entries prunes the excluded directory’s whole subtree, not merely its
 row.

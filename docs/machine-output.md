@@ -59,11 +59,13 @@ The default List in JSON, JSONL, or YAML exposes complete matching rows unless a
 explicit limit bounds them.
 A flat section has `view: list`, a `files` array, and `bound`, which is null when no
 rows were omitted. A bounded section gives shown/total counts.
-A bounded `recent` section ranks gitignored files last: it fills its rows with files no
-rule ignores, newest first, before any ignored one, and lists the rows it chose newest
-first. When that passed over gitignored files that order ahead of its last row by time,
-the section gives their number as `ignored_demoted`, which is absent otherwise.
-A report that read no rules ranks by time alone, as does `--sort time` on `files`.
+A bounded `recent` section with no sort chosen ranks gitignored files last: it fills its
+rows with files no rule ignores, newest first, before any ignored one, and lists the
+rows it chose newest first.
+When that passed over gitignored files that order ahead of its last row by time, the
+section gives their number as `ignored_demoted`, which is absent otherwise.
+`--sort` is strict, so a sorted `recent` section is in that order alone and, like one
+from a report that read no rules, carries no `ignored_demoted`.
 `--view tree --format json` gives the `tree` hierarchy with explicit limits and
 omissions. A Python List requested in Tree format also serializes its stored tree
 projection as a `tree` object, so inspect the payload key as well as `view`.

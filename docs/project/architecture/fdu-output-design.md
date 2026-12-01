@@ -322,8 +322,8 @@ apply. Six belong to selection, time, ranking, and capacity:
 5. A time sort beside rows that carry no time:
    `note: type and extension rows carry no time, so they keep size order`, ending
    `size order, reversed` under `--reverse`, which reverses those rows too.
-6. Gitignored files `recent` passed over to rank them last, when its row bound left any
-   out that time alone would have shown before its last row:
+6. Gitignored files `recent` passed over to rank them last with no sort chosen, when its
+   row bound left any out that time alone would have shown before its last row:
    `note: gitignored files rank last: 2 newer not shown`, `older` under `--reverse`. The
    row-limit tip beside it already shows them.
 

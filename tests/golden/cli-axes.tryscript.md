@@ -468,8 +468,8 @@ $ fdu --cache off --view summary --no-gitignore --format json --size apparent pr
 
 `recent` answers “what changed recently?”, and a dependency install writes many newer
 files than the work around it.
-So the view fills its bound with files no rule ignores, newest first, and only then with
-gitignored ones, and shows the page newest first.
+So when no sort is chosen, the view fills its bound with files no rule ignores, newest
+first, and only then with gitignored ones, and shows the page newest first.
 Here `deps/` holds the two newest files: the newer, `deps/b.js`, fills the fourth row,
 and the note counts `deps/a.js`, which time alone would have shown.
 Machine output gives the same count as the section’s `ignored_demoted`.
@@ -504,6 +504,21 @@ $ fdu --cache off --view recent --time modified --limit 4 --size apparent --no-g
 ! note: display limits: 4 of 5 rows shown
 ! tip: show more: --limit=all
 ! perf: took [PERF_TIME] to walk 5 files (35 B) at [PERF_RATE]; gitignore not read; content read 0 B; analysis 0 fresh, 0 cached; cold scan
+? 0
+```
+
+`--sort` is strict, on `recent` as on every view: `--sort time` is time order alone,
+with no note.
+
+```console
+$ fdu --cache off --view recent --time modified --limit 4 --size apparent --sort time recent
+2006-01-01T00:00:00.000000000Z  deps[SEP]b.js
+2005-01-01T00:00:00.000000000Z  deps[SEP]a.js
+2004-01-01T00:00:00.000000000Z  notes.md
+2003-01-01T00:00:00.000000000Z  src[SEP]main.rs
+! note: display limits: 4 of 5 rows shown
+! tip: show more: --limit=all
+! perf: took [PERF_TIME] to walk 5 files (35 B) at [PERF_RATE]; 1 gitignore rule (1 file); content read 0 B; analysis 0 fresh, 0 cached; cold scan
 ? 0
 ```
 

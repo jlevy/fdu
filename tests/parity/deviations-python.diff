@@ -42,9 +42,9 @@
 # This file shrinks as the API closes. Extra hunks mean drift; missing hunks mean a gap
 # was fixed and the file should be re-recorded so the change is visible in review.
 
-# 81 sessions differ, and every one of them has a named cause.
+# 82 sessions differ, and every one of them has a named cause.
 #
-#  37  Portable golden spelling of the same fixture path  [portable-golden-pattern]
+#  38  Portable golden spelling of the same fixture path  [portable-golden-pattern]
 #      The CLI golden uses [SCAN_PATH] for the known fixture root, [SEP] for a
 #      platform separator, and [AGE] for an age measured from the run's own instant.
 #      The Python replay prints the sandbox root, a literal separator, and the age, whose
@@ -175,6 +175,20 @@ FAIL [ROOT]/tests/parity/.corpus/cli-axes.tryscript.md
 @@ -1,3 +1,3 @@
  note: display limits: 4 of 5 rows shown
  note: gitignored files rank last: 1 newer not shown
+-tip: show more: --limit=all
++tip: show more: limit=all
+  ✗ Recent Ranks Gitignored Files Last
+@@ -1,4 +1,4 @@
+-[RFC3339]  deps[SEP]b.js
+-[RFC3339]  deps[SEP]a.js
++[RFC3339]  deps/b.js
++[RFC3339]  deps/a.js
+ [RFC3339]  notes.md
+-[RFC3339]  src[SEP]main.rs
++[RFC3339]  src/main.rs
+    stderr:
+@@ -1,2 +1,2 @@
+ note: display limits: 4 of 5 rows shown
 -tip: show more: --limit=all
 +tip: show more: limit=all
   ✗ Recent Ranks Gitignored Files Last
@@ -1866,7 +1880,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-overview.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,334 +1,1 @@
+@@ -1,336 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -1989,10 +2003,12 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  unaffected by it, so an idle tree costs nothing between changes.
 -  The duration uses the age grammar: `[TIME]`, `[TIME]`, `1h30m`.
 -
--  largest is a preset over files; recent ranks gitignored files last:
+-  largest is a preset over files; recent is a heuristic ranked view:
 -    largest = files --sort size --limit 20, regular files only
--    recent  = the 20 newest regular files, gitignored ones last
--              (files --sort time is time order alone)
+-    recent  = the 20 newest regular files; with no --sort, gitignored ones
+-              last, so a dependency install does not crowd out your work
+-  --sort is strict: an explicit key gives exactly that order on every view,
+-  recent included.
 -  --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
 -  Explicit bounds override it regardless of order. It leaves view, scan scope,
 -  population, and analysis unchanged. --view=full chooses views instead.

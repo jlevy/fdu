@@ -286,8 +286,12 @@ All four reads use one retained index without rescanning.
 adds size and signed age, and JSON/JSONL/YAML carry exact metrics.
 `TEXT` selects automatic human presentation.
 The `View.FILES` preset uses flat name ordering, and `View.TREE` presents structured
-directory output. `View.LARGEST` is a regular-file preset, and `View.RECENT` a ranked
-view of regular files with gitignored ones last, each with optional Paths/Long output.
+directory output. `View.LARGEST` is a regular-file preset, and `View.RECENT` a heuristic
+ranked view for what you changed lately: with no `Selection.sort`, it fills its rows
+with regular files no rule ignores before gitignored ones, so a dependency install does
+not crowd out your own work.
+A sort key is strict: it gives exactly that order on every view, `View.RECENT` included.
+`View.LARGEST` and `View.RECENT` both offer optional Paths/Long output.
 
 Every time a report reads is on one clock, `Selection.time`: `TimeBasis.CHANGED` by
 default, the newer of modification and status change, so a copy or an extracted archive

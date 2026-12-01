@@ -151,21 +151,19 @@ repeated filesystem walks.
 | `full` | Every applicable view but `list`, `files`, and `volumes` |
 
 `largest` is a preset over `files`, `files --sort size --limit 20` restricted to regular
-files.
-`recent` is its own ranked view, described next; `files --sort time` is time order
-alone. `--sort` and `--limit` override both views’ defaults.
+files. `--sort` is strict: an explicit key gives exactly that order on every view,
+`recent` included. `--limit` overrides both views’ defaults.
 Use `--limit=all` where a bounded view should print every row.
 
-`recent` ranks gitignored files last, because installing dependencies writes thousands
-of files at once and time alone would answer “what changed recently?”
-with them.
-It fills its rows with files no rule ignores, newest first, before any ignored
-one, and shows the rows it chose newest first, so an ignored file that fills a row sits
-among the others by its time.
+`recent` is a heuristic ranked view for what you changed lately: with no `--sort`, it
+fills its rows with files no rule ignores before gitignored ones, because installing
+dependencies writes thousands of files at once and time alone would answer with them.
+It shows the rows it chose newest first, or oldest first under `--reverse`, so an
+ignored file that fills a row sits among the others by its time.
 When that passed over newer gitignored files, a note counts them
 (`note: gitignored files rank last: 2 newer not shown`) and machine output gives the
-count as `ignored_demoted`. `--no-gitignore` ranks by time alone, and
-`--sort=time --view=files` is a listing by time alone.
+count as `ignored_demoted`. `--ignored=include|exclude|only` still chooses which files
+it ranks, and `--no-gitignore` or `--sort=time` gives time order alone.
 `--depth` limits reported tree levels, not scan depth; `--scan-depth` limits what can be
 scanned and therefore changes the cache scope.
 
@@ -705,8 +703,8 @@ the exact name counts.
 fdu names such a file `.gitignore` wherever it reports one, as `git check-ignore -v`
 does. Pattern matching itself stays case-sensitive.
 
-`recent` ranks ignored entries last already; to leave them and repository internals out
-of the most recent working files entirely:
+`recent` with no `--sort` ranks ignored entries last already; to leave them and
+repository internals out of the most recent working files entirely:
 
 ```shell
 fdu . --view=recent --limit=10 --ignored=exclude --exclude='.git/**'

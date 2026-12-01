@@ -301,11 +301,12 @@ metadata visible but does not retain a separate lower-level metric record for th
 - `--view largest` for the 20 largest regular files, and `--view recent` for the 20 most
   recently changed. `largest` is a preset over `files`, not separate machinery:
   `files --sort size --limit 20`, restricted to regular files.
-  `recent` is its own ranked view, because it ranks gitignored files last, so a
-  dependency install does not crowd out your own work: it fills its rows with files no
-  rule ignores before any ignored one, and a note counts the newer gitignored files it
-  passed over. `files --sort time` is time order alone.
-  `--sort` and `--limit` still override both.
+  `recent` is a heuristic ranked view for what you changed lately: with no `--sort`, it
+  fills its rows with files no rule ignores before gitignored ones, so a dependency
+  install does not crowd out your own work, and a note counts the newer gitignored files
+  it passed over. `--sort` is strict: an explicit key gives exactly that order on every
+  view, `recent` included, so `--sort time` is time order alone.
+  `--limit` still overrides both.
 - `--view files` for a complete flat listing: every matching entry, in name order.
   One-shot text adds the performance footer described below; use a machine format when
   output is consumed programmatically.
@@ -645,11 +646,11 @@ below `PATH` still gets the rules above it, which git in that repository ignores
 Each is found as git opens it, so a `.GITIGNORE` counts on a case-insensitive volume;
 matching itself is case-sensitive.
 Unignored does not mean tracked: `.git` is unignored unless a rule names it.
-`recent` already ranks gitignored files last; to leave them out entirely, add both
-`--ignored=exclude` and `--exclude='.git/**'`. An unreadable `.gitignore` makes the
-result partial (exit 2), while one past `--gitignore-budget` or `--gitignore-line-limit`
-is refused whole and named in a note: sizes stay exact, the ignored shares under that
-directory do not.
+`recent` with no `--sort` already ranks gitignored files last; to leave them out
+entirely, add both `--ignored=exclude` and `--exclude='.git/**'`. An unreadable
+`.gitignore` makes the result partial (exit 2), while one past `--gitignore-budget` or
+`--gitignore-line-limit` is refused whole and named in a note: sizes stay exact, the
+ignored shares under that directory do not.
 
 What `--no-gitignore` saves is the reading: no `.gitignore` is opened and no rule is
 matched. It is also its own snapshot scope.
