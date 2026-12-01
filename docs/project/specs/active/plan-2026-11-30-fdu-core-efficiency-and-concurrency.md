@@ -50,8 +50,9 @@ reader one-shot scans already use.
 
 None of this changes an answer.
 In particular, A3 serves `recent` in whatever order the view answers.
-The companion plan’s G9 decided that order (Q2, 2026-11-30): files no rule ignores rank
-first on every route, and #235 implements it.
+The companion plan’s G9 decided that order (Q2): when the caller chooses no sort, files
+no rule ignores rank first on every route, and any explicit sort is exact order by its
+key (2026-12-01). #235 implements it.
 The items apply to every caller that retains an index: the command line’s one-shot
 reports (the walk improvements), the Python `Index` API, and opened roots, whether
 one-shot jobs or long-lived services.
@@ -404,7 +405,7 @@ to `maintained_index_work`.
   their newest file and stops once its `limit`-th row is newer than every unvisited
   directory. It reproduces the view’s order: before #235, time descending then path,
   whatever an entry’s ignored state; after it, the decided ranking (G9, Q2), in which
-  files no rule ignores fill the bound first.
+  files no rule ignores fill the bound first when the caller chooses no sort.
   Under that ranking the descent visits unignored bounds first, which the maintained
   partitions make free, but stating the demotion is not free.
   #235’s `ignored_demoted` counts every ignored file that orders ahead of the page’s
@@ -413,6 +414,14 @@ to `maintained_index_work`.
   row. After a dependency install that is most of the installed tree; at worst it is one
   pass over the ignored partition, never more than today’s walk.
   The opened-root ledger jobs (`fdu-u9mr`) measure it, and Q13 weighs it.
+  The same descent serves an explicit time sort over regular files, which Q2 makes time
+  order alone (`recent --sort time`, or `files --sort time --kind file`): it reads the
+  `all` partition’s maxima and counts no demotion, so only the first of Q13’s worst
+  cases applies. Two kinds of request keep the walk with bounded selection that #227
+  left. A reversed one, of `recent` or of a time sort, lists oldest first (`row_order` in
+  `query_report.rs` reverses the sorted rows), and newest-file maxima do not bound that
+  order. A time sort that lists directories or other kinds needs times the maxima leave
+  out: they cover descendant files, not directories’ own times (`RollUp` in `index.rs`).
   The descent needs no global order, serves change time and modification time alike (the
   [time basis](../../architecture/fdu-engine-architecture.md#core-models) promises that
   either clock reads the same fast paths), and works over every index, detached ones
@@ -617,8 +626,9 @@ places these items among the other plan’s.
 - [ ] A7, rest: glob matching without allocation and ignored pruning (`fdu-uat2`); rows
   only for `recent` survivors (`fdu-gz6f`).
 - [ ] A3: serve `types`, `families`, and `recent` from retained state, in the view’s
-  order, counting the demotion Q2 states; retire `recent_files` and
-  `exact_name_by_directory` unless measurement keeps them.
+  order, counting the demotion Q2 states, and a newest-first time sort over regular
+  files in time order alone; retire `recent_files` and `exact_name_by_directory` unless
+  measurement keeps them.
 - [ ] Bounded and impact-only change polls, after the public-types step (Q3).
 - [ ] A report work maximum of its own once reads walk a pin (`fdu-9q1b`, Q10), after
   pinned reports.
@@ -688,8 +698,9 @@ The decisions both plans depend on are numbered in one list, in the companion pl
 and every one is decided, each as recommended.
 This plan’s items depend on these:
 
-- **Q2, recency ranking (2026-11-30):** A3’s descent serves the ranked order and counts
-  the demotion it states.
+- **Q2, recency ranking (2026-11-30; `--sort` strict, 2026-12-01):** A3’s descent serves
+  the ranked order and counts the demotion it states, and serves an explicit
+  newest-first time sort over regular files in time order alone.
 - **Q3, how public types evolve (2026-11-30):** the public-types step lands before item
   6\.
 - **Q10, the report work maximum once reads walk a pin (2026-12-01):** reports get their

@@ -512,7 +512,10 @@ sentence, why not the alternative.
 
 **The conflict:** the engine architecture’s ranked-recency contract selects by ignored
 state, then time descending, then path, and says the demotion “must apply in every
-branch”. The `recent` report view selects by time and path on every route, so after a
+branch”.
+That rule is scoped to ranked recency, the `recent` view when the caller chooses
+no sort: every route and code path that serves it ranks alike, whether or not a page
+overflows. The `recent` report view selects by time and path on every route, so after a
 dependency install a newer ignored file outranks a caller’s own work (ledger P10), and a
 caller that wants its own work first runs `ignored=exclude` and `ignored=only` and
 merges them, paying two walks.
@@ -523,25 +526,38 @@ existing view.
 ignored state, time descending, and path; presentation by time descending and path.
 A page that left out a newer ignored row says so in machine output, and the text
 report’s epilogue names the demotion, as every bound states itself.
-`recent` is therefore its own ranked view (files ranked by recency, ignored entries
-last), not a preset of `files --sort time`, which stays a pure time sort because an
-explicit sort key means what it says (decided 2026-12-01, review E3 on jlevy/fdu#235).
-Pure recency is one read on every route, an opened root included: `files --sort time`.
-Not observing ignore rules (`--no-gitignore`, `read_controls=False`) also gives it, as a
-scope.
-Keeping pure recency and dropping the demotion from the architecture was rejected:
-the architecture’s reason, that a dependency install should not answer “what changed
+Keeping pure recency and dropping the demotion from the architecture was rejected: the
+architecture’s reason, that a dependency install should not answer “what changed
 recently”, holds for every caller.
 
-**Cost:** the command line’s `--view recent` output changes wherever an ignored file is
-newer than the unignored files it would have shown; goldens are re-read and the
-changelog says so. A3’s descent (companion plan) serves the same order, and stating the
-demotion as an exact count adds the cost item 5 there states.
+**Decided 2026-12-01 by the maintainer (Q2, option A):** `--sort` is strict, and
+`recent` is the heuristic view.
+`recent` is its own ranked view, not a preset of `files --sort time`, and it ranks
+gitignored files last only when the caller chooses no sort (`Selection::sort` is
+`None`). Any explicit sort, on any view and on `recent` too, is exact order by that key,
+with no demotion. `--ignored exclude|include|only` still applies to `recent`: it decides
+which files the view considers, and the ranking orders them.
+Pure recency is therefore one read on every route, an opened root included:
+`recent --sort time` for regular files, or `files --sort time`, which lists every kind.
+Not observing ignore rules (`--no-gitignore`, `read_controls=False`) also ranks `recent`
+by time alone, as a scope, but not on an opened root, which always observes them.
+The accepted cost is that the ranking does not compose with other sorts, so “largest
+files, gitignored last” is not available.
+[Q2](#decisions-both-plans) records the options and why A was chosen.
+
+**Cost:** the command line’s `--view recent` output with no `--sort` changes wherever an
+ignored file is newer than the unignored files it would have shown; goldens are re-read
+and the changelog says so.
+A3’s descent (companion plan) serves the same order, and stating the demotion as an
+exact count adds the cost item 5 there states.
 
 **State:** #235 implements it (`fdu-lzxo`): a `recent` section counts what the ranking
 passed over in `ignored_demoted`, the text report notes it, and the report schema moves
 to `fdu.report/13`. #235 also states the rule in the engine architecture, beside the
 ranked-recency contract.
+At `48e409e3`, #235 still ranks `recent` under an explicit `--sort time`
+(`ViewSpec::ranks_ignored_last` in `query_report.rs` asks only that the view sort by
+time); #235 is changed to make every explicit sort exact before it lands.
 
 #### G2: Exact Changed Paths Beside Ancestor Impact
 
@@ -839,7 +855,7 @@ in the [recommended order](#recommended-order-both-plans).
 | G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open draft pull request |
 | G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open draft pull request, `MAX_REFRESH_PATHS` included |
 | G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Not started; after G1 and U1 |
-| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2); open draft pull request, report schema 13 |
+| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2; `--sort` strict, 2026-12-01); open draft pull request, report schema 13; an explicit sort on `recent` not yet exact |
 | G2, exact changed paths | G2, G4 | `fdu-toux` | None | Decided (Q4); not started |
 | G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Decided (Q6); not started |
 | G12, backslash escaping | G12 | `fdu-q4qg` | None | Decided (Q9); not started; before or with U1 |
@@ -954,7 +970,8 @@ between the binding and `fdu.opened` is internal to the wheel.
 Three decisions change what the command line prints, and each re-reads its goldens and
 is named in its changelog:
 
-- Q2: `--view recent` ranks ignored files last and states the demotion (#235).
+- Q2: `--view recent` with no `--sort` ranks ignored files last and states the demotion;
+  an explicit `--sort` stays exact (#235).
 - Q9: every portable path that holds a backslash changes spelling, wherever a surface
   shows one.
 - Q11: the default tree lists symlinks as leaf entries.
@@ -983,7 +1000,7 @@ a pull request comment, approves it.
 | #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open draft, approved |
 | #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open draft, approved |
 | #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open draft, approved |
-| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved; its release needs the public-types step (Q3) |
+| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved before Q2’s strict `--sort`, which is still to land on it; its release needs the public-types step (Q3) |
 | #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor; let chains | — | `fdu-470s`, under `fdu-q81h`; `fdu-hs34`; follow-up `fdu-ytra` | Merged into `main` (`6deb48af`) |
 | #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Open draft, based on `main` |
 | #238 | #236’s follow-ups: the build guard on cargo 1.100’s layout, and the toolchain setup steps in `AGENTS.md` | — | `fdu-u8r9`, `fdu-zsr4` | Merged into `main` (`1161690d`) |
@@ -1108,6 +1125,7 @@ One numbered list for both plans.
 Every question is decided, each as recommended: the maintainer decided Q1 to Q9 on
 2026-11-30, because an embedder integration rebuilt on fdu needs them, and Q10 to Q23 on
 2026-12-01, Q11 with the rule for symlinks it states.
+On 2026-12-01 the maintainer also chose which requests Q2’s ranking governs (option A).
 Each keeps its question and recommendation, so the reason stays beside the decision.
 A decision to wait (Q14, Q18) keeps its item parked until the stated condition holds.
 
@@ -1138,8 +1156,29 @@ one, fdu changes (Q9).
    requires. The command line’s `--view recent` output changes where ignored files are
    newer, and its goldens are re-read.
    **Decided 2026-11-30:** as recommended.
-   Refined 2026-12-01 (review E3 on #235): `recent` is its own ranked view, and
-   `files --sort time` stays a pure time sort, the one-read route to pure recency.
+   Review E3 on #235 found that the ranking left `recent` no longer a preset of
+   `files --sort time`, and asked whether it belongs to `recent` alone or to every
+   bounded time sort. The options were:
+   - A: `recent` is its own ranked view; `files --sort time` stays time order alone, the
+     one-read route to pure recency, an opened root included; `--ignored` still applies
+     to `recent`.
+   - B: every time sort ranks ignored files last.
+   - C: an explicit `--ignored-last` option, with `recent` as a preset of it.
+   - D: drop the demotion, rejected on 2026-11-30 above.
+
+   **Decided 2026-12-01 by the maintainer:** option A, in the form “`--sort` is strict,
+   and `recent` is the heuristic view”: any explicit sort, on any view and on `recent`
+   too, is exact order by that key, and `recent` ranks gitignored files last only when
+   the caller chooses no sort ([G9](#g9-one-recency-ranking-on-every-route)). A was
+   chosen because an explicit sort means what it says, pure recency is one read
+   everywhere, no interface gains an option, and the `--ignored` filter still includes
+   or omits gitignored files.
+   Under B, an explicit time sort would mean something other than time order, and pure
+   recency over an opened root, which always observes ignore rules, would take two
+   reads. C adds an option to every interface.
+   The accepted cost is that the ranking does not compose with other sorts, so “largest
+   files, gitignored last” is not available.
+   C remains a compatible later addition if that need appears.
 
 3. **How public types evolve.** The plans extend these exhaustive public types, so every
    planned field or variant breaks callers (locations under `crates/fdu-core/src/` at
