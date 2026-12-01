@@ -123,7 +123,7 @@ uv tool upgrade fdu
 
 `pip install fdu` installs the same command along with the
 [Python package](#as-a-python-module), and `cargo install --locked fdu` builds it from
-source with Rust 1.85 or newer.
+source with Rust 1.100 or newer.
 Wheels cover Linux (glibc), macOS, and Windows x86-64; for other platforms, pinned
 versions, and uv cool-off policies, see [Other Ways to Install](#other-ways-to-install).
 
@@ -623,7 +623,7 @@ to expire.
 `--no-config` is a one-off override that skips all uv configuration, including
 that policy.
 
-**From crates.io (Rust 1.85 or newer):**
+**From crates.io (Rust 1.100 or newer):**
 
 ```shell
 cargo install --locked fdu

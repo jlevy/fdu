@@ -40,15 +40,12 @@ pub(crate) enum Evidence {
     /// An experiment on this platform chose this value.
     Measured,
     /// Carried over from a platform that measured it.  Not a claim about this one.
-    #[allow(dead_code)]
     Inherited,
 }
 
 impl Evidence {
-    // Reached only from the `const` block and the tests; see the note on `MACOS`.
     /// Usable in a `const` assertion, which is how the tables are checked in builds that
     /// do not select them.
-    #[allow(dead_code)]
     pub(crate) const fn is_measured(self) -> bool {
         matches!(self, Self::Measured)
     }
@@ -63,13 +60,11 @@ pub(crate) struct Tuned<T> {
 
 impl<T: Copy> Tuned<T> {
     /// An experiment on this platform settled this value.
-    #[allow(dead_code)]
     pub(crate) const fn measured(value: T) -> Self {
         Self { value, evidence: Evidence::Measured }
     }
 
     /// This platform has no measurement; the value comes from one that does.
-    #[allow(dead_code)]
     pub(crate) const fn inherited(value: T) -> Self {
         Self { value, evidence: Evidence::Inherited }
     }
@@ -80,7 +75,6 @@ impl<T: Copy> Tuned<T> {
         self.value
     }
 
-    #[allow(dead_code)]
     pub(crate) const fn evidence(self) -> Evidence {
         self.evidence
     }
@@ -113,13 +107,6 @@ pub(crate) struct Tuning {
 /// themselves are in the ledger; the short version is exp-015 through exp-021 for the
 /// adaptive policy, exp-025 and exp-036 for worker depth, and exp-030 and exp-031 for
 /// the reconciliation wave.
-///
-/// `allow(dead_code)` is a toolchain accommodation, not an admission.  The table is used
-/// by the `const` block below, which evaluates on every target; the MSRV compiler's
-/// dead-code pass does not trace uses through an anonymous `const _` item, so it reports
-/// as unused something the build is in fact checking.  The assertions still fire there,
-/// which is why the lint is silenced rather than the guarantee weakened.
-#[allow(dead_code)]
 const MACOS: Tuning = Tuning {
     scan_threads_cap: Tuned::measured(6),
     adaptive_scan_threads_cap: Tuned::measured(16),
@@ -141,11 +128,6 @@ const MACOS: Tuning = Tuning {
 /// The adaptive threshold is the one with a specific reason to doubt it: 30 µs was
 /// placed between APFS regimes of roughly 18, 22 and 42 µs per entry, and the Linux warm
 /// floor is about 1.5 µs, so the trigger may never fire here at all (H84, `fdu-tk1b`).
-///
-/// The allowance is the macOS-side counterpart of the one on `MACOS`: Rust 1.85's
-/// dead-code pass does not count the anonymous compile-time anti-rot assertions below as
-/// uses. The table is still compiled and every invariant is still evaluated.
-#[allow(dead_code)]
 const PORTABLE: Tuning = Tuning {
     scan_threads_cap: Tuned::inherited(6),
     adaptive_scan_threads_cap: Tuned::inherited(16),

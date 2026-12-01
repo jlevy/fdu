@@ -53,7 +53,7 @@ impl crate::SessionId {
         static NEXT: AtomicU64 = AtomicU64::new(FIRST_SESSION_ORDINAL);
 
         let ordinal = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
             .map_err(|_| Error::OpenedIdentityExhausted)?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -640,16 +640,16 @@ impl OpenedIndex {
             if matches!(outcome, Err(Error::OpenedIndexClosed)) && cancellation.is_cancelled() {
                 return Ok(());
             }
-            if let Err(error) = &outcome {
-                if !cancellation.is_cancelled() {
-                    publish_observation_transition(
-                        &index,
-                        &journal,
-                        crate::index::ObservationTransition::Failed(
-                            crate::Issue::from_error_under(&root, error),
-                        ),
-                    )?;
-                }
+            if let Err(error) = &outcome
+                && !cancellation.is_cancelled()
+            {
+                publish_observation_transition(
+                    &index,
+                    &journal,
+                    crate::index::ObservationTransition::Failed(crate::Issue::from_error_under(
+                        &root, error,
+                    )),
+                )?;
             }
             outcome
         })
@@ -3275,7 +3275,7 @@ mod tests {
             panic!("expected terminal change");
         };
         assert_eq!(commits.len(), 1);
-        assert!(commits[0].changes.is_empty());
+        assert_eq!(commits[0].changes, Vec::<crate::EffectiveChange>::new());
         assert!(commits[0].state.iter().any(|transition| matches!(
             transition,
             crate::StateTransition::IndexState {
@@ -3388,7 +3388,7 @@ mod tests {
             panic!("expected reset");
         };
         assert!(impact.all_dirty);
-        assert!(impact.dirty_paths.is_empty());
+        assert_eq!(impact.dirty_paths, Vec::<std::path::PathBuf>::new());
         assert_eq!(impact.domains.len(), 6);
         assert_eq!(poll.cursor, poll.version);
         assert_eq!(poll.state, opened.state.index.state().expect("terminal state"));
@@ -6269,7 +6269,7 @@ mod tests {
         let result = opened.refresh(&[PathBuf::from("stable.txt")]).expect("refresh");
 
         assert_eq!(result.accepted, vec![PathBuf::from("stable.txt")]);
-        assert!(result.rejected.is_empty());
+        assert_eq!(result.rejected, Vec::<crate::RejectedRefreshPath>::new());
         assert_eq!(result.work.observations, 1, "the verified observation is still work");
         assert_eq!(result.work.unchanged, 1, "the matching fact is reported as unchanged");
         assert_eq!(result.work.stale, 0);
@@ -6564,7 +6564,7 @@ mod tests {
         let result = opened.refresh(&[PathBuf::from("two")]).expect("refresh");
 
         assert_eq!(result.accepted, vec![PathBuf::from("two")]);
-        assert!(result.rejected.is_empty());
+        assert_eq!(result.rejected, Vec::<crate::RejectedRefreshPath>::new());
         assert_eq!(opened.state.index.total().expect("total").files, 2);
         assert_eq!(result.state.phase, crate::LifecyclePhase::Ready);
         assert_eq!(result.state.progress.files_retained, 2);
@@ -6743,7 +6743,7 @@ mod tests {
         let crate::ChangeOutcome::Changes { commits, impact } = poll.outcome else {
             panic!("refresh must advance the journal");
         };
-        assert!(!commits.is_empty());
+        assert_ne!(commits, Vec::<crate::Commit>::new());
         assert_eq!(impact, result.impact);
         assert!(commits.iter().all(|commit| {
             commit.clock.0 > result.after.sequence.0 && commit.clock.0 <= result.version.sequence.0
@@ -6803,7 +6803,7 @@ mod tests {
             .expect("bounded refresh");
 
         assert_eq!(result.accepted.len(), 2);
-        assert!(result.rejected.is_empty());
+        assert_eq!(result.rejected, Vec::<crate::RejectedRefreshPath>::new());
         assert_eq!(result.work.observations, 2);
         assert_eq!(result.work.resource_refused, 1);
         assert_eq!(opened.state.index.total().expect("total").files, 2);
@@ -6815,7 +6815,7 @@ mod tests {
 
         std::fs::write(root.path().join("four"), b"4").expect("later file");
         let stopped = opened.refresh(&[PathBuf::from("four")]).expect("stopped refresh receipt");
-        assert!(stopped.accepted.is_empty());
+        assert_eq!(stopped.accepted, Vec::<std::path::PathBuf>::new());
         assert_eq!(
             stopped.rejected,
             vec![crate::RejectedRefreshPath {
