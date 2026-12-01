@@ -7557,6 +7557,11 @@ mod tests {
     /// The native watch used to fail at that directory, so the open failed and a caller
     /// could serve the root only unobserved. The directory is partial coverage with a
     /// permission issue at its path, as a walk reports it, and nothing else.
+    ///
+    /// Only inotify, where the watch plan runs, can be held to exactly that. `FSEvents` can
+    /// deliver the fixture's own creates after its stream starts, and verification relists
+    /// each directory created as a registration race, an observation gap that says
+    /// nothing about the refusal; so elsewhere those gaps are set aside.
     #[cfg(all(unix, feature = "watch"))]
     #[test]
     fn an_observed_open_watches_around_an_unreadable_directory() {
@@ -7609,9 +7614,19 @@ mod tests {
             watching.coverage,
             crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
         );
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
-        assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
+        let planned =
+            <notify::RecommendedWatcher as notify::Watcher>::kind() == notify::WatcherKind::Inotify;
+        let reported: Vec<&crate::Issue> = issues
+            .iter()
+            .filter(|issue| {
+                planned
+                    || !(issue.kind == crate::IssueKind::ObservationGap
+                        && issue.message.ends_with("WatchSetupRace"))
+            })
+            .collect();
+        assert_eq!(reported.len(), 1, "{issues:?}");
+        assert_eq!(reported[0].kind, crate::IssueKind::Permission, "{issues:?}");
+        assert_eq!(reported[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
         assert!(observed, "a change beside the unreadable directory was not observed");
     }
 
