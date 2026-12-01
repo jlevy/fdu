@@ -116,6 +116,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
+- **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
+  exhaustive match over it needs the new arm.
+
 ### Fixed
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python
@@ -153,6 +156,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The same holds for a directory created or moved in while the watch runs: notify
   stopped there too but kept the error to itself, so everything its registration had not
   reached, such as the rest of a moved-in tree, went unwatched, silently.
+  Two narrow cases are still missed, both refusals notify keeps to itself: a directory
+  made unreadable inside a newly created one before notify registers the new one, and a
+  directory created unreadable and made readable after the watch batched its creation
+  but before it checked it.
   This applies to inotify where the scan scope follows no symbolic link; under a scope
   that follows links, a refusal still fails the watch, as before.
 
