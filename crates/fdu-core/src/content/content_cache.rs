@@ -247,7 +247,7 @@ fn save_units_within(
     // write of this format, and only when fdu's magic and an earlier format's version say
     // the file is that one rather than another snapshot's set under the same name.
     let legacy = paths.legacy_analysis();
-    if first_failure.is_none() && paired_sidecar_bytes(&legacy, false)?.is_some() {
+    if first_failure.is_none() && paired_sidecar_bytes(&legacy, None)?.is_some() {
         match fs::remove_file(&legacy) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -593,18 +593,33 @@ pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
     Ok(sidecar_prologue(path)?.map(|(bytes, _)| bytes))
 }
 
-/// The size of the content sidecar at `path` when a snapshot pairs with it under that name:
-/// any of fdu's sidecars at a name with a unit label (`labelled`), and only one of format 8
-/// or earlier at the unlabelled name.
+/// The size of the content sidecar at `path` when a snapshot pairs with it under the name
+/// of `unit`'s set: any of fdu's sidecars at a unit this build knows, only one of format 9
+/// or later at a unit it does not know, and only one of format 8 or earlier at the
+/// unlabelled name (`None`).
 ///
-/// The unlabelled name of one metadata path can be a unit's sidecar of another: that of
-/// `foo.lines` is the lines set of `foo`. Format 8 and earlier wrote only unlabelled names
-/// and every later format only labelled ones, so a sidecar there of a later format is the
-/// other snapshot's set, and the status, save, and clear of this one leave it alone. A file
-/// that ends before its version is fdu's and serves no one, so it is claimed either way.
-pub(crate) fn paired_sidecar_bytes(path: &Path, labelled: bool) -> Result<Option<u64>> {
+/// Format 8 and earlier wrote only unlabelled names and every later format only labelled
+/// ones, and two snapshots' names can meet. The unlabelled name of one metadata path can be
+/// a unit's sidecar of another: that of `foo.lines` is the lines set of `foo`, so a sidecar
+/// there of a later format is the other snapshot's set. And the name a unit this build
+/// does not know would give another snapshot's set can be an unlabelled one: that of
+/// `tree.backup` is the unit `backup` of `tree`, so a sidecar there of an earlier format is
+/// the other snapshot's, since a later build's unit is never an earlier format. The status,
+/// save, and clear of this snapshot leave either alone. A file that ends before its version
+/// is fdu's and serves no one, so it is claimed either way.
+pub(crate) fn paired_sidecar_bytes(
+    path: &Path,
+    unit: Option<&crate::cache::SidecarUnit>,
+) -> Result<Option<u64>> {
+    use crate::cache::SidecarUnit;
+
     Ok(sidecar_prologue(path)?.and_then(|(bytes, version)| {
-        (labelled || version.is_none_or(|version| version < FIRST_UNIT_SET_FORMAT)).then_some(bytes)
+        let paired = match (unit, version) {
+            (_, None) | (Some(SidecarUnit::Known(_)), _) => true,
+            (Some(SidecarUnit::Unknown(_)), Some(version)) => version >= FIRST_UNIT_SET_FORMAT,
+            (None, Some(version)) => version < FIRST_UNIT_SET_FORMAT,
+        };
+        paired.then_some(bytes)
     }))
 }
 
@@ -654,7 +669,7 @@ pub(crate) fn identify_sidecar(
     path: &Path,
     unit: Option<crate::cache::SidecarUnit>,
 ) -> Result<Option<crate::cache::ContentStatus>> {
-    if paired_sidecar_bytes(path, unit.is_some())?.is_none() {
+    if paired_sidecar_bytes(path, unit.as_ref())?.is_none() {
         return Ok(None);
     }
     let metadata = match fs::symlink_metadata(path) {
@@ -2039,6 +2054,32 @@ mod tests {
             .expect("written");
             assert_eq!(status.unit, Some(crate::cache::SidecarUnit::Known(unit)));
             assert!(matches!(status.state, crate::cache::ContentState::Current(_)), "{status:?}");
+        }
+    }
+
+    /// Which formats each kind of name pairs with: a known unit's name any, an unknown
+    /// unit's only format 9 or later, the unlabelled name only format 8 or earlier, and
+    /// each a file that ends before its version.
+    #[test]
+    fn each_name_pairs_with_the_formats_that_write_it() {
+        use crate::cache::SidecarUnit;
+
+        let cache = tempfile::tempdir().expect("cache");
+        let path = cache.path().join("sidecar");
+        let known = SidecarUnit::Known(LINES);
+        let unknown = SidecarUnit::Unknown("structure".into());
+        for (version, paired) in [
+            (Some(8), [true, false, true]),
+            (Some(FIRST_UNIT_SET_FORMAT), [true, true, false]),
+            (Some(FIRST_UNIT_SET_FORMAT + 1), [true, true, false]),
+            (None, [true, true, true]),
+        ] {
+            let mut image = MAGIC.to_vec();
+            image.extend(version.map(u32::to_le_bytes).into_iter().flatten());
+            fs::write(&path, &image).expect("a sidecar");
+            let found = [Some(&known), Some(&unknown), None]
+                .map(|unit| paired_sidecar_bytes(&path, unit).expect("read").is_some());
+            assert_eq!(found, paired, "format {version:?}: known, unknown, unlabelled");
         }
     }
 

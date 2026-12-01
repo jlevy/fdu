@@ -498,6 +498,10 @@ snapshot’s, and status, save, and clear leave it alone.
 A sidecar named for a unit this build does not know, which a later build writes when it
 adds one, is still its snapshot’s: status lists it stale under its label, a clear
 removes it with the snapshot, and a save leaves it in place.
+It is taken for one only at format 9 or later, because that name can be a dotted
+sibling’s unlabelled one (that of `tree.backup` is the unit `backup` of `tree`). When
+the snapshot’s directory can be entered but not listed, status and clear find no such
+unit, and report and remove the units this build knows.
 An older build knows only the format-8 name, so it reports every unit’s sidecar as
 unrecognized and never clears it: clear the cache before downgrading.
 

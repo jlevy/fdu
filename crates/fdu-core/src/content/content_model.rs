@@ -354,6 +354,11 @@ impl ContentUnit {
     pub const ALL: [Self; 3] = [Self::Lines, Self::Code, Self::Words];
 
     /// The label a request, a report, and a sidecar's name give this unit.
+    ///
+    /// Labels are a naming contract with released builds: a build recognizes the sidecar
+    /// of a unit it does not know only by a label of 1 to 32 lowercase ASCII letters, so a
+    /// unit added later keeps that shape, or older builds list its sidecar as a file that
+    /// is not fdu's and never clear it.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Lines => "lines",

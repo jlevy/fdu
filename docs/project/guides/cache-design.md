@@ -215,9 +215,13 @@ uses, or `stale`, with its `stale_reason` and `format_version`. `fdu.cache/3` ha
 `content` object or `null`, because there was one sidecar.
 Whether a sidecar is grouped with its snapshot and cleared with it is still decided by
 its magic, so a stale sidecar is labelled and removed like a current one.
-The one exception is the unlabelled name, which can be another snapshot’s unit sidecar
-(that of `foo.lines` is the lines set of `foo`): a file there is grouped with this
-snapshot only when its format version is 8 or earlier.
+The exceptions are the names where two snapshots’ names meet.
+The unlabelled name can be another snapshot’s unit sidecar (that of `foo.lines` is the
+lines set of `foo`), so a file there is grouped with this snapshot only when its format
+version is 8 or earlier.
+The name of a unit this build does not know can be another snapshot’s unlabelled one
+(that of `tree.backup` is the unit `backup` of `tree`), so a file there is grouped only
+when its format version is 9 or later, as every later build’s is.
 Every fingerprint in either identity is a full 64-bit integer, written as a JSON number,
 and a consumer has to parse it exactly: a reader that converts numbers to IEEE doubles —
 JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and a rounded

@@ -184,20 +184,33 @@ fn is_unit_label(label: &[u8]) -> bool {
         && label.iter().all(u8::is_ascii_lowercase)
 }
 
-/// `names`, or the names in `directory` when the caller listed none.
+/// `names`, or the names beside a snapshot in `directory` when the caller listed none.
+///
+/// A directory that can be entered but not listed names none: the listing only finds the
+/// units this build does not know, so status then reports the snapshot and every unit it
+/// knows, and a clear removes those, as both did before later units were looked for.
 fn names_or_listed<'a>(
     names: Option<&'a [std::ffi::OsString]>,
     directory: &Path,
 ) -> Result<std::borrow::Cow<'a, [std::ffi::OsString]>> {
-    names.map_or_else(
-        || directory_names(directory).map(std::borrow::Cow::Owned),
-        |names| Ok(std::borrow::Cow::Borrowed(names)),
-    )
+    let Some(names) = names else {
+        let listed = match fs::read_dir(directory) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
+            listing => entry_names(present(listing, directory)?, directory)?,
+        };
+        return Ok(std::borrow::Cow::Owned(listed));
+    };
+    Ok(std::borrow::Cow::Borrowed(names))
 }
 
 /// The names in `directory`, or none when it is absent.
 fn directory_names(directory: &Path) -> Result<Vec<std::ffi::OsString>> {
-    let Some(entries) = present(fs::read_dir(directory), directory)? else {
+    entry_names(present(fs::read_dir(directory), directory)?, directory)
+}
+
+/// The names a listing of `directory` yields, or none without one.
+fn entry_names(entries: Option<fs::ReadDir>, directory: &Path) -> Result<Vec<std::ffi::OsString>> {
+    let Some(entries) = entries else {
         return Ok(Vec::new());
     };
     let mut names = Vec::new();
@@ -285,8 +298,9 @@ impl CacheStatus {
 ///
 /// Whether a sidecar is there is decided by its magic, as for a snapshot, so a sidecar this
 /// build cannot serve is still reported and cleared with its snapshot; at the unlabelled
-/// name, only one of format 8 or earlier is (see `paired_sidecar_bytes`). Whether it is
-/// current is decided by its own header: its format version and engine fingerprint.
+/// name, only one of format 8 or earlier is, and at a unit this build does not know, only
+/// one of format 9 or later (see `paired_sidecar_bytes`). Whether it is current is decided
+/// by its own header: its format version and engine fingerprint.
 /// Whether it pairs with the snapshot beside it is a question of identity equality, which
 /// loading asks and status reports by carrying both identities.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -853,7 +867,7 @@ fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Resul
         return Ok(false);
     }
     for (content_path, unit) in paths.sidecars(Some(&names))? {
-        if crate::content::paired_sidecar_bytes(&content_path, unit.is_some())?.is_some() {
+        if crate::content::paired_sidecar_bytes(&content_path, unit.as_ref())?.is_some() {
             remove_present(&content_path)?;
         }
     }
@@ -1415,6 +1429,20 @@ mod tests {
         assert!(!sidecar.exists());
     }
 
+    /// A build recognizes a later build's unit sidecar only by a label of this shape, so
+    /// every unit's label must keep it, or an older build lists that unit's sidecar as a
+    /// file that is not fdu's and never clears it.
+    #[test]
+    fn every_unit_label_has_the_shape_older_builds_recognize() {
+        for unit in ContentUnit::ALL {
+            assert!(is_unit_label(unit.label().as_bytes()), "{unit:?}: {:?}", unit.label());
+            let paths = CachePaths::from_metadata(Path::new(&layout_name(1)));
+            let name = paths.analysis(unit);
+            let name = name.file_name().expect("a file name");
+            assert_eq!(name_shape(name), NameShape::Sidecar, "{unit:?}: {name:?}");
+        }
+    }
+
     /// A sidecar a later build wrote for a unit this one does not know is still fdu's, and
     /// still its snapshot's: status lists it with that snapshot, stale, rather than as the
     /// leftover of an interrupted write, and a clear of the snapshot or of the whole
@@ -1459,6 +1487,85 @@ mod tests {
         assert!(!explicit_later.exists(), "cleared with its explicit snapshot");
         assert_eq!(clear_all_caches(cache.path()).expect("clear all").snapshots, 1);
         assert!(!second_later.exists(), "cleared with its snapshot by a clear of every one");
+    }
+
+    /// The legacy name of `tree.backup` is the name `tree`'s unit `backup` would have, but a
+    /// later build's unit sidecar is never format 8: a format-8 file there is the dotted
+    /// sibling's, which only that sibling lists and clears.
+    #[test]
+    fn a_dotted_siblings_legacy_sidecar_is_not_a_later_builds_unit() {
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let owner = cache.path().join("tree");
+        let sibling = cache.path().join("tree.backup");
+        seed(tree.path(), &owner);
+        seed(tree.path(), &sibling);
+        let legacy = CachePaths::from_metadata(&sibling).legacy_analysis();
+        assert_eq!(legacy, CachePaths::from_metadata(&owner).labelled("backup"), "one name");
+        let mut image = b"FDUCTNT\0".to_vec();
+        image.extend_from_slice(&8_u32.to_le_bytes());
+        image.extend_from_slice(b"an earlier build's sets");
+        std::fs::write(&legacy, &image).expect("the sibling's format-8 sidecar");
+
+        let owner_status = cache_status(&owner).expect("owner");
+        assert!(owner_status.content.is_empty(), "{owner_status:?}");
+        let sibling_status = cache_status(&sibling).expect("sibling");
+        assert_eq!(sibling_status.content.len(), 1, "{sibling_status:?}");
+        assert_eq!(sibling_status.content[0].unit, None, "{sibling_status:?}");
+
+        assert!(clear_cache(&owner).expect("clear the owner"));
+        assert!(legacy.exists(), "the owner's clear leaves the sibling's sidecar");
+        assert!(clear_cache(&sibling).expect("clear the sibling"));
+        assert!(!legacy.exists(), "the sibling's clear removes it");
+    }
+
+    /// A directory that can be entered but not listed names no unit this build does not
+    /// know, so the status of a snapshot there still reports it and every unit it knows,
+    /// and its clear still removes them, as they did before later units were looked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_in_a_directory_that_cannot_be_listed_is_reported_and_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let sealed = cache.path().join("sealed");
+        std::fs::create_dir(&sealed).expect("directory");
+        let snapshot = sealed.join("tree.fdu");
+        std::fs::write(tree.path().join("notes.md"), b"one two\n").expect("write");
+        let config = OpenFixture {
+            cache_path: Some(snapshot.clone()),
+            policy: CachePolicy::Auto,
+            analysis: crate::content::AnalysisRequest {
+                profile: crate::content::AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+            ..OpenFixture::default()
+        };
+        open(tree.path(), &config).expect("seed analyzed cache");
+        let paths = CachePaths::from_metadata(&snapshot);
+        let sidecars = ContentUnit::ALL.map(|unit| paths.analysis(unit));
+        assert!(sidecars.iter().all(|sidecar| sidecar.exists()), "every unit's set");
+
+        let mode = |mode| {
+            std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode))
+                .expect("chmod");
+        };
+        mode(0o311);
+        let status = cache_status(&snapshot);
+        let cleared = clear_cache(&snapshot);
+        mode(0o755);
+
+        let status = status.expect("status");
+        assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
+        let units = status.content.iter().map(|content| content.unit.clone()).collect::<Vec<_>>();
+        assert_eq!(units, ContentUnit::ALL.map(|unit| Some(SidecarUnit::Known(unit))));
+        assert!(cleared.expect("clear"), "removed");
+        assert!(!snapshot.exists());
+        assert!(sidecars.iter().all(|sidecar| !sidecar.exists()), "with every unit's set");
     }
 
     #[cfg(unix)]
