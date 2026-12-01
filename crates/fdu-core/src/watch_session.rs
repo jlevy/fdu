@@ -1945,7 +1945,7 @@ mod tests {
         // The identity measures ages from the request's instant: a day and an hour after
         // the file, so a five-second touch leaves it at `1d`. On the modification clock,
         // which the fixture stamps; its status changes are its writes, made just now.
-        let built = written + Duration::from_secs(25 * 3_600);
+        let built = written + Duration::from_hours(25);
         let mut query = tree_query();
         query.selection.time = crate::TimeBasis::Modified;
         let (mut session, sender) =
@@ -1960,7 +1960,7 @@ mod tests {
         assert!(rendered(&first).contains("  1d  "), "{}", rendered(&first));
 
         // Idle, and later: the ages a reader sees have rolled over, the tree has not.
-        let later = built + Duration::from_secs(40 * 86_400);
+        let later = built + Duration::from_hours(40 * 24);
         assert!(at(&mut session, later).is_none(), "an idle tree repaints nothing");
         assert!(rendered(&session.report(later).expect("report")).contains("  1mo  "));
 
@@ -2003,7 +2003,7 @@ mod tests {
             at(&mut session, built + Duration::from_secs(60)).is_none(),
             "every band edge moved a minute, and the file is still under an hour old"
         );
-        let crossed = at(&mut session, built + Duration::from_secs(2 * 3_600))
+        let crossed = at(&mut session, built + Duration::from_hours(2))
             .expect("the file crossed into 1h to 1d");
         let crate::query::Section::Ages(profile) = &crossed.sections[0] else { panic!("ages") };
         let held: Vec<_> = profile

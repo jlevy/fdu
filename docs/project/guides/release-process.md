@@ -303,7 +303,11 @@ against, so the rehearsal packages both in one `cargo package` invocation rather
 two.
 
 The Rust crate supports the default CLI with watch support and a minimal library build
-through `default-features = false`. Rust 1.85 is the minimum supported version.
+through `default-features = false`. Its minimum supported Rust is the toolchain
+`rust-toolchain.toml` pins, which `rust-version` names; see
+[Toolchain Versions](../../../AGENTS.md#toolchain-versions) for how the two move.
+Source builds work on every stable Rust from that floor up, because the published
+manifests deny no warnings.
 
 The Python package supports CPython 3.12 and newer through one `abi3-py312` extension,
 built for:
@@ -603,8 +607,8 @@ make release-stability
 
 In order, it:
 
-1. Creates a clean worktree of the commit with its own Cargo target directory, as
-   [AGENTS.md](../../../AGENTS.md#build-and-test) requires, and runs the four gates
+1. Creates a clean worktree of the commit, which builds in Cargo directories of its own
+   as [AGENTS.md](../../../AGENTS.md#build-and-test) requires, and runs the four gates
    there, each with its own log: `make check`, `make cross-lint`, `make semver-check`,
    and `make release-rehearse`.
 2. Builds the release wheel from that worktree, after the Makefile’s `target-owner`

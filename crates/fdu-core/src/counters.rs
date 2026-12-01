@@ -1021,9 +1021,7 @@ fn atomic_saturating_add(target: &AtomicU64, value: u64) {
     if value == 0 {
         return;
     }
-    let _ = target.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-        Some(current.saturating_add(value))
-    });
+    target.update(Ordering::Relaxed, Ordering::Relaxed, |current| current.saturating_add(value));
 }
 
 #[allow(clippy::cast_precision_loss)]

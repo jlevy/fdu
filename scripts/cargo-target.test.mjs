@@ -57,6 +57,9 @@ test("a cargo that cannot answer still leaves CARGO_TARGET_DIR in charge", () =>
   // disagree about which binary a gate runs.
   const moved = dryRun("path-independence", { CARGO_TARGET_DIR: ELSEWHERE }, ["CARGO=false"]);
   assert(moved.includes(`FDU_BIN="${ELSEWHERE}/debug/fdu"`), moved);
+  // The guard falls back to the target directory, where such a cargo keeps its units.
+  const guarded = dryRun("target-owner", { CARGO_TARGET_DIR: ELSEWHERE }, ["CARGO=false"]);
+  assert(guarded.includes(`units="${ELSEWHERE}"`), guarded);
   const env = { ...process.env };
   delete env.CARGO_TARGET_DIR;
   const result = spawnSync(
@@ -90,8 +93,10 @@ test("no gate names a literal target/ build path", () => {
   }
 });
 
+// The guard acts where cargo keeps build units (CARGO_UNITS), so a planted layout is
+// handed over there; naming only CARGO_TARGET would leave the guard on this checkout's.
 function ownerRun(target) {
-  return spawnSync("make", ["--no-print-directory", "target-owner", `CARGO_TARGET=${target}`], {
+  return spawnSync("make", ["--no-print-directory", "target-owner", `CARGO_UNITS=${target}`], {
     cwd: ROOT,
     encoding: "utf8",
   });
@@ -101,17 +106,20 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
   const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-"));
   const target = join(scratch, "target");
   const stamp = join(target, ".fdu-checkout");
+  // Cargo's layout: each package's units under `<profile>/build/<package>/<hash>/`, a
+  // cross target's under `<triple>/<profile>/build/`. scripts/target-owner.test.mjs asks
+  // the pinned cargo itself.
   const workspace = [
-    join(target, "debug", ".fingerprint", "fdu-core-0123456789abcdef"),
-    join(target, "debug", ".fingerprint", "fdu-fedcba9876543210"),
-    join(target, "release", ".fingerprint", "fdu-py-0123456789abcdef"),
-    join(target, "x86_64-pc-windows-msvc", "debug", ".fingerprint", "fdu-core-0123456789abcdef"),
+    join(target, "debug", "build", "fdu-core", "0123456789abcdef"),
+    join(target, "debug", "build", "fdu", "fedcba9876543210"),
+    join(target, "release", "build", "fdu-py", "0123456789abcdef"),
+    join(target, "x86_64-pc-windows-msvc", "debug", "build", "fdu-core", "0123456789abcdef"),
   ];
-  const dependency = join(target, "debug", ".fingerprint", "serde-0123456789abcdef");
+  const dependency = join(target, "debug", "build", "serde", "0123456789abcdef");
   const plant = () => {
     for (const directory of [...workspace, dependency]) {
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, "lib-x"), "fingerprint");
+      mkdirSync(join(directory, "fingerprint"), { recursive: true });
+      writeFileSync(join(directory, "fingerprint", "lib-x"), "fingerprint");
     }
   };
   try {
@@ -154,7 +162,7 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
 test("every target that compiles a workspace crate first checks who owns the target directory", () => {
   const makefile = readFileSync(join(ROOT, "Makefile"), "utf8");
   const compiles =
-    /\$\(CARGO\)(?:\s+\+\$\(MSRV\))?\s+(?:build|test|clippy|doc|check|package|run)\b|maturin build|\s--group dev\b.*\bpytest\b|run_concurrency\.py/;
+    /\$\(CARGO\)(?:\s+\+\S+)?\s+(?:build|test|clippy|doc|check|package|run)\b|maturin build|\s--group dev\b.*\bpytest\b|run_concurrency\.py/;
   const builders = new Set();
   let currentTargets = [];
   for (const line of makefile.split("\n")) {
@@ -174,10 +182,21 @@ test("every target that compiles a workspace crate first checks who owns the tar
   }
 });
 
-test("the sdist smoke builds the sdist in a target directory of its own", () => {
+test("the sdist smoke builds the sdist in target and build directories of its own", () => {
+  // Named, not unset: an unset CARGO_TARGET_DIR leaves CARGO_BUILD_TARGET_DIR and
+  // build.target-dir in charge, and an unset CARGO_BUILD_BUILD_DIR leaves build.build-dir.
+  // Both are set for the install command itself, inside the directory the trap removes.
   const recipe = dryRun("python-sdist-smoke", { CARGO_TARGET_DIR: ELSEWHERE });
-  const install = recipe.split("\n").find((line) => /\bpip install\b/.test(line));
-  assert.match(install ?? "", /env -u CARGO_TARGET_DIR \S*uv pip install/, recipe);
+  assert.match(recipe, /trap 'rm -r -- "\$sdist_dir"' EXIT/, recipe);
+  const install = recipe
+    .replace(/\\\n\s*/g, " ")
+    .split("&&")
+    .find((command) => /\bpip install\b/.test(command));
+  for (const variable of ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"]) {
+    // An assignment before the command, among others, and nothing else.
+    const named = new RegExp(`^\\s*(?:\\S+=\\S+\\s+)*${variable}="\\$sdist_dir/`);
+    assert.match(install ?? "", named, recipe);
+  }
 });
 
 test("python-check rebuilds the editable native extension before pytest (fdu-35b1, fdu-ukg6)", () => {

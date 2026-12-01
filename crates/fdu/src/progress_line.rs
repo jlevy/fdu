@@ -171,13 +171,13 @@ pub(crate) struct ProgressPlan {
 /// given and has no abbreviation of its own; this one exists because the root is the
 /// first thing on a line that has to fit.
 pub(crate) fn display_root(root: &Path, home: Option<&Path>) -> String {
-    if let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) {
-        if let Ok(rest) = root.strip_prefix(home) {
-            if rest.as_os_str().is_empty() {
-                return "~".to_string();
-            }
-            return Path::new("~").join(rest).display().to_string();
+    if let Some(home) = home.filter(|home| !home.as_os_str().is_empty())
+        && let Ok(rest) = root.strip_prefix(home)
+    {
+        if rest.as_os_str().is_empty() {
+            return "~".to_string();
         }
+        return Path::new("~").join(rest).display().to_string();
     }
     root.display().to_string()
 }

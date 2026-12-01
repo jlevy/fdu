@@ -120,21 +120,25 @@ If it passes, CI should.
 It runs the same build-feature combinations CI does, notably `--no-default-features`,
 which is how library consumers build and is otherwise never exercised locally.
 
-Give each worktree its own Cargo target directory for handoff gates.
+Give each worktree its own Cargo target directory for handoff gates, and its own build
+directory if `CARGO_BUILD_BUILD_DIR` or `build.build-dir` sets one to a fixed path (a
+`{workspace-path-hash}` template is already per checkout).
 The gates ask cargo where it builds (`cargo metadata`), so a `CARGO_TARGET_DIR` outside
-the checkout works. A shared `CARGO_TARGET_DIR` can reuse workspace artifacts from
-another branch based on source modification times, including a stale core library under
-a different toolchain (`fdu-8whh`). Every Make target that compiles a workspace crate
-first runs `target-owner`, which records the owning checkout in the target directory and
-removes the workspace crates’ fingerprints when another checkout, or an unrecorded one,
-built there last. `make semver-check` builds rustdoc JSON through cargo-semver-checks
-outside the `target-owner` guard, so run it in a target directory this checkout owns.
-A cargo command run outside Make has no such guard: if reusing a target directory that
-way, invalidate the workspace artifacts or refresh all Rust source timestamps first,
-then verify that each tested toolchain recompiles the workspace crates.
-A fast “fresh” result after switching worktrees is not evidence of the new source.
-Keep golden and wheel consumers on that same verified build, and never let another
-worktree overwrite it during the gate.
+the checkout works. A shared target directory can reuse workspace artifacts from another
+branch based on source modification times, including a stale core library under a
+different toolchain (`fdu-8whh`), and so can a shared build directory, where cargo keeps
+its units. Every Make target that compiles a workspace crate first runs `target-owner`,
+which records the owning checkout in cargo’s build directory (the target directory
+unless something moves it) and removes the workspace crates’ build units there when
+another checkout, or an unrecorded one, built there last.
+`make semver-check` builds rustdoc JSON through cargo-semver-checks outside the
+`target-owner` guard, so run it in target and build directories this checkout owns.
+A cargo command run outside Make has no such guard: if reusing a target or build
+directory that way, invalidate the workspace artifacts or refresh all Rust source
+timestamps first, then verify that each tested toolchain recompiles the workspace
+crates. A fast “fresh” result after switching worktrees is not evidence of the new
+source. Keep golden and wheel consumers on that same verified build, and never let
+another worktree overwrite it during the gate.
 
 Neither covers what caching does to an answer over file kinds a fixture does not
 contain. [The correctness runbook](docs/project/guides/correctness-runbook.md) is the
@@ -160,15 +164,16 @@ scope. An opened root always reads it.
 `cfg(target_os = ...)` code is invisible to a single-platform lint run, and this
 repository keeps its audited native API boundaries behind such gates.
 CI lints on ubuntu only, so before `make cross-lint` existed that module had never been
-linted anywhere, and the MSRV job had never checked the Windows-only paths — two of
-which used an API stable since 1.87 against a declared MSRV of 1.85, so a Windows user
-on the minimum could not have built the crate.
+linted anywhere, and nothing checked the Windows-only paths on the declared minimum
+Rust: two of them used an API newer than that minimum, so a Windows user on it could not
+have built the crate.
 
 Run `make cross-lint` after touching anything under a platform gate.
-It checks rather than builds, so no cross-linker is needed:
+It checks rather than builds, so no cross-linker is needed, only the rustup targets in
+the Makefile’s `CROSS_TARGETS`, which [Toolchain Versions](#toolchain-versions)
+installs:
 
 ```shell
-rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc
 make cross-lint
 ```
 
@@ -179,22 +184,86 @@ requires every target in the Makefile’s `CROSS_TARGETS`, and names the
 
 ### Toolchain Versions
 
+fdu’s minimum supported Rust is the toolchain `rust-toolchain.toml` pins.
+`rust-version` in `Cargo.toml` names the same release, and the two move together: when a
+stable Rust release clears the 14-day cool-off, one change moves the pin and the floor
+to it and fixes what the new compiler and Clippy report.
+fdu ships binary wheels with the command line compiled into the same module, so a source
+build is the fallback rather than the main install path, and an older floor cost more
+than it bought: a second toolchain in every gate, hand-written stand-ins for newer
+standard-library APIs, and dependency updates held back.
+Because the floor is the pin, every build and test in `make check` and CI that runs in
+the checkout runs on the floor, and there is no separate MSRV gate.
+The source distribution is the exception by design: it builds outside the checkout, as a
+user’s installer does, where `rust-toolchain.toml` does not reach.
+`make python-sdist-smoke` builds it with rustup’s default toolchain, which CI sets to
+the pin and which on your machine is whatever `rustup default` names, and CI’s
+`sdist-newer-rust` job builds it on the toolchains it names, described below.
+
+Moving the pin touches `channel` in `rust-toolchain.toml`, `rust-version` in
+`Cargo.toml`, every `toolchain:` input in `.github/workflows/`, and the `rustToolchains`
+inventory in [supply-chain-policy.json](supply-chain-policy.json).
+An entry’s `manifest` must be the one its `version` names on static.rust-lang.org
+(`channel-rust-<version>.toml`, or `<date>/channel-rust-beta.toml` for a dated beta),
+and `make supply-chain` checks that manifest’s digest, that its rustc is that release,
+and that its release date has cleared the cool-off.
+It also moves the minimum Rust that [README.md](README.md) states twice and
+[crates/fdu/README.md](crates/fdu/README.md) once, and two comments that cite the floor:
+the one on the `windows-sys` dependency in `crates/fdu-core/Cargo.toml` (std still
+exposes no change time or file identity on Windows) and the std stat audit in
+`crates/fdu-core/src/scan/linux_dents.rs`. Re-check each comment’s claim against the new
+release’s standard library before changing its number.
+`make release-test` fails until `rust-version` and each of these name the pinned
+release. Move the `sdist-newer-rust` job’s stable and beta legs forward in the same
+change.
+
+What the floor cannot cover is a newer Rust.
+A source build uses the user’s toolchain, usually newer than the pin.
+Cargo caps the lints of a crate it downloads, so `cargo install fdu` never fails on a
+new warning, but not of a package it builds from a local path, which is how the source
+distribution builds (and a path dependency or an unpacked crate).
+fdu 0.6.0’s source distribution failed on Rust 1.100 that way, so the published
+manifests deny no warnings: this checkout denies them in `.cargo/config.toml` and CI in
+`RUSTFLAGS`, and neither ships.
+Cargo reads one source of flags, so a `RUSTFLAGS` in your environment, even an empty
+one, replaces the file’s `-D warnings`, as do `CARGO_ENCODED_RUSTFLAGS` and
+`CARGO_TARGET_<triple>_RUSTFLAGS`. The test targets’ `warnings-policy` preflight
+([check-warnings-policy.mjs](scripts/check-warnings-policy.mjs)) refuses any of them
+that lacks `-D warnings`, so that `make check` still predicts CI. A
+`target.<triple>.rustflags` in a personal Cargo configuration replaces it too, and
+nothing checks for that.
+CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
+installer does, on a stable release and a dated beta.
+Every toolchain CI installs must clear the cool-off, as the pin must, so the stable leg
+is the pin, built without this checkout’s configuration.
+A newer stable still inside the cool-off, which users may already have, is covered only
+by `make python-sdist-smoke`, which `make check` runs, and only on a machine whose
+default toolchain is that stable, as the source distribution’s
+[exception to the floor](#toolchain-versions) explains.
+The release inspector refuses an artifact whose manifests or Rust sources deny or forbid
+any compiler lint other than `missing_docs` and `unsafe_code`: `warnings`, every lint
+group, and `deprecated` all grow with each Rust release.
+
 A fresh clone does not have everything `make check` needs, and a container image that
 looks provisioned usually is not.
-Three tools have to be there before the gate runs, each failing in a different target,
-so install them up front rather than discovering them one by one:
+Install these up front rather than discovering them one target at a time.
+The commands assume rustup, and a Node.js that `engines` in [package.json](package.json)
+accepts:
 
 ```shell
 curl -LsSf https://astral.sh/uv/0.12.1/install.sh | sh       # match UV_MIN_VERSION
+rustup toolchain install                                      # what rust-toolchain.toml pins
+rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc \
+  i686-unknown-linux-gnu x86_64-unknown-linux-musl \
+  aarch64-unknown-linux-gnu                                   # CROSS_TARGETS: make cross-lint
 cargo install cargo-deny --locked --version 0.20.2            # make audit
-rustup toolchain install 1.85.0 --profile minimal             # match MSRV
-rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc  # make cross-lint
-rustup +1.85.0 target add x86_64-pc-windows-msvc              # make msrv, Windows leg
 ```
 
-The uv and Rust versions must match `UV_MIN_VERSION` and `MSRV` in the Makefile, which
-are what CI pins; the commands above spell them out for copy-paste, so re-read the
-Makefile rather than trusting these literals if the gate disagrees.
+Run them inside the checkout, where `rust-toolchain.toml` selects the toolchain the
+`rustup` commands act on and `cargo install` builds with, so no default toolchain is
+needed. The uv version must match `UV_MIN_VERSION` in the Makefile, which is what CI
+pins; the command above spells it out for copy-paste, so re-read the Makefile rather
+than trusting the literal if the gate disagrees.
 `node_modules` needs no step: `$(NODE_INSTALL_STAMP)` runs `npm ci` on demand, and the
 supply-chain and module-name checks use only Node built-ins, so they pass on a clone
 that has never run npm.
@@ -233,11 +302,10 @@ The permission fixtures induce a real `EACCES` and the native watch tests wait f
 events, and each fails rather than passing vacuously when the host cannot provide that.
 A process running as root — a container, a Claude Code web session — reads a mode-000
 file anyway, so `make check` there would fail as a dozen scattered panics; the
-`permission-bits` preflight, which `make test`, `make lib-only`, and `make msrv` run
-first, says so once instead.
-Declare such a host unable with `FDU_TEST_ALLOW_NO_PERMISSION_BITS=1`, and a host whose
-event service delivers nothing to a fresh watch with `FDU_TEST_ALLOW_NO_NATIVE_WATCH=1`;
-the affected tests then print a skip.
+`permission-bits` preflight, which `make test` and `make lib-only` run first, says so
+once instead. Declare such a host unable with `FDU_TEST_ALLOW_NO_PERMISSION_BITS=1`, and
+a host whose event service delivers nothing to a fresh watch with
+`FDU_TEST_ALLOW_NO_NATIVE_WATCH=1`; the affected tests then print a skip.
 CI leaves both unset so a passing test proves its assertions ran.
 The watch opt-out covers only the warm-up: once a watch has delivered, its later silence
 is a lost event and fails regardless.

@@ -52,7 +52,7 @@ fn explicit_color_controls_human_output_but_never_json() {
     let skill = run(&["--color", "always", "--skill"]);
     assert!(skill.status.success());
     assert!(!has_ansi(&skill.stdout));
-    assert!(skill.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&skill.stderr), "");
 }
 
 /// A multi-view text report labels each block, and the label follows the colour axis.
@@ -117,12 +117,12 @@ fn explicit_color_also_controls_self_documenting_help() {
     let always = run(&["--color", "always", "--help"]);
     assert!(always.status.success());
     assert!(has_ansi(&always.stdout));
-    assert!(always.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&always.stderr), "");
 
     let never = run(&["--color", "never", "--help"]);
     assert!(never.status.success());
     assert!(!has_ansi(&never.stdout));
-    assert!(never.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&never.stderr), "");
 }
 
 #[test]
