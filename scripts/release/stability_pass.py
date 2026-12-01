@@ -9,14 +9,15 @@ as one command. With the checklist's `COMMIT` and `RELEASE` set, and the QA play
     make release-stability
     make release-stability ARGS="--only qa"     # one stage again, after a host failure
 
-It creates a worktree of the commit with its own Cargo target directory and runs the four
-gates there; builds the candidate wheel from it, installs it into a uv tool directory of
-its own, and requires `fdu --version` to name the commit; runs the installed-CLI QA
-harness, peer agreement (its self-test, then the real trees), the Phase 6 pty probe, and
-the terminal tests against that candidate; builds the correctness runbook's two trees and
-runs its three passes, then both deliberate breaks, each of which must make its script
-exit 1; and writes a dated report and the two summary tables the QA playbook and the
-correctness runbook record, with private paths replaced by labels.
+It creates a worktree of the commit with its own Cargo target directory, which is also its
+build directory, and runs the four gates there; builds the candidate wheel from it,
+installs it into a uv tool directory of its own, and requires `fdu --version` to name the
+commit; runs the installed-CLI QA harness, peer agreement (its self-test, then the real
+trees), the Phase 6 pty probe, and the terminal tests against that candidate; builds the
+correctness runbook's two trees and runs its three passes, then both deliberate breaks,
+each of which must make its script exit 1; and writes a dated report and the two summary
+tables the QA playbook and the correctness runbook record, with private paths replaced by
+labels.
 
 Every path comes from arguments or the environment. Each step's log, and `state.json`,
 which records every result, are under the work directory (default `$RELEASE/stability`),
@@ -523,7 +524,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--target-dir",
         type=Path,
-        help="Cargo target, which is then kept (default: WORK/target, removed after a pass)",
+        help="Cargo target and build directory, which is then kept "
+        "(default: WORK/target, removed after a pass)",
     )
     result.add_argument(
         "--wheels", type=Path, help="install the candidate from these wheels instead of building"
@@ -981,11 +983,15 @@ def made(ctx: Context, what: str) -> None:
 
 
 def build_env(ctx: Context) -> dict[str, str]:
-    """The environment of a build, whose target directory the pass makes when it is its own."""
+    """
+    The environment of a build, whose target directory the pass makes when it is its own.
+    It is the build directory too, so a fixed `build.build-dir` in the caller's Cargo
+    configuration cannot put the pass's build units where another checkout keeps its own.
+    """
     if ctx.config.target is None and not ctx.target.exists():
         ctx.target.mkdir(parents=True)
         made(ctx, "target")
-    return ctx.env(CARGO_TARGET_DIR=str(ctx.target))
+    return ctx.env(CARGO_TARGET_DIR=str(ctx.target), CARGO_BUILD_BUILD_DIR=str(ctx.target))
 
 
 def gate(ctx: Context, name: str) -> Outcome:
