@@ -1294,6 +1294,15 @@ pub struct Index {
     unreadable_control_paths: BTreeSet<PathBuf>,
     freshness_epoch: u64,
     freshness_marks: BTreeMap<PathBuf, FreshnessMark>,
+    /// Scopes the observer could not register a watch for
+    /// ([`InvalidateReason::WatchRegistrationFailed`]).
+    ///
+    /// Nothing inside one produces an event, so a reconciliation that reads it verifies what
+    /// it holds then and does not keep it current. Each reads `Stale` through any
+    /// reconciliation, and keeps the observation gap that says why, until the observer
+    /// reports it watched ([`InvalidateReason::WatchSetupRace`] at or above it) or it is
+    /// removed. Freshness marks cannot carry this: a reconciliation of a scope clears them.
+    unobserved: BTreeSet<PathBuf>,
     /// Coherent opened-root state. Detached indexes retain the settled default and do
     /// not acquire live identity or worker ownership by carrying this value.
     state: IndexState,
@@ -2457,6 +2466,7 @@ impl Index {
             stale_maxima: BTreeSet::new(),
             freshness_epoch: 0,
             freshness_marks: BTreeMap::new(),
+            unobserved: BTreeSet::new(),
             state: IndexState::default(),
             issues: Vec::new(),
             issue_epochs: Vec::new(),
@@ -2732,11 +2742,19 @@ impl Index {
     }
 
     /// Trust state for one subtree, including any stale descendant it contains.
+    ///
+    /// A scope the observer cannot watch is `Stale` at least, whatever its marks say.
     pub fn freshness_at(&self, path: &Path) -> Freshness {
+        let unobserved = self
+            .unobserved
+            .iter()
+            .any(|scope| path.starts_with(scope) || scope.starts_with(path))
+            .then_some(Freshness::Stale);
         self.freshness_marks
             .iter()
             .filter(|(marked, _)| path.starts_with(marked) || marked.starts_with(path))
             .map(|(_, mark)| mark.state)
+            .chain(unobserved)
             .max_by_key(|state| state.rank())
             .unwrap_or(Freshness::Fresh)
     }
@@ -2971,6 +2989,17 @@ impl Index {
                     let previous_index_state = self.state;
                     let previous = self.freshness_at(path);
                     self.pending_invalidations.push((path.clone(), *reason));
+                    match reason {
+                        InvalidateReason::WatchRegistrationFailed => {
+                            self.unobserved.insert(path.clone());
+                        }
+                        // Watched now, so what is below is observed from here on; the
+                        // reconciliation this requests retires the gaps that said not.
+                        InvalidateReason::WatchSetupRace => {
+                            self.unobserved.retain(|scope| !scope.starts_with(path));
+                        }
+                        _ => {}
+                    }
                     self.mark_unfresh(path, Freshness::Stale);
                     let current = self.freshness_at(path);
                     self.state.freshness = self.published_freshness();
@@ -2979,6 +3008,7 @@ impl Index {
                         InvalidateReason::WatchOverflow
                             | InvalidateReason::UnpairedRename
                             | InvalidateReason::WatchSetupRace
+                            | InvalidateReason::WatchRegistrationFailed
                             | InvalidateReason::VerificationFailed
                             | InvalidateReason::UnknownAncestry
                             | InvalidateReason::WatchContention
@@ -3484,18 +3514,24 @@ impl Index {
     /// filled the issue bound ahead of the issues that explain a partial answer. That the
     /// gap happened stays in the change history, as the `Invalidated` change that opened it.
     ///
-    /// Two kinds of issue survive. An issue without a path cannot be placed under the pass.
-    /// And an issue published at or after `started_at` came from a pass that closed while
+    /// Three kinds of issue survive. An issue without a path cannot be placed under the
+    /// pass. An issue published at or after `started_at` came from a pass that closed while
     /// this one ran, or a gap opened while it ran, which this pass did not read past: the
     /// issue is stamped with the same epoch as that pass's mark so the two survive together.
-    /// The omitted count stays: what it counted was never retained.
+    /// And the gap of a scope the observer could not register a watch for (see
+    /// [`Self::unobserved`]) says that nothing there will report a change, which a read does
+    /// not make untrue: it stays until the observer reports the scope watched or the scope
+    /// is removed, and a pass after that retires it. The omitted count stays: what it
+    /// counted was never retained.
     fn drop_disproven_issues(&mut self, path: &Path, started_at: u64) {
         let mut position = 0;
         while position < self.issues.len() {
             let issue = &self.issues[position];
-            let disproven =
-                issue.path.as_deref().is_some_and(|issue_path| issue_path.starts_with(path))
-                    && self.issue_epochs[position] < started_at;
+            let disproven = issue.path.as_deref().is_some_and(|issue_path| {
+                issue_path.starts_with(path)
+                    && !(issue.kind == crate::IssueKind::ObservationGap
+                        && self.unobserved.contains(issue_path))
+            }) && self.issue_epochs[position] < started_at;
             if disproven {
                 self.issues.remove(position);
                 self.issue_epochs.remove(position);
@@ -6868,6 +6904,32 @@ impl Index {
         true
     }
 
+    /// Drop the unobserved scopes at or below `path`, which is gone: nothing there is left
+    /// to observe, and a directory made there again is registered as it arrives.
+    fn forget_unobserved<C: ConsequenceSink>(&mut self, path: &Path, effects: &mut C) {
+        if !self.unobserved.iter().any(|scope| scope.starts_with(path)) {
+            return;
+        }
+        let previous_index_state = self.state;
+        let previous = self.freshness_at(path);
+        self.unobserved.retain(|scope| !scope.starts_with(path));
+        let current = self.freshness_at(path);
+        self.state.freshness = self.published_freshness();
+        if previous != current {
+            effects.state(|| StateTransition::Freshness {
+                path: path.to_path_buf(),
+                previous,
+                current,
+            });
+        }
+        if previous_index_state != self.state {
+            effects.state(|| StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+    }
+
     fn remove_entry<C: ConsequenceSink>(
         &mut self,
         id: EntryId,
@@ -6875,6 +6937,7 @@ impl Index {
         effects: &mut C,
     ) {
         let removed_root = self.path_of(id).expect("a live entry has a path");
+        self.forget_unobserved(&removed_root, effects);
         self.invalidate_content(&removed_root);
         self.remove_serving_subtree_semantics(id, &removed_root);
         let parent = self.entry(id).parent;
@@ -11851,6 +11914,83 @@ mod tests {
         let (elsewhere, _) = index.begin_reconcile(Path::new("other")).expect("begin");
         finish(&mut index, "other", elsewhere);
         assert_eq!(gaps(&index), [PathBuf::from("late")]);
+    }
+
+    /// The gap of a scope whose watch could not be registered survives the reconciliation
+    /// that reads it, and the scope stays `Stale`: the read is right when it is made, and
+    /// nothing reports a change there afterwards. It goes once the observer reports the
+    /// scope watched and a pass reads it again, or once the scope is removed.
+    #[test]
+    fn a_registration_failure_outlasts_the_reconciliation_that_reads_it() {
+        let root = Path::new("/root");
+        let mut index = Index::new(root);
+        let apply =
+            |index: &mut Index, op: Op| index.apply(&Observation::new(vec![op])).expect("apply");
+        let invalidate = |index: &mut Index, path: &str, reason| {
+            apply(index, Op::InvalidateSubtree { path: PathBuf::from(path), reason });
+        };
+        let reconcile = |index: &mut Index, path: &str| {
+            let (started, _) = index.begin_reconcile(Path::new(path)).expect("begin");
+            index
+                .finish_reconcile(
+                    Path::new(path),
+                    started,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish");
+        };
+        let gaps = |index: &Index| -> Vec<PathBuf> {
+            index
+                .issues()
+                .iter()
+                .filter(|issue| issue.kind == crate::IssueKind::ObservationGap)
+                .filter_map(|issue| issue.path.clone())
+                .collect()
+        };
+        for name in ["new", "gone"] {
+            apply(
+                &mut index,
+                Op::Upsert {
+                    path: PathBuf::from(name),
+                    kind: EntryKind::Dir,
+                    attrs: Attrs::default(),
+                },
+            );
+        }
+
+        invalidate(&mut index, "new", crate::InvalidateReason::WatchRegistrationFailed);
+        reconcile(&mut index, "new");
+        reconcile(&mut index, "");
+        assert_eq!(gaps(&index), [PathBuf::from("new")]);
+        assert_eq!(index.freshness_at(Path::new("new")), Freshness::Stale);
+        assert_eq!(index.freshness_at(Path::new("other")), Freshness::Fresh);
+        assert_eq!(index.state().freshness, Freshness::Stale);
+        assert_eq!(index.state().coverage, Coverage::Complete);
+
+        // Reported watched: the pass that follows retires the gap, and the scope is fresh.
+        invalidate(&mut index, "new", crate::InvalidateReason::WatchSetupRace);
+        reconcile(&mut index, "new");
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+
+        // Removed: nothing is left to observe.
+        invalidate(&mut index, "gone", crate::InvalidateReason::WatchRegistrationFailed);
+        reconcile(&mut index, "gone");
+        assert_eq!(index.state().freshness, Freshness::Stale);
+        let removed = apply(&mut index, Op::Remove { path: PathBuf::from("gone") });
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+        assert!(
+            removed.commit.expect("the removal commits").state.iter().any(|transition| matches!(
+                transition,
+                StateTransition::IndexState { current, .. } if current.freshness == Freshness::Fresh
+            )),
+            "the removal publishes the freshness it restores"
+        );
+        reconcile(&mut index, "");
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
     }
 
     #[test]
