@@ -329,7 +329,8 @@ because a push to `main` is its one writer, as
 Given that, a hit, a miss, or an eviction changes how long a job takes and never what it
 checks.
 The supply-chain gate refuses a cache step in any other shape, and any cache in a
-workflow without a `pull_request` trigger.
+workflow without a `pull_request` trigger, which must also set `cache-mode: none` so
+that GitHub refuses one too.
 Each job’s timeout comes from measured run times, as `ci.yml` and `release.yml` record
 beside each; raise one only with a new measurement.
 The supply-chain gate refuses a job in any workflow without one, and any workflow whose

@@ -590,6 +590,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+cache-mode: none
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -631,6 +632,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+cache-mode: none
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -671,6 +673,7 @@ on:
     - cron: "17 3 * * *"
 permissions:
   contents: read
+cache-mode: none
 jobs:
   soak:
     runs-on: ubuntu-latest
@@ -686,6 +689,7 @@ on:
         - cron: "17 3 * * *"
 permissions:
     contents: read
+cache-mode: none
 jobs:
     soak:
         runs-on: ubuntu-latest
@@ -721,6 +725,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+cache-mode: none
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -738,6 +743,7 @@ on:
   workflow_call:
 permissions:
   contents: read
+cache-mode: none
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -799,6 +805,32 @@ jobs:
       ]),
     /ci\.yml: job build calls a reusable workflow, which the pull-request rules would not read/,
   );
+});
+
+// GitHub enforces `cache-mode` with scoped cache tokens, so `none` holds even where the
+// text rules above could be talked past.
+test("a workflow without a pull_request trigger has GitHub refuse every cache too", () => {
+  const release = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+cache-mode: none # GitHub refuses every cache restore and save
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: cargo build --locked
+`;
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text }]);
+  const refused = /must set `cache-mode: none` at its top level, and no job may set another/;
+  assert.doesNotThrow(check(release));
+  assert.throws(check(release.replace(/^cache-mode: .*\n/m, "")), refused);
+  for (const mode of ["read", "write", '"none"']) {
+    assert.throws(check(release.replace("cache-mode: none", `cache-mode: ${mode}`)), refused, mode);
+  }
+  assert.throws(check(release.replace("    timeout-minutes: 10\n", "$&    cache-mode: write\n")), refused);
 });
 
 test("every provenance job runs the supply-chain tests make supply-chain runs", () => {

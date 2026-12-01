@@ -550,6 +550,15 @@ function validateNoCache(workflowPath, text) {
         "may not restore or save a cache",
     );
   }
+  // GitHub enforces `cache-mode` with scoped cache tokens, so `none` refuses a cache that
+  // a respelling could carry past the text rules above. A job's own `cache-mode` would
+  // override it.
+  if (!/^cache-mode: none[ \t]*(?:#.*)?$/m.test(text) || /^[ \t]+cache-mode:/m.test(text)) {
+    fail(
+      `${workflowPath}: a workflow without a pull_request trigger must set \`cache-mode: none\` ` +
+        "at its top level, and no job may set another",
+    );
+  }
 }
 
 /**

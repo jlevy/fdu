@@ -27,9 +27,10 @@ scope), and a pull request that edits its workflow to save anyway writes a cache
 scopes to that pull request, which `main` and other pull requests never restore.
 The validator holds each cache step to that shape at the cache action’s reviewed
 revision, refusing any step line it cannot read, and refuses every cache in a workflow
-without a `pull_request` trigger, such as `release.yml`. GitHub API checks use
-`GITHUB_TOKEN` or `GH_TOKEN` when explicitly provided and otherwise reuse the local
-GitHub CLI credential without invoking a shell or printing it.
+without a `pull_request` trigger, such as `release.yml`, which must also set
+`cache-mode: none` so that GitHub refuses one as well.
+GitHub API checks use `GITHUB_TOKEN` or `GH_TOKEN` when explicitly provided and
+otherwise reuse the local GitHub CLI credential without invoking a shell or printing it.
 CI passes only its read-only workflow token to the provenance step, avoiding the shared
 unauthenticated API quota without broadening repository permissions.
 

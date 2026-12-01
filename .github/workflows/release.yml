@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# A release builds from its locked sources alone, never from what CI compiled, so no job
+# here restores or saves a cache. GitHub enforces `none` with scoped cache tokens, and the
+# supply-chain gate requires it of every workflow without a pull_request trigger.
+cache-mode: none
+
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
