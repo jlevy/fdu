@@ -217,8 +217,9 @@ manifests deny no warnings: this checkout denies them in `.cargo/config.toml` an
 `RUSTFLAGS`, and neither ships.
 Cargo reads one source of flags, so a `RUSTFLAGS` in your environment, even an empty
 one, replaces the file’s `-D warnings`, as do `CARGO_ENCODED_RUSTFLAGS` and
-`CARGO_TARGET_<triple>_RUSTFLAGS`. The test targets’ `warnings-policy` preflight refuses
-any of them that lacks `-D warnings`, so that `make check` still predicts CI. A
+`CARGO_TARGET_<triple>_RUSTFLAGS`. The test targets’ `warnings-policy` preflight
+([check-warnings-policy.mjs](scripts/check-warnings-policy.mjs)) refuses any of them
+that lacks `-D warnings`, so that `make check` still predicts CI. A
 `target.<triple>.rustflags` in a personal Cargo configuration replaces it too, and
 nothing checks for that.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s

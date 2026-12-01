@@ -144,28 +144,13 @@ PERMISSION_FIXTURE_TARGETS := rust-test lib-only
 
 $(PERMISSION_FIXTURE_TARGETS): permission-bits
 
-# .cargo/config.toml denies warnings for every build in this checkout, but cargo takes its
-# flags from one source: RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, or a
-# CARGO_TARGET_<triple>_RUSTFLAGS in the environment replaces that setting, even when it
-# is empty. (CARGO_BUILD_RUSTFLAGS is the file's own setting, and adds to it.)
-# `make clippy` passes `-D warnings` itself; the test targets rely on the file, so under,
-# say, RUSTFLAGS="-C target-cpu=native" they would pass a warning that CI, whose RUSTFLAGS
-# carries `-D warnings`, refuses, and `make check` would stop predicting CI. Refuse such
-# an environment once, before the first test target compiles.
+# .cargo/config.toml denies warnings for every build in this checkout, but a RUSTFLAGS,
+# CARGO_ENCODED_RUSTFLAGS, or CARGO_TARGET_<triple>_RUSTFLAGS in the environment replaces
+# that setting. Refuse one that lacks `-D warnings` once, before the first test target
+# compiles, so `make check` keeps predicting CI. scripts/check-warnings-policy.mjs
+# explains the rule, and its test pins what passes.
 warnings-policy:
-	@status=0; \
-	for var in $$(env | grep -E -o '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS)=' | sed 's/=$$//'); do \
-		value="$$(printenv "$$var" | tr '\037' ' ')"; \
-		case " $$value " in \
-			*" -D warnings "*|*" -Dwarnings "*|*" --deny warnings "*|*" --deny=warnings "*) ;; \
-			*) echo "error: $$var=\"$$value\" replaces the -D warnings in .cargo/config.toml."; status=1;; \
-		esac; \
-	done; \
-	if [ "$$status" -ne 0 ]; then \
-		echo "       Builds here would then pass a warning CI refuses. Add -D warnings to it, or"; \
-		echo "       unset it, and run make $(if $(MAKECMDGOALS),$(MAKECMDGOALS),check) again."; \
-	fi; \
-	exit "$$status"
+	@$(NODE) scripts/check-warnings-policy.mjs "$(if $(MAKECMDGOALS),$(MAKECMDGOALS),check)"
 
 # Every target that compiles the crates without passing `-D warnings` itself.
 WARNINGS_POLICY_TARGETS := rust-test lib-only
