@@ -27,35 +27,31 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It decides from the entry’s portable path and retained facts, which are everything a
   selection reads, whether the selection admits it, and builds a native path, a portable
   path, and a classification only for the rows it returns.
-  Counting the 300,002 files of a 301,107-entry synthetic tree fell from 358 to 48 ms
-  and from 2,044,678 allocations to 3, and listing them as full rows from 447 to 315 ms,
-  on a loaded four-core Linux VM in paired cells of 7 pairs; a listing of 51,107 entries
-  took 25% less time over 15 pairs.
+  An entry such a read skips no longer allocates: counting the 300,002 files of a
+  301,107-entry synthetic tree allocates 3 times on the reading thread, where it
+  allocated 2,044,678 times.
   No answer, `Work` counter, or public API changed.
 
 - A row an opened root returns, in a flat or tree page, now costs two allocations, its
-  native path and its portable path, where it cost about six.
+  native path and its portable path, and no reallocation.
   Its classification shares the registry’s strings instead of copying up to five of
   them, so a name copies only a logical extension the registry does not declare; its
   native path is built in one buffer sized before it is filled; and a File Rollup
   registry folds a capitalized basename on the stack rather than in a copy.
   Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
-  290,120 allocations and 99,949 reallocations to 105,139 and none, and took 25% less
-  time over 15 pairs on a loaded four-core Linux VM. No answer or public API changed.
+  290,120 allocations and 99,949 reallocations to 105,139 and none.
+  No answer or public API changed.
 
-- Python reads an opened root’s rows faster (`OpenedIndex.read` of `Flat`, `Tree`, and
-  `Lookup`). Each row crosses from the native module as a positional tuple and becomes
-  the same frozen `Entry`, `Attributes`, `NameClassification`, and
+- Python decodes an opened root’s rows with less work (`OpenedIndex.read` of `Flat`,
+  `Tree`, and `Lookup`). Each row crosses from the native module as a positional tuple
+  and becomes the same frozen `Entry`, `Attributes`, `NameClassification`, and
   `PartitionRollUpSummary` without its fields being looked up by name and checked again,
   where it crossed as three dictionaries.
-  Reading the 50,002 files of a 51,107-entry synthetic tree as full rows took 415 ms
-  instead of 720 ms, the medians of three runs of five on a loaded four-core Linux VM,
-  and returned identical rows.
   No public type or value changed.
 
-- A filtered report walks a retained index faster on every route that walks one: the
-  command line’s filtered reports and `--watch` repaints, Rust `query::report`, Python
-  `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
+- A filtered report does less work per entry on every route that walks a retained index:
+  the command line’s filtered reports and `--watch` repaints, Rust `query::report`,
+  Python `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
   directory, not once per entry, whether its children’s ignore classification is known.
   It spells each child’s path into reused buffers, extending an opened read’s escaped
   path from its parent’s rather than escaping the whole path again, and builds a row
@@ -63,11 +59,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It files each counted file under the extension bucket the index already interned for
   it. A bounded `files`, `largest`, or `recent` view picks its rows without copying and
   sorting every candidate.
-  One read of eight filtered reports (summary, extensions, types, unignored types, the
-  oldest file, and five windowed summaries) took 440 ms instead of 731 over a
-  51,107-entry synthetic tree, and 3.5 s instead of 5.9 s over 301,107 entries, in
-  paired cells of 15 and 7 pairs on a loaded four-core Linux VM, with half the
-  allocations and 44% fewer instructions.
+  On an opened root, one read of eight filtered reports (summary, extensions, and types
+  together; unignored types; the oldest file; and five windowed file summaries) made
+  1,123,419 allocations instead of 2,246,548 over a 51,107-entry synthetic tree and
+  6,590,258 instead of 13,213,387 over 301,107 entries, and ran 790,486,376 instructions
+  instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
 ### Fixed
@@ -78,9 +74,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   entry. At the largest work allowance, one million, a filtered files listing was refused
   above about 333,000 entries and a tree with extensions above 250,000; a listing now
   answers until its walk and its matches exceed the allowance.
-  `Work.rows_visited` reports the rows a report read, and a report refused before it
-  reads anything reports none, where it claimed its whole allowance; one the shaping
-  takes over its allowance is refused with the rows it read.
+  A tree is admitted when the children of every directory its walk kept fit the
+  allowance, and charged the children it examined, which its share, depth, and breadth
+  bounds can make fewer; either is at most one pass.
+  A tree over a root still discovering, or one whose scan depth left a subtree unlisted,
+  is also charged the pass that measures its subtrees, which it always made.
+  `Work.rows_visited` reports the rows a report read, and no report reads past its
+  allowance: one refused before it reads anything reports none, where it claimed its
+  whole allowance, and one whose views could shape more than its walk leaves is refused
+  after the walk, before any view shapes it, and reports the walk.
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
   observing opened root) fails naming the path it refused, which for a backend that

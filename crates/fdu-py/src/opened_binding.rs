@@ -676,6 +676,10 @@ fn partition_rollup_dict(
 /// module ship in one wheel, so the order is the contract, and `_entry` builds the public
 /// dataclasses from it without looking up or re-checking a key. The fields and nesting
 /// are `Entry`'s, `Attributes`', `NameClassification`'s, and `PartitionRollUpSummary`'s.
+/// Nothing here checks the order: `tests/test_opened_rows.py` does, with a value for every
+/// field of a row that no other field has. A roll-up also crosses by name, in
+/// `partition_rollup_dict` for the `RollUp` projection, so a field added to `RollUpSummary`
+/// belongs in both.
 fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, PyAny>> {
     let attrs = entry.attrs;
     let classification = entry.classification.as_ref().map(|classification| {

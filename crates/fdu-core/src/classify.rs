@@ -689,9 +689,11 @@ impl TypeRegistry {
     fn by_filename(&self, name: &str) -> Option<&TypeRule> {
         let index = self.by_filename.get(name).or_else(|| {
             // A File Rollup registry also matches the name folded to lowercase. Folding a
-            // name with no ASCII capital changes nothing, so that name has already missed;
-            // any other is folded on the stack, which holds every name a filesystem
-            // allows, rather than in a copy allocated for every file a registry misses.
+            // name with no ASCII capital changes nothing, so that name has already missed.
+            // Any other is folded on the stack rather than in a copy allocated for every
+            // file a registry misses. The buffer holds any name of at most 255 bytes, which
+            // is every name on Linux; a longer one, which an NTFS name of 255 UTF-16 units
+            // can be, is folded in a copy.
             if !self.case_insensitive_filenames || !name.bytes().any(|b| b.is_ascii_uppercase()) {
                 return None;
             }
