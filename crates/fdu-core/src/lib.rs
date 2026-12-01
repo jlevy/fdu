@@ -1839,20 +1839,20 @@ mod tests {
         let (_, cold_report) = open_fixture(dir.path(), &auto).expect("cold analyzed open");
         assert!(cold_report.is_complete());
         assert_eq!(cold_report.analysis.expect("analysis").lines.invalid_utf8, 1);
-        assert!(cold_report.error_messages().is_empty());
+        assert_eq!(cold_report.error_messages(), Vec::<String>::new());
 
         let (_, warm_report) = open_fixture(dir.path(), &auto).expect("warm analyzed open");
         assert_eq!(warm_report.content_cache.hits, 1);
         assert_eq!(warm_report.content_cache.coverage_exclusions, 1);
         assert_eq!(warm_report.analysis.expect("analysis").candidates, 0);
         assert!(warm_report.is_complete());
-        assert!(warm_report.error_messages().is_empty());
+        assert_eq!(warm_report.error_messages(), Vec::<String>::new());
 
         let only = OpenFixture { stale_ok: true, ..auto };
         let (_, cached_report) = open_fixture(dir.path(), &only).expect("cache-only analyzed open");
         assert_eq!(cached_report.content_cache.coverage_exclusions, 1);
         assert!(cached_report.is_complete());
-        assert!(cached_report.error_messages().is_empty());
+        assert_eq!(cached_report.error_messages(), Vec::<String>::new());
     }
 
     #[test]
