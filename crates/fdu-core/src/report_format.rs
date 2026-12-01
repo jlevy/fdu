@@ -3361,7 +3361,10 @@ fn stale_fields(reason: crate::StaleReason) -> [(&'static str, CacheField); 2] {
 fn content_field(content: &crate::ContentStatus) -> CacheField {
     use crate::ContentState;
 
-    let unit = content.unit.map_or(CacheField::Null, |unit| CacheField::Text(unit.label().into()));
+    let unit = content
+        .unit
+        .as_ref()
+        .map_or(CacheField::Null, |unit| CacheField::Text(unit.label().into()));
     let mut fields = vec![
         ("unit", unit),
         ("bytes", CacheField::Count(content.bytes)),
@@ -3885,7 +3888,7 @@ mod tests {
             path: PathBuf::from("e.fdu"),
             bytes: 50,
             content: vec![ContentStatus {
-                unit: Some(crate::content::ContentUnit::Lines),
+                unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Lines)),
                 bytes: 9,
                 state: ContentState::Current(ContentInfo { identity: content, records: 2 }),
             }],
@@ -3979,7 +3982,7 @@ mod tests {
         }
         // A sidecar this build cannot serve is named in text too.
         let stale = ContentStatus {
-            unit: Some(crate::content::ContentUnit::Code),
+            unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Code)),
             bytes: 9,
             state: ContentState::Stale(crate::StaleReason::OtherEngine),
         };

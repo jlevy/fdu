@@ -72,11 +72,19 @@ fn main() {
                 bytes: u64::MAX,
                 content: vec![
                     fdu_core::ContentStatus {
-                        unit: Some(fdu_core::content::ContentUnit::Code),
+                        unit: Some(fdu_core::SidecarUnit::Known(
+                            fdu_core::content::ContentUnit::Code,
+                        )),
                         bytes: u64::MAX,
                         state: fdu_core::ContentState::Stale(fdu_core::StaleReason::NewerFormat {
                             version: u32::MAX,
                         }),
+                    },
+                    // A unit a later build added, which this one names only by its label.
+                    fdu_core::ContentStatus {
+                        unit: Some(fdu_core::SidecarUnit::Unknown("structure".into())),
+                        bytes: u64::MAX,
+                        state: fdu_core::ContentState::Stale(fdu_core::StaleReason::OtherEngine),
                     },
                     fdu_core::ContentStatus {
                         unit: None,

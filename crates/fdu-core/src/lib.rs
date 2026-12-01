@@ -107,8 +107,8 @@ pub use crate::watch_session as session;
 pub use crate::admission::HiddenPolicy;
 pub use crate::cache::{
     CachePaths, CacheScope, CacheState, CacheStatus, ClearSummary, ContentInfo, ContentState,
-    ContentStatus, LeftoverKind, SnapshotInfo, StaleReason, cache_status, clear_all_caches,
-    clear_cache, list_caches,
+    ContentStatus, LeftoverKind, SidecarUnit, SnapshotInfo, StaleReason, cache_status,
+    clear_all_caches, clear_cache, list_caches,
 };
 pub use crate::capacity::{CapacityObservation, ObservedVolume, VolumeCapacity, observe_capacity};
 pub use crate::control::{

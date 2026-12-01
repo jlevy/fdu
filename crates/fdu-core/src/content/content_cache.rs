@@ -51,6 +51,10 @@ const TRAILER: &[u8; 8] = b"FDUCTEND";
 /// the entry tier the records were analyzed over, which holds their type rules, then the
 /// analyzer set, the options fingerprint, and the analyzers.
 const FORMAT_VERSION: u32 = 9;
+/// The first format that names each sidecar for its unit. Every earlier one kept every
+/// unit in one sidecar under the snapshot's unlabelled name, so a sidecar's version says
+/// which of the two names it was written under.
+const FIRST_UNIT_SET_FORMAT: u32 = 9;
 const CHECKSUM_BYTES: usize = 4;
 /// The largest sidecar of one unit that is written or read: each unit's set has its own.
 const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
@@ -221,6 +225,7 @@ fn save_units_within(
     let paths = crate::cache::CachePaths::from_metadata(snapshot_path);
     let mut first_failure = None;
     let mut over_bound = Vec::new();
+    let mut lines_over_bound = false;
     for unit in units {
         match encode_unit(index, &identity.unit(unit), unit, &records, limits) {
             Ok(Ok(image)) => {
@@ -229,16 +234,20 @@ fn save_units_within(
                     first_failure.get_or_insert(error);
                 }
             }
-            Ok(Err(bound)) => over_bound.push(format!("{} {bound}", unit.label())),
+            Ok(Err(bound)) => {
+                lines_over_bound |= unit == ContentUnit::Lines;
+                over_bound.push(format!("{} {bound}", unit.label()));
+            }
             Err(error) => {
                 first_failure.get_or_insert(error);
             }
         }
     }
     // Format 8 kept every unit in one file this build never reads; it goes with the first
-    // write of this format, and only when fdu's magic says the file is fdu's.
+    // write of this format, and only when fdu's magic and an earlier format's version say
+    // the file is that one rather than another snapshot's set under the same name.
     let legacy = paths.legacy_analysis();
-    if first_failure.is_none() && content_sidecar_bytes(&legacy)?.is_some() {
+    if first_failure.is_none() && paired_sidecar_bytes(&legacy, false)?.is_some() {
         match fs::remove_file(&legacy) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -248,11 +257,14 @@ fn save_units_within(
     if let Some(error) = first_failure {
         return Err(error);
     }
+    // Every other unit's records are composed onto the lines set's, so without a new lines
+    // set the files it would have held are read again for every unit, not one.
+    let again = if lines_over_bound { "for every unit" } else { "for those units" };
     if over_bound.is_empty() {
         Ok(())
     } else {
         Err(Error::Snapshot(format!(
-            "content sidecar not written, so the next run reads those files again: {}",
+            "content sidecar not written, so the next run reads those files again {again}: {}",
             over_bound.join("; ")
         )))
     }
@@ -578,6 +590,27 @@ impl Slot {
 /// older-format sidecar is still fdu's, and it goes when its snapshot goes. Only a regular
 /// file is opened, so a symbolic link is never followed out of the cache directory.
 pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
+    Ok(sidecar_prologue(path)?.map(|(bytes, _)| bytes))
+}
+
+/// The size of the content sidecar at `path` when a snapshot pairs with it under that name:
+/// any of fdu's sidecars at a name with a unit label (`labelled`), and only one of format 8
+/// or earlier at the unlabelled name.
+///
+/// The unlabelled name of one metadata path can be a unit's sidecar of another: that of
+/// `foo.lines` is the lines set of `foo`. Format 8 and earlier wrote only unlabelled names
+/// and every later format only labelled ones, so a sidecar there of a later format is the
+/// other snapshot's set, and the status, save, and clear of this one leave it alone. A file
+/// that ends before its version is fdu's and serves no one, so it is claimed either way.
+pub(crate) fn paired_sidecar_bytes(path: &Path, labelled: bool) -> Result<Option<u64>> {
+    Ok(sidecar_prologue(path)?.and_then(|(bytes, version)| {
+        (labelled || version.is_none_or(|version| version < FIRST_UNIT_SET_FORMAT)).then_some(bytes)
+    }))
+}
+
+/// The size of the content sidecar at `path` and its format version, when fdu wrote the
+/// file there; the version is `None` when the file ends before it.
+fn sidecar_prologue(path: &Path) -> Result<Option<(u64, Option<u32>)>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -591,30 +624,39 @@ pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
-    let mut magic = [0u8; MAGIC.len()];
-    match file.read_exact(&mut magic) {
-        Ok(()) => Ok((&magic == MAGIC).then_some(metadata.len())),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(error) => Err(Error::io(path, error)),
+    let mut prologue = Vec::new();
+    if !read_more(&mut file, &mut prologue, MAGIC.len()).map_err(|error| Error::io(path, error))?
+        || prologue != MAGIC
+    {
+        return Ok(None);
     }
+    let version = read_more(&mut file, &mut prologue, 4)
+        .map_err(|error| Error::io(path, error))?
+        .then(|| u32::from_le_bytes(prologue[MAGIC.len()..].try_into().expect("four bytes")));
+    Ok(Some((metadata.len(), version)))
 }
 
 /// Identify the content sidecar at `path`, which holds `unit`'s set or, for `None`, every
 /// unit's in the single sidecar of format 8 and earlier, by its contents; or return `None`
-/// when no sidecar fdu wrote is there.
+/// when no sidecar fdu wrote is there, or the one there is not of that kind.
 ///
-/// Mirrors [`crate::snapshot::identify`]. The magic alone decides whether the file is fdu's
-/// sidecar, as [`content_sidecar_bytes`] decides it for pairing and clearing; the rest of
-/// the header decides whether this build can serve it. Every sidecar format puts its
-/// version after the magic, and format 5 put the engine fingerprint after the version, so
-/// a sidecar from another release is recognized as stale rather than mistaken for a
-/// foreign file. Only the bounded header and the trailer are read, never the records, and
-/// only a regular file is opened, so a symbolic link is never followed out of the cache
+/// Mirrors [`crate::snapshot::identify`]. The magic decides whether the file is fdu's
+/// sidecar and its version whether it is the kind its name pairs with, as
+/// [`paired_sidecar_bytes`] decides both for clearing; the rest of the header decides
+/// whether this build can serve it. Every sidecar format puts its version after the magic,
+/// and format 5 put the engine fingerprint after the version, so a sidecar from another
+/// release is recognized as stale rather than mistaken for a foreign file. A unit this
+/// build does not know is stale whatever its header says, since this build never reads its
+/// set. Only the bounded header and the trailer are read, never the records, and only a
+/// regular file is opened, so a symbolic link is never followed out of the cache
 /// directory.
 pub(crate) fn identify_sidecar(
     path: &Path,
-    unit: Option<ContentUnit>,
+    unit: Option<crate::cache::SidecarUnit>,
 ) -> Result<Option<crate::cache::ContentStatus>> {
+    if paired_sidecar_bytes(path, unit.is_some())?.is_none() {
+        return Ok(None);
+    }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -629,6 +671,12 @@ pub(crate) fn identify_sidecar(
         Err(error) => return Err(Error::io(path, error)),
     };
     let state = identify_sidecar_contents(&mut file).map_err(|error| Error::io(path, error))?;
+    let state = state.map(|state| match (&unit, state) {
+        (Some(crate::cache::SidecarUnit::Unknown(_)), crate::cache::ContentState::Current(_)) => {
+            crate::cache::ContentState::Stale(crate::cache::StaleReason::Unreadable)
+        }
+        (_, state) => state,
+    });
     Ok(state.map(|state| crate::cache::ContentStatus { unit, bytes: metadata.len(), state }))
 }
 
@@ -1894,11 +1942,18 @@ mod tests {
 
         let over_records = SetLimits { records: 1, ..SetLimits::SHIPPED };
         let error = save_units_within(&index, &cache, every, over_records).expect_err("bounded");
+        // Without a lines set, no other unit's record can be composed, so the warning says
+        // the files are read again for every unit.
+        assert!(error.to_string().contains("again for every unit"), "{error}");
         for unit in ContentUnit::ALL {
             assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
             let named = format!("{} set holds 2 records, over its limit of 1", unit.label());
             assert!(error.to_string().contains(&named), "{named} in {error}");
         }
+        let code_only = ContentUnits::of(AnalysisSet::NONE.with_code())
+            .without(ContentUnits::of(AnalysisSet::NONE.with_lines()));
+        let error = save_units_within(&index, &cache, code_only, over_records).expect_err("over");
+        assert!(error.to_string().contains("again for those units"), "{error}");
 
         save_content_cache(&index, &cache).expect("within the shipped bounds");
         let size = |unit| fs::metadata(sidecar(&cache, unit)).expect("written").len();
@@ -1939,11 +1994,48 @@ mod tests {
         save_content_cache(&index, &snapshot).expect("save");
         assert!(!legacy.exists(), "the first save of this format removes it");
         for unit in [LINES, CODE] {
-            let status = identify_sidecar(&content_cache_path(&snapshot, unit), Some(unit))
-                .expect("identify")
-                .expect("written");
-            assert_eq!(status.unit, Some(unit));
+            let status = identify_sidecar(
+                &content_cache_path(&snapshot, unit),
+                Some(crate::cache::SidecarUnit::Known(unit)),
+            )
+            .expect("identify")
+            .expect("written");
+            assert_eq!(status.unit, Some(crate::cache::SidecarUnit::Known(unit)));
             assert!(matches!(status.state, crate::cache::ContentState::Current(_)), "{status:?}");
+        }
+    }
+
+    /// The unlabelled name of one metadata path can be a unit's sidecar of another: that of
+    /// `foo.lines` is the lines set of `foo`, and that of `x.lines.metadata.bin` the lines
+    /// set of `x.metadata.bin`. A set of this format there is the other snapshot's, so the
+    /// status, save, and clear of the first leave it alone.
+    #[test]
+    fn a_legacy_name_holding_another_snapshots_set_is_left_alone() {
+        let profile = AnalysisSet::NONE.with_code();
+        let (root, cache_dir, index) = containment_fixture(profile);
+        for (owner, colliding) in [("foo", "foo.lines"), ("x.metadata.bin", "x.lines.metadata.bin")]
+        {
+            let owner = cache_dir.path().join(owner);
+            let colliding = cache_dir.path().join(colliding);
+            let legacy = crate::cache::CachePaths::from_metadata(&colliding).legacy_analysis();
+            assert_eq!(legacy, sidecar(&owner, LINES), "the two names meet");
+            crate::snapshot::save(&index, &owner).expect("the owner's snapshot");
+            save_content_cache(&index, &owner).expect("the owner's sets");
+            let lines_set = fs::read(sidecar(&owner, LINES)).expect("the owner's lines set");
+
+            crate::snapshot::save(&index, &colliding).expect("the other snapshot");
+            let status = crate::cache::cache_status(&colliding).expect("status");
+            assert!(
+                status.content.iter().all(|content| content.unit.is_some()),
+                "the owner's set is not the other snapshot's legacy sidecar: {status:?}"
+            );
+            save_content_cache(&index, &colliding).expect("the other snapshot's sets");
+            assert_eq!(fs::read(sidecar(&owner, LINES)).expect("kept by a save"), lines_set);
+            assert!(crate::cache::clear_cache(&colliding).expect("clear"));
+            assert_eq!(fs::read(sidecar(&owner, LINES)).expect("kept by a clear"), lines_set);
+
+            let hit = load(&mut scanned(root.path()), request_for(profile), &owner);
+            assert!(hit.usable && hit.hits == 2, "the owner's sets still restore: {hit:?}");
         }
     }
 
