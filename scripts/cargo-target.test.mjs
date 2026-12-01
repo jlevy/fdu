@@ -168,14 +168,30 @@ test("cargo rebuilds a workspace crate once the guard runs for another checkout 
     '[package]\nname = "fdu-probe"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n',
   );
   writeFileSync(join(crate, "src", "lib.rs"), "pub fn probe() {}\n");
+  // Cargo's JSON messages say whether it compiled the probe, whatever CARGO_TERM_COLOR
+  // (CI's is `always`) does to the status lines.
   const compiles = () => {
     const result = spawnSync(
       "cargo",
-      ["build", "--offline", "--manifest-path", join(crate, "Cargo.toml")],
+      [
+        "build",
+        "--offline",
+        "--message-format=json",
+        "--manifest-path",
+        join(crate, "Cargo.toml"),
+      ],
       { cwd: ROOT, encoding: "utf8", env: { ...process.env, CARGO_TARGET_DIR: target } },
     );
     assert.equal(result.status, 0, result.stderr);
-    return /^\s*Compiling fdu-probe\b/m.test(result.stderr);
+    const artifact = result.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line))
+      .find(
+        (message) => message.reason === "compiler-artifact" && message.target?.name === "fdu_probe",
+      );
+    assert(artifact, `cargo reported no artifact for the probe:\n${result.stdout}`);
+    return !artifact.fresh;
   };
   try {
     assert(compiles(), "the first build compiles the probe");
