@@ -13,6 +13,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release `rust-toolchain.toml` pins and every CI job builds with.
   The floor now moves with that pin, to each stable Rust release once it has been public
   for 14 days. Wheels need no Rust, so this concerns only source builds.
+  The lock takes notify 8.2.2 and notify-types 2.3.1, which the old 1.85 floor held
+  back.
 
 ### Fixed
 
