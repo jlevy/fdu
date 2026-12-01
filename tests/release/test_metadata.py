@@ -472,22 +472,27 @@ class MetadataTests(unittest.TestCase):
         # comments state what std did at that release: re-check each claim against the new
         # release's source before changing its number.
         floor = rust_minor(pinned_toolchain())
-        for path, pattern in FLOOR_MENTIONS.items():
+        for path, (pattern, count) in FLOOR_MENTIONS.items():
             text = (ROOT / path).read_text(encoding="utf-8")
             named = [rust_minor(found) for found in re.findall(pattern, text)]
-            self.assertTrue(named, f"{path} no longer matches {pattern!r}")
+            # Every mention, not just one: a reworded second mention would go stale on the
+            # next pin move while the first still matched.
+            self.assertEqual(
+                len(named), count, f"{path} names the floor {len(named)} times, not {count}"
+            )
             self.assertEqual(set(named), {floor}, path)
 
 
 PUBLISH_JOB = "publish"
 
-# Every place outside the build settings that names the Rust floor, as a pattern whose
-# group is the release it names. AGENTS.md (Toolchain Versions) lists them too.
+# Every place outside the build settings that names the Rust floor: a pattern whose group
+# is the release it names, and how many times the file names it. AGENTS.md (Toolchain
+# Versions) lists them too.
 FLOOR_MENTIONS = {
-    "README.md": r"Rust (\d+\.\d+) or newer",
-    "crates/fdu/README.md": r"Rust (\d+\.\d+) or newer",
-    "crates/fdu-core/Cargo.toml": r"Stable Rust \((\d+\.\d+)\)",
-    "crates/fdu-core/src/scan/linux_dents.rs": r"at (\d+\.\d+\.\d+), the toolchain floor",
+    "README.md": (r"Rust (\d+\.\d+) or newer", 2),
+    "crates/fdu/README.md": (r"Rust (\d+\.\d+) or newer", 1),
+    "crates/fdu-core/Cargo.toml": (r"Stable Rust \((\d+\.\d+)\)", 1),
+    "crates/fdu-core/src/scan/linux_dents.rs": (r"at (\d+\.\d+\.\d+), the toolchain floor", 1),
 }
 
 # How every release script runs, in the workflow as in the Makefile's release targets.
