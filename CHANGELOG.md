@@ -96,7 +96,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Work.rows_visited` reports the rows a report read, and no report reads past its
   allowance: one refused before it reads anything reports none, where it claimed its
   whole allowance, and one whose views could shape more than its walk leaves is refused
-  after the walk, before any view shapes it, and reports the walk.
+  after the walk, before any view shapes it, and reports the walk, with the capacity
+  pass a `volumes` view made before the read when it made one.
 
 - A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
   observing opened root) fails naming the path it refused, which for a backend that
