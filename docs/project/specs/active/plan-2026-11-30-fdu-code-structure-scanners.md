@@ -565,7 +565,28 @@ per directory, appear on file and directory rows like the tallies.
 
 ## Implementation Plan
 
-Three phases, each a reviewable pull request or a short stack.
+Three phases, landed as one stack of pull requests on `main`, each layer a review unit
+that `make check` passes on its own.
+The research and this plan (PR #229) are the bottom layer.
+Beads are not PRs; each layer names the beads it closes.
+
+| Layer | Pull request | Beads |
+| --- | --- | --- |
+| 0 | Research and this plan | `fdu-daig`, `fdu-zhcm` |
+| 1 | Lean sources classified and their lines counted | `fdu-e1nf`, `fdu-l3eo` |
+| 2 | Per-analyzer content record sets | `fdu-mla0` |
+| 3 | Every requested metric on every row | `fdu-ew7q` |
+| 4 | Scanner framework, structure unit, tallies, and the Python scanner | `fdu-7osi`, `fdu-kxnb`, `fdu-a51g` |
+| 5 | Accuracy harness and speed budget | `fdu-mxr2` |
+| 6 | JavaScript and TypeScript scanner | `fdu-2bdl` |
+| 7 | Rust scanner | `fdu-tloq` |
+| 8 | Lean scanner | `fdu-labw` |
+| 9 | Graph request, `symbols` and `graph` views | `fdu-1a5s` |
+| 10 | Cross-file link pass and `imports` view | `fdu-qkpq` |
+| 11 | Compact export and adapters | `fdu-1blp`, `fdu-gjdc` |
+
+Layers 1 through 3 are phase 1 and need nothing from the design review; layer 4 and
+above wait on it (`fdu-zhcm`). Entity metrics (`fdu-twc0`) come after the stack.
 
 ### Phase 1: Rows, Lean lines, and per-analyzer cache
 
