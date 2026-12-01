@@ -43,7 +43,8 @@ its final head is recorded on it.
 - A checkout of the pull request’s head, with its own Cargo target directory, as
   [AGENTS.md](../../../AGENTS.md#build-and-test) requires, owned by your ordinary user.
 - The [toolchain versions](../../../AGENTS.md#toolchain-versions): uv at the Makefile’s
-  floor, Rust at `MSRV`, and the rustup targets `make cross-lint` checks.
+  floor, the Rust `rust-toolchain.toml` pins, and the rustup targets `make cross-lint`
+  checks.
 - For a pull request that sets the release version, whose pass runs `semver-check`, the
   reviewed `cargo-semver-checks`: the version
   [supply-chain-policy.json](../../../supply-chain-policy.json) inventories, installed

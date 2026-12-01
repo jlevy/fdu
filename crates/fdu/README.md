@@ -48,7 +48,7 @@ Windows x86-64. No Python version is needed in normal use.
 If uv selects free-threaded CPython, such as `3.14t`, retry with `--python 3.14`.
 `uv tool upgrade --no-build fdu` updates a persistent install.
 
-To install the Rust crate from source, use Rust 1.85 or newer:
+To install the Rust crate from source, use Rust 1.100 or newer:
 
 ```shell
 cargo install --locked fdu

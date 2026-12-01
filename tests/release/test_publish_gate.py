@@ -95,8 +95,11 @@ def write_release_set(directory: Path) -> None:
 def write_crate(directory: Path, package: str, content: bytes = b"fixture") -> Path:
     """Write one structurally valid `.crate`, varying its bytes through `content`."""
     path = directory / f"{package}-{VERSION}.crate"
+    manifest = f'[package]\nname = "{package}"\n'.encode()
     with tarfile.open(path, "w:gz") as archive:
-        for name in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md", "src/lib.rs"):
+        for name in ("Cargo.toml", "Cargo.toml.orig"):
+            add_tar(archive, f"{package}-{VERSION}/{name}", manifest)
+        for name in ("LICENSE", "README.md", "src/lib.rs"):
             add_tar(archive, f"{package}-{VERSION}/{name}", content)
     return path
 

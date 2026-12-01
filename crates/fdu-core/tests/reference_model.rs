@@ -714,10 +714,10 @@ fn extension_bucket(name: &OsStr) -> String {
     if extension.len() <= 1 {
         return "(none)".into();
     }
-    if let Some(inner_dot) = stem.rfind('.') {
-        if stem[inner_dot..].eq_ignore_ascii_case(".tar") {
-            return format!(".tar{}", extension.to_ascii_lowercase());
-        }
+    if let Some(inner_dot) = stem.rfind('.')
+        && stem[inner_dot..].eq_ignore_ascii_case(".tar")
+    {
+        return format!(".tar{}", extension.to_ascii_lowercase());
     }
     extension.to_ascii_lowercase()
 }
@@ -1383,7 +1383,7 @@ fn bounded_journal_reports_loss_at_the_same_clock_as_the_model() {
     assert_eq!(actual.truncated, expected_truncated);
     assert_eq!(actual.commits, expected_commits);
     assert!(actual.truncated);
-    assert!(!actual.commits.is_empty());
+    assert_ne!(actual.commits, Vec::<fdu_core::Commit>::new());
 }
 
 #[cfg(unix)]
