@@ -16,18 +16,11 @@ reference.
 - fdu built with its release profile from the change that adds Lean, on macOS arm64.
 - tokei 14.0.0 from Homebrew.
 
-```shell
-tokei --types Lean --output json . > tokei.json
-fdu --cache off --analyze code --view code --size apparent .
-for metric in code_lines comment_lines code_blank_lines; do
-  fdu --cache off --analyze code --view list --sort "$metric" --format json \
-    --limit all --size apparent . > "fdu-$metric.json"
-done
-```
-
-Each fdu list row carries the sorted metric as `sort_value`. Joining the three lists and
-tokei’s `Lean.reports` by path gives each file’s code, comment, and blank lines from
-both tools.
+Each fdu list row carries the sorted metric as `sort_value`.
+[join.py](../../../../explorations/lean-sloc/join.py) joins the three lists and tokei’s
+`Lean.reports` by path into each file’s code, comment, and blank lines from both tools,
+and prints the totals below.
+[Reproducing](#reproducing) has every command.
 
 ## Totals
 
@@ -111,14 +104,55 @@ line, as Lean’s string does.
 
 The join found the 510 files.
 Neither tool looks ahead, so a file’s first k lines carry the counts of those lines, and
-a binary search over k found the first line on which the two tools part in each file.
-For 493 files that line was a multi-line comment’s close followed by `]`. Moving any
-text that follows a `-/` onto a line of its own made those 493 files agree on all three
-counts, and left 17 that did not: exactly the files whose first differing line was
-something else. Each line of those 17 was then counted by both tools as the difference
-between the counts of its file’s first k and first k − 1 lines, which found 395
-differing lines: 3 after a comment closes, 373 in or after a marker inside a string, and
-19 blank lines in strings.
+[firstdiff.py](../../../../explorations/lean-sloc/firstdiff.py) searches k for the first
+line on which the two tools part in each file.
+For 493 files that line was a multi-line comment’s close followed by `]`.
+[neutralize.py](../../../../explorations/lean-sloc/neutralize.py) moved any text that
+follows a `-/` onto a line of its own; counted again, those 493 files agreed on all
+three counts, and 17 did not: exactly the files whose first differing line was something
+else. [alllines.py](../../../../explorations/lean-sloc/alllines.py) then classified each
+line of those 17 with both tools, as the difference between the counts of its file’s
+first k and first k − 1 lines, and found 395 differing lines: 3 after a comment closes,
+373 in or after a marker inside a string, and 19 blank lines in strings.
+Each was read and assigned to its class by hand.
+
+### Reproducing
+
+The scripts read the corpus and the two tools’ reports and write only the outputs named
+on their command lines; run them from a scratch directory outside the checkout, with
+`fdu` built from this repository and tokei 14.0.0 on `PATH`. `$FDU_REPO` is this
+repository’s checkout.
+
+```shell
+git init mathlib4
+git -C mathlib4 fetch --depth 1 https://github.com/leanprover-community/mathlib4 \
+  90d586a3d82a9821cf9b5c784a2743cbe1f65b0f
+git -C mathlib4 checkout --quiet FETCH_HEAD
+scripts="$FDU_REPO/explorations/lean-sloc"
+
+# Count both ways and join (prints the totals and agreement above).
+count() {  # count CORPUS PREFIX
+  (cd "$1" && tokei --types Lean --output json .) > "$2tokei.json"
+  for metric in code_lines comment_lines code_blank_lines; do
+    (cd "$1" && fdu --cache off --analyze code --view list --sort "$metric" \
+      --format json --limit all --size apparent .) > "$2fdu-$metric.json"
+  done
+  python3 -I "$scripts/join.py" "$2tokei.json" "$2fdu-code_lines.json" \
+    "$2fdu-comment_lines.json" "$2fdu-code_blank_lines.json" "$2disagree.tsv"
+}
+count mathlib4 ""
+
+# The first differing line of each of the 510 files (about 2 minutes here).
+python3 -I "$scripts/firstdiff.py" "$(command -v fdu)" mathlib4 disagree.tsv firstdiff.tsv
+
+# Split text after `-/` onto its own line, count again, and keep the 17 still apart.
+python3 -I "$scripts/neutralize.py" mathlib4 disagree.tsv split close-split
+count split split-
+tail -n +2 split-disagree.tsv | cut -f1 > residual.txt
+
+# Every differing line of those 17 (about 2 minutes here).
+python3 -I "$scripts/alllines.py" "$(command -v fdu)" mathlib4 residual.txt residual-lines.tsv
+```
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
