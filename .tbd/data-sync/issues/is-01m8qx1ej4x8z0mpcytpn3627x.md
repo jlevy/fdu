@@ -5,7 +5,7 @@ title: "PR #237 A4: no check enforces timeout-minutes on every pull-request work
 kind: bug
 status: in_progress
 priority: 3
-version: 3
+version: 4
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -13,7 +13,7 @@ parent_id: is-01m8qx12kxy39wa3784f82pm0m
 hold: null
 hold_until: null
 created_at: 2026-12-01T04:15:38.052Z
-updated_at: 2026-12-01T04:25:00.183Z
+updated_at: 2026-12-01T04:26:20.441Z
 started_at: 2026-12-01T04:15:45.855Z
 ---
 Low. .github/workflows/ci.yml:237 (msrv) has none; sdist-newer-rust in #236. Enforce in validateWorkflowSecurity with a negative test; lands after #236 deletes msrv. PR #237, review https://github.com/jlevy/fdu/pull/237#issuecomment-7300432508
@@ -23,6 +23,8 @@ Low. .github/workflows/ci.yml:237 (msrv) has none; sdist-newer-rust in #236. Enf
 Deferred: lands right after PR #236 (claude/fdu-toolchain-modern) merges, because ci.yml's msrv job has no timeout-minutes and #236 deletes it. At ab5036a0 the enforcement would refuse msrv.
 
 Implemented and tested as commit f94019ee (on local branch claude/fdu-ci-fast-a4-held in the shared checkout, parent ab5036a0; never pushed). To land: when #236 has merged, merge origin/main into claude/fdu-ci-fast with a merge commit, cherry-pick f94019ee (or apply the diff below), confirm sdist-newer-rust has timeout-minutes (bead fdu-rwcw gives it 10; add it if main lacks it), run node --test scripts/check-supply-chain.test.mjs and make supply-chain, push, and add an A4 line to a disposition reply on #237. Mutations verified: disabling the timeout check or the job-header refusal each fails "pull-request workflows use least privilege and gate all executable jobs".
+
+Checked 2026-12-01: the merge of ab5036a0 with #236 at e1974703 (tree 2c909776) passes without this commit; with it, the merged tree is refused only for sdist-newer-rust, which has no timeout-minutes at e1974703.
 
 Diff of f94019ee:
  AGENTS.md                           |  5 ++--
