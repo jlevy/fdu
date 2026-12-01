@@ -3,11 +3,11 @@ type: is
 id: is-01m8qaqnm5fs8f5m173899hhwn
 title: "Public types evolve per Q3: mark every extended exhaustive public type #[non_exhaustive], with constructors, once, before item 6, U1, U8, G16, and G1"
 kind: task
-status: in_progress
+status: open
 priority: 1
-version: 12
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
-delegate: claude-code@vm
+delegate: null
 labels: []
 dependencies:
   - type: blocks
@@ -32,7 +32,7 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T02:03:32.216Z
+updated_at: 2026-12-01T02:03:49.679Z
 started_at: 2026-12-01T02:02:31.221Z
 ---
 Implement Q3 of the query-semantics plan (decided 2026-11-30, as recommended; type list completed after review B on jlevy/fdu#223): take the break for every exhaustive public type the two plans extend once, in one step of the recommended order, in the minor release that carries #235 (a layer under #235, or #235 itself for Section), before item 6, U1, U8, G16, G1, G2, G11, or U9 extends any of them.
