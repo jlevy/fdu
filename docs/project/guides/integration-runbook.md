@@ -25,15 +25,15 @@ thing it covers. Every step states what correct looks like, so a failure is unam
 ## 1. Toolchain
 
 ```shell
-rustc --version            # must satisfy rust-toolchain.toml and the MSRV in Cargo.toml
+rustc --version            # must be what rust-toolchain.toml pins, which is the MSRV
 cargo --version
 python3 --version          # 3.12+ for the wheel and benchmark harness
 uv --version               # optional; only the wheel and benchmark steps use it
 node --version             # optional; only the tryscript golden runner uses it
 ```
 
-✅ `rustc` matches the pinned toolchain; the MSRV job in CI uses the same floor, so a
-local version below it will pass here and fail there.
+✅ `rustc` matches the pinned toolchain, which is also the `rust-version` floor in
+`Cargo.toml` and what every CI job builds with; an older one refuses to build.
 
 ## 2. Build
 

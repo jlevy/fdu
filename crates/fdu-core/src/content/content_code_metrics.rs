@@ -327,10 +327,11 @@ impl CodeAccumulator {
     fn finish_line(&mut self) {
         self.scan(true);
         let ends_with_backslash = self.window.last().copied().or(self.last_dropped) == Some(b'\\');
-        if self.syntax.language == Language::C && self.line.c_string_opened {
-            if let State::Quoted { quote: b'"', multiline, .. } = &mut self.state {
-                *multiline = ends_with_backslash;
-            }
+        if self.syntax.language == Language::C
+            && self.line.c_string_opened
+            && let State::Quoted { quote: b'"', multiline, .. } = &mut self.state
+        {
+            *multiline = ends_with_backslash;
         }
         match &mut self.state {
             State::Quoted { multiline: false, escaped: true, .. }
@@ -743,12 +744,12 @@ fn scan_piece(
                     if short(index, width) {
                         break;
                     }
-                    if let Some((character, width)) = leading_utf8_character(rest) {
-                        if super::content_basic_metrics::is_content_whitespace(character) {
-                            line.whitespace_boundary = true;
-                            index += width;
-                            continue;
-                        }
+                    if let Some((character, width)) = leading_utf8_character(rest)
+                        && super::content_basic_metrics::is_content_whitespace(character)
+                    {
+                        line.whitespace_boundary = true;
+                        index += width;
+                        continue;
                     }
                 }
                 if syntax.language == Language::Shell {
@@ -1172,10 +1173,10 @@ fn heredoc_open(language: Language, input: &[u8]) -> Option<(Vec<u8>, bool, bool
     if width == 0 || !tail[0].is_ascii_alphabetic() && tail[0] != b'_' {
         return None;
     }
-    if let Some(quote) = quote {
-        if tail.get(width) != Some(&quote) {
-            return None;
-        }
+    if let Some(quote) = quote
+        && tail.get(width) != Some(&quote)
+    {
+        return None;
     }
     Some((tail[..width].to_vec(), indent, php))
 }
@@ -1475,14 +1476,14 @@ mod tests {
                             index += 1;
                             continue;
                         }
-                        if let Some((character, width)) = leading_utf8_character(&line[index..]) {
-                            if crate::content::content_basic_metrics::is_content_whitespace(
+                        if let Some((character, width)) = leading_utf8_character(&line[index..])
+                            && crate::content::content_basic_metrics::is_content_whitespace(
                                 character,
-                            ) {
-                                whitespace_boundary = true;
-                                index += width;
-                                continue;
-                            }
+                            )
+                        {
+                            whitespace_boundary = true;
+                            index += width;
+                            continue;
                         }
                         if syntax.language == Language::Shell {
                             if shell.arithmetic_parens == 0 && line[index..].starts_with(b"$((") {
@@ -1532,48 +1533,47 @@ mod tests {
                             comment = true;
                             break;
                         }
-                        if let Some(block) = syntax.block {
-                            if line[index..].starts_with(block.open) {
-                                comment = true;
-                                whitespace_boundary = false;
-                                *state = State::BlockComment { depth: 1 };
-                                index += block.open.len();
-                                continue;
-                            }
+                        if let Some(block) = syntax.block
+                            && line[index..].starts_with(block.open)
+                        {
+                            comment = true;
+                            whitespace_boundary = false;
+                            *state = State::BlockComment { depth: 1 };
+                            index += block.open.len();
+                            continue;
                         }
-                        if syntax.rust_raw_strings {
-                            if let Some((hashes, consumed)) = rust_raw_open(&line[index..]) {
-                                code = true;
-                                whitespace_boundary = false;
-                                *state = State::RustRaw { hashes };
-                                index += consumed;
-                                continue;
-                            }
+                        if syntax.rust_raw_strings
+                            && let Some((hashes, consumed)) = rust_raw_open(&line[index..])
+                        {
+                            code = true;
+                            whitespace_boundary = false;
+                            *state = State::RustRaw { hashes };
+                            index += consumed;
+                            continue;
                         }
-                        if syntax.language == Language::Cpp {
-                            if let Some((close, consumed)) = cpp_raw_open(&line[index..]) {
-                                code = true;
-                                *state = State::Delimited { close };
-                                index += consumed;
-                                continue;
-                            }
+                        if syntax.language == Language::Cpp
+                            && let Some((close, consumed)) = cpp_raw_open(&line[index..])
+                        {
+                            code = true;
+                            *state = State::Delimited { close };
+                            index += consumed;
+                            continue;
                         }
-                        if syntax.language == Language::Sql {
-                            if let Some((close, consumed)) = sql_dollar_open(&line[index..]) {
-                                code = true;
-                                *state = State::Delimited { close };
-                                index += consumed;
-                                continue;
-                            }
+                        if syntax.language == Language::Sql
+                            && let Some((close, consumed)) = sql_dollar_open(&line[index..])
+                        {
+                            code = true;
+                            *state = State::Delimited { close };
+                            index += consumed;
+                            continue;
                         }
-                        if syntax.language == Language::Ruby {
-                            if let Some((open, close, consumed)) = ruby_percent_open(&line[index..])
-                            {
-                                code = true;
-                                *state = State::RubyPercent { open, close, depth: 1 };
-                                index += consumed;
-                                continue;
-                            }
+                        if syntax.language == Language::Ruby
+                            && let Some((open, close, consumed)) = ruby_percent_open(&line[index..])
+                        {
+                            code = true;
+                            *state = State::RubyPercent { open, close, depth: 1 };
+                            index += consumed;
+                            continue;
                         }
                         if let Some((terminator, indent, php)) =
                             (syntax.language != Language::Shell || shell.arithmetic_parens == 0)

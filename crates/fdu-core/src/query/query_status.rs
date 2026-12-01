@@ -100,28 +100,28 @@ impl TreeStatus {
         let wanted = index.content_identity(request.basis.content);
         let admitted = index.content().and_then(|content| content.admit(&wanted));
         let mut content_failures = 0_u64;
-        if request.basis.content.is_enabled() {
-            if let Some(content) = admitted {
-                for (path, analysis) in content.records() {
-                    let Some(reason) = analysis.operational_failure() else {
-                        continue;
-                    };
-                    content_failures = content_failures.saturating_add(1);
-                    detail_count = detail_count.saturating_add(1);
-                    let detail = analysis.error.clone().unwrap_or_else(|| match reason {
-                        crate::content::CoverageReason::IoError => {
-                            "content analysis could not read the file".to_string()
-                        }
-                        crate::content::CoverageReason::ChangedDuringRead => {
-                            "file changed during content analysis".to_string()
-                        }
-                        _ => unreachable!("operational_failure returns only operational reasons"),
-                    });
-                    retain_first_detail(
-                        &mut details,
-                        (path.to_path_buf(), Issue::provider_failure(Some(path), detail)),
-                    );
-                }
+        if request.basis.content.is_enabled()
+            && let Some(content) = admitted
+        {
+            for (path, analysis) in content.records() {
+                let Some(reason) = analysis.operational_failure() else {
+                    continue;
+                };
+                content_failures = content_failures.saturating_add(1);
+                detail_count = detail_count.saturating_add(1);
+                let detail = analysis.error.clone().unwrap_or_else(|| match reason {
+                    crate::content::CoverageReason::IoError => {
+                        "content analysis could not read the file".to_string()
+                    }
+                    crate::content::CoverageReason::ChangedDuringRead => {
+                        "file changed during content analysis".to_string()
+                    }
+                    _ => unreachable!("operational_failure returns only operational reasons"),
+                });
+                retain_first_detail(
+                    &mut details,
+                    (path.to_path_buf(), Issue::provider_failure(Some(path), detail)),
+                );
             }
         }
         let content_tier_partial = request.basis.content.is_enabled()
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(recovered.lines.analyzed, 1);
         let status = TreeStatus::of(&index, &request);
         assert!(status.complete, "a successful reread clears the operational failure");
-        assert!(status.errors.is_empty());
+        assert_eq!(status.errors, Vec::<crate::query::StatusIssue>::new());
     }
 
     /// A walk can meet one unreadable directory from several workers. The summary fast

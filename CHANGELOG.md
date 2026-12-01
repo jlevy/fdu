@@ -66,6 +66,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
+- **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
+  release `rust-toolchain.toml` pins and every CI job builds with.
+  The floor now moves with that pin, to each stable Rust release once it has been public
+  for 14 days. Wheels need no Rust, so this concerns only source builds.
+  The lock takes notify 8.2.2 and notify-types 2.3.1, which the old 1.85 floor held
+  back.
+
 ### Fixed
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python
@@ -92,6 +99,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal, 2 for a path that vanished) and `filename` is that path.
   It used to name the root, carry no error number, and mention the refused path only in
   the message, as `about ["…"]`.
+
+- **Build and packaging.** Source builds work on every stable Rust from the floor up.
+  fdu 0.6.0’s Python source distribution failed to build on Rust 1.100, the first
+  release after it, as did a build of its source tree: the published manifests turned
+  every compiler warning into an error, and fdu called `fetch_update`, which Rust 1.100
+  deprecates. `cargo install fdu` was unaffected, because Cargo caps the lints of a crate
+  it downloads. The manifests now leave warnings as warnings (the repository still denies
+  them in its own builds and CI), fdu calls `update` and `try_update` instead, and CI
+  builds the source distribution as an installer does on the newest stable Rust and on a
+  beta.
 
 ## [0.6.0] - 2026-11-12
 

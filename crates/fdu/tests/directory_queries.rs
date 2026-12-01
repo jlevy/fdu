@@ -80,7 +80,7 @@ fn incompatible_formats_and_alias_conflicts_fail_before_scanning() {
     ] {
         let result = run(absent, arguments);
         assert_eq!(result.status.code(), Some(2));
-        assert!(result.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&result.stdout), "");
         let error = String::from_utf8(result.stderr).expect("diagnostic");
         assert!(error.contains("single list") || error.contains("cannot be used with"), "{error}");
         assert!(!error.contains("No such file"), "request validation must precede filesystem work");

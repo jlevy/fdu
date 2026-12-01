@@ -504,10 +504,10 @@ impl Selection {
         if !self.ignored.admits(candidate.ignored) {
             return false;
         }
-        if let Some(min_size) = self.min_size {
-            if self.size_of(candidate) < min_size {
-                return false;
-            }
+        if let Some(min_size) = self.min_size
+            && self.size_of(candidate) < min_size
+        {
+            return false;
         }
         if !self.window.contains(candidate.times.get(self.time)) {
             return false;
@@ -613,10 +613,10 @@ impl EntrySelection {
         if !self.query.admits(candidate) {
             return false;
         }
-        if let Some(max_size) = self.max_size {
-            if self.query.size_of(candidate) > max_size {
-                return false;
-            }
+        if let Some(max_size) = self.max_size
+            && self.query.size_of(candidate) > max_size
+        {
+            return false;
         }
         if self.exclude_ignored && candidate.ignored {
             return false;
@@ -654,8 +654,8 @@ impl EntrySelection {
                 return false;
             }
         }
-        if !self.ancestor_names.is_empty()
-            && !candidate.relative.parent().is_some_and(|parent| {
+        self.ancestor_names.is_empty()
+            || candidate.relative.parent().is_some_and(|parent| {
                 parent.components().any(|component| {
                     let std::path::Component::Normal(name) = component else {
                         return false;
@@ -663,10 +663,6 @@ impl EntrySelection {
                     self.ancestor_names.iter().any(|expected| name == expected.as_str())
                 })
             })
-        {
-            return false;
-        }
-        true
     }
 }
 
@@ -833,10 +829,7 @@ mod tests {
 
     fn candidate(path: &str, kind: EntryKind, bytes: u64, mtime_ns: i64) -> (PathBuf, String) {
         let relative = PathBuf::from(path);
-        let name = relative
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = relative.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
         let _ = (kind, bytes, mtime_ns);
         (relative, name)
     }

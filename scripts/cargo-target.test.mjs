@@ -154,7 +154,7 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
 test("every target that compiles a workspace crate first checks who owns the target directory", () => {
   const makefile = readFileSync(join(ROOT, "Makefile"), "utf8");
   const compiles =
-    /\$\(CARGO\)(?:\s+\+\$\(MSRV\))?\s+(?:build|test|clippy|doc|check|package|run)\b|maturin build|\s--group dev\b.*\bpytest\b|run_concurrency\.py/;
+    /\$\(CARGO\)(?:\s+\+\S+)?\s+(?:build|test|clippy|doc|check|package|run)\b|maturin build|\s--group dev\b.*\bpytest\b|run_concurrency\.py/;
   const builders = new Set();
   let currentTargets = [];
   for (const line of makefile.split("\n")) {
