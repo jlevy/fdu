@@ -7,7 +7,7 @@
 **Status:** Draft, for the maintainer’s review.
 Every item keeps each answer identical and makes it cheaper in time, memory, or waiting.
 Five items merged into `main` with stack #228’s lower layers at `f7e82cf1` on
-2026-12-01, others are in progress on branches, and the rest are proposed;
+2026-12-01, others are in progress on branches, and the rest are not started;
 [Item States](#item-states) records where each one stood that day, and the companion
 plan’s
 [pull request map](plan-2026-11-30-fdu-query-semantics-paging-observation.md#pull-request-map)
@@ -418,8 +418,9 @@ to `maintained_index_work`.
   either clock reads the same fast paths), and works over every index, detached ones
   included. `recent_files`, which is keyed by modification time alone and read by
   nothing, is then no longer maintained: 125 B/entry and its commit work.
-  If the descent’s measured worst cases (one wide directory of equally recent files)
-  miss the bound, the order is kept instead, one per clock, sharing A4’s paths (Q13).
+  If the descent’s measured worst cases (one wide directory of equally recent files, and
+  the ignored files newer than the last row that the demotion count visits) miss the
+  bound, the order is kept instead, one per clock, sharing A4’s paths (Q13).
 - `exact_name_by_directory` is retired unless a view is shown to need a key the semantic
   type tally cannot give; a declared exact name already has its own type identity.
 - Window counts and `ages` keep their single pass, which is the floor.
@@ -550,31 +551,31 @@ before packed buffers.
 
 ## Item States
 
-A snapshot as of 2026-12-01: `main` at `f7e82cf1`, where stack #228’s lower six layers
-merged that day. Each bead carries the live state.
+A snapshot as of 2026-12-01, with `main` at `1161690d`; stack #228’s lower six layers
+merged into `main` that day at `f7e82cf1`. Each bead carries the live state.
 The measured figures above are evidence of cause, not promised results.
 Wall-time effects of the merged layers are unrecorded (see
 [Testing Strategy](#testing-strategy)).
 
 | Item | Bead | Branch or PR | State |
 | --- | --- | --- | --- |
-| 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | Plan on `claude/fdu-read-guard`; phase 1 work on `claude/wip-wt-fdu-lock`, based on `main` | Its own plan: phase 1 in progress, phases 2 and 3 proposed |
+| 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | Plan on `claude/fdu-read-guard`; phase 1 work on `claude/wip-wt-fdu-lock`, based on `main` | Its own plan: phase 1 in progress, phases 2 and 3 not started |
 | 2. A1, select before materializing | `fdu-pcgd` | jlevy/fdu#222 | Merged into `main` |
 | 3. Work accounting | `fdu-me3z`; review fixes `fdu-izps` | jlevy/fdu#224 | Merged into `main`, review fixes included |
-| 3. Volumes capacity pass counted at its own version | `fdu-5ao5` | None | Proposed; from #224’s last review |
+| 3. Volumes capacity pass counted at its own version | `fdu-5ao5` | None | Not started; from #224’s last review |
 | 2. A2, classification without allocation | `fdu-qt5b` | jlevy/fdu#225 | Merged into `main` |
 | 4. Rows as tuples | `fdu-6cmy` | jlevy/fdu#226 | Merged into `main` |
 | 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Partial: #227, merged into `main`, carries three of six fixes |
-| 2. A7, glob matching and ignored passes | `fdu-uat2` | None | Proposed |
-| 2. A7, rows only for `recent` survivors | `fdu-gz6f` | None | Proposed |
-| Ledger jobs for opened roots | `fdu-u9mr` | None | Proposed; lands before or with A3 |
-| 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Proposed |
-| 6. Bounded change polls | `fdu-bxrr` | None | Proposed; after the public-types step (Q3, `fdu-o7xt`) |
+| 2. A7, glob matching and ignored passes | `fdu-uat2` | None | Not started |
+| 2. A7, rows only for `recent` survivors | `fdu-gz6f` | None | Not started |
+| Ledger jobs for opened roots | `fdu-u9mr` | None | Not started; lands before or with A3 |
+| 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Decided (Q13); not started |
+| 6. Bounded change polls | `fdu-bxrr` | None | Not started; after the public-types step (Q3, `fdu-o7xt`) |
 | 5. A6, fit the arena | `fdu-5d6e` | `claude/fdu-memory-1-arena-fit` (`8ef2db2d`) | In progress; opened roots also covered by `fdu-p7q1` |
 | 5. A5, a smaller slot | `fdu-xp09` | `claude/fdu-memory-2-slot-diet` (`a20034c3`) | In progress |
 | 5. A4, shared strings | `fdu-moka` | `claude/wip-wt-fdu-mem` (`39b5d892`, unreviewed snapshot) | In progress |
 | 3. A report maximum once reads walk a pin (Q10) | `fdu-9q1b` | None | Decided; after pinned reports |
-| 7. Opened discovery on macOS | `fdu-5ymf` | None | Proposed |
+| 7. Opened discovery on macOS | `fdu-5ymf` | None | Not started |
 | U11, one walk for one read | `fdu-9zjw` | None | Parked by decision (Q14) until a measurement |
 | Columnar page accessor | `fdu-g20s` | None | Parked by decision (Q18) until a second caller |
 | B1–B3 | None | None | Deferred |
@@ -583,11 +584,11 @@ Those five pull requests were layers of stack #228 above #218, and merged with i
 Work found beside them belongs to other plans:
 
 - The release-packaging plan owns the Python packaging gaps (`fdu-q81h`, `fdu-8fu0`).
-  The sdist that failed on new Rust is fixed in #236, an open draft (`fdu-470s`), which
-  also makes the pinned Rust 1.100 the toolchain floor; a free-threaded wheel is
-  `fdu-8fu0`.
-- Once that floor lands, `fdu-hs34` adopts let chains under the Rust engineering quality
-  plan, and `fdu-ytra` moves the watch layer to notify 9 after it clears the cool-off on
+  #236, merged into `main` at `6deb48af`, fixed the sdist that failed on new Rust
+  (`fdu-470s`) and made the pinned Rust 1.100 the toolchain floor; with that floor it
+  also adopted let chains, under the Rust engineering quality plan (`fdu-hs34`). A
+  free-threaded wheel is `fdu-8fu0`.
+- `fdu-ytra` moves the watch layer to notify 9 after it clears the cool-off on
   2026-12-05, keeping what #219 and #220 still need.
 
 ## Implementation Plan

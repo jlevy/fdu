@@ -11,7 +11,7 @@ Phase 2 holds the designs that change a stated rule.
 Every question both plans raised is decided, each as recommended: the maintainer decided
 Q1 to Q9 on 2026-11-30 and Q10 to Q23 on 2026-12-01, Q11 with the rule for symlinks it
 states. Of stack #228’s three correctness and observation fixes below, #218 merged into
-`main` on 2026-12-01, and #219 and #220 are in a third review round.
+`main` on 2026-12-01, and #219 and #220 are open drafts, approved in review.
 [Item States](#item-states) records where each item stood on 2026-12-01, and the
 [pull request map](#pull-request-map) which pull request carries each decision.
 This plan also holds the [recommended order](#recommended-order-both-plans) and the
@@ -130,8 +130,8 @@ Changes that would serve only that host are [out of scope](#non-goals), with the
 
 Three pull requests in stack #228, verified against `main` at `9d6dba3`. #218, the
 stack’s bottom layer, merged into `main` with the companion plan’s five performance
-layers at `f7e82cf1` on 2026-12-01; #219 and #220, its top two, are open in a third
-review round:
+layers at `f7e82cf1` on 2026-12-01; #219 and #220, its lowest open layers, are drafts
+approved in review, with six later layers (#230 to #235) above them:
 
 - **#218** reads File Rollup registry schema 5, whose presentation field `chroma_ratio`
   stays outside the registry’s fingerprint (`fdu-qz8h`), and makes a refused watch name
@@ -698,17 +698,16 @@ of the registry’s three levels is both a selection (U2) and a tally.
 `level: raw | logical | canonical`, raw the default so output is unchanged
 (`--extension-level` on the command line, a field in Python), answered at first by the
 walk, which is correct on every surface.
-Maintaining a level is a separate decision, by measurement: canonical keys are bounded
-by the registry and can be maintained; logical keys would key the opened root’s
-per-directory tally by classifier key (kind id plus logical extension).
+Q15 also decided maintenance, by measurement: canonical keys are bounded by the
+registry, so they are maintained; logical keys would key the opened root’s per-directory
+tally by classifier key (kind id plus logical extension), so they are maintained only if
+their measured cardinality is bounded.
 
 **Case against maintaining logical keys:** a logical extension is two free components
 (`frame.0001.png` is `.0001.png`), so the key set per directory and per ancestor is
 unbounded; the architecture keeps per-directory tallies raw so detached and command-line
 answers stay what they were; the opened-root plan admits a new maintained key only with
 measurement and an amendment.
-So canonical keys are maintained, and logical keys only if their measured cardinality is
-bounded.
 
 #### A Tree Under a Node Budget
 
@@ -813,33 +812,33 @@ needs it, as Q18 decided on 2026-12-01.
 
 ## Item States
 
-A snapshot as of 2026-12-01: `main` at `f7e82cf1`, where stack #228’s lower six layers
-merged that day, and #220, the stack’s top, at `9e1b553b`. Each bead carries the live
-state.
-The six small layers above #220 (#230 to #235) are open drafts that land when they
-are ready, ahead of larger items earlier in the
-[recommended order](#recommended-order-both-plans).
+A snapshot as of 2026-12-01, with `main` at `1161690d`. Stack #228’s lower six layers
+merged into `main` that day at `f7e82cf1`; its eight open layers, #219 (on `main`),
+#220, and #230 to #235, are drafts approved in review.
+Each bead carries the live state.
+The six small layers above #220 land when they are ready, ahead of larger items earlier
+in the [recommended order](#recommended-order-both-plans).
 
 | Item | Ledger | Bead | Branch or PR | State |
 | --- | --- | --- | --- | --- |
 | Schema 5 registries | P6 | `fdu-qz8h` | jlevy/fdu#218 | Merged into `main` |
 | Refused watch keeps path and errno | — | `fdu-b827` | jlevy/fdu#218 | Merged into `main` |
-| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open draft pull request, third review round; earlier review fixes in |
-| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open draft pull request, after #219, third review round |
+| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open draft pull request, approved in review; earlier review fixes in |
+| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open draft pull request above #219, approved in review |
 | A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#220 (`c676f62d`) | Fixed on #220 |
 | How public types evolve, per Q3 | — | `fdu-o7xt` | None | Decided; not started; lands in the minor release that carries #235 |
 | U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Decided (Q1); not started on the decided design, which reworks that snapshot |
 | U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet; moves to U1’s filter |
-| U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Proposed; with U1 |
-| U8 | G18 | `fdu-faqv` | None | Proposed; after the public-types step (Q3) |
-| G16, subtree completeness | G16 | `fdu-0gyj` | None | Proposed; after the public-types step (Q3) |
-| U3 | G18 | `fdu-15ie` | None | Proposed; the default listing decided (Q11); not started |
-| Relist a directory made readable | G24 | `fdu-e5z2` | None | Proposed |
-| G1, batched lookups | G1 | `fdu-x510` | None | Proposed; after the public-types step (Q3) |
+| U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Decided (Q1); not started; with U1 |
+| U8 | G18 | `fdu-faqv` | None | Not started; after the public-types step (Q3) |
+| G16, subtree completeness | G16 | `fdu-0gyj` | None | Not started; after the public-types step (Q3) |
+| U3 | G18 | `fdu-15ie` | None | Not started; the default listing decided (Q11) |
+| Relist a directory made readable | G24 | `fdu-e5z2` | None | Not started |
+| G1, batched lookups | G1 | `fdu-x510` | None | Not started; after the public-types step (Q3) |
 | G7, cancellable wait | G7 | `fdu-ete1` | jlevy/fdu#232 | Open draft pull request: a `changes_cancellable` method and a `ChangeCancel` handle, leaving `ChangeRequest` unchanged |
 | G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open draft pull request |
 | G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open draft pull request, `MAX_REFRESH_PATHS` included |
-| G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Proposed, after G1 and U1 |
+| G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Not started; after G1 and U1 |
 | G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2); open draft pull request, report schema 13 |
 | G2, exact changed paths | G2, G4 | `fdu-toux` | None | Decided (Q4); not started |
 | G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Decided (Q6); not started |
@@ -962,11 +961,12 @@ is named in its changelog:
 
 ## Pull Request Map
 
-Every pull request that carries this work, as of 2026-12-01, with the plan items and
-gaps it implements, the decisions it carries out, its beads, and its state.
-Core plan items are numbered (item 1 to item 7, A1 to A7); this plan’s are U and G
-items; gaps are the ledger’s. Stack #228’s open layers sit on one another in the order
-listed, from #219 on `main` to #235.
+Every pull request that carries this work, as of 2026-12-01 with `main` at `1161690d`,
+with the plan items and gaps it implements, the decisions it carries out, its beads, and
+its state. Core plan items are numbered (item 1 to item 7, A1 to A7); this plan’s are U
+and G items; gaps are the ledger’s. Stack #228’s open layers sit on one another in the
+order listed, from #219 on `main` to #235; “approved” means its latest review, posted as
+a pull request comment, approves it.
 
 | Pull request | Implements | Decisions | Beads | State |
 | --- | --- | --- | --- | --- |
@@ -976,16 +976,17 @@ listed, from #219 on `main` to #235.
 | #225 | Core item 2, A2: classification without allocation | — | `fdu-qt5b` | Merged into `main` |
 | #226 | Core item 4, rows as tuples (G32, in part) | — | `fdu-6cmy` | Merged into `main` |
 | #227 | Core item 2, A7’s first three fixes; G31 is the rest | — | `fdu-q5e0` | Merged into `main` |
-| #219 | Observe around a directory the backend cannot register (G22, G23) | — | `fdu-idcf`, `fdu-u7q6`, `fdu-cj9i` | Open draft, third review round |
-| #220 | Retire reconciled gaps; a failed registration stays reported (G21) | — | `fdu-vcr1`, `fdu-30of` | Open draft, third review round |
-| #230 | G13’s rule, G17’s inclusive bound, and G37’s replacement rule, stated | Q7, Q8, Q22 (documentation) | `fdu-qxjo`, `fdu-4oti` | Open draft |
-| #231 | G35, exported bounds | — | `fdu-bosc` | Open draft |
-| #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open draft |
-| #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open draft |
-| #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open draft |
-| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft; its release needs the public-types step (Q3) |
-| #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor | — | `fdu-470s`, under `fdu-q81h`; follow-ups `fdu-hs34`, `fdu-ytra` | Open draft, based on `main` |
-| Branch `claude/fdu-ci-fast` | CI: concurrency groups, a Rust build cache, and measured timeouts | — | — | Open; no pull request number yet |
+| #219 | Observe around a directory the backend cannot register (G22, G23) | — | `fdu-idcf`, `fdu-u7q6`, `fdu-cj9i` | Open draft, approved |
+| #220 | Retire reconciled gaps; a failed registration stays reported (G21) | — | `fdu-vcr1`, `fdu-30of` | Open draft, approved |
+| #230 | G13’s rule, G17’s inclusive bound, and G37’s replacement rule, stated | Q7, Q8, Q22 (documentation) | `fdu-qxjo`, `fdu-4oti` | Open draft, approved |
+| #231 | G35, exported bounds | — | `fdu-bosc` | Open draft, approved |
+| #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open draft, approved |
+| #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open draft, approved |
+| #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open draft, approved |
+| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved; its release needs the public-types step (Q3) |
+| #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor; let chains | — | `fdu-470s`, under `fdu-q81h`; `fdu-hs34`; follow-up `fdu-ytra` | Merged into `main` (`6deb48af`) |
+| #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Open draft, based on `main` |
+| #238 | #236’s follow-ups: the build guard on cargo 1.100’s layout, and the toolchain setup steps in `AGENTS.md` | — | `fdu-u8r9`, `fdu-zsr4` | Merged into `main` (`1161690d`) |
 | #223 | These two plans and the gap ledger | Q1 to Q23, recorded | `fdu-jwor`, `fdu-360v` | Open draft |
 
 ## Recommended Order (Both Plans)
@@ -1003,11 +1004,12 @@ request yet.
 
 ### Must Land Before an Embedder Integration Is Rebuilt
 
-1. **Stack #228.** Its lower six layers (#218, #222, #224, #225, #226, #227) merged into
-   `main` at `f7e82cf1` on 2026-12-01, with #224’s charge fixes (`fdu-izps`). #219 and
-   #220 are in a third review round, with #219’s walk around a directory that vanishes
-   before registration (`fdu-cj9i`) and the watch-limit loss (G21, `fdu-30of`, fixed on
-   #220) in. The stack’s claims are the figures its tests guard.
+1. **Stack #228 through #220.** Its lower six layers (#218, #222, #224, #225, #226,
+   #227) merged into `main` at `f7e82cf1` on 2026-12-01, with #224’s charge fixes
+   (`fdu-izps`). #219 and #220 are open drafts, approved in review, with #219’s walk
+   around a directory that vanishes before registration (`fdu-cj9i`) and the watch-limit
+   loss (G21, `fdu-30of`, fixed on #220) in.
+   The stack’s claims are the figures its tests guard.
 2. **Q1 to Q9 decided** (done 2026-11-30, each as recommended; Q10 to Q23 followed on
    2026-12-01). Most need little or no code; deciding them first means a rebuilt host
    adopts fdu’s rules instead of translating them.
@@ -1051,10 +1053,10 @@ not a workaround.
   `prioritize` depth (G37) per Q22, panic mapping (G26, #234) per Q21, and notify 9 once
   it clears the cool-off on 2026-12-05 (`fdu-ytra`), which re-examines the watch-around
   code in #219 and #220.
-- **Packaging, toolchain, and CI:** the sdist fix and the toolchain floor at the pinned
-  Rust 1.100 (#236, `fdu-470s` under `fdu-q81h`), let chains once that floor allows them
-  (`fdu-hs34`), the CI work on `claude/fdu-ci-fast`, free-threaded wheels (`fdu-8fu0`),
-  and the registry profile (G38) per Q23.
+- **Packaging, toolchain, and CI:** the sdist fix, the toolchain floor at the pinned
+  Rust 1.100, and let chains, merged in #236 (`fdu-470s` under `fdu-q81h`, and
+  `fdu-hs34`) with #238’s follow-ups; faster CI (#237, `fdu-whpk`); free-threaded wheels
+  (`fdu-8fu0`); and the registry profile (G38) per Q23.
 - **Parked by decision:** U11 until the ledger jobs show repeated walks dominating a
   read (Q14), and U10 and the columnar accessor until a second caller (Q18).
 
@@ -1078,8 +1080,8 @@ As of 2026-12-01, these items have no pull request, in the order above:
 - **Can follow, observation and platform:** relisting a directory made readable
   (`fdu-e5z2`); listing-derived registrations (`fdu-eru0`); G25 (`fdu-njx8`); the
   `prioritize` depth (`fdu-4oti`); notify 9 (`fdu-ytra`, not before 2026-12-05).
-- **Can follow, packaging:** let chains (`fdu-hs34`), free-threaded wheels (`fdu-8fu0`),
-  and the registry profile (`fdu-3j0w`).
+- **Can follow, packaging:** free-threaded wheels (`fdu-8fu0`) and the registry profile
+  (`fdu-3j0w`).
 - **Parked by decision:** U11 (`fdu-9zjw`), U10 (`fdu-v6cq`), the columnar accessor
   (`fdu-g20s`), and the core plan’s trade-offs B1 to B3.
 
@@ -1288,7 +1290,8 @@ one, fdu changes (Q9).
 - [Design principles](../../architecture/fdu-design-principles.md)
 - jlevy/fdu#215, the embedder’s decisions and proposed changes: decisions 1 and 4 to 12;
   F1 to F8, F12, F15, F20, F21, F24 to F26, F28
-- Stack #228, bottom to top: jlevy/fdu#218, #222, #224, #225, #226, #227, #219, #220
+- Stack #228, bottom to top: jlevy/fdu#218, #222, #224, #225, #226, and #227, merged;
+  then #219, #220, #230, #231, #232, #233, #234, and #235, open
 - Beads: `fdu-jwor` (epic), `fdu-wytt` (correctness fixes in stack #228), `fdu-eru0`,
   `fdu-dmcv` (pinned reads), `fdu-8w5k` (where `EntrySelection` came from), `fdu-2ig2`,
   `fdu-knyw`, `fdu-5hip`, `fdu-or38`, `fdu-rhu3`

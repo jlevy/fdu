@@ -9,7 +9,7 @@ On top of stack #228, fdu meets most of that.
 The ledger below records 38 gaps, G1 to G38, where a caller of an opened root would
 otherwise write workaround code, pay a full walk for a small change, or show an answer
 fdu cannot vouch for.
-Three are fixed in the stack’s open top layers, #219 and #220 (G21, G22, G23); two
+Three are fixed by #219 and #220, the stack’s lowest open layers (G21, G22, G23); two
 needed only a decision, which the maintainer made on 2026-11-30 (G13 under Q7, G17 under
 Q8), and #230 states both rules; two fold into other items (G4, G10). Each of the rest
 is phrased as a problem for any fdu caller and is an item in one of two plans, which own
@@ -43,10 +43,10 @@ work that would serve only that composition.
 | `#215` | jlevy/fdu#215, the embedder’s proposed changes F1–F28 and joint decisions 1–12 | open |
 
 Paths without a key are under `fdu@top`. The key is a snapshot: on 2026-12-01 the
-stack’s lower six layers merged into `main` at `f7e82cf1`, and its top, #220, moved to
-`9e1b553b` in a third review round.
-Citations hold at `ffe42586`; the plans’ Item States carry where each gap stands now.
-Every branch named `claude/*` was searched for the obvious markers of each fix
+stack’s lower six layers merged into `main` at `f7e82cf1`, the branch the key names
+moved on with #220’s later review rounds, and six layers, #230 to #235, now sit above
+#220. Citations hold at `ffe42586`; the plans’ Item States carry where each gap stands
+now. Every branch named `claude/*` was searched for the obvious markers of each fix
 (`max_commits`, `ChangeDetail`, `on_moved`, `node_budget`, leaf-count fields, a prefix
 predicate, `gil_used`, columnar accessors) before a gap was recorded as uncovered.
 
@@ -187,7 +187,7 @@ maintainer’s decision, numbered Q1 to Q23 and all decided by 2026-12-01, in th
 | # | Gap | What any caller sees | Cause in fdu | Plan item and bead | Size | Kind |
 | --- | --- | --- | --- | --- | --- | --- |
 | G35 | Bounds are not exported (#215 F24) | Python callers hardcode 16, 4,096, 1,000,000, 256, 64, and 1,024 (P11) | `fdu.opened` exports no bound (P11); the native module exports only the one-shot watch interval’s, `MIN_` and `MAX_WATCH_INTERVAL_SECONDS` (`fdu-py/src/lib.rs:1576-1577`) | Semantics plan G35, `fdu-bosc`; #231 | S | Strict |
-| G36 | No free-threaded wheel; the sdist failed on new Rust | A free-threaded interpreter builds the sdist, which failed on Rust 1.100 | `abi3-py312` only (`fdu-py/Cargo.toml:34`) | The release-packaging plan: `fdu-q81h`, whose sdist fix is #236 (`fdu-470s`: the pinned Rust 1.100 becomes the floor, and the sdist builds on every stable Rust), and `fdu-8fu0` (free-threaded wheels) | M | Strict |
+| G36 | No free-threaded wheel; the sdist failed on new Rust | A free-threaded interpreter builds the sdist, which failed on Rust 1.100 | `abi3-py312` only (`fdu-py/Cargo.toml:34`) | The release-packaging plan: `fdu-q81h`, whose sdist fix #236 merged into `main` (`fdu-470s`: the pinned Rust 1.100 is the floor, and the sdist builds on every stable Rust), and `fdu-8fu0` (free-threaded wheels) | M | Strict |
 | G37 | `prioritize` limits (#215 F4) | At most 64 paths, each call replaces the set, and no depth, so a chunked list keeps only its last chunk | `opened.rs:37, 312-317` | Semantics plan G37, `fdu-4oti`; decided (Q22); #230 states the replacement rule | S | Design (minor) |
 | G38 | Registry classification profile (#215 F1, decision 5) | A presentation-only registry change still needs an fdu release; #218 reads schema 5 (P6) | `classify/file_rollup_manifest.rs` | Semantics plan G38, `fdu-3j0w`; decided (Q23) | S–M | Design |
 
@@ -200,7 +200,7 @@ maintainer’s decision, numbered Q1 to Q23 and all decided by 2026-12-01, in th
 | Roll-up, 10 to 30 times the Python provider | Not fixed | G29 |
 | Grouped trees, 2.5 to 5 times | Partly (#227) | G30, G15 |
 | Navigation after a change, 2.5 to 4 times | Partly (#227) | G30, G15 |
-| Recent, 2 to 5 times | Partly (#227) | G9 doubles the walk until decided; A3 |
+| Recent, 2 to 5 times | Partly (#227) | G9 doubles the walk until #235 lands; A3 |
 | Filtered tree, about 1 time (up to 1.5 times slower on recency or size) | Partly (#227) | G31 |
 | Binding: 897 ms against 91 ms in process | Partly, by #226; change batches are still dictionaries | G32, G3 |
 | Read-guard stalls | Not on the stack | G27 |
