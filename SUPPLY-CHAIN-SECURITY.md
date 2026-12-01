@@ -13,8 +13,9 @@ authoritative services.
 A workflow may `cargo install` only a tool the policy inventories, locked, at its
 reviewed version.
 It also checks that pull-request jobs use read-only permissions, do not
-persist checkout credentials, do not write reusable caches, and do not execute project
-dependencies before the provenance job succeeds.
+persist checkout credentials, do not write reusable caches, do not execute project
+dependencies before the provenance job succeeds, and call no reusable workflow, whose
+jobs those checks would not read.
 The one cache a pull-request workflow may restore is a Rust dependency cache.
 It holds no installed tools (`~/.cargo/bin`) and none of the workspace crates, but it
 does hold compiled third-party build scripts and proc macros, which a later build runs

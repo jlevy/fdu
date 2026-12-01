@@ -660,6 +660,147 @@ jobs:
   assert.throws(check(release.replace("\njobs:\n", "\njobs: # every job\n")), /write `jobs:` on a line of its own/);
 });
 
+// Every per-job rule reads a job's name at two spaces and its keys at four. A workflow in
+// another layout once yielded no jobs at all, and so passed every per-job rule.
+test("the job reader refuses a workflow whose jobs it cannot read", () => {
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/nightly.yml", text }]);
+  const layout = /indent each job's name two spaces under `jobs:` and its keys four/;
+  const nightly = `name: Nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: cargo test --locked --release -- --ignored
+`;
+  assert.doesNotThrow(check(nightly));
+  // Four-space YAML is valid and common; with no timeout, this job would hang for six hours.
+  const fourSpace = `name: Nightly
+on:
+    schedule:
+        - cron: "17 3 * * *"
+permissions:
+    contents: read
+jobs:
+    soak:
+        runs-on: ubuntu-latest
+        steps:
+            - run: cargo test --locked --release -- --ignored
+`;
+  assert.throws(check(fourSpace), layout);
+  // A four-space job beside a two-space one is read as neither, not as the second alone.
+  assert.throws(check(nightly.replace("jobs:\n", "jobs:\n    hidden:\n        runs-on: ubuntu-latest\n")), layout);
+  // A name at two spaces with its keys at any other indentation.
+  for (const indent of ["   ", "      "]) {
+    assert.throws(check(nightly.replace(/^ {4}(?=\S)/gm, indent)), layout, JSON.stringify(indent));
+  }
+  // No job at all: nothing under `jobs:`, only a comment, or an empty flow mapping.
+  const header = nightly.slice(0, nightly.indexOf("jobs:\n") + "jobs:\n".length);
+  assert.throws(check(header), layout);
+  assert.throws(check(`${header}  # soak moved to ci.yml\n`), layout);
+  assert.throws(check(header.replace("jobs:\n", "jobs: {}\n")), /write `jobs:` on a line of its own/);
+  // A top-level key after `jobs:` ends the jobs; its lines are no job's keys.
+  const untimed = nightly.replace("    timeout-minutes: 30\n", "");
+  assert.throws(check(`${untimed}env:\n    timeout-minutes: 30\n`), /job soak must set a timeout-minutes/);
+  assert.throws(check(`${nightly}jobs:\n  other:\n    runs-on: ubuntu-latest\n`), /write `jobs:` once/);
+  // A pull-request workflow in four-space YAML is refused too, on whichever rule reads it first.
+  assert.throws(check(fourSpace.replace("    schedule:\n        - cron: \"17 3 * * *\"\n", "    pull_request:\n")));
+});
+
+// GitHub lists the keywords a job that calls a reusable workflow may use, and
+// `timeout-minutes` is not among them, so the called workflow's jobs carry the timeouts.
+test("a job that calls a reusable workflow sets no timeout and calls one this check reads", () => {
+  const revision = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  const caller = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo plan
+  build:
+    needs: plan
+    uses: ./.github/workflows/build.yml
+    with:
+      publish: false
+`;
+  const called = `name: Build
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: cargo build --locked
+`;
+  const check = (callerText, calledText = called) => () =>
+    validateWorkflowSecurity([
+      { path: ".github/workflows/release.yml", text: callerText },
+      { path: ".github/workflows/build.yml", text: calledText },
+    ]);
+  assert.doesNotThrow(check(caller));
+  assert.throws(
+    check(caller.replace("    uses: ./.github/workflows/build.yml\n", "$&    timeout-minutes: 20\n")),
+    /job build calls a reusable workflow, where GitHub allows no timeout-minutes/,
+  );
+  // The called workflow's jobs are held to the rule in its own file.
+  assert.throws(check(caller, called.replace("    timeout-minutes: 20\n", "")), /build\.yml: job build must set a timeout-minutes/);
+  // A workflow this check does not read could hold untimed jobs, so a call names one it reads.
+  for (const target of [
+    `octo-org/shared/.github/workflows/build.yml@${revision}`,
+    "./.github/workflows/missing.yml",
+    '"./.github/workflows/build.yml"',
+  ]) {
+    assert.throws(
+      check(caller.replace("./.github/workflows/build.yml", target)),
+      /job build may call only a workflow in this repository's \.github\/workflows/,
+      target,
+    );
+  }
+  // A pull-request workflow's rules read only its own file, so it calls no other.
+  const pullRequest = `name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+      - run: node --test scripts/check-supply-chain.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+  build:
+    needs: supply-chain
+    uses: ./.github/workflows/build.yml
+`;
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        { path: ".github/workflows/ci.yml", text: pullRequest },
+        { path: ".github/workflows/build.yml", text: called },
+      ]),
+    /ci\.yml: job build calls a reusable workflow, which the pull-request rules would not read/,
+  );
+});
+
 test("every provenance job runs the supply-chain tests make supply-chain runs", () => {
   const packageText = JSON.stringify({
     scripts: {

@@ -555,29 +555,55 @@ function validateNoCache(workflowPath, text) {
 /**
  * The jobs of a workflow, each with its name and the text of its body.
  *
- * A job this reader cannot name would escape every per-job rule, so a line at job
- * indentation that is not an unquoted name alone on its line is refused, as is a
- * workflow whose `jobs:` is not on a line of its own.
+ * Every per-job rule reads a job's name at two spaces under `jobs:` and its keys at four,
+ * so this reader refuses any other layout: a workflow written four spaces deep once
+ * yielded no jobs here and so passed every per-job rule. It refuses a workflow whose
+ * `jobs:` is not on a line of its own, appears twice, or holds no job; anything under
+ * `jobs:` before the first job's name; a line at two spaces that is not an unquoted name
+ * alone on its line; and a job whose first key is not at four spaces. A key at column 0
+ * ends the jobs, so a top-level key written after them adds nothing to the last job.
  */
 function workflowJobs(workflow) {
   const start = workflow.text.indexOf("\njobs:\n");
   if (start < 0) {
     fail(`${workflow.path}: write \`jobs:\` on a line of its own`);
   }
+  if (workflow.text.includes("\njobs:", start + 1)) {
+    fail(`${workflow.path}: write \`jobs:\` once`);
+  }
+  const layout = `${workflow.path}: indent each job's name two spaces under \`jobs:\` and its keys four`;
   const jobs = [];
   let currentJob;
   for (const line of workflow.text.slice(start + "\njobs:\n".length).split("\n")) {
     const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
-    if (header) {
+    if (/^[^\s#]/.test(line)) {
+      break;
+    } else if (header) {
       currentJob = { name: header[1], body: "" };
       jobs.push(currentJob);
     } else if (/^ {2}[^\s#]/.test(line)) {
       fail(`${workflow.path}: write each job's name unquoted on a line of its own, not \`${line.trim()}\``);
     } else if (currentJob) {
       currentJob.body += `${line}\n`;
+    } else if (!ignorableLine(line)) {
+      fail(layout);
+    }
+  }
+  if (jobs.length === 0) {
+    fail(`${layout}; found no job`);
+  }
+  for (const job of jobs) {
+    const firstKey = job.body.split("\n").find((line) => !ignorableLine(line));
+    if (!/^ {4}\S/.test(firstKey ?? "")) {
+      fail(`${layout}, which job ${job.name} does not`);
     }
   }
   return jobs;
+}
+
+/** The target of a job that calls a reusable workflow, or `undefined` for any other job. */
+function reusableWorkflowCall(job) {
+  return job.body.match(/^ {4}uses:[ \t]*(\S*)/m)?.[1];
 }
 
 /**
@@ -586,21 +612,42 @@ function workflowJobs(workflow) {
  * supply-chain job did on 2026-11-30. The value comes from measured durations, which
  * each workflow records beside it; this checks only that one is set. A step's timeout is
  * not the job's.
+ *
+ * A job that calls a reusable workflow is the one exception. GitHub's "Supported keywords
+ * for jobs that call a reusable workflow" omits `timeout-minutes`, so such a job may not
+ * set one, and the called workflow's own jobs carry them. That holds only for a workflow
+ * this check reads, so a call must name one of `workflowPaths` as `./.github/workflows/`.
  */
-function validateJobTimeouts(workflowPath, jobs) {
+function validateJobTimeouts(workflowPath, jobs, workflowPaths) {
   for (const job of jobs) {
-    if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
+    const call = reusableWorkflowCall(job);
+    if (call !== undefined) {
+      const called = call.match(/^\.\/(\.github\/workflows\/[\w.-]+\.ya?ml)$/)?.[1];
+      if (!called || !workflowPaths.has(called)) {
+        fail(
+          `${workflowPath}: job ${job.name} may call only a workflow in this repository's ` +
+            ".github/workflows, whose jobs this check reads",
+        );
+      }
+      if (/^ {4}timeout-minutes:/m.test(job.body)) {
+        fail(
+          `${workflowPath}: job ${job.name} calls a reusable workflow, where GitHub allows no ` +
+            "timeout-minutes; set them on the called workflow's jobs",
+        );
+      }
+    } else if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
       fail(`${workflowPath}: job ${job.name} must set a timeout-minutes measured from its run times`);
     }
   }
 }
 
 export function validateWorkflowSecurity(workflows) {
+  const workflowPaths = new Set(workflows.map((workflow) => workflow.path));
   for (const workflow of workflows) {
     const { text } = workflow;
     if (!/^\s{2}pull_request:\s*$/m.test(text)) {
       validateNoCache(workflow.path, text);
-      validateJobTimeouts(workflow.path, workflowJobs(workflow));
+      validateJobTimeouts(workflow.path, workflowJobs(workflow), workflowPaths);
       continue;
     }
     const permissionBlock = text.match(/^permissions:\s*\n((?: {2}[^\n]+\n)+)/m)?.[1];
@@ -657,11 +704,19 @@ export function validateWorkflowSecurity(workflows) {
       fail(`${workflow.path}: supply-chain job must authenticate with the least-privilege workflow token`);
     }
     for (const job of jobs) {
+      // The rules above read this file alone, and a called workflow's jobs would run
+      // under none of them.
+      if (reusableWorkflowCall(job) !== undefined) {
+        fail(
+          `${workflow.path}: job ${job.name} calls a reusable workflow, which the pull-request ` +
+            "rules would not read",
+        );
+      }
       if (job.name !== "supply-chain" && !/^ {4}needs:\s*supply-chain\s*$/m.test(job.body)) {
         fail(`${workflow.path}: job ${job.name} must wait for the supply-chain gate`);
       }
     }
-    validateJobTimeouts(workflow.path, jobs);
+    validateJobTimeouts(workflow.path, jobs, workflowPaths);
   }
 }
 
