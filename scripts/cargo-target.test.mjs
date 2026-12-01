@@ -57,6 +57,9 @@ test("a cargo that cannot answer still leaves CARGO_TARGET_DIR in charge", () =>
   // disagree about which binary a gate runs.
   const moved = dryRun("path-independence", { CARGO_TARGET_DIR: ELSEWHERE }, ["CARGO=false"]);
   assert(moved.includes(`FDU_BIN="${ELSEWHERE}/debug/fdu"`), moved);
+  // The guard falls back to the target directory, where such a cargo keeps its units.
+  const guarded = dryRun("target-owner", { CARGO_TARGET_DIR: ELSEWHERE }, ["CARGO=false"]);
+  assert(guarded.includes(`units="${ELSEWHERE}"`), guarded);
   const env = { ...process.env };
   delete env.CARGO_TARGET_DIR;
   const result = spawnSync(
@@ -90,8 +93,10 @@ test("no gate names a literal target/ build path", () => {
   }
 });
 
+// The guard acts where cargo keeps build units (CARGO_UNITS), so a planted layout is
+// handed over there; naming only CARGO_TARGET would leave the guard on this checkout's.
 function ownerRun(target) {
-  return spawnSync("make", ["--no-print-directory", "target-owner", `CARGO_TARGET=${target}`], {
+  return spawnSync("make", ["--no-print-directory", "target-owner", `CARGO_UNITS=${target}`], {
     cwd: ROOT,
     encoding: "utf8",
   });
@@ -177,10 +182,14 @@ test("every target that compiles a workspace crate first checks who owns the tar
   }
 });
 
-test("the sdist smoke builds the sdist in a target directory of its own", () => {
+test("the sdist smoke builds the sdist in target and build directories of its own", () => {
   const recipe = dryRun("python-sdist-smoke", { CARGO_TARGET_DIR: ELSEWHERE });
   const install = recipe.split("\n").find((line) => /\bpip install\b/.test(line));
-  assert.match(install ?? "", /env -u CARGO_TARGET_DIR \S*uv pip install/, recipe);
+  assert.match(
+    install ?? "",
+    /env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR \S*uv pip install/,
+    recipe,
+  );
 });
 
 test("python-check rebuilds the editable native extension before pytest (fdu-35b1, fdu-ukg6)", () => {

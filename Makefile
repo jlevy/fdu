@@ -17,38 +17,49 @@ NODE_INSTALL_STAMP := node_modules/.package-lock.json
 CARGO_TARGET = $(eval CARGO_TARGET := $(or $(shell $(CARGO) metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p'),$(if $(CARGO_TARGET_DIR),$(abspath $(CARGO_TARGET_DIR))),$(CURDIR)/target))$(CARGO_TARGET)
 DEBUG_FDU = $(CARGO_TARGET)/debug/fdu
 
-# A target directory shared by several checkouts serves one checkout's build to another.
+# Where cargo keeps build units, which need not be where it puts what it builds. Cargo
+# writes units to its build directory (build.build-dir, CARGO_BUILD_BUILD_DIR), which
+# defaults to the target directory but may be set apart from it, or to a per-checkout
+# template such as `{workspace-path-hash}`. Binaries, examples, packages, and wheels stay
+# in CARGO_TARGET; only the target-owner guard below reads this. Asked of cargo the same
+# way; a cargo that reports no build directory keeps its units in its target directory.
+CARGO_UNITS = $(eval CARGO_UNITS := $(or $(shell $(CARGO) metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"build_directory":"\([^"]*\)".*/\1/p'),$(CARGO_TARGET)))$(CARGO_UNITS)
+
+# A build directory shared by several checkouts serves one checkout's build to another.
 # Cargo judges a workspace crate fresh when its outputs are newer than its sources, and
 # another checkout's newer outputs pass that test however different its sources are: a
 # test binary then runs without the code under test, and nothing prints `Compiling`
 # (fdu-8whh). So every target that builds a workspace crate first records which checkout
-# owns the target directory. When the owner changes, or is unrecorded -- as for any
-# directory built before this check -- it removes the workspace crates' build units, and
-# cargo rebuilds them from this checkout's sources. Dependencies keep theirs: they are
-# registry releases, identical in every checkout. The `fdu` and `fdu-*` names are exactly
-# the workspace packages (fdu, fdu-core, fdu-py); no dependency's name starts with them.
+# owns the build directory, beside the units. When the owner changes, or is unrecorded --
+# as for any directory built before this check -- it removes the workspace crates' build
+# units, and cargo rebuilds them from this checkout's sources. Dependencies keep theirs:
+# they are registry releases, identical in every checkout. The `fdu` and `fdu-*` names are
+# exactly the workspace packages (fdu, fdu-core, fdu-py), no dependency's name starts with
+# them, and scripts/target-owner.test.mjs checks both.
 #
 # Cargo keeps each package's units, fingerprints included, under
 # `<profile>/build/<package>/`, and a cross target's under `<triple>/<profile>/build/`.
 # Cargo 1.97, the pin before 1.100, kept fingerprints in `<profile>/.fingerprint/`
 # instead, and this guard, looking only there, silently removed nothing once the pin moved
-# (fdu-u8r9). `make target-owner-check` builds a crate with the pinned cargo and fails if
-# the guard leaves it fresh, so the next layout change fails `make check` instead of
-# quietly disabling the guard.
-TARGET_OWNER_STAMP = $(CARGO_TARGET)/.fdu-checkout
+# (fdu-u8r9). It also looked only in the target directory, so a build directory set apart
+# from it kept every unit. `make target-owner-check` builds a crate with the pinned cargo,
+# in both layouts and under each kind of build directory, and fails if the guard leaves it
+# fresh or rebuilds its dependency, so the next layout change fails `make check` instead
+# of quietly disabling the guard.
+TARGET_OWNER_STAMP = $(CARGO_UNITS)/.fdu-checkout
 
 target-owner:
-	@target="$(CARGO_TARGET)"; stamp="$(TARGET_OWNER_STAMP)"; \
+	@units="$(CARGO_UNITS)"; stamp="$(TARGET_OWNER_STAMP)"; \
 	owner="$$(cat "$$stamp" 2>/dev/null)"; \
-	if [ -d "$$target" ] && [ "$$owner" != "$(CURDIR)" ]; then \
-		echo "note: $$target was last built from $${owner:-an unrecorded checkout};"; \
+	if [ -d "$$units" ] && [ "$$owner" != "$(CURDIR)" ]; then \
+		echo "note: $$units was last built from $${owner:-an unrecorded checkout};"; \
 		echo "      removing its fdu crate build units so cargo rebuilds them from $(CURDIR)"; \
-		for units in "$$target"/*/build "$$target"/*/*/build; do \
-			[ -d "$$units" ] || continue; \
-			rm -rf -- "$$units"/fdu "$$units"/fdu-* || exit 1; \
+		for build in "$$units"/*/build "$$units"/*/*/build; do \
+			[ -d "$$build" ] || continue; \
+			rm -rf -- "$$build"/fdu "$$build"/fdu-* || exit 1; \
 		done; \
 	fi; \
-	mkdir -p "$$target" && printf '%s\n' "$(CURDIR)" > "$$stamp"
+	mkdir -p "$$units" && printf '%s\n' "$(CURDIR)" > "$$stamp"
 
 # The guard against the pinned cargo rather than a planted layout. It builds a crate, so
 # CI runs it in the test job, where the pinned toolchain is installed, and not with the
@@ -548,13 +559,15 @@ python-smoke:
 
 # The sdist must build from its own contents. Under an exported CARGO_TARGET_DIR -- which
 # AGENTS.md recommends -- cargo would build it into the checkout's target directory, where
-# the same crates' newer outputs can pass for fresh and install instead (fdu-8whh).
+# the same crates' newer outputs can pass for fresh and install instead (fdu-8whh). An
+# exported CARGO_BUILD_BUILD_DIR would do the same through the build directory, where
+# cargo keeps the units it judges fresh, so neither reaches the sdist build.
 python-sdist-smoke:
 	cd crates/fdu-py && sdist_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/fdu-sdist.XXXXXX")" && \
 		trap 'rm -r -- "$$sdist_dir"' EXIT && \
 		$(UV) build --no-sources --sdist --out-dir "$$sdist_dir" && \
 		$(UV) venv --clear --python $(WHEEL_PYTHON) .venv-sdist && \
-		env -u CARGO_TARGET_DIR $(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
+		env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR $(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
 		$(UV) run --no-project --python .venv-sdist python tests/public_smoke.py
 
 # uv provides the interpreter so the release gates never depend on the host's system
