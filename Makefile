@@ -557,17 +557,20 @@ python-smoke:
 		wheel_path="$$(find "$$wheel_dir" -maxdepth 1 -type f -name '*.whl' -print -quit)" && \
 		$(UV) tool run --isolated --no-index --python $(WHEEL_PYTHON) --from "$$wheel_path" fdu --version
 
-# The sdist must build from its own contents. Under an exported CARGO_TARGET_DIR -- which
-# AGENTS.md recommends -- cargo would build it into the checkout's target directory, where
-# the same crates' newer outputs can pass for fresh and install instead (fdu-8whh). An
-# exported CARGO_BUILD_BUILD_DIR would do the same through the build directory, where
-# cargo keeps the units it judges fresh, so neither reaches the sdist build.
+# The sdist must build from its own contents. In a target or build directory that a
+# checkout also builds in -- an exported CARGO_TARGET_DIR, which AGENTS.md recommends,
+# names one, and so can any other setting that moves either directory -- the same crates'
+# newer units can pass for fresh and install instead (fdu-8whh). So the install names both
+# directories, inside the one the trap removes: CARGO_TARGET_DIR wins over
+# CARGO_BUILD_TARGET_DIR and build.target-dir, and CARGO_BUILD_BUILD_DIR over
+# build.build-dir, all of which unsetting the two names would leave in charge.
 python-sdist-smoke:
 	cd crates/fdu-py && sdist_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/fdu-sdist.XXXXXX")" && \
 		trap 'rm -r -- "$$sdist_dir"' EXIT && \
 		$(UV) build --no-sources --sdist --out-dir "$$sdist_dir" && \
 		$(UV) venv --clear --python $(WHEEL_PYTHON) .venv-sdist && \
-		env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR $(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
+		CARGO_TARGET_DIR="$$sdist_dir/target" CARGO_BUILD_BUILD_DIR="$$sdist_dir/build" \
+			$(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
 		$(UV) run --no-project --python .venv-sdist python tests/public_smoke.py
 
 # uv provides the interpreter so the release gates never depend on the host's system

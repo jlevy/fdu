@@ -183,13 +183,20 @@ test("every target that compiles a workspace crate first checks who owns the tar
 });
 
 test("the sdist smoke builds the sdist in target and build directories of its own", () => {
+  // Named, not unset: an unset CARGO_TARGET_DIR leaves CARGO_BUILD_TARGET_DIR and
+  // build.target-dir in charge, and an unset CARGO_BUILD_BUILD_DIR leaves build.build-dir.
+  // Both are set for the install command itself, inside the directory the trap removes.
   const recipe = dryRun("python-sdist-smoke", { CARGO_TARGET_DIR: ELSEWHERE });
-  const install = recipe.split("\n").find((line) => /\bpip install\b/.test(line));
-  assert.match(
-    install ?? "",
-    /env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR \S*uv pip install/,
-    recipe,
-  );
+  assert.match(recipe, /trap 'rm -r -- "\$sdist_dir"' EXIT/, recipe);
+  const install = recipe
+    .replace(/\\\n\s*/g, " ")
+    .split("&&")
+    .find((command) => /\bpip install\b/.test(command));
+  for (const variable of ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"]) {
+    // An assignment before the command, among others, and nothing else.
+    const named = new RegExp(`^\\s*(?:\\S+=\\S+\\s+)*${variable}="\\$sdist_dir/`);
+    assert.match(install ?? "", named, recipe);
+  }
 });
 
 test("python-check rebuilds the editable native extension before pytest (fdu-35b1, fdu-ukg6)", () => {
