@@ -19,7 +19,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
 
+- Lean is a code language.
+  `.lean` files, and `.hlean` files from Lean 3’s HoTT library, are the `lean` type, and
+  `--analyze code` counts their code, comment, and blank lines.
+  The counter follows Lean’s own tokenizer for `--` comments; nested `/- -/` comments,
+  whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
+  raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
+  comment marker inside can open or close; a prime in an identifier, as in `h'`, which
+  opens no literal; and `«»` names, which may hold any text.
+  An interpolated string such as `s!"…{…}…"` is read as a plain string.
+  `lean-toolchain` is not Lean.
+
+- Lake’s compiled modules, `.olean` and the `.olean.server` and `.olean.private` parts
+  the module system splits off, are `bytecode`, and its `.ilean` reference indexes are
+  `json`, so the build output under a Lean project’s `.lake/` is named rather than
+  unknown. Lake’s `.trace`, `.hash`, `.ir`, `.ir.sig`, and `.extra` files stay
+  unclassified, because their names do not decide their format.
+
 ### Changed
+
+- `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint,
+  so a content record cached by an earlier build is counted again once.
+  That includes a supplied registry that already named `.lean`, whose fingerprint did
+  not move and whose version-3 records call Lean unsupported.
+  Machine output names version 4 in `analysis.analyzers`.
 
 - A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
   `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
