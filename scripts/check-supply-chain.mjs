@@ -272,10 +272,391 @@ export function parseActionUses(workflows) {
   return actions;
 }
 
+/**
+ * The Swatinem/rust-cache commit the reviewed step shape was read against: v2.9.3.
+ *
+ * The shape leaves most inputs out and so takes this revision's defaults for them:
+ * `cache-workspace-crates` and `cache-all-crates` false, `cache-targets` true,
+ * `cache-provider` github, and `lookup-only` false. Its target cleanup keeps the build
+ * scripts and libraries of every package outside the workspace and removes the workspace
+ * crates'. It matches entries by package name, both cargo 1.97's `<package>-<hash>` and
+ * the per-package directories of 1.100's `<profile>/build/<package>/<hash>/`, so it
+ * relies on no dependency being named like a workspace package, which
+ * scripts/target-owner.test.mjs checks. In the 1.100 layout it can drop a dependency's
+ * superseded units only with the whole package directory, when the restore of an older
+ * entry finds that directory a week old; the restore key carries every installed rustc,
+ * so each pin move starts the cache empty. A new revision can change any of that while
+ * no workflow line changes, so any other revision is refused: read the new revision's
+ * `action.yml` and `src/cleanup.ts` before moving this pin together with the workflows'.
+ */
+export const RUST_CACHE_REVISION = "d1527c8f67ef9af357290475d4af4b0fab8f12e0";
+
+/**
+ * The `save-if` a Rust cache step in a pull-request workflow must carry, verbatim.
+ *
+ * `event_name` is part of it because a ref test alone is not enough: a
+ * `pull_request_target` run reports the base branch as its ref while running for the
+ * pull request.
+ */
+export const RUST_CACHE_SAVE_IF = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
+
+/** The keys a Rust cache step may carry, and the action inputs reviewed for its `with:`. */
+const RUST_CACHE_STEP_KEYS = ["name", "id", "uses", "with"];
+const RUST_CACHE_INPUTS = ["key", "save-if", "cache-bin"];
+
+/**
+ * A block-mapping line the step reader can read: spaces for indentation, an optional `- `
+ * opening a sequence item, an unquoted key, a colon, and then nothing or whitespace and a
+ * value. A quoted key, a space before the colon, a merge key, and a tab in the indentation
+ * do not match, so a line in any of those forms is refused rather than skipped.
+ */
+const STEP_ENTRY = /^( *)(- +)?([A-Za-z0-9_-]+):(?:[ \t](.*))?$/;
+
+/** A `uses:` line in block style, the only form in which a Rust cache step is read. */
+const BLOCK_USES = /^ *(?:- +)?uses: +\S/;
+
+function ignorableLine(line) {
+  return line.trim() === "" || /^\s*#/.test(line);
+}
+
+/**
+ * The text of a one-line scalar, `null` for no value (nothing, or only a comment), or
+ * `undefined` for anything else.
+ *
+ * A plain value may not start with a YAML indicator, so a block scalar (`|`, `>`), a flow
+ * collection, an anchor, an alias, and a tag are all `undefined`. So are a quoted value
+ * that does not close on its line and a double-quoted value with an escape, which can
+ * spell a value no literal comparison sees.
+ */
+function oneLineScalar(raw) {
+  const text = (raw ?? "").trim();
+  if (text === "" || text.startsWith("#")) {
+    return null;
+  }
+  const double = text.match(/^"([^"\\]*)"(?:\s+#.*)?$/);
+  if (double) {
+    return double[1];
+  }
+  const single = text.match(/^'((?:[^']|'')*)'(?:\s+#.*)?$/);
+  if (single) {
+    return single[1].replaceAll("''", "'");
+  }
+  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(text)) {
+    return undefined;
+  }
+  const plain = text.replace(/\s+#.*$/, "");
+  return /:(?:\s|$)/.test(plain) ? undefined : plain;
+}
+
+/**
+ * The block-style step whose `uses:` line is at `index`: the index of its `- ` line and its
+ * lines from there to the next line at or left of that dash. `undefined` when the `uses:`
+ * line does not sit directly in such a step.
+ *
+ * Blank lines and comments never end the step, wherever their `#` stands: a comment at the
+ * margin once ended it early and hid the input lines after it.
+ */
+function stepLines(lines, index) {
+  const lead = (line) => {
+    const [, indent, dash] = line.match(/^( *)(- +)?/);
+    return { indent: indent.length, column: indent.length + (dash?.length ?? 0), dash: Boolean(dash) };
+  };
+  const uses = lead(lines[index]);
+  let start = index;
+  if (!uses.dash) {
+    for (start = index - 1; ; start -= 1) {
+      if (start < 0) {
+        return undefined;
+      }
+      if (ignorableLine(lines[start])) {
+        continue;
+      }
+      const line = lead(lines[start]);
+      if (line.dash && line.indent < uses.column && line.column === uses.column) {
+        break;
+      }
+      // An earlier key of the same step, or a line nested under one.
+      if (line.indent > uses.column || (line.indent === uses.column && !line.dash)) {
+        continue;
+      }
+      return undefined;
+    }
+  }
+  const dashIndent = lead(lines[start]).indent;
+  const block = [lines[start]];
+  for (let next = start + 1; next < lines.length; next += 1) {
+    if (!ignorableLine(lines[next]) && lead(lines[next]).indent <= dashIndent) {
+      break;
+    }
+    block.push(lines[next]);
+  }
+  return { start, lines: block };
+}
+
+/**
+ * Read a Rust cache step's keys and its `with:` inputs, refusing every line that is not
+ * blank, a comment, a step key, or an input, each a plain unquoted key with a one-line
+ * value at its mapping's indentation.
+ */
+function readRustCacheStep(workflowPath, block) {
+  const refuse = (message) => fail(`${workflowPath}: Swatinem/rust-cache ${message}`);
+  const step = new Map();
+  let inputs;
+  let stepColumn;
+  let inputColumn;
+  let inWith = false;
+  for (const line of block) {
+    if (ignorableLine(line)) {
+      continue;
+    }
+    const entry = line.match(STEP_ENTRY);
+    if (!entry) {
+      refuse(`step line \`${line.trim()}\` is not a plain, unquoted key: value line`);
+    }
+    const [, indent, dash, key, rest] = entry;
+    const column = indent.length + (dash?.length ?? 0);
+    const misplaced = () => refuse(`step line \`${line.trim()}\` is neither a step key nor a with: input`);
+    if (stepColumn === undefined) {
+      stepColumn = column;
+    } else if (dash) {
+      misplaced();
+    }
+    let mapping;
+    if (column === stepColumn) {
+      if (!RUST_CACHE_STEP_KEYS.includes(key)) {
+        refuse(`step key ${key} is outside the reviewed shape (${RUST_CACHE_STEP_KEYS.join(", ")})`);
+      }
+      mapping = step;
+      inWith = key === "with";
+    } else if (inWith && column > stepColumn && (inputColumn ?? column) === column) {
+      if (!RUST_CACHE_INPUTS.includes(key)) {
+        refuse(`input ${key} is outside the reviewed shape (${RUST_CACHE_INPUTS.join(", ")})`);
+      }
+      inputColumn = column;
+      mapping = inputs;
+    } else {
+      misplaced();
+    }
+    if (mapping.has(key)) {
+      refuse(`step repeats ${key}; YAML parsers disagree on which one counts`);
+    }
+    const value = oneLineScalar(rest);
+    if (key === "with" && mapping === step) {
+      if (value !== null) {
+        refuse("with: must open a block mapping of inputs on the lines below it");
+      }
+      inputs = new Map();
+    } else if (value === null || value === undefined) {
+      refuse(
+        `${key} must be a one-line plain or quoted value, not empty, a block scalar, a flow ` +
+          "collection, an anchor, an alias, a tag, or an escaped string",
+      );
+    }
+    mapping.set(key, value);
+  }
+  return { step, inputs };
+}
+
+/**
+ * Accept a Rust build cache in a pull-request workflow only in the shape that keeps a push
+ * to main its only writer.
+ *
+ * The cache holds compiled third-party build scripts and proc macros, which a later build
+ * runs without re-deriving them from the lockfile's checksums, so whatever writes it runs
+ * code in every job that restores it. Its only writer may therefore be a push to main,
+ * which runs reviewed, merged code. GitHub confines a pull request's own writes to that
+ * pull request, so the remaining requirement is that the step never saves outside a push
+ * to main. The cache must also not carry `~/.cargo/bin`, which a restore would put on PATH
+ * as installed tools, or the workspace crates, which would let a stale build of this
+ * repository's own code stand in for the checkout.
+ *
+ * Every line of the step is read, and a line the reader cannot read is refused rather
+ * than skipped: a quoted or spaced key, a block scalar, or a flow mapping is valid YAML
+ * that GitHub reads as an input whatever a line reader makes of it. Any key outside the
+ * reviewed shape is refused rather than judged. An expression can turn
+ * `cache-workspace-crates` on where no literal test sees it, and `cache-directories`,
+ * `workspaces`, and `cache-provider` change what is stored or where, so the reviewed
+ * shape is the whole shape. Any other mention of rust-cache outside a comment, a
+ * flow-style step among them, fails closed.
+ */
+function validateRustCacheSteps(workflowPath, text) {
+  const lines = text.split("\n");
+  const read = new Set();
+  for (let index = 0; index < lines.length; index += 1) {
+    if (ignorableLine(lines[index]) || !/rust-cache/i.test(lines[index]) || !BLOCK_USES.test(lines[index])) {
+      continue;
+    }
+    const found = stepLines(lines, index);
+    if (!found) {
+      continue;
+    }
+    const { step, inputs } = readRustCacheStep(workflowPath, found.lines);
+    if (step.get("uses").toLowerCase() !== `swatinem/rust-cache@${RUST_CACHE_REVISION}`) {
+      fail(
+        `${workflowPath}: Swatinem/rust-cache must pin the reviewed revision ${RUST_CACHE_REVISION} (v2.9.3); ` +
+          "read the defaults RUST_CACHE_REVISION lists in a new revision before moving both",
+      );
+    }
+    if (!inputs) {
+      fail(
+        `${workflowPath}: Swatinem/rust-cache step has no with: mapping, so the action's defaults apply, ` +
+          "which save on every run and cache ~/.cargo/bin",
+      );
+    }
+    if (inputs.get("save-if") !== RUST_CACHE_SAVE_IF) {
+      fail(`${workflowPath}: Swatinem/rust-cache must save only on a push to main (save-if: ${RUST_CACHE_SAVE_IF})`);
+    }
+    if (inputs.get("cache-bin") !== "false") {
+      fail(`${workflowPath}: Swatinem/rust-cache must not cache installed tools in ~/.cargo/bin (cache-bin: "false")`);
+    }
+    found.lines.forEach((_, offset) => read.add(found.start + offset));
+  }
+  lines.forEach((line, index) => {
+    if (!read.has(index) && !ignorableLine(line) && /rust-cache/i.test(line)) {
+      fail(
+        `${workflowPath}: write each Swatinem/rust-cache step in block style, its uses: on a line of ` +
+          "its own, so its inputs can be checked",
+      );
+    }
+  });
+}
+
+/**
+ * Whether a workflow restores or saves a reusable cache other than through a Rust cache
+ * step: the cache action itself, a setup action's `cache:` input, or setup-uv's
+ * `enable-cache` set to anything but false.
+ */
+function usesGeneralCache(text) {
+  return (
+    /uses:\s+["']?actions\/cache(?:\/|@)/i.test(text) ||
+    /^\s+cache:\s*/m.test(text) ||
+    /^\s+enable-cache:(?!\s*(?:false|"false"|'false')\s*(?:#.*)?$)/m.test(text)
+  );
+}
+
+/**
+ * Refuse every cache in a workflow without a pull_request trigger, such as release.yml.
+ *
+ * A run on main or on a tag can restore what the default branch saved, so a release build
+ * that read the Rust cache would ship artifacts built with third-party build scripts and
+ * proc macros that CI compiled, rather than ones built from the locked sources in that
+ * run. No speed-up is worth that in a run that publishes, so such a workflow uses no cache.
+ */
+function validateNoCache(workflowPath, text) {
+  const rustCache = text.split("\n").some((line) => !ignorableLine(line) && /rust-cache/i.test(line));
+  if (rustCache || usesGeneralCache(text)) {
+    fail(
+      `${workflowPath}: a workflow without a pull_request trigger, such as a release, ` +
+        "may not restore or save a cache",
+    );
+  }
+  // GitHub enforces `cache-mode` with scoped cache tokens, so `none` refuses a cache that
+  // a respelling could carry past the text rules above. A job's own `cache-mode` would
+  // override it.
+  if (!/^cache-mode: none[ \t]*(?:#.*)?$/m.test(text) || /^[ \t]+cache-mode:/m.test(text)) {
+    fail(
+      `${workflowPath}: a workflow without a pull_request trigger must set \`cache-mode: none\` ` +
+        "at its top level, and no job may set another",
+    );
+  }
+}
+
+/**
+ * The jobs of a workflow, each with its name and the text of its body.
+ *
+ * Every per-job rule reads a job's name at two spaces under `jobs:` and its keys at four,
+ * so this reader refuses any other layout: a workflow written four spaces deep once
+ * yielded no jobs here and so passed every per-job rule. It refuses a workflow whose
+ * `jobs:` is not on a line of its own, appears twice, or holds no job; anything under
+ * `jobs:` before the first job's name; a line at two spaces that is not an unquoted name
+ * alone on its line; and a job whose first key is not at four spaces. A key at column 0
+ * ends the jobs, so a top-level key written after them adds nothing to the last job.
+ */
+function workflowJobs(workflow) {
+  const start = workflow.text.indexOf("\njobs:\n");
+  if (start < 0) {
+    fail(`${workflow.path}: write \`jobs:\` on a line of its own`);
+  }
+  if (workflow.text.includes("\njobs:", start + 1)) {
+    fail(`${workflow.path}: write \`jobs:\` once`);
+  }
+  const layout = `${workflow.path}: indent each job's name two spaces under \`jobs:\` and its keys four`;
+  const jobs = [];
+  let currentJob;
+  for (const line of workflow.text.slice(start + "\njobs:\n".length).split("\n")) {
+    const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
+    if (/^[^\s#]/.test(line)) {
+      break;
+    } else if (header) {
+      currentJob = { name: header[1], body: "" };
+      jobs.push(currentJob);
+    } else if (/^ {2}[^\s#]/.test(line)) {
+      fail(`${workflow.path}: write each job's name unquoted on a line of its own, not \`${line.trim()}\``);
+    } else if (currentJob) {
+      currentJob.body += `${line}\n`;
+    } else if (!ignorableLine(line)) {
+      fail(layout);
+    }
+  }
+  if (jobs.length === 0) {
+    fail(`${layout}; found no job`);
+  }
+  for (const job of jobs) {
+    const firstKey = job.body.split("\n").find((line) => !ignorableLine(line));
+    if (!/^ {4}\S/.test(firstKey ?? "")) {
+      fail(`${layout}, which job ${job.name} does not`);
+    }
+  }
+  return jobs;
+}
+
+/** The target of a job that calls a reusable workflow, or `undefined` for any other job. */
+function reusableWorkflowCall(job) {
+  return job.body.match(/^ {4}uses:[ \t]*(\S*)/m)?.[1];
+}
+
+/**
+ * Require a job-level `timeout-minutes` on every job of every workflow, a release's
+ * included. Without one, a hung job holds its runner for GitHub's six-hour default, as a
+ * supply-chain job did on 2026-11-30. The value comes from measured durations, which
+ * each workflow records beside it; this checks only that one is set. A step's timeout is
+ * not the job's.
+ *
+ * A job that calls a reusable workflow is the one exception. GitHub's "Supported keywords
+ * for jobs that call a reusable workflow" omits `timeout-minutes`, so such a job may not
+ * set one, and the called workflow's own jobs carry them. That holds only for a workflow
+ * this check reads, so a call must name one of `workflowPaths` as `./.github/workflows/`.
+ */
+function validateJobTimeouts(workflowPath, jobs, workflowPaths) {
+  for (const job of jobs) {
+    const call = reusableWorkflowCall(job);
+    if (call !== undefined) {
+      const called = call.match(/^\.\/(\.github\/workflows\/[\w.-]+\.ya?ml)$/)?.[1];
+      if (!called || !workflowPaths.has(called)) {
+        fail(
+          `${workflowPath}: job ${job.name} may call only a workflow in this repository's ` +
+            ".github/workflows, whose jobs this check reads",
+        );
+      }
+      if (/^ {4}timeout-minutes:/m.test(job.body)) {
+        fail(
+          `${workflowPath}: job ${job.name} calls a reusable workflow, where GitHub allows no ` +
+            "timeout-minutes; set them on the called workflow's jobs",
+        );
+      }
+    } else if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
+      fail(`${workflowPath}: job ${job.name} must set a timeout-minutes measured from its run times`);
+    }
+  }
+}
+
 export function validateWorkflowSecurity(workflows) {
+  const workflowPaths = new Set(workflows.map((workflow) => workflow.path));
   for (const workflow of workflows) {
     const { text } = workflow;
     if (!/^\s{2}pull_request:\s*$/m.test(text)) {
+      validateNoCache(workflow.path, text);
+      validateJobTimeouts(workflow.path, workflowJobs(workflow), workflowPaths);
       continue;
     }
     const permissionBlock = text.match(/^permissions:\s*\n((?: {2}[^\n]+\n)+)/m)?.[1];
@@ -287,13 +668,10 @@ export function validateWorkflowSecurity(workflows) {
     if (!permissions || permissions.length !== 1 || permissions[0] !== "contents: read") {
       fail(`${workflow.path}: pull-request workflows must grant only contents: read`);
     }
-    if (
-      /uses:\s+(?:Swatinem\/rust-cache|actions\/cache(?:\/|@))/.test(text) ||
-      /^\s+cache:\s*/m.test(text) ||
-      /^\s+enable-cache:\s*true\s*$/m.test(text)
-    ) {
+    if (usesGeneralCache(text)) {
       fail(`${workflow.path}: reusable cache writes are forbidden in pull-request jobs`);
     }
+    validateRustCacheSteps(workflow.path, text);
     for (const line of text.matchAll(/^\s*- run:\s*npm ci(.*)$/gm)) {
       if (!line[1].includes("--ignore-scripts")) {
         fail(`${workflow.path}: npm ci must explicitly disable lifecycle scripts`);
@@ -319,18 +697,7 @@ export function validateWorkflowSecurity(workflows) {
       }
     }
 
-    const jobsText = text.slice(text.indexOf("\njobs:\n") + "\njobs:\n".length);
-    const jobs = [];
-    let currentJob;
-    for (const line of jobsText.split("\n")) {
-      const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
-      if (header) {
-        currentJob = { name: header[1], body: "" };
-        jobs.push(currentJob);
-      } else if (currentJob) {
-        currentJob.body += `${line}\n`;
-      }
-    }
+    const jobs = workflowJobs(workflow);
     const supplyChain = jobs.find((job) => job.name === "supply-chain")?.body;
     if (
       !supplyChain?.includes("node --test scripts/check-supply-chain.test.mjs") ||
@@ -346,10 +713,19 @@ export function validateWorkflowSecurity(workflows) {
       fail(`${workflow.path}: supply-chain job must authenticate with the least-privilege workflow token`);
     }
     for (const job of jobs) {
+      // The rules above read this file alone, and a called workflow's jobs would run
+      // under none of them.
+      if (reusableWorkflowCall(job) !== undefined) {
+        fail(
+          `${workflow.path}: job ${job.name} calls a reusable workflow, which the pull-request ` +
+            "rules would not read",
+        );
+      }
       if (job.name !== "supply-chain" && !/^ {4}needs:\s*supply-chain\s*$/m.test(job.body)) {
         fail(`${workflow.path}: job ${job.name} must wait for the supply-chain gate`);
       }
     }
+    validateJobTimeouts(workflow.path, jobs, workflowPaths);
   }
 }
 
