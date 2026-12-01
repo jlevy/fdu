@@ -126,7 +126,7 @@ the checkout works. A shared `CARGO_TARGET_DIR` can reuse workspace artifacts fr
 another branch based on source modification times, including a stale core library under
 a different toolchain (`fdu-8whh`). Every Make target that compiles a workspace crate
 first runs `target-owner`, which records the owning checkout in the target directory and
-removes the workspace crates’ fingerprints when another checkout, or an unrecorded one,
+removes the workspace crates’ build units when another checkout, or an unrecorded one,
 built there last. `make semver-check` builds rustdoc JSON through cargo-semver-checks
 outside the `target-owner` guard, so run it in a target directory this checkout owns.
 A cargo command run outside Make has no such guard: if reusing a target directory that
@@ -165,10 +165,11 @@ Rust: two of them used an API newer than that minimum, so a Windows user on it c
 have built the crate.
 
 Run `make cross-lint` after touching anything under a platform gate.
-It checks rather than builds, so no cross-linker is needed:
+It checks rather than builds, so no cross-linker is needed, only the rustup targets in
+the Makefile’s `CROSS_TARGETS`, which [Toolchain Versions](#toolchain-versions)
+installs:
 
 ```shell
-rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc
 make cross-lint
 ```
 
@@ -230,22 +231,24 @@ group, and `deprecated` all grow with each Rust release.
 
 A fresh clone does not have everything `make check` needs, and a container image that
 looks provisioned usually is not.
-Install these up front rather than discovering them one target at a time:
+Install these up front rather than discovering them one target at a time.
+The commands assume rustup, and a Node.js that `engines` in [package.json](package.json)
+accepts:
 
 ```shell
 curl -LsSf https://astral.sh/uv/0.12.1/install.sh | sh       # match UV_MIN_VERSION
-cargo install cargo-deny --locked --version 0.20.2            # make audit
 rustup toolchain install                                      # what rust-toolchain.toml pins
 rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc \
   i686-unknown-linux-gnu x86_64-unknown-linux-musl \
   aarch64-unknown-linux-gnu                                   # CROSS_TARGETS: make cross-lint
+cargo install cargo-deny --locked --version 0.20.2            # make audit
 ```
 
-Run the `rustup` commands inside the checkout, where `rust-toolchain.toml` selects the
-toolchain they act on.
-The uv version must match `UV_MIN_VERSION` in the Makefile, which is what CI pins; the
-command above spells it out for copy-paste, so re-read the Makefile rather than trusting
-the literal if the gate disagrees.
+Run them inside the checkout, where `rust-toolchain.toml` selects the toolchain the
+`rustup` commands act on and `cargo install` builds with, so no default toolchain is
+needed. The uv version must match `UV_MIN_VERSION` in the Makefile, which is what CI
+pins; the command above spells it out for copy-paste, so re-read the Makefile rather
+than trusting the literal if the gate disagrees.
 `node_modules` needs no step: `$(NODE_INSTALL_STAMP)` runs `npm ci` on demand, and the
 supply-chain and module-name checks use only Node built-ins, so they pass on a clone
 that has never run npm.
