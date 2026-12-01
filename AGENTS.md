@@ -222,8 +222,10 @@ any of them that lacks `-D warnings`, so that `make check` still predicts CI. A
 `target.<triple>.rustflags` in a personal Cargo configuration replaces it too, and
 nothing checks for that.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
-installer does, on the newest stable and a beta, and the release inspector refuses an
-artifact whose manifests deny warnings.
+installer does, on the newest stable and a beta.
+The release inspector refuses an artifact whose manifests or Rust sources deny or forbid
+any compiler lint other than `missing_docs` and `unsafe_code`: `warnings`, every lint
+group, and `deprecated` all grow with each Rust release.
 
 A fresh clone does not have everything `make check` needs, and a container image that
 looks provisioned usually is not.

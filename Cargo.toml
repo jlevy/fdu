@@ -28,7 +28,9 @@ unwrap_used = "deny"
 # crate) a user's newer Rust turns each warning it adds (a new lint, a deprecation) into
 # a failed build: fdu 0.6.0's source distribution failed that way on Rust 1.100. Builds
 # in this checkout deny warnings through `.cargo/config.toml`, and CI through RUSTFLAGS;
-# neither reaches a user.
+# neither reaches a user. The same goes for `deprecated` and every lint group: only the
+# two fixed rules below may deny, and the release inspector's DENIABLE_RUST_LINTS
+# (scripts/release/inspect_artifacts.py) refuses any other.
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "deny"

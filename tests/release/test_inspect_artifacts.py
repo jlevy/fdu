@@ -5,12 +5,20 @@ from __future__ import annotations
 import io
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
 
-from scripts.release.inspect_artifacts import CRATE_PACKAGES, inspect_directory
+from scripts.release.inspect_artifacts import (
+    CRATE_PACKAGES,
+    DENIABLE_RUST_LINTS,
+    failing_manifest_lints,
+    failing_source_lints,
+    inspect_directory,
+)
 
+ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.2.1"
 
 # The lints a release ships: named lints deny, and `warnings` stays a warning.
@@ -63,7 +71,11 @@ class InspectArtifactsTests(unittest.TestCase):
             archive.writestr(f"fdu-{VERSION}.dist-info/sboms/fdu.cyclonedx.json", "{}")
 
     def _write_sdist(
-        self, *, manifest: bytes = WORKSPACE_MANIFEST, extra: tuple[str, ...] = ()
+        self,
+        *,
+        manifest: bytes = WORKSPACE_MANIFEST,
+        extra: tuple[str, ...] = (),
+        sources: dict[str, bytes] | None = None,
     ) -> None:
         path = self.directory / f"fdu-{VERSION}.tar.gz"
         prefix = f"fdu-{VERSION}/"
@@ -81,16 +93,22 @@ class InspectArtifactsTests(unittest.TestCase):
                 "crates/fdu-core/src/lib.rs",
                 *extra,
             ):
-                add_tar(archive, prefix + name)
+                add_tar(archive, prefix + name, (sources or {}).get(name, b"fixture"))
 
-    def _write_crate(self, package: str, *, manifest: bytes = CRATE_MANIFEST) -> None:
+    def _write_crate(
+        self,
+        package: str,
+        *,
+        manifest: bytes = CRATE_MANIFEST,
+        sources: dict[str, bytes] | None = None,
+    ) -> None:
         path = self.directory / f"{package}-{VERSION}.crate"
         prefix = f"{package}-{VERSION}/"
         with tarfile.open(path, "w:gz") as archive:
             add_tar(archive, prefix + "Cargo.toml", manifest)
             add_tar(archive, prefix + "Cargo.toml.orig", b"[lints]\nworkspace = true\n")
-            for name in ("LICENSE", "README.md", "src/lib.rs"):
-                add_tar(archive, prefix + name)
+            for name in ("LICENSE", "README.md", "src/lib.rs", *(sources or {})):
+                add_tar(archive, prefix + name, (sources or {}).get(name, b"fixture"))
 
     def test_valid_artifacts_produce_hash_evidence(self) -> None:
         artifacts = inspect_directory(self.directory, VERSION)
@@ -140,6 +158,86 @@ class InspectArtifactsTests(unittest.TestCase):
     def test_a_warning_level_that_still_builds_is_accepted(self) -> None:
         self._write_crate("fdu", manifest=CRATE_MANIFEST + b'warnings = "warn"\n')
         inspect_directory(self.directory, VERSION)
+
+    def test_a_manifest_that_denies_a_lint_a_newer_rust_extends_is_rejected(self) -> None:
+        # Each release deprecates more of std, and adds lints to every group: a deprecation
+        # is what failed 0.6.0's source distribution on Rust 1.100.
+        for lint in ("deprecated", "future_incompatible", "unused", "rust_2018_idioms"):
+            with self.subTest(lint=lint):
+                self._write_sdist(manifest=WORKSPACE_MANIFEST + f'{lint} = "deny"\n'.encode())
+                with self.assertRaisesRegex(ValueError, f"Cargo.toml sets {lint} = 'deny'"):
+                    inspect_directory(self.directory, VERSION)
+        self._write_sdist()
+        self._write_crate(
+            "fdu-core",
+            manifest=CRATE_MANIFEST + b'deprecated = { level = "forbid", priority = 1 }\n',
+        )
+        with self.assertRaisesRegex(ValueError, "fdu-core-.*: .* deprecated = 'forbid'"):
+            inspect_directory(self.directory, VERSION)
+
+    def test_a_lint_attribute_that_a_newer_rust_would_fail_is_rejected(self) -> None:
+        # An attribute applies wherever it sits: a crate root, a module, or one item.
+        attributes = {
+            "an inner deny(warnings) at a crate root": (
+                "crates/fdu-core/src/lib.rs",
+                b"//! Engine.\n#![deny(warnings)]\n\npub fn f() {}\n",
+                r"deny\(warnings\)",
+            ),
+            "a forbid under cfg_attr in a module": (
+                "crates/fdu-core/src/scan.rs",
+                b"#![cfg_attr(not(test), forbid(deprecated))]\n",
+                r"forbid\(deprecated\)",
+            ),
+            "an outer deny on one item, with a reason, split over lines": (
+                "crates/fdu-core/build.rs",
+                b'#[deny(\n    missing_docs,\n    future_incompatible,\n    reason = "a, b"\n)]\nfn main() {}\n',
+                r"deny\(future_incompatible\)",
+            ),
+        }
+        for label, (name, source, error) in attributes.items():
+            with self.subTest(label):
+                self._write_sdist(extra=(name,), sources={name: source})
+                with self.assertRaisesRegex(ValueError, f"{name} sets {error}"):
+                    inspect_directory(self.directory, VERSION)
+        self._write_sdist()
+        self._write_crate("fdu", sources={"src/main.rs": b"#![forbid(unused)]\nfn main() {}\n"})
+        with self.assertRaisesRegex(ValueError, f"fdu-{VERSION}.crate: .*src/main.rs sets forbid"):
+            inspect_directory(self.directory, VERSION)
+
+    def test_fixed_rules_and_tool_only_lints_may_deny(self) -> None:
+        # These are the levels the workspace ships: two fixed rules, and Clippy's, which no
+        # install runs.
+        manifest = WORKSPACE_MANIFEST + (
+            b'deprecated = "warn"\n\n[workspace.lints.clippy]\n'
+            b'pedantic = { level = "deny", priority = -1 }\nunwrap_used = "deny"\n'
+        )
+        source = (
+            b'#![deny(missing_docs, unsafe_code, reason = "deny(warnings)")]\n'
+            b"#![forbid(clippy::unwrap_used, rustdoc::broken_intra_doc_links)]\n"
+            b"#![warn(warnings)]\n#[allow(deprecated)]\nfn f() {}\n"
+        )
+        name = "crates/fdu-core/src/lib.rs"
+        self._write_sdist(manifest=manifest, sources={name: source})
+        inspect_directory(self.directory, VERSION)
+
+    def test_the_repository_ships_only_lint_levels_the_inspector_accepts(self) -> None:
+        # The inspector runs at release; this holds the sources to it on every change.
+        members = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        manifests = [ROOT / "Cargo.toml"]
+        manifests += [ROOT / member / "Cargo.toml" for member in members["workspace"]["members"]]
+        for manifest in manifests:
+            text = manifest.read_text(encoding="utf-8")
+            self.assertEqual(failing_manifest_lints(tomllib.loads(text)), [], manifest)
+        sources = sorted((ROOT / "crates").glob("*/**/*.rs"))
+        self.assertTrue(sources)
+        for source in sources:
+            failing = failing_source_lints(source.read_text(encoding="utf-8"))
+            self.assertEqual(failing, [], source.relative_to(ROOT))
+        # The workspace denies exactly the fixed rules the inspector allows.
+        rust = members["workspace"]["lints"]["rust"]
+        self.assertEqual(
+            {lint for lint, level in rust.items() if level == "deny"}, DENIABLE_RUST_LINTS
+        )
 
     def test_a_source_distribution_carrying_cargo_configuration_is_rejected(self) -> None:
         # The checkout's .cargo/config.toml denies warnings; shipped, it would apply to the
