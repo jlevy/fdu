@@ -10175,8 +10175,9 @@ mod tests {
             limit: Some(limit),
             ..Selection::default()
         };
+        // Portable spellings, so the expected paths read the same on Windows.
         let names = |rows: &[FileRow]| {
-            rows.iter().map(|row| row.path.to_string_lossy().into_owned()).collect::<Vec<_>>()
+            rows.iter().map(|row| row.path.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>()
         };
 
         let (everything, demoted) =
@@ -10251,9 +10252,11 @@ mod tests {
         let indexes =
             [installed_dependencies(first.path(), 0), installed_dependencies(second.path(), 1)];
         let both: Vec<&Index> = indexes.iter().collect();
+        // Each root as its index holds it: Windows canonicalizes a temporary directory's
+        // short name and adds the verbatim prefix, and the request must name the same root.
         let roots = Roots::named(vec![
-            NamedRoot { label: "one".into(), path: first.path().to_path_buf() },
-            NamedRoot { label: "two".into(), path: second.path().to_path_buf() },
+            NamedRoot { label: "one".into(), path: indexes[0].root_path().to_path_buf() },
+            NamedRoot { label: "two".into(), path: indexes[1].root_path().to_path_buf() },
         ]);
         let key = |rows: &[FileRow]| {
             rows.iter()
