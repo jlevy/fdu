@@ -1029,9 +1029,10 @@ Which rules apply is not guessed either.
 fdu reads the `.gitignore` files at or below the root and none above it, and it never
 detects a repository, so the ignored set depends on the tree under the root and never on
 where the root sits.
-That departs from git in two places, and the departure is the contract: a root outside
-any repository applies its files, where git applies none, and a root inside one does not
-apply the files above it, where git does.
+That departs from git in three places, and the departure is the contract: a root outside
+any repository applies its files, where git applies none; a root inside one does not
+apply the files above it, where git does; and a repository nested below the root still
+gets the rules above it, where git in that repository applies none of them.
 Matching git would mean inferring a boundary from a `.git` that may be absent, nested,
 or moved, and a tree copied out of a repository would then answer differently from the
 same tree in place.

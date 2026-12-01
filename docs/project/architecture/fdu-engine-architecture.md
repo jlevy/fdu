@@ -846,6 +846,12 @@ or `Limit` when it exhausts its work allowance before reaching either answer.
 A work allowance (`max_work`) is inclusive, and reaching it is not exhausting it: as
 with the discovery budget, a projection stays complete until admissible work is actually
 refused, so one that needs exactly its allowance answers whole.
+A tree page’s allowance says where it stops, not how much it reads: it never stops
+before its first row, so every page moves, and it counts the row it stops at and
+finishes a search for the next parent before checking, so it can read past its allowance
+and still answer whole.
+Every page keeps the direction a caller relies on: one with no continuation omits
+nothing.
 
 A flat page or a count decides whether its selection admits an entry from the entry’s
 portable path and retained facts, which are everything a selection reads, before it
