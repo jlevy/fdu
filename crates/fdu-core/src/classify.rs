@@ -886,19 +886,18 @@ pub fn classify_with(
         }
         _ => {}
     }
-    if let Some(interpreter) = file_type_detection::shebang_interpreter(prefix) {
-        if let Some(rule) = registry
+    if let Some(interpreter) = file_type_detection::shebang_interpreter(prefix)
+        && let Some(rule) = registry
             .rules
             .iter()
             .filter(|rule| rule.shebangs.iter().any(|shebang| shebang == interpreter))
             .max_by_key(|rule| rule.priority)
-        {
-            return with_flags(
-                path,
-                Some(prefix),
-                classified(rule, DetectionSource::Shebang, DetectionConfidence::High),
-            );
-        }
+    {
+        return with_flags(
+            path,
+            Some(prefix),
+            classified(rule, DetectionSource::Shebang, DetectionConfidence::High),
+        );
     }
     let classification = match probed {
         Some(file_type_detection::PrefixMatch::Rule(id, source)) => registry

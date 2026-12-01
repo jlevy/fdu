@@ -1192,10 +1192,11 @@ impl<'a> FoldAliases<'a> {
                 return;
             }
         }
-        if *kind == EntryKind::Dir && (attrs.dev, attrs.inode) != (0, 0) {
-            if let Some(root) = self.roots.other_root((attrs.dev, attrs.inode), self.own) {
-                self.candidates.insert(path.as_os_str().to_os_string(), root);
-            }
+        if *kind == EntryKind::Dir
+            && (attrs.dev, attrs.inode) != (0, 0)
+            && let Some(root) = self.roots.other_root((attrs.dev, attrs.inode), self.own)
+        {
+            self.candidates.insert(path.as_os_str().to_os_string(), root);
         }
     }
 }
@@ -1399,10 +1400,10 @@ impl SummaryControls {
         if self.ignored_heads.is_empty() {
             return false;
         }
-        if let Some((cached, ignored)) = &self.parent {
-            if cached.as_os_str() == parent {
-                return *ignored;
-            }
+        if let Some((cached, ignored)) = &self.parent
+            && cached.as_os_str() == parent
+        {
+            return *ignored;
         }
         let ignored =
             crate::control::ancestors(parent).any(|ancestor| self.ignored_heads.contains(ancestor));
@@ -1986,11 +1987,11 @@ mod tests {
                             || delivery.watch.is_some()
                             || delivery.accept_partial);
                 assert_eq!(result.is_err(), forbidden, "{route:?} {delivery:?}");
-                if let Ok(plan) = result {
-                    if route == Route::Opened {
-                        assert_eq!(plan.load(), Load::None);
-                        assert_eq!(plan.verify(), Verify::Filesystem);
-                    }
+                if let Ok(plan) = result
+                    && route == Route::Opened
+                {
+                    assert_eq!(plan.load(), Load::None);
+                    assert_eq!(plan.verify(), Verify::Filesystem);
                 }
             }
         }

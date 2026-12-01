@@ -754,7 +754,7 @@ impl ControlTable {
     /// Reconciliation asks this to decide whether a control file missing from a listing
     /// needs a removal, and a refused file that disappears must lift its refusal.
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        control_directory(path).ok().is_some_and(|directory| {
+        control_directory(path).is_ok_and(|directory| {
             self.by_directory.contains_key(directory) || self.refused.contains_key(directory)
         })
     }
