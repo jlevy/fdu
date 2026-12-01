@@ -371,7 +371,7 @@ def test_wire_paths_prefer_lossless_raw_identity() -> None:
             "root": None,
             "entries": None,
             "identity": None,
-            "content": None,
+            "content": [],
         }
     )
     assert os.fsencode(cache.path) == b"n\x80"
