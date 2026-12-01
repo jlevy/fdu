@@ -1,17 +1,24 @@
 ---
 type: is
 id: is-01m8qmzzmx32305jyrv2spz2m6
-title: Cross-file link pass, relationship edges, and imports view
+title: Configuration records, cross-file link pass, and imports preset
 kind: task
 status: open
 priority: 3
-version: 3
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01m8qbdbgeqndxjz34yt7wa2eg
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 created_at: 2026-12-01T01:55:01.403Z
-updated_at: 2026-12-01T05:58:20.280Z
+updated_at: 2026-12-01T23:55:45.456Z
 ---
-Phase 3 of the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, sections Relationships and Link pass). In-file edges are already resolved by the scanners (fdu-7osi) and shown in the graph (fdu-1a5s); this bead resolves the rest at report time. Resolve each cached import to a file in the tree: Python relative imports and absolute imports from package roots (__init__.py, pyproject.toml source roots); JavaScript and TypeScript relative specifiers with extension and index rules plus tsconfig baseUrl and paths; Rust mod name; to name.rs or name/mod.rs and use crate:: against that module tree; Lean module names under the Lake source directory. Then resolve each pending extends, implements, uses_type, calls, and references edge to the named entity in the target file; method calls on values resolve only with exactly one candidate in the importing closure, otherwise ambiguous. Each edge records resolution and via syntax. The pass is a pure function of current per-file records, never cached, runs only when cross-file edge kinds are requested, and is bounded by an edge budget that counts what it drops. Adds the bounded imports view on every surface, with goldens and Python parity.
+Layer 10 of the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, sections Relationships and Link Pass).
+
+- Configuration records: in the content pass, the structure unit extracts the keys resolution needs, cached and fingerprinted like any record: pyproject.toml source roots (setuptools package-dir and packages.find.where, maturin python-source, Hatch wheel packages, Poetry packages); tsconfig.json and jsconfig.json compilerOptions.baseUrl, paths, and extends; Cargo.toml [package] name, [lib] path, [[bin]] path; lakefile.toml srcDir and roots; from lakefile.lean only the package root, with a coverage note. Bounded lexical readers registered by file name, not general parsers. extends chains are followed across records, at most eight levels and never round a cycle. Adding the extractors moves code-structure-v1's version.
+- Link pass: at report time, from per-file records only, configuration included, never cached. Resolve imports (Python name.py, name/__init__.py, name.pyi, name/__init__.pyi, then compiled extensions, so from . import _native resolves to _native.pyi; JS/TS relative specifiers with extension and index rules, then paths and baseUrl; Rust mod, use crate::, and in-tree crates by package name; Lean module names under the source directories), then each pending relationship edge to an entity in the target file. Ambiguous method calls record their candidate count. Every pending edge becomes resolved, ambiguous, external, or unresolved, with via syntax.
+- Resolves only edges whose source the answer keeps, so its work follows the answer and it needs no budget of its own.
+- Adds the imports preset (graph --entity-depth 0 --edges imports, restricted to files) on every surface, with goldens and Python parity, and the tier 2 resolution checks on this repository (every .rs file reached through mod edges; every relative and fdu. import resolved).
