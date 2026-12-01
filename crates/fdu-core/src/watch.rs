@@ -144,6 +144,11 @@ enum Pending {
         /// filesystem cannot tell apart, so the name is checked against its parent's
         /// listing before it is trusted (see [`verify_paths`]).
         renamed: bool,
+        /// Preserve whether an attribute change (a mode, an owner, a time) named this path
+        /// while it was coalesced. Only the watch plan reads it: a directory created and
+        /// given new attributes may have been unreadable when notify registered it (see
+        /// [`NativeWatch::maintain`]).
+        attributes_changed: bool,
     },
     /// The producer already knows it cannot describe this precisely.
     Escalate(InvalidateReason),
@@ -239,8 +244,10 @@ struct CoalescedIntent {
 ///   registration may have stopped short of;
 /// - each directory created in a shallow directory, where notify registers nothing;
 /// - a directory created elsewhere only when the process cannot read it, which is the
-///   refusal notify meets there: notify registers it before anything is made inside it,
-///   and each directory made inside it afterwards arrives as its own create;
+///   refusal notify meets there, or when an attribute change named it in the same batch,
+///   since that change may have made readable a directory notify met unreadable: notify
+///   registers it before anything is made inside it, and each directory made inside it
+///   afterwards arrives as its own create;
 /// - a refused directory again when an event names it (becoming readable is such an event);
 /// - a directory whose registration failed another way, a watch limit among them, again
 ///   when an event names it or an escalation covers it ([`Self::failed`]);
@@ -250,22 +257,32 @@ struct CoalescedIntent {
 /// A registration that fails another way than a refusal leaves the directory unobserved,
 /// which a read does not repair, so it is reported as
 /// [`InvalidateReason::WatchRegistrationFailed`]: the index keeps the gap, and the scope
-/// `Stale`, until a later registration succeeds and is reported as a registration race
-/// ([`InvalidateReason::WatchSetupRace`]). notify's own runtime registrations, of what is
-/// created or moved into a directory it watches recursively, report their watch limit
-/// without a scope the plan could try again, so the worker reports it for the whole root,
-/// for as long as the watch runs.
+/// `Stale`, until a later registration of it, or of a directory above it, succeeds and is
+/// reported as a registration race ([`InvalidateReason::WatchSetupRace`]). A retry that
+/// fails again says nothing new, except over a create of the directory pending in the
+/// same intent, which verification would relist as a registration race; that create is
+/// reported as the failure instead. notify's own runtime registrations, of what is
+/// created or moved into a directory it watches recursively, stop at the watch limit with
+/// an error that names only the directory where the walk stopped: the rest of that walk,
+/// and every other arrival notify read with it, it skips unnamed. So the worker reports
+/// the limit for the whole root, for as long as the watch runs.
 ///
 /// Each directory the plan newly watches is relisted as a registration race, whatever
 /// [`WatchConfig::relist_new_dirs`] says, because its watch came after the batch settled,
 /// later than notify's own would have, and nothing inside it produced an event; a
 /// directory moved in is relisted as such already.
 ///
-/// One case is left unchecked: a directory created where notify registers it, which by
-/// the time notify reads its create holds a directory the process cannot read. notify's
-/// registration stops there and keeps the error, as it once did for a moved-in tree. That
-/// needs a directory made and made unreadable inside a new one before notify's own thread
-/// reads the create.
+/// Two cases are left unchecked, both refusals notify keeps to itself:
+///
+/// - A directory created where notify registers it, which by the time notify reads its
+///   create holds a directory the process cannot read. notify's registration stops there,
+///   as it once did for a moved-in tree. That needs a directory made and made unreadable
+///   inside a new one before notify's own thread reads the create. The plan's covers run on
+///   that thread too, so a long one, of a large tree moved in, widens the window.
+/// - A directory created unreadable where notify registers it, and made readable after the
+///   batch naming its create was cut but before the consumer probes it. The probe finds it
+///   readable, and the change that made it so arrives in a later batch, which names no
+///   create.
 #[derive(Debug, Default)]
 struct WatchPlan {
     /// Directories watched one level deep because something below them was refused.
@@ -276,7 +293,8 @@ struct WatchPlan {
     refused: BTreeSet<PathBuf>,
     /// Directories whose registration failed another way than a refusal, a watch limit
     /// among them, tried again when an event names one or an escalation covers it. Each
-    /// was reported as not observed, and is reported watched once a registration succeeds.
+    /// was reported as not observed, and is reported watched once a registration of it, or
+    /// of a directory above it, succeeds.
     failed: BTreeSet<PathBuf>,
 }
 
@@ -364,6 +382,14 @@ impl WatchPlan {
         self.shallow.contains(path) || self.deep.contains(path)
     }
 
+    /// Whether the registration of `path`, or of a directory below it, failed.
+    fn failed_within(&self, path: &Path) -> bool {
+        self.failed
+            .range::<Path, _>((std::ops::Bound::Included(path), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|failed| failed.starts_with(path))
+    }
+
     fn in_shallow(&self, path: &Path) -> bool {
         path.parent().is_some_and(|parent| self.shallow.contains(parent))
     }
@@ -398,11 +424,14 @@ impl WatchPlan {
             }
             // Registered up to the failure below it: start again one level deep. No link
             // was followed, so what this removes is this directory's subtree alone.
-            match backend.unwatch(&directory) {
-                // notify drops the watches of a directory that vanished as it reads that.
-                Ok(()) | Err(notify::Error { kind: notify::ErrorKind::WatchNotFound, .. }) => {}
-                Err(error) => return Err(Uncovered::Failed(error)),
-            }
+            //
+            // A failure here stops nothing. notify 8.2.0 keeps the descriptor of a watched
+            // directory that was deleted, and every later `unwatch` of a directory above it
+            // fails on that descriptor after removing the directory's own watch; and there
+            // may be no watch to remove. The registrations below add what the directory
+            // needs either way, its own watch one level deep and each subdirectory's, and
+            // merge with any watch the failure left in place.
+            let _ = backend.unwatch(&directory);
             if let Err(error) = backend.watch(&directory, RecursiveMode::NonRecursive) {
                 // Nothing is below a one-level watch, so it either holds or is placed here.
                 if !self.place(error, &directory, start)? {
@@ -485,7 +514,9 @@ enum Look {
     Probe,
     /// Register what this shallow directory gained, leaving its watches alone.
     Sync,
-    /// It was created in a shallow directory, where notify registers nothing.
+    /// It was created where the plan registers it: in a shallow directory, where notify
+    /// registers nothing, or elsewhere with its attributes changed in the same batch, where
+    /// notify may have met it unreadable.
     Created,
     /// It was moved in: register it, and find any refusal below it.
     Arrived,
@@ -523,13 +554,17 @@ impl NativeWatch {
         for (relative, pending) in &intent.pending {
             let path = absolute(relative);
             match pending {
-                Pending::Verify { relist_if_dir, renamed } => {
+                Pending::Verify { relist_if_dir, renamed, attributes_changed } => {
                     if self.plan.refused.contains(&path) || self.plan.failed.contains(&path) {
                         look(path, Look::Retry);
                     } else if *renamed {
                         look(path, Look::Arrived);
                     } else if self.plan.in_shallow(&path) {
                         look(path, if *relist_if_dir { Look::Created } else { Look::IfUnwatched });
+                    } else if *relist_if_dir && *attributes_changed {
+                        // The change may have made readable a directory notify met
+                        // unreadable, so a probe finding it readable proves nothing.
+                        look(path, Look::Created);
                     } else if *relist_if_dir {
                         look(path, Look::Probe);
                     }
@@ -621,9 +656,12 @@ impl NativeWatch {
     fn register(&mut self, root: &Path, path: &Path, relist: bool, intent: &mut CoalescedIntent) {
         // Reported not observed before: whatever the plan kept of it, it is not watched.
         let had_failed = self.plan.failed.contains(path);
+        // The cover forgets each failure at or below it, so one that succeeds reports each
+        // of those directories watched with it.
+        let failed_within = self.plan.failed_within(path);
         let was_watched = self.plan.watches(path) && !had_failed;
         let reason = match self.plan.cover(self.backend.as_mut(), path) {
-            Ok(()) if had_failed || (relist && !was_watched) => InvalidateReason::WatchSetupRace,
+            Ok(()) if failed_within || (relist && !was_watched) => InvalidateReason::WatchSetupRace,
             // Watched, or gone, which its parent's watch reports.
             Ok(()) | Err(Uncovered::Vanished(_)) => return,
             Err(Uncovered::Refused(_)) => {
@@ -636,6 +674,15 @@ impl NativeWatch {
             Err(Uncovered::Failed(_)) => {
                 self.plan.failed.insert(path.to_path_buf());
                 if had_failed {
+                    // Reported not observed already, so nothing need be said again, except
+                    // over a create pending at it: verification relists a directory created
+                    // as a registration race, which would report it watched.
+                    if let Some(slot @ Pending::Verify { relist_if_dir: true, .. }) =
+                        relative_to(root, path)
+                            .and_then(|relative| intent.pending.get_mut(&relative))
+                    {
+                        *slot = Pending::Escalate(InvalidateReason::WatchRegistrationFailed);
+                    }
                     return;
                 }
                 InvalidateReason::WatchRegistrationFailed
@@ -647,7 +694,7 @@ impl NativeWatch {
         // An escalation above it reads it again already. Whether it is watched is news
         // that escalation does not carry, so that is recorded whatever is above it.
         let says_whether_watched =
-            reason == InvalidateReason::WatchRegistrationFailed || had_failed;
+            reason == InvalidateReason::WatchRegistrationFailed || failed_within;
         if !says_whether_watched
             && intent.pending.iter().any(|(escalated, pending)| {
                 matches!(pending, Pending::Escalate(_)) && relative.starts_with(escalated)
@@ -1370,7 +1417,8 @@ fn run_worker(
                 // notify reports a watch failure. It cannot say what was missed, so the
                 // only honest response is to escalate the whole tree. At its watch limit it
                 // also stopped registering what was created or moved in, which a read does
-                // not repair, and it names no scope the plan could try again.
+                // not repair. Its error names the directory where that walk stopped, but
+                // not the rest of the walk, nor the other arrivals it then skipped.
                 let reason = if is_registration_failure(&Err(err)) {
                     InvalidateReason::WatchRegistrationFailed
                 } else {
@@ -1513,7 +1561,10 @@ fn record(
             continue;
         }
         let relist_if_dir = matches!(event.kind, EventKind::Create(_));
-        queue_pending(pending, rel, Pending::Verify { relist_if_dir, renamed }, capacity);
+        let attributes_changed =
+            matches!(event.kind, EventKind::Modify(notify::event::ModifyKind::Metadata(_)));
+        let state = Pending::Verify { relist_if_dir, renamed, attributes_changed };
+        queue_pending(pending, rel, state, capacity);
     }
 }
 
@@ -1535,11 +1586,16 @@ fn queue_pending(
         match (existing, state) {
             (Pending::Escalate(_), _) => {}
             (
-                Pending::Verify { relist_if_dir, renamed },
-                Pending::Verify { relist_if_dir: relist, renamed: rename },
+                Pending::Verify { relist_if_dir, renamed, attributes_changed },
+                Pending::Verify {
+                    relist_if_dir: relist,
+                    renamed: rename,
+                    attributes_changed: changed,
+                },
             ) => {
                 *relist_if_dir |= relist;
                 *renamed |= rename;
+                *attributes_changed |= changed;
             }
             (slot @ Pending::Verify { .. }, Pending::Escalate(reason)) => {
                 *slot = Pending::Escalate(reason);
@@ -1762,7 +1818,7 @@ fn verify_paths(
             Pending::Escalate(reason) => {
                 ops.push(Op::InvalidateSubtree { path: rel.clone(), reason: *reason });
             }
-            Pending::Verify { relist_if_dir, renamed } => {
+            Pending::Verify { relist_if_dir, renamed, .. } => {
                 if unlisted.iter().any(|name| rel.starts_with(name)) {
                     continue;
                 }
@@ -2356,6 +2412,10 @@ mod tests {
         /// Directories removed just before their own registration, as one deleted after
         /// the plan listed it and before its turn came.
         vanishing: BTreeSet<PathBuf>,
+        /// Directories deleted while watched. notify 8.2.0 keeps the descriptor of such a
+        /// directory, so an `unwatch` of any directory above it removes that directory's
+        /// watches and then fails on the descriptor, naming the deleted directory.
+        stale: BTreeSet<PathBuf>,
         registered: BTreeMap<PathBuf, RecursiveMode>,
         watch_calls: usize,
         unwatch_calls: usize,
@@ -2449,7 +2509,13 @@ mod tests {
                     if mode == RecursiveMode::Recursive {
                         state.registered.retain(|registered, _| !registered.starts_with(path));
                     }
-                    Ok(())
+                    match state.stale.iter().find(|deleted| deleted.starts_with(path)) {
+                        Some(deleted) => {
+                            let invalid = std::io::Error::from(std::io::ErrorKind::InvalidInput);
+                            Err(notify::Error::io(invalid).add_path(deleted.clone()))
+                        }
+                        None => Ok(()),
+                    }
                 }
             }
         }
@@ -2509,7 +2575,12 @@ mod tests {
     }
 
     const fn verify(relist_if_dir: bool, renamed: bool) -> Pending {
-        Pending::Verify { relist_if_dir, renamed }
+        Pending::Verify { relist_if_dir, renamed, attributes_changed: false }
+    }
+
+    /// A path an attribute change named, created as well when `relist_if_dir`.
+    const fn changed(relist_if_dir: bool) -> Pending {
+        Pending::Verify { relist_if_dir, renamed: false, attributes_changed: true }
     }
 
     /// One refused directory no longer costs the tree its watch.
@@ -2613,6 +2684,43 @@ mod tests {
         assert!(matches!(&error, Uncovered::Vanished(vanished) if vanished.paths.is_empty()));
     }
 
+    /// A failed `unwatch` does not stop a cover.
+    ///
+    /// notify 8.2.0 keeps the descriptor of a watched directory that was deleted, and every
+    /// later `unwatch` of a directory above it fails on that descriptor after removing the
+    /// directory's own watch. So a tree moved in where a watched one was deleted, holding a
+    /// directory the process cannot read, lost even the watch notify gave it: the cover
+    /// stopped there and escalated once, and nothing registered it again.
+    #[test]
+    fn a_failed_unwatch_does_not_stop_a_cover() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["out/x"]);
+        let out = root.join("out");
+        let backend = WalkingBackend::default();
+        let mut native = planned(&backend, &root);
+
+        // Deleted while watched: notify drops the watches and keeps the descriptors.
+        fs::remove_dir_all(&out).expect("rm -rf out");
+        {
+            let mut state = backend.state();
+            state.registered.retain(|registered, _| !registered.starts_with(&out));
+            state.stale.extend([out.clone(), out.join("x")]);
+        }
+        // Its replacement moved in, holding a directory the process cannot read.
+        make_directories(&root, &["out/locked", "out/s1"]);
+        backend.state().refused.insert(out.join("locked"));
+
+        let mut intent = intent_of(vec![("out", verify(false, true))]);
+        native.maintain(&root, true, &mut intent);
+        let registered = backend.registered();
+        assert_eq!(registered.get(&out), Some(&RecursiveMode::NonRecursive), "{registered:?}");
+        assert_eq!(registered.get(&out.join("s1")), Some(&RecursiveMode::Recursive));
+        assert!(!registered.contains_key(&out.join("locked")));
+        assert_eq!(native.plan.refused, BTreeSet::from([out.join("locked")]));
+        assert_eq!(intent.pending.get(Path::new("out")), Some(&verify(false, true)));
+    }
+
     /// With nothing refused, the plan is empty and registers only what notify cannot be
     /// trusted to: a directory moved in, whose contents notify's registration may stop short
     /// of, and a directory created that the system refused. A directory created and readable
@@ -2651,6 +2759,44 @@ mod tests {
         let state = backend.state();
         assert_eq!((state.watch_calls, state.unwatch_calls), (2, 0));
         assert_eq!(intent.pending.len(), 1, "a move is relisted as one already");
+    }
+
+    /// A directory created where notify registers it, whose attributes changed in the same
+    /// batch, is registered by the plan rather than probed: notify may have met it
+    /// unreadable and kept the refusal to itself, and the change that made it readable
+    /// leaves a probe nothing to find. It is relisted, by verification or by the plan.
+    #[test]
+    fn a_directory_created_and_given_new_attributes_in_one_batch_is_registered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["c"]);
+        let backend = WalkingBackend::default();
+        let mut native = planned(&backend, &root);
+
+        make_directories(&root, &["c/opened/sub"]);
+        let mut intent = intent_of(vec![("c/opened", changed(true))]);
+        native.maintain(&root, true, &mut intent);
+        let registered = backend.registered();
+        assert_eq!(registered.get(&root.join("c/opened")), Some(&RecursiveMode::Recursive));
+        assert_eq!(registered.get(&root.join("c/opened/sub")), Some(&RecursiveMode::Recursive));
+        assert_eq!(intent.pending.get(Path::new("c/opened")), Some(&changed(true)));
+
+        make_directories(&root, &["c/later"]);
+        let mut intent = intent_of(vec![("c/later", changed(true))]);
+        native.maintain(&root, false, &mut intent);
+        assert!(backend.registered().contains_key(&root.join("c/later")));
+        assert_eq!(
+            intent.pending.get(Path::new("c/later")),
+            Some(&Pending::Escalate(InvalidateReason::WatchSetupRace))
+        );
+
+        // A change of attributes alone, or a create alone, is notify's.
+        let calls = backend.state().watch_calls;
+        make_directories(&root, &["c/made"]);
+        let mut intent =
+            intent_of(vec![("c/opened", changed(false)), ("c/made", verify(true, false))]);
+        native.maintain(&root, true, &mut intent);
+        assert_eq!(backend.state().watch_calls, calls);
     }
 
     /// A directory created unreadable where notify registers it is the refusal notify
@@ -2889,6 +3035,173 @@ mod tests {
         assert!(native.plan.failed.is_empty(), "{:?}", native.plan);
     }
 
+    /// An index over a fixture, to which a plan's intents are applied as the consumer
+    /// applies them.
+    struct Observed {
+        root: PathBuf,
+        handle: crate::IndexHandle,
+        config: crate::ScanConfig,
+    }
+
+    impl Observed {
+        fn scan(root: &Path) -> Self {
+            let config = crate::ScanConfig::default();
+            let (index, _) = crate::scan::scan_into_index(root, &config).expect("scan");
+            Self { root: root.to_path_buf(), handle: crate::IndexHandle::new(index), config }
+        }
+
+        /// Complete the plan for an intent naming `pending`, then verify and apply it.
+        fn apply(
+            &self,
+            native: &mut NativeWatch,
+            pending: Vec<(&str, Pending)>,
+        ) -> CoalescedIntent {
+            let mut intent = intent_of(pending);
+            native.maintain(&self.root, true, &mut intent);
+            let report = apply_intent(
+                &self.handle,
+                &self.root,
+                WatchConfig::default(),
+                &intent,
+                &self.config,
+                &mut |_| {},
+            )
+            .expect("apply");
+            assert!(report.reconciliation.is_complete(), "{report:?}");
+            intent
+        }
+
+        /// Whether `path` is reported not observed because its watch failed.
+        fn gap_at(&self, path: &str) -> bool {
+            self.handle.issues().expect("issues").iter().any(|issue| {
+                issue.kind == crate::IssueKind::ObservationGap
+                    && issue.path.as_deref() == Some(Path::new(path))
+                    && issue.message.ends_with("WatchRegistrationFailed")
+            })
+        }
+
+        fn freshness(&self) -> crate::Freshness {
+            self.handle.state().expect("state").freshness
+        }
+    }
+
+    /// A failed directory removed and made again in one batch, whose registration still
+    /// fails, keeps its gap and its scope `Stale`.
+    ///
+    /// Verification relists a directory created as a registration race, which the index
+    /// reads as the observer reporting it watched, so the gap was retired while nothing
+    /// watched the directory.
+    #[test]
+    fn a_failed_directory_made_again_while_it_still_fails_keeps_its_gap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["d/locked"]);
+        let observed = Observed::scan(&root);
+        let backend = WalkingBackend::refusing(&[root.join("d/locked")]);
+        let mut native = planned(&backend, &root);
+        assert!(native.plan.shallow.contains(&root.join("d")), "{:?}", native.plan);
+
+        let new = root.join("d/new");
+        make_directories(&root, &["d/new/sub"]);
+        backend.state().limited.insert(new.clone());
+        observed.apply(&mut native, vec![("d/new", verify(false, true))]);
+        assert!(observed.gap_at("d/new"), "{:?}", observed.handle.issues());
+
+        fs::remove_dir_all(&new).expect("remove");
+        make_directories(&root, &["d/new"]);
+        let intent = observed.apply(&mut native, vec![("d/new", verify(true, false))]);
+        assert_eq!(
+            intent.pending.get(Path::new("d/new")),
+            Some(&Pending::Escalate(InvalidateReason::WatchRegistrationFailed))
+        );
+        assert!(native.plan.failed.contains(&new), "{:?}", native.plan);
+        assert!(!backend.registered().contains_key(&new));
+        assert!(observed.gap_at("d/new"), "{:?}", observed.handle.issues());
+        assert_eq!(observed.freshness(), crate::Freshness::Stale);
+    }
+
+    /// A failed directory whose ancestor is registered again is reported watched with it,
+    /// and its gap ends.
+    ///
+    /// The ancestor's registration forgot the failure without saying the directory was now
+    /// watched, so its gap, and its scope `Stale`, outlived the watch for good.
+    #[test]
+    fn a_failed_directory_registered_with_its_ancestor_is_reported_watched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["d/x"]);
+        let observed = Observed::scan(&root);
+        let backend = WalkingBackend::default();
+        let mut native = planned(&backend, &root);
+
+        let limited = root.join("d/x/limited");
+        make_directories(&root, &["d/x/limited/sub"]);
+        backend.state().limited.insert(limited.clone());
+        observed.apply(&mut native, vec![("d/x/limited", verify(false, true))]);
+        assert!(observed.gap_at("d/x/limited"), "{:?}", observed.handle.issues());
+
+        // The limit lifts, and `d/x` is renamed away and back in one batch.
+        backend.state().limited.clear();
+        fs::rename(root.join("d/x"), root.join("d/y")).expect("rename away");
+        fs::rename(root.join("d/y"), root.join("d/x")).expect("rename back");
+        let intent = observed
+            .apply(&mut native, vec![("d/x", verify(false, true)), ("d/y", verify(false, true))]);
+        assert_eq!(
+            intent.pending.get(Path::new("d/x")),
+            Some(&Pending::Escalate(InvalidateReason::WatchSetupRace))
+        );
+        assert!(backend.registered().contains_key(&limited));
+        assert!(native.plan.failed.is_empty(), "{:?}", native.plan);
+        assert!(!observed.gap_at("d/x/limited"), "{:?}", observed.handle.issues());
+        assert_eq!(observed.freshness(), crate::Freshness::Fresh);
+    }
+
+    /// A directory moved in where a watched one was deleted, whose registration failed,
+    /// is watched when it is tried again, and its gap ends.
+    ///
+    /// notify 8.2.0 kept the deleted directories' descriptors, so the retry's `unwatch`
+    /// before going one level deep around a refusal failed every time, and the directory
+    /// stayed unwatched and `Stale` for as long as it existed.
+    #[test]
+    fn a_retried_directory_where_a_watched_one_was_deleted_becomes_watched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        make_directories(&root, &["out/x"]);
+        let out = root.join("out");
+        let observed = Observed::scan(&root);
+        let backend = WalkingBackend::default();
+        let mut native = planned(&backend, &root);
+
+        // Deleted while watched: notify drops the watches and keeps the descriptors.
+        fs::remove_dir_all(&out).expect("rm -rf out");
+        {
+            let mut state = backend.state();
+            state.registered.retain(|registered, _| !registered.starts_with(&out));
+            state.stale.extend([out.clone(), out.join("x")]);
+        }
+        observed.apply(&mut native, vec![("out", verify(false, false))]);
+
+        // Its replacement moved in, around a refusal, and failed as at the watch limit.
+        make_directories(&root, &["out/locked", "out/s1"]);
+        backend.state().refused.insert(out.join("locked"));
+        backend.state().limited.insert(out.join("s1"));
+        observed.apply(&mut native, vec![("out", verify(false, true))]);
+        assert!(native.plan.failed.contains(&out), "{:?}", native.plan);
+        assert!(observed.gap_at("out"), "{:?}", observed.handle.issues());
+        assert_eq!(observed.freshness(), crate::Freshness::Stale);
+
+        // The limit lifts, and an event names it: watched at last, and read again.
+        backend.state().limited.clear();
+        fs::write(out.join("s1/f.txt"), b"f").expect("unobserved write");
+        observed.apply(&mut native, vec![("out", verify(false, false))]);
+        assert!(native.plan.failed.is_empty(), "{:?}", native.plan);
+        assert_eq!(backend.registered().get(&out), Some(&RecursiveMode::NonRecursive));
+        assert_eq!(backend.registered().get(&out.join("s1")), Some(&RecursiveMode::Recursive));
+        assert!(!observed.gap_at("out"), "{:?}", observed.handle.issues());
+        assert_eq!(observed.freshness(), crate::Freshness::Fresh);
+        assert!(observed.handle.kind(Path::new("out/s1/f.txt")).expect("lookup").is_some());
+    }
+
     /// Restores a directory's mode however a test ends, so its tree can be removed.
     #[cfg(unix)]
     struct Readable(PathBuf);
@@ -3022,6 +3335,47 @@ mod tests {
         });
     }
 
+    /// A directory created unreadable where notify registers it, and made readable within
+    /// the same batch, is watched: notify met it unreadable and kept the refusal to itself,
+    /// and a probe would find it readable. The batch's settle is long enough that the
+    /// create and the change fall in one batch.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_created_unreadable_and_opened_in_its_batch_is_watched_by_the_real_backend() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        let _serialized = real_watcher_guard();
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        if !backend_plans() {
+            eprintln!("not applicable: this backend is never refused below the root");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        make_directories(root, &["c"]);
+        let config = WatchConfig { settle: Duration::from_millis(500), ..WatchConfig::default() };
+        let watcher = Watcher::for_scope(root, config, false).expect("watcher");
+        if !establish_watch(&watcher, root) {
+            return;
+        }
+        let sealed = root.join("c/sealed");
+        fs::DirBuilder::new().mode(0o000).create(&sealed).expect("sealed");
+        let _restore = Readable(sealed.clone());
+        std::thread::sleep(Duration::from_millis(100));
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).expect("unseal");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            ops.iter().any(|op| op.path() == Path::new("c/sealed"))
+        });
+
+        fs::write(sealed.join("f.txt"), b"f").expect("write");
+        fs::write(root.join("sentinel.txt"), b"s").expect("write");
+        let ops =
+            wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| upserted(ops, "sentinel.txt"));
+        assert!(upserted(&ops, "c/sealed/f.txt"), "{ops:?}");
+    }
+
     /// A tree that holds a directory the process cannot read, moved into a watched one,
     /// is watched whole but for that directory, which is watched once it is readable.
     ///
@@ -3079,6 +3433,52 @@ mod tests {
         wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
             upserted(ops, "moved/locked/now.txt")
         });
+    }
+
+    /// The same where a watched tree of that name was deleted first, as a regenerated build
+    /// or output directory is: the arrival and its readable directories are watched.
+    ///
+    /// notify 8.2.0 keeps the descriptors of the deleted directories, and the cover's
+    /// `unwatch` of the arrival failed on one after removing the arrival's own watch. The
+    /// cover stopped there, so nothing in the arrival was observed, where without the plan
+    /// notify had watched it up to the refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_moved_in_where_a_watched_one_was_deleted_is_watched_around_its_refusal() {
+        let _serialized = real_watcher_guard();
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        if !backend_plans() {
+            eprintln!("not applicable: this backend is never refused below the root");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let outside = dir.path().join("tree");
+        make_directories(&root, &["out/x"]);
+        make_directories(&outside, &["locked", "s1"]);
+        let watcher = Watcher::for_scope(&root, WatchConfig::default(), false).expect("watcher");
+        if !establish_watch(&watcher, &root) {
+            return;
+        }
+        fs::remove_dir_all(root.join("out")).expect("rm -rf out");
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            ops.iter().any(|op| op.path() == Path::new("out"))
+        });
+        let _restore = make_unreadable(&outside.join("locked"));
+        fs::rename(&outside, root.join("out")).expect("move in");
+        let _restore_moved = Readable(root.join("out/locked"));
+        wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| {
+            ops.iter().any(|op| op.path() == Path::new("out"))
+        });
+
+        fs::write(root.join("out/f.txt"), b"f").expect("write");
+        fs::write(root.join("out/s1/g.txt"), b"g").expect("write");
+        fs::write(root.join("sentinel.txt"), b"s").expect("write");
+        let ops =
+            wait_established(&watcher, REAL_BACKEND_DELIVERY, |ops| upserted(ops, "sentinel.txt"));
+        assert!(upserted(&ops, "out/f.txt") && upserted(&ops, "out/s1/g.txt"), "{ops:?}");
     }
 
     /// notify's inotify backend, with chosen directories removed just before their own
@@ -3256,10 +3656,8 @@ mod tests {
             16,
             RenameReporting::EachSide,
         );
-        assert_eq!(
-            pending.get(Path::new("directory")),
-            Some(&Pending::Verify { relist_if_dir: true, renamed: false })
-        );
+        // The create survives, and the change of attributes is kept beside it for the plan.
+        assert_eq!(pending.get(Path::new("directory")), Some(&changed(true)));
 
         let mut metadata_only = BTreeMap::new();
         record(
@@ -3270,10 +3668,7 @@ mod tests {
             16,
             RenameReporting::EachSide,
         );
-        assert_eq!(
-            metadata_only.get(Path::new("existing")),
-            Some(&Pending::Verify { relist_if_dir: false, renamed: false })
-        );
+        assert_eq!(metadata_only.get(Path::new("existing")), Some(&changed(false)));
     }
 
     /// Record `events` into a fresh pending set under one backend rename policy.
@@ -3300,7 +3695,7 @@ mod tests {
         rename_event(RenameMode::Any, &[path])
     }
 
-    const RENAMED: Pending = Pending::Verify { relist_if_dir: false, renamed: true };
+    const RENAMED: Pending = verify(false, true);
 
     /// Every rename shape a reporting backend delivers verifies its own in-root paths and
     /// nothing else: `FSEvents` one side per event, inotify `From`/`To` plus the paired
@@ -3369,13 +3764,7 @@ mod tests {
             ],
         );
 
-        assert_eq!(
-            pending,
-            BTreeMap::from([(
-                PathBuf::from("state.json"),
-                Pending::Verify { relist_if_dir: true, renamed: true }
-            )])
-        );
+        assert_eq!(pending, BTreeMap::from([(PathBuf::from("state.json"), verify(true, true))]));
     }
 
     /// The cases a rename's own path cannot bound keep the whole-root reconcile: a backend
@@ -3515,10 +3904,7 @@ mod tests {
     fn full_intent_queue_retains_a_sticky_root_invalidation() {
         let (sender, receiver) = sync_channel(1);
         sender.try_send(CoalescedIntent::default()).expect("fill output");
-        let mut pending = BTreeMap::from([(
-            PathBuf::from("lost.txt"),
-            Pending::Verify { relist_if_dir: false, renamed: false },
-        )]);
+        let mut pending = BTreeMap::from([(PathBuf::from("lost.txt"), verify(false, false))]);
         let mut sticky = None;
 
         try_deliver_pending(&mut pending, &sender, &mut sticky).expect("connected");
@@ -3532,10 +3918,7 @@ mod tests {
             Pending::Escalate(InvalidateReason::WatchRegistrationFailed),
         )]);
         try_deliver_pending(&mut failed, &sender, &mut sticky).expect("connected");
-        let mut later = BTreeMap::from([(
-            PathBuf::from("later.txt"),
-            Pending::Verify { relist_if_dir: false, renamed: false },
-        )]);
+        let mut later = BTreeMap::from([(PathBuf::from("later.txt"), verify(false, false))]);
         try_deliver_pending(&mut later, &sender, &mut sticky).expect("connected");
         assert_eq!(sticky, Some(InvalidateReason::WatchRegistrationFailed));
         let mut sticky = Some(InvalidateReason::WatchOverflow);
@@ -3619,12 +4002,8 @@ mod tests {
     fn coalescing_defers_filesystem_verification_to_the_consumer() {
         let dir = tempfile::tempdir().expect("tempdir");
         let relative = PathBuf::from("appeared.txt");
-        let intent = CoalescedIntent {
-            pending: BTreeMap::from([(
-                relative.clone(),
-                Pending::Verify { relist_if_dir: false, renamed: false },
-            )]),
-        };
+        let intent =
+            CoalescedIntent { pending: BTreeMap::from([(relative.clone(), verify(false, false))]) };
 
         fs::write(dir.path().join(&relative), b"current").expect("create after coalescing");
         let observation =
@@ -3641,12 +4020,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let relative = PathBuf::from(".gitignore");
         fs::write(dir.path().join(&relative), b"*.log\n").expect("write control");
-        let intent = CoalescedIntent {
-            pending: BTreeMap::from([(
-                relative.clone(),
-                Pending::Verify { relist_if_dir: false, renamed: false },
-            )]),
-        };
+        let intent =
+            CoalescedIntent { pending: BTreeMap::from([(relative.clone(), verify(false, false))]) };
 
         let config = ScanConfig { read_controls: true, ..ScanConfig::default() };
         let observation = verify_intent(dir.path(), WatchConfig::default(), &intent, &config);
@@ -3674,10 +4049,7 @@ mod tests {
         let handle = crate::IndexHandle::new(index);
         fs::write(dir.path().join(".gitignore"), b"*.log\n").expect("rule edit");
         let intent = CoalescedIntent {
-            pending: BTreeMap::from([(
-                PathBuf::from(".gitignore"),
-                Pending::Verify { relist_if_dir: false, renamed: false },
-            )]),
+            pending: BTreeMap::from([(PathBuf::from(".gitignore"), verify(false, false))]),
         };
         let report =
             apply_intent(&handle, dir.path(), WatchConfig::default(), &intent, &scan, &mut |_| {})
@@ -3703,12 +4075,8 @@ mod tests {
         assert!(index.control_table().is_empty());
         assert!(matches!(index.controls(), Err(crate::Error::ControlStateNotObserved)));
         let control = PathBuf::from(".gitignore");
-        let intent = CoalescedIntent {
-            pending: BTreeMap::from([(
-                control.clone(),
-                Pending::Verify { relist_if_dir: false, renamed: false },
-            )]),
-        };
+        let intent =
+            CoalescedIntent { pending: BTreeMap::from([(control.clone(), verify(false, false))]) };
 
         let observation = verify_intent(dir.path(), WatchConfig::default(), &intent, &config);
         let reverified = reverify_observation(
@@ -3745,9 +4113,7 @@ mod tests {
         let intent = CoalescedIntent {
             pending: [".gitignore", ".secret", "service.sock"]
                 .into_iter()
-                .map(|path| {
-                    (PathBuf::from(path), Pending::Verify { relist_if_dir: false, renamed: false })
-                })
+                .map(|path| (PathBuf::from(path), verify(false, false)))
                 .collect(),
         };
         let config = ScanConfig {
@@ -4167,10 +4533,7 @@ mod tests {
         for name in ["live.txt", "marker.txt"] {
             fs::write(root.join(name), name).expect("unrelated mutation");
             let mut event = CoalescedIntent::default();
-            event.pending.insert(
-                PathBuf::from(name),
-                Pending::Verify { relist_if_dir: false, renamed: false },
-            );
+            event.pending.insert(PathBuf::from(name), verify(false, false));
             sender.try_send(event).expect("queue the event");
             watcher
                 .apply_next(&handle, &config, Duration::ZERO, &mut |commit| {
