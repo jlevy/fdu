@@ -31,19 +31,34 @@ Full parsers still have a role: as **test oracles**. Python’s own `ast` module
 rust-analyzer’s syntax crate, and Lean’s `.ilean` files measure each scanner’s accuracy
 on real corpora in a harness outside the engine, and never ship.
 
+What the scanners find is assembled into **one graph with one small schema**:
+directories, files, and every entity (types, classes, functions, methods, fields, and
+the rest) as nodes, containment from folders down to members, and direct dependencies
+(imports, inheritance, type uses, calls) as edges, within and across files.
+Rows gain entity tallies, the number of classes, functions, and so on per file and per
+directory, beside code lines, and entities have a metrics slot for later measures such
+as complexity. Every part costs nothing unless it is requested.
+
 The plan also fixes the cache so structure can be added without cost to what is cached
 today: each analyzer gets its own cached records, so asking for structure never evicts
 line counts, and nothing is recomputed unless the file itself changed.
 
 ## Goals
 
-- **Accurate enough to trust a rollup.** Per language, definitions found with at least
-  99% recall and precision against an oracle on a real corpus; docstring and doc-comment
-  attachment and imports at least 98%. A language whose scanner misses its target ships
-  as partial, and coverage says so.
-- **Python, TypeScript and JavaScript, Rust, and Lean 4** first, through one scanner
-  framework that makes each further language a scanner plus its corpus, not a new
-  dependency.
+- **Accurate enough to trust a rollup.** Per language and per kind, type and callable
+  entities found with at least 99% recall and precision against an oracle on a real
+  corpus; members, values, doc attachment, relations, and imports at least 98%. A
+  language whose scanner misses its target ships as partial, and coverage says so.
+- **Every mappable entity, not only functions.** Each scanner extracts the declarations
+  a visualizer draws as nodes: modules and namespaces, types of every form (classes,
+  structs, enums, interfaces, traits, unions, type aliases, Lean structures and
+  inductives), their fields, members, and variants, functions and methods, constants and
+  module-level values, and implementation blocks, with containment and the inheritance
+  and implementation facts that connect types.
+  The [entity model](#entity-model) fixes the kinds and what counts as each.
+- **JavaScript, TypeScript, Python, Rust, and Lean 4** first, each tested on its own
+  corpus against its own oracle, through one scanner framework that makes each further
+  language a scanner plus its corpus, not a new dependency.
 - **Fast and compatible with fdu’s content pass.** Scanners read the same 64 KiB chunks
   the line counter reads, in the same pass, with bounded memory per file and no file
   size cap. Structure costs nothing unless it is requested, and when it is, the marginal
@@ -52,11 +67,20 @@ line counts, and nothing is recomputed unless the file itself changed.
   A file is scanned again only when its metadata fingerprint changes, exactly as line
   counts are today, and changing one analyzer’s version or request invalidates only that
   analyzer’s records.
-- **Rolled up like every other metric.** Additive counts (definitions by kind,
-  documented definitions, doc-comment lines) appear on every directory and file row and
-  partition by population, so treemaps and the languages view can use them.
-- **Exported for visualizers.** Symbols and edges come out as normalized tables that
-  separate tools turn into outlines, dependency graphs, and call graphs.
+- **Tallied and rolled up like every other metric.** Entity counts per kind (classes,
+  functions, methods, interfaces, and the rest), documented entities, and doc-comment
+  lines appear on every file and directory row beside code lines, on the command line as
+  well as in JSON, and partition by population, so treemaps and the languages view can
+  use them.
+- **Room for per-entity measures.** Entity nodes carry a metrics slot, filled in the
+  first version only with each entity’s line span, and designed for later measures such
+  as function length and cyclomatic complexity without a schema change.
+- **One clean graph for any client.** Directories, files, and every entity come out as
+  nodes in [one small, documented schema](#graph-schema), with containment from folders
+  down to members and relations as edges, identical through the Rust and Python APIs and
+  fdu’s JSON output. A client such as Metabrowser draws a graph of every entity across
+  every file, nested in its files and folders, without parsing source or knowing a
+  language.
 - **One answer on every surface.** The engine owns the capability; the command line and
   the Python package present it, and the golden corpus and Python parity cover it.
 
@@ -151,6 +175,88 @@ records that are all current.
 
 ### Components
 
+#### Entity model
+
+An **entity** is a named declaration that a treemap, outline, or graph can place as a
+node. Every scanner emits the same record for each one: kind, name, parent entity
+(containment), start and end line, name line, a capped signature prefix, attached doc
+text, visibility where the language marks it, modifiers (`async`, `static`, `abstract`,
+`export`, `pub`, `private`, `noncomputable`), and decorators or attributes as written.
+The file is the root of each file’s tree; directories come from the file table, not from
+entities.
+
+Kinds are one vocabulary across languages, each mapped to its nearest LSP `SymbolKind`
+so outline consumers can render them without a table of their own:
+
+| Kind | JavaScript | TypeScript | Python | Rust | Lean 4 |
+| --- | --- | --- | --- | --- | --- |
+| `namespace` |  | `namespace`, `module` blocks |  | `mod name { … }` and `mod name;` | `namespace … end` |
+| `class` | `class` declarations and named class expressions | the same, `abstract` marked | `class` |  | `class` |
+| `interface` |  | `interface` |  |  |  |
+| `trait` |  |  |  | `trait` |  |
+| `struct` |  |  |  | `struct` | `structure` |
+| `enum` |  | `enum`, `const enum` |  | `enum` | `inductive` |
+| `union` |  |  |  | `union` |  |
+| `type_alias` |  | `type X = …` | `type X = …` (PEP 695), `X: TypeAlias = …` | `type` | `abbrev` whose body is a type, when the scanner can tell; otherwise `function` |
+| `impl` |  |  |  | `impl Type`, `impl Trait for Type`, named by both | `instance`, named or synthesized from its class and type |
+| `function` | `function` declarations; `const`/`let`/`var` bound to an arrow function or function expression; default-exported anonymous functions, named `default` | the same, overload signatures folded into one entity with an overload count | `def`, `async def` outside a class | `fn` outside an `impl` or `trait` | `def`, `abbrev` |
+| `method` | class methods, getters, setters, static methods | the same, plus interface method signatures | `def` directly in a class body, with `@staticmethod`, `@classmethod`, and `@property` recorded as decorators | `fn` in an `impl` or `trait` |  |
+| `constructor` | `constructor` | `constructor` | `__init__` |  | constructors of an `inductive` or `structure` (`mk` by default) |
+| `field` | class fields | class fields and interface properties | annotated or assigned names directly in a class body | named and tuple struct fields | `structure` and `class` fields |
+| `variant` |  | `enum` members |  | `enum` variants | `inductive` constructors |
+| `constant` |  |  |  | `const`, `static` |  |
+| `variable` | module-level `const`, `let`, `var` bound to anything but a function or class | the same | module-level assignments and annotated assignments to simple names |  |  |
+| `theorem` |  |  |  |  | `theorem`, `lemma` |
+| `axiom` |  |  |  |  | `axiom`, `opaque` |
+| `macro` |  |  |  | `macro_rules!`, `macro` | `macro`, `syntax`, `notation` with a name |
+
+**Scope rule.** Entities are emitted at module, namespace, type, `impl`, `trait`, and
+`instance` scope. Inside a function or method body, only named function and class
+declarations are emitted, with the enclosing function as parent; local variables,
+closures, lambdas, and anonymous expressions never are.
+Lean `example` and anonymous `instance` blocks without a synthesized name, and `section`
+blocks, are counted but are not entities.
+The oracle harness applies the same rule to each parser’s tree, so the scanner and its
+oracle count the same things.
+
+#### Relationships
+
+Entities are related by **direct dependencies**: a function on the types in its
+signature and the functions it calls, a class on what it extends, a field on its type.
+Six edge kinds cover them, the same in every language:
+
+| Edge | From → to | JavaScript, TypeScript | Python | Rust | Lean 4 |
+| --- | --- | --- | --- | --- | --- |
+| `imports` | file → file, or file → external module | `import`, `export … from`, `import()`, `require()` | `import`, `from … import` | `use`, `mod name;`, `extern crate` | `import` |
+| `extends` | type → type | `class … extends`, interface `extends` | class bases | trait supertraits | structure and class `extends` |
+| `implements` | type or `impl` → interface, trait, or class | `implements` | (none; bases are `extends`) | `impl Trait for Type`, `#[derive(…)]` | the class an `instance` provides |
+| `uses_type` | entity → type | type names in annotations, generics, return types, field types, and type alias bodies | names in parameter, return, and field annotations | names in parameter, return, field, `impl` target, and alias types | names in a declaration’s signature |
+| `calls` | callable → callable | `name(`, `new Name(`, `this.name(`, `Name.name(` in a body | `name(`, `self.name(`, `Name.name(` in a body | `name(`, `Type::name(`, `self.name(` in a body | (see `references`) |
+| `references` | entity → entity |  |  |  | a known declaration’s name in a body, since Lean application has no call syntax |
+
+**Within a file, edges are resolved by the scanner.** A name is looked up in the
+enclosing scopes, then the file’s own top-level entities, then the names its imports
+bring in. All of that depends only on the file’s bytes, so in-file edges are part of the
+cached per-file record and cost nothing on a warm run.
+An edge whose target is in the same file is `resolved` with both endpoints known; one
+whose name came from an import is left for the link pass; one with no binding is
+`unresolved` and keeps its text.
+
+**Across files, the link pass finishes them** (below): it resolves the import, finds the
+named entity in the target file, and sets the edge’s target.
+Method calls on values whose type the scanner cannot know (`x.area()` with `x` a
+parameter) resolve only when exactly one candidate in the importing closure has that
+name, and are otherwise `ambiguous` with the candidates counted.
+
+Edges are aggregated per source, target, and kind with an occurrence `count`. Every edge
+carries `via: syntax` until semantic joins (`fdu-q4hv`, `fdu-3nno`) can upgrade it.
+
+**What is out of reach, and labelled so.** Entities generated by Rust macros and derive
+expansion, Lean attributes such as `@[simps]` and `@[to_additive]`, TypeScript and
+Python decorators that rewrite a class, `setattr` and other dynamic definitions, and
+members added to a JavaScript prototype at run time.
+Coverage lists these per language as source-declared limits.
+
 #### Scanner framework
 
 A scanner is a streaming state machine per language, fed the same chunks as the line
@@ -167,9 +273,8 @@ counter, with this contract:
   Memory per file is bounded by the stack cap and the symbol cap, not by file size; a
   file that exceeds either records what it saw and a coverage reason, never a silent
   truncation.
-- **Output.** Symbols with kind, name, parent, start and end line, name line, a
-  signature prefix capped in bytes, attached doc text capped in bytes, and visibility
-  where the language marks it; edges as written; and the additive counts.
+- **Output.** Entity records as the [entity model](#entity-model) defines them;
+  relations and edges as written; and the additive counts.
 - **Registration.** Scanners register per file type, like the counter’s syntax table.
   A file type without a scanner reports structure as unsupported, not as zero symbols.
 
@@ -177,11 +282,16 @@ counter, with this contract:
 
 | Language | Declarations | Docs | Edges as written | Known hazards |
 | --- | --- | --- | --- | --- |
-| Python | `def`, `async def`, `class` at statement start; nesting by indentation; decorators attached; module-level assignments to names in `__all__` optional | Docstring: the first statement of a module, class, or function body when it is a string literal | `import`, `from … import` (with relative level); calls `name(` inside a body | f-string nesting (PEP 701), line continuations, `match` as a soft keyword, definitions under `if TYPE_CHECKING` |
+| Python | `def`, `async def`, `class` at statement start; nesting by indentation; decorators attached; class-body and module-level assignments (open question 7) | Docstring: the first statement of a module, class, or function body when it is a string literal | `import`, `from … import` (with relative level); calls `name(` inside a body | f-string nesting (PEP 701), line continuations, `match` as a soft keyword, definitions under `if TYPE_CHECKING` |
 | TypeScript, JavaScript, TSX, JSX | `function`, `class`, `interface`, `type … =`, `enum`, `namespace`, `module`; class members; `const`/`let` bound to an arrow function or function expression; `export` and `export default` forms | The `/** … */` block immediately before a declaration | `import … from`, `export … from`, `import()`, `require()`; calls | JSX text and attributes, generic `<` against comparison, template literal nesting, overload signatures, decorators |
 | Rust | `fn`, `struct`, `enum`, `union`, `trait`, `impl` (with trait and self type), `mod`, `type`, `const`, `static`, `macro_rules!`; nesting by braces | `///`, `//!`, `/** */`, and `#[doc = …]` | `use` trees, `mod name;`, `extern crate`; calls | Items generated by macros, `r#` identifiers, `where` clauses, closures |
 | Lean 4 | `def`, `theorem`, `lemma`, `abbrev`, `instance`, `structure`, `class`, `inductive`, `axiom`, `opaque`, `example` after attributes and modifiers; `namespace`, `section`, `end` | `/--` and `/-!` | `import`, `public import`, `open` | Notation, macros, and attributes that generate declarations; `h'` identifiers |
 
+JavaScript and TypeScript share one scanner with a dialect flag: TypeScript adds type
+syntax (annotations, interfaces, type aliases, enums, namespaces, generics), and JSX and
+TSX add element syntax.
+They are measured as separate languages on separate corpora, so a TypeScript-only hazard
+cannot hide a JavaScript regression or the reverse.
 Lean needs `.lean` classified and counted first (`fdu-e1nf`, `fdu-l3eo`). Later
 languages take the counter’s existing syntax table as their start: Go, Java, C, C++, C#,
 Ruby, Shell, and the rest each need a scanner and a corpus.
@@ -217,7 +327,8 @@ It is valuable on its own: the three full reads measured above become one.
 #### Link pass
 
 At report time, when a structure view or the export asks for cross-file edges, the link
-pass resolves each import as written to a file in the tree:
+pass resolves each import as written to a file in the tree, then resolves each
+relationship edge the scanner left pending to an entity in that file:
 
 - Python: relative imports by package directory; absolute imports by the nearest
   directories holding the top-level package, found from `__init__.py` files and
@@ -231,38 +342,226 @@ pass resolves each import as written to a file in the tree:
 Each edge records `resolution` (`resolved`, `ambiguous`, `external`, `unresolved`) and
 `via: syntax`. The pass is bounded by an edge budget in the request; over budget, it
 counts what it dropped.
-Calls are matched to symbols by name within the importing closure and labelled
-`name_match`. Nothing from the link pass is cached; it is a pure function of current
-per-file records.
+Nothing from the link pass is cached; it is a pure function of current per-file records.
+
+#### Graph schema
+
+The scanners’ entities, the file table, and the directory tree are assembled into one
+graph: **every directory, file, and entity is a node, and every node has one parent**,
+so containment runs from the root folder through subfolders and files down to classes,
+methods, and fields as a single tree.
+Directory and file nodes are fdu’s existing tree rows, with the same paths, file types,
+and rolled-up metrics `--view tree` reports; the graph adds entity nodes beneath the
+files. [Relationships](#relationships) between nodes, within a file or across files, are
+edges in the same document.
+The same graph is what the Rust API returns, what the Python API returns as plain
+objects, and what `fdu --view graph --format json` writes; nothing about it depends on
+which surface asked.
+
+```json
+{
+  "schema": "fdu.graph/1",
+  "root": ".",
+  "kinds": ["directory", "file", "namespace", "class", "interface", "trait", "struct",
+            "enum", "union", "type_alias", "impl", "function", "method", "constructor",
+            "field", "variant", "constant", "variable", "theorem", "axiom", "macro"],
+  "edge_kinds": ["imports", "extends", "implements", "uses_type", "calls",
+                 "references"],
+  "nodes": [
+    {"id": 0, "parent": null, "kind": "directory", "name": ".", "path": "."},
+    {"id": 1, "parent": 0, "kind": "directory", "name": "src", "path": "src"},
+    {"id": 2, "parent": 1, "kind": "file", "name": "shapes.ts", "path": "src/shapes.ts",
+     "language": "typescript", "metrics": {"bytes": 2140, "code_lines": 61, "entities": 3,
+     "entities.interface": 1, "entities.class": 1, "entities.method": 1}},
+    {"id": 3, "parent": 2, "kind": "interface", "name": "Shape",
+     "key": "src/shapes.ts Shape#", "lines": [3, 6], "doc": "A closed figure."},
+    {"id": 4, "parent": 2, "kind": "class", "name": "Circle",
+     "key": "src/shapes.ts Circle#", "lines": [8, 20], "modifiers": ["export"]},
+    {"id": 5, "parent": 4, "kind": "method", "name": "area",
+     "key": "src/shapes.ts Circle#area().", "lines": [15, 17],
+     "metrics": {"lines": 3}},
+    {"id": 6, "parent": 1, "kind": "file", "name": "draw.ts", "path": "src/draw.ts",
+     "language": "typescript", "metrics": {"bytes": 512, "code_lines": 14, "entities": 1,
+     "entities.function": 1}},
+    {"id": 7, "parent": 6, "kind": "function", "name": "totalArea",
+     "key": "src/draw.ts totalArea().", "lines": [3, 9],
+     "signature": "function totalArea(shapes: Shape[]): number",
+     "metrics": {"lines": 7}}
+  ],
+  "edges": [
+    {"from": 4, "to": 3, "kind": "implements", "text": "Shape",
+     "resolution": "resolved", "via": "syntax", "count": 1},
+    {"from": 6, "to": 2, "kind": "imports", "text": "./shapes",
+     "resolution": "resolved", "via": "syntax", "count": 1},
+    {"from": 7, "to": 3, "kind": "uses_type", "text": "Shape",
+     "resolution": "resolved", "via": "syntax", "count": 1},
+    {"from": 7, "to": 5, "kind": "calls", "text": "s.area",
+     "resolution": "resolved", "via": "syntax", "count": 1},
+    {"from": 7, "kind": "calls", "text": "console.log",
+     "resolution": "external", "via": "syntax", "count": 1}
+  ],
+  "omitted": {"nodes": 0, "edges": 0},
+  "coverage": {"typescript": {"scanner": "code-structure-v1", "status": "complete"}}
+}
+```
+
+The rules that keep it parseable by anyone:
+
+- **Nodes have one shape.** `id`, `parent`, `kind`, and `name` are always present;
+  `path` on directories and files; `language` and `metrics` on files (and rolled-up
+  `metrics` on directories); `key`, `lines`, `doc`, `signature`, `visibility`,
+  `modifiers`, and `decorators` on entities, each omitted when empty, never `null`. A
+  client that knows only `id`, `parent`, `kind`, and `name` can draw the whole tree.
+- **Containment is `parent`, not edges.** It is a tree by construction, so a treemap, an
+  outline, or a nested graph layout needs nothing else.
+  The node-link adapter (`fdu-gjdc`) writes `contains` edges for tools that want
+  containment as edges.
+- **Ids are positions; keys are identity.** `id` is the node’s index in this answer, in
+  a fixed pre-order: directories and files sorted by name, entities in source order.
+  `key` (the research’s path-plus-descriptor key with its disambiguator) is stable
+  across runs, for diffing two answers or caching on the client.
+- **Edges have one shape too.** `from`, `kind`, `text`, `resolution`, `via`, and `count`
+  are always present; `to` is present when the target is a node in this answer.
+  `text` is the target as written; `resolution` is `resolved`, `ambiguous`, `external`,
+  or `unresolved`; `via` is `syntax` until semantic joins exist.
+  In-file and cross-file edges are the same records: a client that wants only one file’s
+  internal structure keeps the edges whose endpoints share that file.
+- **Bounded, with exact remainders.** A request may filter by subtree, kinds, and entity
+  depth, and caps nodes and edges.
+  What a cap drops is counted in `omitted`, and per parent in an `omitted` child count
+  on the node that lost children, so a drawing can show “and 312 more”.
+  An edge to an omitted node keeps its `text` and is marked `target_omitted`.
+- **Deterministic.** The same files and request give the same bytes, cached or cold.
+- **Versioned.** `fdu.graph/1` is a schema of its own, documented in
+  [machine output](../../../machine-output.md) with a JSON Schema file checked by the
+  goldens. Adding an optional field or a kind is compatible; renaming or changing a
+  field’s meaning bumps the version.
+
+**How Metabrowser gets it.** Through the Python API: a scan request naming the structure
+analysis returns the graph as plain lists of nodes and edges, read in bounded pages, the
+same objects the JSON writes.
+Metabrowser draws every entity across every file nested in its folders, and edges for
+imports, inheritance, and calls between them.
+Live updates at an opened root stay with `fdu-77wc`; until then Metabrowser asks again
+and the per-file cache makes that cheap.
+
+**At scale.** Mathlib has hundreds of thousands of declarations.
+The default request caps the graph and keeps the largest subtrees first, as fdu’s
+bounded views already do, and the client asks for a subtree to zoom in.
+`--limit all` (and its API equivalent) returns the complete graph, and the compact
+export (`fdu-1blp`) writes the same nodes and edges as columns for clients that want
+everything at once.
+
+#### Graph API and keys
+
+The graph carries the raw data, not a layout: every field a client might sort, group,
+filter, or project on is a named key on the node or edge, so organizing the display is
+the client’s choice and needs nothing fdu has not already written.
+One request type, the same on every surface, says what to compute and what to return:
+
+| Request key | Command line | Default | Meaning |
+| --- | --- | --- | --- |
+| `scope` | positional paths | the root | Subtrees whose nodes are returned; edges leaving them keep `text` and are marked `target_omitted` |
+| `node_kinds` | `--kinds class,function` | all | Entity kinds to return; directories and files on the path to a returned entity are always kept |
+| `edge_kinds` | `--edges imports,calls` | all | Relationship kinds to return; empty for containment only |
+| `resolution` | `--resolution resolved` | all | Lowest resolution an edge must have |
+| `languages` | `--languages python,rust` | all | Languages whose entities are returned |
+| `entity_depth` | `--entity-depth 1` | unlimited | Nesting below the file: 1 is top-level entities, 2 adds their members |
+| `fields` | `--fields id,parent,kind,name,metrics.lines` | all | Projection of node and edge keys; `id`, `parent`, `from`, `to`, and `kind` are always kept |
+| `metrics` | `--analyze` units | requested units | Which file, directory, and entity metrics appear |
+| `limit_nodes`, `limit_edges` | `--limit`, `--edge-limit` | bounded | Caps, or `all` for the complete graph |
+| `order` | `--sort` | tree pre-order | Which nodes survive a cap: any node metric, heaviest first, with containment kept |
+
+The request lives in `fdu-core` as a `GraphRequest`; Python takes the same keys as
+`GraphOptions`, and the command line presents them as flags, inventing none.
+The flag spellings above are proposals for review.
+The node and edge keys in the [graph schema](#graph-schema) are the API’s field names on
+every surface: a Python client reads `node["metrics"]["entities.class"]` where a JSON
+client reads the same path.
+Every key and every metric name is listed in one registry beside `METRICS`, documented
+in the JSON Schema, and covered by the goldens, so a key cannot appear on one surface
+only.
+
+**Pay only for what is asked.** Each layer runs only when a request needs it, as fdu’s
+other analyses do:
+
+| Request | Work done |
+| --- | --- |
+| No `structure` in `--analyze`, no structure view | None. Scanners do not run and the structure record set is not loaded. |
+| `--analyze=structure` with a list or tree view | Scanners on changed files only (others hit the cache); tallies roll up on rows. |
+| `--view symbols` or `--view graph`, in-file edges only | The above, plus entity records read from the cache and assembled into nodes. |
+| Cross-file `edge_kinds` | The above, plus the bounded link pass. |
+| An entity metric from a later analyzer, such as complexity | That analyzer’s own unit and record set, nothing else. |
+
+#### Entity tallies and entity metrics
+
+**Tallies on every row.** With `--analyze=structure`, every file and directory row
+carries entity counts the way it carries code lines: `entities` in total,
+`entities.<kind>` for each kind present (`entities.class`, `entities.function`,
+`entities.method`, `entities.interface`, and so on), the groupings `types` (class,
+interface, trait, struct, enum, union, type alias), `callables` (function, method,
+constructor), and `documented` (entities with attached doc text), and
+`doc_comment_lines`. They are additive, so they roll up by directory and partition by
+population like every other metric, and each is a `--sort` key.
+The command line shows a compact tally beside the line counts (`types`, `callables`, and
+`documented`) in the list, tree, and languages views; JSON and the Python API carry
+every per-kind count.
+
+**Metrics on entities.** Entity nodes have a `metrics` object of the same form as files.
+The first version fills one entry, `lines` (the entity’s line span), which costs nothing
+because the scanner already records ranges.
+The slot is designed for more, each registered as an **entity metric** beside `METRICS`:
+
+| Registry field | Meaning |
+| --- | --- |
+| `name` | The key, such as `cyclomatic` |
+| `owner` | The requestable unit, such as `complexity`, with its own `AnalysisSet` bit and record set |
+| `analyzer` | Identity and version, such as `code-complexity-v1`, which is its cache identity |
+| `applies_to` | Kinds that carry it, such as `function`, `method`, and `constructor` |
+| `rollup` | How it aggregates to parent entities, files, and directories: `sum`, `max`, or none |
+
+Likely entries, none in the first version: `code_lines` and `comment_lines` within an
+entity (the line counter’s classification attributed to ranges), `parameters`,
+`statements`, `max_nesting`, and `cyclomatic` and `cognitive` complexity.
+Each is a lexical count over a callable’s body (branch keywords and short-circuit
+operators, for cyclomatic) that the scanners’ token stream already supports.
+Because each lives in its own unit, adding one invalidates nothing already cached and
+costs nothing unless requested; an unrequested entity metric is absent, never zero.
+Rolled-up forms, such as total cyclomatic complexity per file or the longest function
+per directory, appear on file and directory rows like the tallies.
 
 #### Views and export
 
+- **`graph` view**: the [graph schema](#graph-schema) above, on every surface.
 - **Row metrics** (`fdu-ew7q`, with `fdu-kxnb` and `fdu-a51g`): list and tree rows carry
-  every requested metric, so `--analyze=code,structure --view tree` sizes and colors a
-  treemap by code lines, definitions, or documentation coverage.
-- **`symbols` view**: definitions as rows (path, kind, name, parent, lines, documented),
-  sortable and bounded like every list, with exact remainders.
+  every requested metric, entity tallies included, so
+  `--analyze=code,structure --view tree` sizes and colors a treemap by code lines,
+  classes, functions, or documentation coverage.
+- **`symbols` view**: entities as rows (path, kind, name, parent, lines, documented),
+  filterable by kind, sortable and bounded like every list, with exact remainders.
 - **`imports` view**: the file dependency edges after the link pass, bounded.
 - **Compact export** (`fdu-1blp`): a field projection and a columnar serialization of
-  the same answer, with the `dirs`, `files`, `strings`, `symbols`, and `edges` tables
-  the research sketches, symbols and edges in per-file chunks so a consumer replaces one
-  file’s chunk when one file changes.
+  the same answer, the graph’s nodes and edges as columns with an intern table for
+  strings, entities and their edges in per-file chunks so a consumer replaces one file’s
+  chunk when one file changes.
 - **Adapters** (`fdu-gjdc`): CodeCharta, flat `id`/`parent`, and node-link JSON, as
   small converters over the export unless a plan review decides one is a format.
 
 ### API Changes
 
-- **Engine:** `AnalysisSet::STRUCTURE`, analyzer `code-structure-v1`, new `METRICS`
-  entries (`definitions`, `type_definitions`, `function_definitions`,
-  `documented_definitions`, `doc_comment_lines`), the structure record type, the link
-  pass, and `symbols` and `imports` query sections.
-  Report schema moves to the next version.
-- **Command line:** `--analyze=structure`, implied by `--view symbols` and
-  `--view imports` as content views already imply their analysis; the new metrics in
-  `--sort`; the export format.
-- **Python:** the same request fields in `ScanOptions`, `symbols` and `imports` report
-  sections, and bounded reads of the symbol and edge tables, with no eager whole-tree
-  export across the boundary.
+- **Engine:** `AnalysisSet::STRUCTURE`, analyzer `code-structure-v1`; `METRICS` entries
+  for the [tallies](#entity-tallies-and-entity-metrics) (`entities`, `entities.<kind>`,
+  `types`, `callables`, `documented`, `doc_comment_lines`); an entity-metric registry
+  holding `lines`; the structure record type; the link pass; `GraphRequest` and the
+  graph answer (`fdu.graph/1`); and `symbols` and `imports` query sections.
+  The report schema moves to its next version for the new row metrics.
+- **Command line:** `--analyze=structure`, implied by `--view symbols`, `--view graph`,
+  and `--view imports` as content views already imply their analysis; the
+  [graph request flags](#graph-api-and-keys); the tallies in `--sort` and the default
+  columns; the export format.
+- **Python:** `GraphOptions` with the same keys, a graph answer of plain nodes and edges
+  read in bounded pages, the tallies on rows, and `symbols` and `imports` report
+  sections, with no eager whole-tree export across the boundary.
 
 ## Implementation Plan
 
@@ -287,36 +586,48 @@ and an end to re-reading the tree when the requested analysis changes.
   Make target and not by `make check` (`fdu-mxr2`): corpora, oracles, the accuracy
   report per language, and the marginal cost of `structure` over `code` measured under
   the performance loop.
-- [ ] Scanner framework, the structure unit, its record set, and the Python, TypeScript
-  and JavaScript, and Rust scanners (`fdu-7osi`).
+- [ ] Scanner framework, the entity model, the structure unit, its record set, and the
+  JavaScript, TypeScript, Python, and Rust scanners (`fdu-7osi`).
 - [ ] The Lean scanner (`fdu-labw`).
-- [ ] Additive structure metrics, doc-comment lines among them (`fdu-kxnb`, `fdu-a51g`).
-- [ ] The `symbols` view on every surface, with goldens and Python parity.
+- [ ] Entity tallies per kind on every file and directory row, with command-line columns
+  and `--sort` keys, doc-comment lines among them (`fdu-kxnb`, `fdu-a51g`).
+- [ ] `GraphRequest`, the `symbols` view, and the `graph` view: directory, file, and
+  entity nodes with containment, in-file relationship edges, entity `lines`, on every
+  surface, with the `fdu.graph/1` JSON Schema, goldens, and Python parity (`fdu-1a5s`).
 
 ### Phase 3: Edges and export
 
-- [ ] Edges as written, the bounded link pass with per-language import resolution, and
-  the `imports` view (`fdu-qkpq`).
+- [ ] The bounded link pass with per-language import resolution, cross-file relationship
+  edges in the graph, and the `imports` view (`fdu-qkpq`).
 - [ ] Field projection and the compact columnar export (`fdu-1blp`).
 - [ ] Adapters for CodeCharta, flat `id`/`parent`, and node-link JSON (`fdu-gjdc`).
 
+### Later: Entity Metrics
+
+Outside this plan, but designed for by the entity-metric registry: per-entity code
+lines, parameters, nesting, and cyclomatic and cognitive complexity, each its own
+requestable unit (`fdu-twc0`).
+
 ## Testing Strategy
 
-- **Hand fixtures per scanner**, written before the scanner, covering each hazard in the
-  table above and every construct split across a chunk boundary, as the line counter’s
-  fixtures are.
+- **An entity fixture per language**, written before the scanner: one set of small files
+  for each of JavaScript, TypeScript, Python, Rust, and Lean that declares every kind
+  the [entity model](#entity-model) maps for that language, every relation, every doc
+  form, and every hazard in the language table, with each construct also split across a
+  chunk boundary, as the line counter’s fixtures are.
+  The expected entity list is a golden, checked by hand once and diffed on every change.
 
-- **Oracle differentials on real corpora**, in a harness with its own lock file so
-  oracle crates never enter the engine’s dependency graph:
-  - Python: the standard library and one large application, against Python’s `ast`.
-  - TypeScript and JavaScript: the TypeScript compiler’s sources and one React
-    application, against oxc.
-  - Rust: this repository and a large crate set, against `ra_ap_syntax`.
-  - Lean: Mathlib, against the declarations in its `.ilean` files.
+- **Oracle differentials on real corpora**, one per language, described under
+  [oracles and corpora](#oracles-and-corpora).
 
-  Every disagreement is either fixed or reduced to a minimal file and recorded as a
-  known limit, as the line-count survey did for C. Targets: 99% recall and precision for
-  definitions, 98% for doc attachment and imports, per language.
+- **Relationship edges against oracles that resolve names.** In-file `calls`,
+  `uses_type`, `extends`, and `implements` edges are compared with `oxc_semantic`’s
+  references for JavaScript and TypeScript, Python’s `symtable` and `ast` for Python,
+  and the `.ilean` reference graph for Lean; Rust, whose oracle does not resolve names,
+  is checked on a hand-labelled sample until the SCIP join (`fdu-q4hv`) gives a resolved
+  oracle. The report gives precision and recall per edge kind; the target is 95%
+  precision for edges marked `resolved`, with everything uncertain labelled `ambiguous`
+  or `unresolved` rather than guessed.
 
 - **Line counts unchanged.** The line counter’s existing fixtures and goldens must not
   move when it starts exposing token boundaries.
@@ -327,10 +638,37 @@ and an end to re-reading the tree when the requested analysis changes.
 
 - **Surfaces.** Goldens for the new views and rows, read before they are accepted; the
   Python parity corpus over the same requests.
+  Every `graph` golden validates against the `fdu.graph/1` JSON Schema, and a test
+  checks the tree invariants: one root, every `parent` an earlier `id`, every edge
+  endpoint present or counted in `omitted`.
 
-- **Performance.** The marginal cost of `structure` over `code`, cold and warm, on this
-  repository, a large TypeScript tree, and Mathlib, recorded in the experiment ledger;
-  `--analyze=code` alone must not regress.
+- **Performance.** The marginal cost of `structure` over `code`, cold and warm, on each
+  of the five corpora, recorded in the experiment ledger; `--analyze=code` alone must
+  not regress.
+
+### Oracles and Corpora
+
+The harness has its own lock file, so oracle crates never enter the engine’s dependency
+graph. Each language has its own corpus and oracle:
+
+| Language | Corpora | Oracle |
+| --- | --- | --- |
+| JavaScript | Node.js `lib/` (CommonJS and ES modules) and one JSX application | oxc, JavaScript and JSX source types |
+| TypeScript | the TypeScript compiler’s `src/` and one TSX application | oxc, TypeScript and TSX source types |
+| Python | the CPython standard library and one typed application using dataclasses and PEP 695 syntax | Python’s `ast` |
+| Rust | this repository and the Rust standard library’s `library/` | `ra_ap_syntax` |
+| Lean 4 | Mathlib | the declarations in its `.ilean` files, with kinds checked against a hand sample since `.ilean` records none |
+
+The harness walks each oracle’s tree with the entity model’s mapping and scope rule and
+compares entity sets by file, kind, name, parent, and start line.
+It reports recall and precision **per language and per kind**, so a scanner that finds
+every function but misses interfaces cannot pass on its total.
+Targets: 99% recall and precision for every type and callable kind (`class`,
+`interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`,
+`method`, `constructor`, `theorem`); 98% for members and values (`field`, `variant`,
+`constant`, `variable`), for doc attachment, for relations, and for imports.
+Every disagreement is either fixed or reduced to a minimal file and recorded as a known
+limit, as the line-count survey did for C.
 
 ## Rollout Plan
 
@@ -354,10 +692,19 @@ labelled partial in coverage until it reaches it.
    The plan keeps them separate and measures the cost before deciding.
 4. **Structure record budget.** Caps on symbols per file, signature bytes, and doc
    bytes, set from the corpus measurements.
-5. **Does the structure record set need its own schema family** in the report, as stream
-   and cache status have, or is it part of `fdu.report`?
+5. **`fdu.graph/1` as its own schema family.** The plan makes the graph a schema of its
+   own, so clients depend on a small document rather than the whole report.
+   The alternative is a `graph` section inside `fdu.report`, which keeps one schema but
+   ties graph clients to report versions.
 6. **Calls.** Name-matched calls are noisy (constructors, method calls on values,
    shadowing). Ship them in phase 3, or start with imports and type references only.
+7. **Python module-level values.** Every module-level assignment is a `variable` entity
+   in the model, which makes large configuration modules noisy.
+   The alternative is to emit only names in `__all__`, annotated names, and upper-case
+   constants.
+8. **Nested definitions.** The scope rule emits named functions and classes inside
+   function bodies. Visualizers may prefer them hidden by default; the view could filter
+   them while the record keeps them.
 
 ## References
 

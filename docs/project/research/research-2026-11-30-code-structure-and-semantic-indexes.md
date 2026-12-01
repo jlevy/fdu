@@ -1132,9 +1132,12 @@ bead below except the semantic-join spikes and Metabrowser’s path:
   evict each other.
 - [ ] Scanner oracle harness and speed budget (`fdu-mxr2`).
 - [ ] Structure scanners for Python, TypeScript and JavaScript, and Rust (`fdu-7osi`).
-- [ ] Additive structure counts: doc-comment lines (`fdu-a51g`) and definitions by kind
-  (`fdu-kxnb`).
-- [ ] Edges as written, the bounded link pass, and the `imports` view (`fdu-qkpq`).
+- [ ] Entity tallies per kind on every row, with doc-comment lines (`fdu-a51g`,
+  `fdu-kxnb`).
+- [ ] The graph: directory, file, and entity nodes, containment, and in-file edges
+  (`fdu-1a5s`).
+- [ ] The cross-file link pass, relationship edges, and the `imports` view (`fdu-qkpq`).
+- [ ] Entity metrics such as function length and complexity, later (`fdu-twc0`).
 - [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`).
 - [ ] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), no longer needed by this work.
 - [ ] Field projection and the compact columnar format (`fdu-1blp`), after the symbol
