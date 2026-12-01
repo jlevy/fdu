@@ -6407,8 +6407,15 @@ mod tests {
         opened.close().expect("close");
     }
 
-    /// Deliver `hints` to a scripted observer, then block until a marker event sent after
-    /// them has been applied, so every earlier event has been too.
+    /// Deliver `hints` to a scripted observer, then block until the observer has finished
+    /// the pass that applied a marker event sent after them, so every earlier event has
+    /// been applied and reconciled.
+    ///
+    /// The marker is visible as soon as its batch commits, but the same pass then
+    /// reconciles what the batch invalidated, which is what retires a relisted directory's
+    /// gap, and retains any cause it could not read. Reading at the marker raced that
+    /// (fdu-qifr). The observer returns to its poll only once the pass is over, so the
+    /// helper waits for it there.
     #[cfg(feature = "watch")]
     fn observe_then_settle(
         opened: &OpenedIndex,
@@ -6426,6 +6433,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{marker} was not applied");
             std::thread::yield_now();
         }
+        // Armed after the marker's commit, so the poll it stops at follows that pass.
+        let poll = controls.gate(TestPoint::BeforeObservationPoll);
+        poll.arm();
+        poll.wait_reached();
+        poll.release();
     }
 
     /// A watched root over a control bound reaches `Watching`, and later events and
