@@ -202,16 +202,18 @@ impl OpenOptions {
 ///
 /// # Bounds
 ///
-/// Every request is bounded in what it may name, every read in its work allowance, and the
-/// continuations, commit impacts, issues, and journal kept beside the index in what they
-/// may retain. Each such bound, or for the journal its minimum and default, is a public
-/// constant, so a caller sizes its requests from these values rather than copying them. Python exports the same names
-/// from `fdu.opened`. A request past an input bound is refused whole with a typed error
-/// naming the limit, never truncated.
+/// Every request is bounded in what it may name, every flat page, count, and report in its
+/// work allowance, and the continuations, commit impacts, issues, and journal kept beside
+/// the index in what they may retain. Each such bound, or for the journal its minimum and
+/// default, is a public constant, so a caller sizes its requests from these values rather
+/// than copying them. Python exports the same names from `fdu.opened`. A request past an
+/// input bound is refused whole with a typed error naming the limit, never truncated.
 ///
-/// Two costs have no constant. Discovery retains every entry under the root unless
-/// [`DiscoveryBudget::max_files`] caps its regular files, and a [`Self::refresh`] of a
+/// Three costs have no constant. Discovery retains every entry under the root unless
+/// [`DiscoveryBudget::max_files`] caps its regular files. A [`Self::refresh`] of a
 /// directory walks that whole subtree, since only the number of paths it names is bounded.
+/// And a tree page stops at its allowance but may read past it first, until it has a row
+/// and through one search for the next parent ([`crate::PageRequest::max_work`]).
 ///
 /// | Constant | Bounds |
 /// | --- | --- |
@@ -5242,6 +5244,78 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// A tree page stops only after a row, also when it stops between parents.
+    ///
+    /// A resumed page starts with no rows and its path walk charged. When its first parents
+    /// are empty, stepping from one to the next crosses the allowance before any child is
+    /// read, and stopping there returned no rows with a continuation: a page a caller could
+    /// take for the end. The cursor still moved, so paging finished, but only the row rule
+    /// in `collect_children` held. Twelve empty directories and a file below the last one
+    /// put a run of eleven empty parents before the only second-level row: without the
+    /// rule at the level step, every budget from 2 to 8 returned such a page, 15 in all.
+    #[test]
+    fn a_tree_page_with_a_continuation_always_has_a_row() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let mut whole: Vec<String> = (1..=12).map(|index| format!("d{index:02}")).collect();
+        let mut ops: Vec<Op> = whole
+            .iter()
+            .map(|name| Op::Upsert {
+                path: PathBuf::from(name),
+                kind: EntryKind::Dir,
+                attrs: crate::Attrs::default(),
+            })
+            .collect();
+        ops.push(Op::Upsert {
+            path: PathBuf::from("d12/last.txt"),
+            kind: EntryKind::File,
+            attrs: crate::Attrs { size: 1, ..crate::Attrs::default() },
+        });
+        opened.state.index.apply(&Observation::new(ops)).expect("seed tree");
+        whole.push("d12/last.txt".to_owned());
+
+        for max_work in 2..=12_u64 {
+            let page = crate::PageRequest { limit: crate::MAX_PAGE_ROWS, max_work };
+            let mut seen: Vec<String> = Vec::new();
+            let mut continuation = None;
+            let mut pages = 0;
+            loop {
+                let projection = match continuation {
+                    None => crate::ReadProjection::Tree {
+                        path: PathBuf::new(),
+                        depth: crate::query::Bound::All,
+                        include_ignored: true,
+                        page,
+                    },
+                    Some(token) => crate::ReadProjection::Continue { continuation: token, page },
+                };
+                let response = opened
+                    .read(crate::ReadRequest {
+                        projections: vec![projection],
+                        ..crate::ReadRequest::default()
+                    })
+                    .expect("tree read");
+                let crate::ProjectionResult::Tree(crate::Knowledge::Present(current)) =
+                    &response.results[0]
+                else {
+                    panic!("tree page");
+                };
+                pages += 1;
+                assert!(
+                    current.next.is_none() || !current.rows.is_empty(),
+                    "budget {max_work}: page {pages} stopped with no rows after {seen:?}"
+                );
+                seen.extend(current.rows.iter().map(|row| row.portable_path.as_str().to_owned()));
+                continuation = current.next;
+                assert!(pages <= whole.len() + 1, "budget {max_work} never finished paging");
+                if continuation.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, whole, "budget {max_work} lost or reordered rows");
+        }
+        opened.close().expect("close");
+    }
+
     /// Descending must not scan the level it is leaving.
     ///
     /// A level of leaf directories is the shape of every tree's last level, and searching
@@ -7023,8 +7097,15 @@ mod tests {
         opened.close().expect("close");
     }
 
-    /// Deliver `hints` to a scripted observer, then block until a marker event sent after
-    /// them has been applied, so every earlier event has been too.
+    /// Deliver `hints` to a scripted observer, then block until the observer has finished
+    /// the pass that applied a marker event sent after them, so every earlier event has
+    /// been applied and reconciled.
+    ///
+    /// The marker is visible as soon as its batch commits, but the same pass then
+    /// reconciles what the batch invalidated, which is what retires a relisted directory's
+    /// gap, and retains any cause it could not read. Reading at the marker raced that
+    /// (fdu-qifr). The observer returns to its poll only once the pass is over, so the
+    /// helper waits for it there.
     #[cfg(feature = "watch")]
     fn observe_then_settle(
         opened: &OpenedIndex,
@@ -7042,6 +7123,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{marker} was not applied");
             std::thread::yield_now();
         }
+        // Armed after the marker's commit, so the poll it stops at follows that pass.
+        let poll = controls.gate(TestPoint::BeforeObservationPoll);
+        poll.arm();
+        poll.wait_reached();
+        poll.release();
     }
 
     /// A watched root over a control bound reaches `Watching`, and later events and
