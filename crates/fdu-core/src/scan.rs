@@ -1293,6 +1293,17 @@ impl ReconcileTarget<'_> {
         }
     }
 
+    fn announce_reconcile(&mut self, started_at: u64) -> Result<Option<Commit>> {
+        match self {
+            Self::Direct(index) => index.announce_reconcile(started_at),
+            Self::Shared(handle) => handle.announce_reconcile(started_at),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.announce_reconcile(started_at)
+            }
+        }
+    }
+
     fn finish_reconciles(&mut self, closes: &[ReconcileClose<'_>]) -> Result<ReconcileFinish> {
         match self {
             Self::Direct(index) => index.finish_reconciles(closes),
@@ -6315,6 +6326,15 @@ fn reconcile_target_inner(
             attrs
         };
         subtree_dev = listed_device(attrs, subtree_dev);
+        if kind.is_dir() {
+            // A refresh opens a pass over a path the index did not hold as a directory
+            // unannounced. Found to be one, it is walked like any directory, in several
+            // commits, so it is announced before the first (fdu-37a3); a pass already
+            // announced commits nothing here.
+            if let Some(commit) = target.announce_reconcile(started_at)? {
+                sink(&commit);
+            }
+        }
         report.scan.observe(kind, attrs);
         push_reconcile_upsert(target, subtree, kind, attrs, baseline, &mut batch, &mut report);
         // A retained control file at the root of the walk reads its rules here, as the
@@ -11007,7 +11027,8 @@ mod tests {
     /// The contract in the `crate::control` module documentation: the rules come from the
     /// root down, and no repository decides where they start. A `.gitignore` above the
     /// root applies to nothing, even beside a `.git` that makes it a repository's top-level
-    /// file git would apply, and the root's own rules apply either way.
+    /// file git would apply, and the root's own rules apply either way, including inside
+    /// `vendor`, a repository nested below the root where git would apply none of them.
     #[test]
     fn ignore_rules_come_from_the_root_down_and_never_from_a_repository() {
         for repository in [false, true] {
@@ -11020,6 +11041,8 @@ mod tests {
             write_file(&root.join(".gitignore"), b"build/\n");
             write_file(&root.join("trace.log"), b"above-the-root rule");
             write_file(&root.join("build/out.o"), b"root rule");
+            fs::create_dir_all(root.join("vendor/.git")).expect("nested repository marker");
+            write_file(&root.join("vendor/build/out.o"), b"root rule, nested repository");
 
             for threads in [1, 4] {
                 let config = ScanConfig {
@@ -11040,6 +11063,13 @@ mod tests {
                     index.is_ignored(Path::new("build/out.o")).expect("control state observed"),
                     Some(true),
                     "{case}: the root's own rule did not apply"
+                );
+                assert_eq!(
+                    index
+                        .is_ignored(Path::new("vendor/build/out.o"))
+                        .expect("control state observed"),
+                    Some(true),
+                    "{case}: the root's rule stopped at a nested repository"
                 );
             }
         }

@@ -74,9 +74,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version once, recording only that its paths were verified, where it moved it twice per
   path: each path was bracketed by a commit marking it reconciling and one marking it
   fresh again, which invalidated every version-keyed cache and pin downstream twice.
-  A refresh now closes all its paths in one commit, and announces a walk as reconciling
-  only for a directory the root holds, in one commit for all of them, because only such
-  a walk re-verifies retained descendants and can commit in several steps.
+  A refresh now closes all its paths in one commit and announces only a directory walk
+  as reconciling, because only a directory walk can commit in several steps: directories
+  the root holds in one commit at the start, and a new directory, or one that replaced a
+  file, once its walk finds it.
   A refresh that finds a change still commits it first.
   Journal followers see fewer commits and no `Freshness` transitions for a file refresh;
   the opened-session goldens record the new sequences.
@@ -84,13 +85,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Three contracts that held but were unstated are now documented, with no behavior
   changed. Ignore rules come from the `.gitignore` files at or below the root and none
   above it, with no repository detection: a root outside any repository applies its
-  files, where git applies none, and a repository subdirectory does not apply the files
-  above it, where git does (the usage guide, `fdu --skill`, the `fdu_core::control`
-  documentation, and Python `ScanOptions.read_controls`). An opened root’s work
-  allowance, `max_work` on Rust `PageRequest`, `ReadProjection::Aggregate`, and
-  `ReportRequest` and on Python `Page`, `Aggregate`, and `ReportProjection`, is
-  inclusive: a projection that needs exactly its allowance answers whole, and only one
-  that needs more stops.
+  files, where git applies none; a repository subdirectory does not apply the files
+  above it, where git does; and a repository nested below the root still gets the rules
+  above it, where git in that repository applies none (the usage guide, `fdu --skill`,
+  the `fdu_core::control` documentation, and Python `ScanOptions.read_controls`). An
+  opened root’s work allowance, `max_work` on Rust `PageRequest`,
+  `ReadProjection::Aggregate`, and `ReportRequest` and on Python `Page`, `Aggregate`,
+  and `ReportProjection`, is inclusive: a projection that needs exactly its allowance
+  answers whole. A flat page, a count, or a report that needs more stops; a tree page,
+  which never stops before its first row, can read past its allowance, and a page with
+  no continuation omits nothing either way.
   And each `OpenedIndex.prioritize` call replaces the priority set, of at most 64 paths,
   so a longer list cannot be chunked across calls.
   New tests pin the first two.

@@ -689,9 +689,11 @@ ignore file. `.git` itself is unignored unless a rule names it.
 
 The rules are the `.gitignore` files at or below the root you name, and none above it.
 fdu never looks for a repository, so the same tree gets the same ignored set wherever it
-sits. Two cases differ from git: outside any repository fdu still applies the tree’s
-`.gitignore` files, where git applies none, and for a subdirectory of a repository fdu
-does not apply the `.gitignore` files above it, where git does.
+sits. Three cases differ from git: outside any repository fdu still applies the tree’s
+`.gitignore` files, where git applies none; for a subdirectory of a repository fdu does
+not apply the `.gitignore` files above it, where git does; and a repository nested below
+the root, such as a submodule, still gets the rules above it, where git in that
+repository applies none of them.
 
 Each directory’s rules come from `<dir>/.gitignore` as git opens it.
 On a case-insensitive volume, which macOS and Windows use by default, a `.GITIGNORE` is

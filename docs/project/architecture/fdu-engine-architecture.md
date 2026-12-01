@@ -728,13 +728,18 @@ or exact changes, bounded work, and issues.
 
 A refresh publishes what its walks find, then closes every pass in one commit that
 records each verified path.
-It announces a pass first, marking its scope reconciling, only where the pass walks a
-directory the root holds: that walk re-verifies retained descendants and can commit what
-it finds in several steps, and every such pass shares one announcing commit.
-A file, a symlink, or a path the root does not hold is verified in one step, and a
-directory that replaces one is a freshly listed subtree, incomplete until listed rather
-than stale. So a refresh that walks no directory and finds nothing changed moves the
-version once, and every version-keyed cache and pin downstream with it.
+Every walk of a directory is announced, marking its scope reconciling, before it commits
+anything, because a directory walk can commit what it finds in several steps.
+A pass over a directory the root holds is announced at the start, and every such pass
+shares one announcing commit.
+A pass over a file, a symlink, or a path the root does not hold opens unannounced: a
+file or a missing path is verified in one step.
+If its walk finds a directory there instead, one made since or one that replaced a file,
+the pass announces itself then, at its own epoch and before its first commit, so a
+reader never sees that directory held but unlisted while the index reads fresh, and the
+refresh announces the walk as the observer announces its own.
+So a refresh that walks no directory and finds nothing changed moves the version once,
+and every version-keyed cache and pin downstream with it.
 
 #### Native Observation
 
@@ -856,6 +861,12 @@ or `Limit` when it exhausts its work allowance before reaching either answer.
 A work allowance (`max_work`) is inclusive, and reaching it is not exhausting it: as
 with the discovery budget, a projection stays complete until admissible work is actually
 refused, so one that needs exactly its allowance answers whole.
+A tree page’s allowance says where it stops, not how much it reads: it never stops
+before its first row, so every page moves, and it counts the row it stops at and
+finishes a search for the next parent before checking, so it can read past its allowance
+and still answer whole.
+Every page keeps the direction a caller relies on: one with no continuation omits
+nothing.
 
 A flat page or a count decides whether its selection admits an entry from the entry’s
 portable path and retained facts, which are everything a selection reads, before it
