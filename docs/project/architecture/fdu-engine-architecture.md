@@ -398,10 +398,14 @@ Directory report filters use eligible subtree bytes and activity; raw entry proj
 retain inode attributes.
 Matching directories cover contents once for aggregate views, while flat rows retain
 every matching root, including overlapping ones.
-Opened report budgets charge the subtree-measurement pass and the selection walk before
-the read, and each view’s shaping after it, by the rows that view read from the walk’s
-retained result. A report refused before it reads anything visited no row, and a report
-the shaping took over its budget is refused with the rows it read.
+Opened report budgets price the subtree-measurement pass, whenever the read measures
+subtrees, and the selection walk before the read.
+Once the walk has run, what it retained prices each view’s shaping before any view
+shapes it: a listing its matches, a grouped view its counted files, extensions its
+buckets, and a tree the children of every directory the walk kept, of which it is
+charged the ones it examined.
+No report reads past its budget: one refused on its prediction visited no row, and one
+refused after its walk visited the walk’s rows.
 The default unfiltered tree still reads maintained roll-ups without constructing a flat
 inventory. Its age column reads each row’s newest activity from a maximum the index
 maintains per directory beside the roll-up, on both clocks, so either `--time` reads the
