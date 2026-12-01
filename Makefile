@@ -23,10 +23,18 @@ DEBUG_FDU = $(CARGO_TARGET)/debug/fdu
 # test binary then runs without the code under test, and nothing prints `Compiling`
 # (fdu-8whh). So every target that builds a workspace crate first records which checkout
 # owns the target directory. When the owner changes, or is unrecorded -- as for any
-# directory built before this check -- it removes the workspace crates' fingerprints, and
+# directory built before this check -- it removes the workspace crates' build units, and
 # cargo rebuilds them from this checkout's sources. Dependencies keep theirs: they are
-# registry releases, identical in every checkout. The `fdu-*` pattern names exactly the
-# workspace packages (fdu, fdu-core, fdu-py); no dependency's name starts with it.
+# registry releases, identical in every checkout. The `fdu` and `fdu-*` names are exactly
+# the workspace packages (fdu, fdu-core, fdu-py); no dependency's name starts with them.
+#
+# Cargo keeps each package's units, fingerprints included, under
+# `<profile>/build/<package>/`, and a cross target's under `<triple>/<profile>/build/`.
+# Cargo 1.97, the pin before 1.100, kept fingerprints in `<profile>/.fingerprint/`
+# instead, and this guard, looking only there, silently removed nothing once the pin moved
+# (fdu-u8r9). scripts/cargo-target.test.mjs builds a crate with the pinned cargo and fails
+# if the guard leaves it fresh, so the next layout change fails `make check` instead of
+# quietly disabling the guard.
 TARGET_OWNER_STAMP = $(CARGO_TARGET)/.fdu-checkout
 
 target-owner:
@@ -34,9 +42,11 @@ target-owner:
 	owner="$$(cat "$$stamp" 2>/dev/null)"; \
 	if [ -d "$$target" ] && [ "$$owner" != "$(CURDIR)" ]; then \
 		echo "note: $$target was last built from $${owner:-an unrecorded checkout};"; \
-		echo "      removing its fdu crate fingerprints so cargo rebuilds them from $(CURDIR)"; \
-		find "$$target" -maxdepth 3 -type d -name .fingerprint -prune \
-			-exec sh -c 'for dir; do rm -rf -- "$$dir"/fdu-*; done' sh {} + || exit 1; \
+		echo "      removing its fdu crate build units so cargo rebuilds them from $(CURDIR)"; \
+		for units in "$$target"/*/build "$$target"/*/*/build; do \
+			[ -d "$$units" ] || continue; \
+			rm -rf -- "$$units"/fdu "$$units"/fdu-* || exit 1; \
+		done; \
 	fi; \
 	mkdir -p "$$target" && printf '%s\n' "$(CURDIR)" > "$$stamp"
 

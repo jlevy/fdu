@@ -101,17 +101,19 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
   const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-"));
   const target = join(scratch, "target");
   const stamp = join(target, ".fdu-checkout");
+  // Cargo's layout: each package's units under `<profile>/build/<package>/<hash>/`, a
+  // cross target's under `<triple>/<profile>/build/`. The next test asks cargo itself.
   const workspace = [
-    join(target, "debug", ".fingerprint", "fdu-core-0123456789abcdef"),
-    join(target, "debug", ".fingerprint", "fdu-fedcba9876543210"),
-    join(target, "release", ".fingerprint", "fdu-py-0123456789abcdef"),
-    join(target, "x86_64-pc-windows-msvc", "debug", ".fingerprint", "fdu-core-0123456789abcdef"),
+    join(target, "debug", "build", "fdu-core", "0123456789abcdef"),
+    join(target, "debug", "build", "fdu", "fedcba9876543210"),
+    join(target, "release", "build", "fdu-py", "0123456789abcdef"),
+    join(target, "x86_64-pc-windows-msvc", "debug", "build", "fdu-core", "0123456789abcdef"),
   ];
-  const dependency = join(target, "debug", ".fingerprint", "serde-0123456789abcdef");
+  const dependency = join(target, "debug", "build", "serde", "0123456789abcdef");
   const plant = () => {
     for (const directory of [...workspace, dependency]) {
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, "lib-x"), "fingerprint");
+      mkdirSync(join(directory, "fingerprint"), { recursive: true });
+      writeFileSync(join(directory, "fingerprint", "lib-x"), "fingerprint");
     }
   };
   try {
@@ -146,6 +148,43 @@ test("a target directory another checkout built is rebuilt from this one (fdu-8w
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "");
     assert.equal(readFileSync(join(fresh, ".fdu-checkout"), "utf8").trim(), ROOT);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("cargo rebuilds a workspace crate once the guard runs for another checkout (fdu-u8r9)", () => {
+  // The layout planted above is only what cargo did when it was written. Moving the pin
+  // to 1.100 moved cargo's fingerprints, and the guard went on passing that test while
+  // it removed nothing. So ask the pinned cargo itself: run from this checkout, where
+  // rust-toolchain.toml selects it, build a crate named like a workspace package, and
+  // require it to compile again after the guard.
+  const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-cargo-"));
+  const crate = join(scratch, "fdu-probe");
+  const target = join(scratch, "target");
+  mkdirSync(join(crate, "src"), { recursive: true });
+  writeFileSync(
+    join(crate, "Cargo.toml"),
+    '[package]\nname = "fdu-probe"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n',
+  );
+  writeFileSync(join(crate, "src", "lib.rs"), "pub fn probe() {}\n");
+  const compiles = () => {
+    const result = spawnSync(
+      "cargo",
+      ["build", "--offline", "--manifest-path", join(crate, "Cargo.toml")],
+      { cwd: ROOT, encoding: "utf8", env: { ...process.env, CARGO_TARGET_DIR: target } },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return /^\s*Compiling fdu-probe\b/m.test(result.stderr);
+  };
+  try {
+    assert(compiles(), "the first build compiles the probe");
+    assert(!compiles(), "an unchanged probe is fresh, so a rebuild below is the guard's doing");
+    writeFileSync(join(target, ".fdu-checkout"), "/elsewhere/other-worktree\n");
+    const result = ownerRun(target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /last built from \/elsewhere\/other-worktree/);
+    assert(compiles(), "the guard left another checkout's build of a workspace crate fresh");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
