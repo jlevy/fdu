@@ -228,3 +228,41 @@ fn a_change_between_runs_of_different_units_answers_as_a_cold_run() {
         assert_eq!(answer(&index), cold(tree.path(), profile), "{profile:?}");
     }
 }
+
+/// Run `profile` twice and require that the first run reads one file and the second none,
+/// each answering as a cold run.
+fn reads_once_then_never(tree: &Path, snapshot: &Path, profile: AnalysisSet) {
+    for (expected, label) in [(1, "the file is read once"), (0, "and then not again")] {
+        let (index, report) = run(tree, snapshot, profile);
+        assert_eq!(read(&report), expected, "{profile:?}: {label}");
+        assert_eq!(answer(&index), cold(tree, profile), "{profile:?}: {label}");
+    }
+}
+
+/// A file one run reads afresh is written back for its units even when every set the run
+/// restored was current: a file added after a code run is read for code once and never
+/// again.
+#[test]
+fn an_added_file_is_written_back_for_the_units_that_read_it() {
+    let tree = mixed_tree();
+    let cache = tempfile::tempdir().expect("cache");
+    let snapshot = cache.path().join("tree.metadata.bin");
+    run(tree.path(), &snapshot, CODE);
+    fs::write(tree.path().join("src/added.rs"), b"fn added() {}\n").expect("add a file");
+    reads_once_then_never(tree.path(), &snapshot, CODE);
+}
+
+/// A file the lines set holds and the code set lacks has its code read alone, joined to
+/// its cached lines, and written back into a code set that held nothing stale, so it is
+/// read for code once and never again.
+#[test]
+fn a_file_one_set_lacks_is_joined_and_written_back() {
+    let tree = mixed_tree();
+    let cache = tempfile::tempdir().expect("cache");
+    let snapshot = cache.path().join("tree.metadata.bin");
+    run(tree.path(), &snapshot, CODE);
+    fs::write(tree.path().join("src/later.rs"), b"fn later() {}\n").expect("add a file");
+    let (_, report) = run(tree.path(), &snapshot, LINES);
+    assert_eq!(read(&report), 1, "a lines run reads the new file for lines alone");
+    reads_once_then_never(tree.path(), &snapshot, CODE);
+}

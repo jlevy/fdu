@@ -1672,6 +1672,43 @@ mod tests {
         assert_eq!(records(&restored), cold(root.path(), AnalysisSet::ALL));
     }
 
+    /// The join compares the read's bytes and detection with the cached lines record's as
+    /// well as its line counts: a record whose detection the read contradicts, as a change
+    /// of the bytes the content probe reads can leave the counts equal, or whose byte count
+    /// it contradicts, is read again for every unit.
+    #[test]
+    fn a_lines_record_whose_detection_or_bytes_the_read_contradicts_is_read_again() {
+        type Edit = fn(&mut FileAnalysis);
+        let edits: [(&str, Edit); 2] = [
+            ("detection", |record| {
+                record.detection.file_type = FileTypeId::from_cache("python".into());
+            }),
+            ("bytes", |record| record.bytes += 1),
+        ];
+        for (name, edit) in edits {
+            let (root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+            let cache = cache_dir.path().join("content.cache");
+            save_content_cache(&index, &cache).expect("save");
+            write_edited_set(&index, &cache, LINES, |path, record| {
+                if path == Path::new("main.rs") {
+                    edit(record);
+                }
+            });
+
+            let all = request_for(AnalysisSet::ALL);
+            let mut restored = scanned(root.path());
+            let loaded = load(&mut restored, all, &cache);
+            assert_eq!(
+                loaded.restored,
+                ContentUnits::of(AnalysisSet::NONE.with_code()),
+                "{name}: the edited lines set still restores, so only the join can catch it"
+            );
+            let (_, fresh) = super::super::analyze_index_observed(&mut restored, all, None);
+            assert_eq!(fresh, ContentUnits::of(AnalysisSet::ALL), "{name}: read for every unit");
+            assert_eq!(records(&restored), cold(root.path(), AnalysisSet::ALL), "{name}");
+        }
+    }
+
     /// Each unit's set is its own file, so answering another analyzer set evicts nothing:
     /// a `code` run after an `all` run leaves the words set in place, and `all` still
     /// restores whole.
