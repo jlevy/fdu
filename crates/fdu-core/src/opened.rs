@@ -202,10 +202,16 @@ impl OpenOptions {
 ///
 /// # Bounds
 ///
-/// Every operation is bounded, and each bound is a public constant, so a caller sizes its
-/// requests from these values rather than copying them. Python exports the same names
+/// Every request is bounded in what it may name, every read in its work allowance, and the
+/// continuations, commit impacts, issues, and journal kept beside the index in what they
+/// may retain. Each such bound, or for the journal its minimum and default, is a public
+/// constant, so a caller sizes its requests from these values rather than copying them. Python exports the same names
 /// from `fdu.opened`. A request past an input bound is refused whole with a typed error
 /// naming the limit, never truncated.
+///
+/// Two costs have no constant. Discovery retains every entry under the root unless
+/// [`DiscoveryBudget::max_files`] caps its regular files, and a [`Self::refresh`] of a
+/// directory walks that whole subtree, since only the number of paths it names is bounded.
 ///
 /// | Constant | Bounds |
 /// | --- | --- |
@@ -3184,6 +3190,35 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// Close still wins over a cancellable wait: closing the root ends it with
+    /// `OpenedIndexClosed`, as it ends every waiter, and cancelling the handle afterwards
+    /// is harmless. A later poll given the handle is refused as closed, not answered idle.
+    #[test]
+    fn closing_the_root_ends_a_cancellable_wait_as_closed() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        let poll = spawn_poll(&opened, after, Some(cancel.clone()));
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.journal.waiting() < 1 {
+            assert!(std::time::Instant::now() < deadline, "the poll never waited");
+            thread::yield_now();
+        }
+
+        opened.close().expect("close");
+        let closed = poll.recv_timeout(TEST_GATE_TIMEOUT).expect("close woke the wait");
+        assert!(matches!(closed, Err(Error::OpenedIndexClosed)), "{closed:?}");
+        assert!(!cancel.is_cancelled());
+
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+        let later = opened.changes_cancellable(
+            crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT },
+            &cancel,
+        );
+        assert!(matches!(later, Err(Error::OpenedIndexClosed)), "{later:?}");
+    }
+
     #[test]
     fn progressive_discovery_notifies_the_same_change_poll() {
         let root = tempfile::tempdir().expect("temp root");
@@ -4421,6 +4456,11 @@ mod tests {
     /// `PageRequest::max_work` documents, so an allowance equal to the work an answer needs
     /// returns that answer whole: no continuation, no limit, no lower bound. One row less
     /// stops it. A provider that stopped at `>=` would report the same budget incomplete.
+    ///
+    /// The tree compares its allowance in two places, as it reads a row and as it steps to
+    /// the next level's first parent. The empty directory `z` is that next level, so the
+    /// tree's answer ends by stepping into it, and each comparison is reached at exactly
+    /// the allowance.
     #[test]
     fn a_projection_whose_work_meets_its_budget_exactly_is_complete() {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
@@ -4432,6 +4472,11 @@ mod tests {
         let mut ops = vec![file("a0.rs"), file("a1.rs")];
         ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
         ops.push(file("c.rs"));
+        ops.push(Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: crate::Attrs::default(),
+        });
         opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
         let selection = crate::query::EntrySelection {
             query: crate::query::Selection {
@@ -8002,6 +8047,15 @@ mod tests {
     /// The native watch used to fail at that directory, so the open failed and a caller
     /// could serve the root only unobserved. The directory is partial coverage with a
     /// permission issue at its path, as a walk reports it, and nothing else.
+    ///
+    /// On inotify, where the watch plan runs, that holds at `Watching`. `FSEvents` can
+    /// deliver the fixture's own creates after its stream starts, and verification relists
+    /// each directory created as a registration race, an observation gap that says nothing
+    /// about the refusal. Those gaps retire once the relist finds the directory watched
+    /// (fdu-vcr1), so elsewhere the test waits, bounded, for them to go and then holds the
+    /// issues to the same exact list. A gap that never retires fails it.
+    /// `late_creates_over_an_unreadable_directory_leave_only_its_permission_issue` holds
+    /// that shape on every platform.
     #[cfg(all(unix, feature = "watch"))]
     #[test]
     fn an_observed_open_watches_around_an_unreadable_directory() {
@@ -8033,7 +8087,20 @@ mod tests {
         let opened = opened.inspect_err(|_| restore()).expect("an observed open");
 
         let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
-        let issues = opened.state.index.issues().expect("issues");
+        let planned =
+            <notify::RecommendedWatcher as notify::Watcher>::kind() == notify::WatcherKind::Inotify;
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let issues = loop {
+            let issues = opened.state.index.issues().expect("issues");
+            let racing = issues.iter().any(|issue| {
+                issue.kind == crate::IssueKind::ObservationGap
+                    && issue.message.ends_with("WatchSetupRace")
+            });
+            if planned || !racing || std::time::Instant::now() >= deadline {
+                break issues;
+            }
+            std::thread::yield_now();
+        };
         std::fs::write(root.path().join("c/live.txt"), b"live").expect("live mutation");
         let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
         let observed = loop {
@@ -8058,6 +8125,69 @@ mod tests {
         assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
         assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
         assert!(observed, "a change beside the unreadable directory was not observed");
+    }
+
+    /// The fixture of `an_observed_open_watches_around_an_unreadable_directory`, with its
+    /// own directory creates delivered after the observer starts, as `FSEvents` can deliver
+    /// them, through a scripted observer, so no watch plan runs on any platform.
+    ///
+    /// Verification relists each directory created as a registration race, and the gap
+    /// retires once the relist finds it watched (fdu-vcr1). So the only issue is the
+    /// refusal's, both at `Watching` and after the same creates arrive again and settle.
+    /// Without the retirement, both `WatchSetupRace` gaps stayed: the failure macOS CI
+    /// reported.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn late_creates_over_an_unreadable_directory_leave_only_its_permission_issue() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let late_creates = "create-dir\tb/locked\ncreate-dir\tc\n";
+        let scripts = tempfile::tempdir().expect("script root");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, late_creates).expect("script");
+        let controls = Arc::new(TestControls::default());
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .inspect_err(|_| restore())
+        .expect("open scripted observer");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let at_watching = opened.state.index.issues().expect("issues");
+        observe_then_settle(&opened, &controls, root.path(), late_creates);
+        let settled = opened.state.index.issues().expect("issues");
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        for (when, issues) in [("at Watching", &at_watching), ("once settled", &settled)] {
+            assert_eq!(issues.len(), 1, "{when}: {issues:?}");
+            assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{when}: {issues:?}");
+            assert_eq!(
+                issues[0].path.as_deref(),
+                Some(Path::new("b/locked")),
+                "{when}: {issues:?}"
+            );
+        }
     }
 
     #[cfg(feature = "watch")]

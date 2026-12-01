@@ -52,7 +52,7 @@ def test_a_cancelled_wait_returns_idle_with_its_cursor_unmoved(
 ) -> None:
     cursor = index.state().change_cursor
     cancel = opened.ChangeCancel()
-    assert not cancel.cancelled
+    assert not cancel.is_cancelled
     thread, polls = poll_in_thread(index, cursor, cancel)
     time.sleep(0.1)
 
@@ -64,7 +64,7 @@ def test_a_cancelled_wait_returns_idle_with_its_cursor_unmoved(
     (poll,) = polls
     assert poll.outcome.kind is opened.ChangeOutcomeKind.IDLE
     assert poll.cursor == cursor
-    assert cancel.cancelled
+    assert cancel.is_cancelled
     assert index.state().change_cursor == cursor, "a cancel commits nothing"
 
 
@@ -73,13 +73,27 @@ def test_a_cancelled_handle_never_waits_and_leaves_other_waiters_alone(
 ) -> None:
     cursor = index.state().change_cursor
     other, others = poll_in_thread(index, cursor, opened.ChangeCancel())
+
+    # Cancelled before its poll starts: the poll never waits.
     cancel = opened.ChangeCancel()
     cancel.cancel()
-
     started = time.monotonic()
     poll = index.changes(cursor, timeout=UNCANCELLED_WAIT, cancel=cancel)
     assert time.monotonic() - started < PROMPT
     assert poll.outcome.kind is opened.ChangeOutcomeKind.IDLE
+
+    # Cancelled while it waits beside ``other``: this cancel wakes the root's waiters, so
+    # it is the one that could end ``other`` too. ``other`` is given time to return if it
+    # was disturbed before it is checked.
+    waiting = opened.ChangeCancel()
+    cancelled, cancelled_polls = poll_in_thread(index, cursor, waiting)
+    time.sleep(0.1)
+    waiting.cancel()
+    cancelled.join(PROMPT)
+    assert not cancelled.is_alive(), "the cancel did not wake the wait"
+    (poll,) = cancelled_polls
+    assert poll.outcome.kind is opened.ChangeOutcomeKind.IDLE
+    other.join(0.2)
     assert other.is_alive(), "another handle's wait ended with this cancel"
 
     (tmp_path / "b.txt").write_bytes(b"b")

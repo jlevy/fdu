@@ -820,14 +820,20 @@ impl ContinuationId {
 pub struct PageRequest {
     /// Maximum variable rows to return, excluding the projection's fixed envelope.
     pub limit: usize,
-    /// Maximum retained-index rows to inspect, from 1 to [`MAX_PAGE_WORK`].
+    /// Retained-index rows the page may inspect, from 1 to [`MAX_PAGE_WORK`].
     ///
     /// The bound is inclusive, and reaching it is not a refusal. A projection stays
-    /// complete until admissible work is actually refused: one that needs exactly
-    /// `max_work` rows returns its whole answer, and only one that needs a row more stops
-    /// short, with a continuation or a [`ProjectionResult::Limit`]. So a page that inspected
-    /// `max_work` rows and came back with no continuation omits nothing. The same rule holds
+    /// complete until admissible work is actually refused, so one that needs exactly
+    /// `max_work` rows returns its whole answer. A flat page that needs a row more stops
+    /// short, with a continuation or a [`ProjectionResult::Limit`], and the same rule holds
     /// for [`ReadProjection::Aggregate`]'s and [`ReportRequest`]'s `max_work`.
+    ///
+    /// A tree page's allowance says where it stops, not how much it reads. It never stops
+    /// before its first row, so every page makes progress; it counts the row it stops at;
+    /// and it finishes a search for the next parent before checking. So its
+    /// `work.rows_visited` can exceed `max_work`, and a tree that needed more than its
+    /// allowance can still answer whole. What holds for every page is the direction a
+    /// caller relies on: one that came back with no continuation omits nothing.
     pub max_work: u64,
 }
 
