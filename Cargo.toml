@@ -26,10 +26,14 @@ unwrap_used = "deny"
 # of the toolchain change that made it possible. fdu-hs34 adopts them and removes this.
 collapsible_if = "allow"
 
+# No `warnings = "deny"` here. These lints are copied into the published crates and the
+# source distribution, where a user's newer Rust turns each warning it adds (a new lint,
+# a deprecation) into a failed install: fdu 0.6.0's source build failed that way on Rust
+# 1.100. Builds in this checkout deny warnings through `.cargo/config.toml`, and CI
+# through RUSTFLAGS; neither reaches a user.
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "deny"
-warnings = "deny"
 
 [profile.release]
 opt-level = 3

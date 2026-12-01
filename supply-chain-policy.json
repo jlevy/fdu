@@ -109,6 +109,14 @@
           ".github/workflows/path-independence.yml",
           ".github/workflows/release.yml"
         ]
+      },
+      {
+        "version": "beta-2026-11-14",
+        "manifest": "https://static.rust-lang.org/dist/2026-11-14/channel-rust-beta.toml",
+        "sha256": "c3c8390d0752bc80be5de31d80da380fb10a7aeb97cd4442a6fe86dbe2732b7a",
+        "files": [
+          ".github/workflows/ci.yml"
+        ]
       }
     ],
     "nodeRuntimes": [

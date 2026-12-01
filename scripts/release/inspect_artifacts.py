@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import tarfile
+import tomllib
 import zipfile
 from dataclasses import asdict, dataclass
 from email.parser import Parser
@@ -31,6 +32,14 @@ RELEASE_WHEEL_PLATFORMS = {
 # Every published crate, in publication order: `fdu` resolves `fdu-core` from crates.io,
 # so the engine goes first. registry_state.py names the same crates.
 CRATE_PACKAGES = ("fdu-core", "fdu")
+
+# Lint levels that turn a warning into a failed build.
+FAILING_LINT_LEVELS = frozenset({"deny", "forbid"})
+
+# Files that would carry this checkout's build settings into a user's build: Cargo
+# configuration, whose rustflags here deny warnings, and a toolchain pin, which would make
+# rustup build with this repository's Rust in place of the user's.
+BUILD_SETTING_FILE = re.compile(r"(?:^|/)(?:\.cargo/config|rust-toolchain)(?:\.toml)?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,35 +104,71 @@ def inspect_wheel(path: Path, version: str) -> None:
         )
 
 
+def require_newer_rust_builds(path: Path, archive: tarfile.TarFile) -> None:
+    """Refuse a Rust source artifact that the next Rust release's warnings would fail.
+
+    `warnings` is every lint the compiler has, a set each Rust release extends with new
+    lints and deprecations, so a published manifest that denies it fails the first build
+    on a newer toolchain: fdu 0.6.0's source distribution and crates did on Rust 1.100.
+    Named lints such as `missing_docs` may still deny, since each is one rule about the
+    source. This checkout denies warnings in `.cargo/config.toml`, which must not ship
+    either, and neither may its toolchain pin.
+    """
+    names = sorted(archive.getnames())
+    shipped = [name for name in names if BUILD_SETTING_FILE.search(name)]
+    require(not shipped, f"{path.name}: ships build settings: {', '.join(shipped)}")
+    for name in names:
+        if name.rsplit("/", 1)[-1] not in ("Cargo.toml", "Cargo.toml.orig"):
+            continue
+        member = archive.extractfile(name)
+        if member is None:
+            raise ValueError(f"{path.name}: {name} is not a regular file")
+        try:
+            manifest = tomllib.loads(member.read().decode())
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            raise ValueError(f"{path.name}: {name} is not a readable manifest: {error}") from error
+        workspace = manifest.get("workspace", {})
+        for lints in (manifest.get("lints", {}), workspace.get("lints", {})):
+            level = lints.get("rust", {}).get("warnings")
+            if isinstance(level, dict):
+                level = level.get("level")
+            require(
+                level not in FAILING_LINT_LEVELS,
+                f"{path.name}: {name} sets warnings = {level!r}, so a newer Rust fails the build",
+            )
+
+
 def inspect_sdist(path: Path, version: str) -> None:
-    """Validate that a source build has every workspace and Python input it needs."""
+    """Validate that a source build has every input it needs and builds on a newer Rust."""
     prefix = f"fdu-{version}/"
     with tarfile.open(path, "r:gz") as archive:
         names = set(archive.getnames())
-    required = {
-        f"{prefix}LICENSE",
-        f"{prefix}README.md",
-        f"{prefix}pyproject.toml",
-        f"{prefix}python/fdu/__init__.py",
-        f"{prefix}python/fdu/_native.pyi",
-        f"{prefix}python/fdu/py.typed",
-        f"{prefix}crates/fdu-py/examples/rollup_adapter.py",
-    }
-    missing = sorted(required - names)
-    require(not missing, f"{path.name}: missing source files: {', '.join(missing)}")
-    require(
-        any(name.endswith("/crates/fdu-core/src/lib.rs") for name in names),
-        f"{path.name}: core Rust workspace source missing",
-    )
+        required = {
+            f"{prefix}LICENSE",
+            f"{prefix}README.md",
+            f"{prefix}pyproject.toml",
+            f"{prefix}python/fdu/__init__.py",
+            f"{prefix}python/fdu/_native.pyi",
+            f"{prefix}python/fdu/py.typed",
+            f"{prefix}crates/fdu-py/examples/rollup_adapter.py",
+        }
+        missing = sorted(required - names)
+        require(not missing, f"{path.name}: missing source files: {', '.join(missing)}")
+        require(
+            any(name.endswith("/crates/fdu-core/src/lib.rs") for name in names),
+            f"{path.name}: core Rust workspace source missing",
+        )
+        require_newer_rust_builds(path, archive)
 
 
 def inspect_crate(path: Path, package: str, version: str) -> None:
-    """Validate the Cargo package's identity and legal/discovery files."""
+    """Validate the Cargo package's identity, legal/discovery files, and newer-Rust build."""
     prefix = f"{package}-{version}/"
     with tarfile.open(path, "r:gz") as archive:
         names = set(archive.getnames())
-    for member in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md", "src/lib.rs"):
-        require(f"{prefix}{member}" in names, f"{path.name}: missing {member}")
+        for member in ("Cargo.toml", "Cargo.toml.orig", "LICENSE", "README.md", "src/lib.rs"):
+            require(f"{prefix}{member}" in names, f"{path.name}: missing {member}")
+        require_newer_rust_builds(path, archive)
 
 
 def inspect_directory(

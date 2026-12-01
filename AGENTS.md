@@ -194,6 +194,15 @@ Moving the pin touches `channel` in `rust-toolchain.toml`, `rust-version` in
 `Cargo.toml`, every `toolchain:` input in `.github/workflows/`, and the `rustToolchains`
 inventory in [supply-chain-policy.json](supply-chain-policy.json), whose manifest digest
 and release date `make supply-chain` verifies against static.rust-lang.org.
+Move the `sdist-newer-rust` job’s stable and beta legs forward in the same change.
+
+What the floor cannot cover is a newer Rust.
+A source distribution or `cargo install` builds with the user’s toolchain, usually newer
+than the pin, so the published manifests deny no warnings: this checkout denies them in
+`.cargo/config.toml` and CI in `RUSTFLAGS`, and neither ships.
+CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
+installer does, on the newest stable and a beta, and the release inspector refuses an
+artifact whose manifests deny warnings.
 
 A fresh clone does not have everything `make check` needs, and a container image that
 looks provisioned usually is not.

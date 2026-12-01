@@ -14,6 +14,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The floor now moves with that pin, to each stable Rust release once it has been public
   for 14 days. Wheels need no Rust, so this concerns only source builds.
 
+### Fixed
+
+- **Build and packaging.** Source builds work on every stable Rust from the floor up.
+  fdu 0.6.0’s Python source distribution and `cargo install fdu` failed on Rust 1.100,
+  the first release after it: the published manifests turned every compiler warning into
+  an error, and fdu called `fetch_update`, which Rust 1.100 deprecates.
+  The manifests now leave warnings as warnings (the repository still denies them in its
+  own builds and CI), fdu calls `update` and `try_update` instead, and CI builds the
+  source distribution as an installer does on the newest stable Rust and on a beta.
+
 ## [0.6.0] - 2026-11-12
 
 fdu 0.6.0 finds what was written recently and puts the disk beside the tree.

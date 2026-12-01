@@ -306,6 +306,8 @@ The Rust crate supports the default CLI with watch support and a minimal library
 through `default-features = false`. Its minimum supported Rust is the toolchain
 `rust-toolchain.toml` pins, which `rust-version` names; see
 [Toolchain Versions](../../../AGENTS.md#toolchain-versions) for how the two move.
+Source builds work on every stable Rust from that floor up, because the published
+manifests deny no warnings.
 
 The Python package supports CPython 3.12 and newer through one `abi3-py312` extension,
 built for:
