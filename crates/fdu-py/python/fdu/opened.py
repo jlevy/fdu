@@ -184,6 +184,13 @@ class OpenedIndexPanicError(OpenedIndexError):
     The message is the panic's. A panic while the engine held its index write lock also
     poisons the root, so every later operation on it raises ``OpenedIndexError``; the
     root's other state is never served half-updated.
+
+    Only opened-root calls map a panic this way. A panic in a retained or one-shot call,
+    :func:`fdu.open`, :func:`fdu.scan`, :func:`fdu.report`, or a method of the
+    ``fdu.Index`` they return, still raises PyO3's ``PanicException``, a
+    ``BaseException`` that ``except FduError`` does not catch: those calls do not fail
+    closed the way an opened root does, so the bug is left to surface rather than be
+    handled.
     """
 
 
