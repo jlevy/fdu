@@ -535,10 +535,11 @@ recently”, holds for every caller.
 `recent` is its own ranked view, not a preset of `files --sort time`, and it ranks
 gitignored files last only when the caller chooses no sort (`Selection::sort` is
 `None`). Any explicit sort, on any view and on `recent` too, is exact order by that key,
-with no demotion. `--ignored exclude|include|only` still applies to `recent`: it decides
-which files the view considers, and the ranking orders them.
-Pure recency is therefore one read on every route, an opened root included:
-`recent --sort time` for regular files, or `files --sort time`, which lists every kind.
+with no demotion. `--reverse` and `--ignored exclude|include|only` still apply to
+`recent`: `--ignored` decides which files the view considers, and the ranking orders
+them, oldest first under `--reverse`. Pure recency is therefore one read on every route,
+an opened root included: `recent --sort time` for regular files, or `files --sort time`,
+which lists every kind.
 Not observing ignore rules (`--no-gitignore`, `read_controls=False`) also ranks `recent`
 by time alone, as a scope, but not on an opened root, which always observes them.
 The accepted cost is that the ranking does not compose with other sorts, so “largest
@@ -555,9 +556,9 @@ exact count adds the cost item 5 there states.
 passed over in `ignored_demoted`, the text report notes it, and the report schema moves
 to `fdu.report/13`. #235 also states the rule in the engine architecture, beside the
 ranked-recency contract.
-At `48e409e3`, #235 still ranks `recent` under an explicit `--sort time`
-(`ViewSpec::ranks_ignored_last` in `query_report.rs` asks only that the view sort by
-time); #235 is changed to make every explicit sort exact before it lands.
+#235 makes every explicit sort exact in `50431eb5`: `ViewSpec::ranks_ignored_last` ranks
+only when `Selection::sort` is `None`, and engine, Python, and command-line tests pin
+`--sort time` on `recent` to time order alone.
 
 #### G2: Exact Changed Paths Beside Ancestor Impact
 
@@ -828,7 +829,7 @@ needs it, as Q18 decided on 2026-12-01.
 
 ## Item States
 
-A snapshot as of 2026-12-01, with `main` at `1161690d`. Stack #228’s lower six layers
+A snapshot as of 2026-12-01, with `main` at `6f90fac0`. Stack #228’s lower six layers
 merged into `main` that day at `f7e82cf1`; its eight open layers, #219 (on `main`),
 #220, and #230 to #235, are drafts approved in review.
 Each bead carries the live state.
@@ -855,7 +856,7 @@ in the [recommended order](#recommended-order-both-plans).
 | G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open draft pull request |
 | G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open draft pull request, `MAX_REFRESH_PATHS` included |
 | G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Not started; after G1 and U1 |
-| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2; `--sort` strict, 2026-12-01); open draft pull request, report schema 13; an explicit sort on `recent` not yet exact |
+| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2; `--sort` strict, 2026-12-01); open draft pull request, report schema 13 |
 | G2, exact changed paths | G2, G4 | `fdu-toux` | None | Decided (Q4); not started |
 | G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Decided (Q6); not started |
 | G12, backslash escaping | G12 | `fdu-q4qg` | None | Decided (Q9); not started; before or with U1 |
@@ -978,7 +979,7 @@ is named in its changelog:
 
 ## Pull Request Map
 
-Every pull request that carries this work, as of 2026-12-01 with `main` at `1161690d`,
+Every pull request that carries this work, as of 2026-12-01 with `main` at `6f90fac0`,
 with the plan items and gaps it implements, the decisions it carries out, its beads, and
 its state. Core plan items are numbered (item 1 to item 7, A1 to A7); this plan’s are U
 and G items; gaps are the ledger’s. Stack #228’s open layers sit on one another in the
@@ -1000,9 +1001,9 @@ a pull request comment, approves it.
 | #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open draft, approved |
 | #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open draft, approved |
 | #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open draft, approved |
-| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved before Q2’s strict `--sort`, which is still to land on it; its release needs the public-types step (Q3) |
+| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved in review J; its release needs the public-types step (Q3) |
 | #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor; let chains | — | `fdu-470s`, under `fdu-q81h`; `fdu-hs34`; follow-up `fdu-ytra` | Merged into `main` (`6deb48af`) |
-| #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Open draft, based on `main` |
+| #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Merged into `main` (`6f90fac0`) |
 | #238 | #236’s follow-ups: the build guard on cargo 1.100’s layout, and the toolchain setup steps in `AGENTS.md` | — | `fdu-u8r9`, `fdu-zsr4` | Merged into `main` (`1161690d`) |
 | #223 | These two plans and the gap ledger | Q1 to Q23, recorded | `fdu-jwor`, `fdu-360v` | Open draft |
 
@@ -1072,8 +1073,8 @@ not a workaround.
   code in #219 and #220.
 - **Packaging, toolchain, and CI:** the sdist fix, the toolchain floor at the pinned
   Rust 1.100, and let chains, merged in #236 (`fdu-470s` under `fdu-q81h`, and
-  `fdu-hs34`) with #238’s follow-ups; faster CI (#237, `fdu-whpk`); free-threaded wheels
-  (`fdu-8fu0`); and the registry profile (G38) per Q23.
+  `fdu-hs34`) with #238’s follow-ups; faster CI, merged in #237 (`fdu-whpk`);
+  free-threaded wheels (`fdu-8fu0`); and the registry profile (G38) per Q23.
 - **Parked by decision:** U11 until the ledger jobs show repeated walks dominating a
   read (Q14), and U10 and the columnar accessor until a second caller (Q18).
 
@@ -1166,13 +1167,13 @@ one, fdu changes (Q9).
    - C: an explicit `--ignored-last` option, with `recent` as a preset of it.
    - D: drop the demotion, rejected on 2026-11-30 above.
 
-   **Decided 2026-12-01 by the maintainer:** option A, in the form “`--sort` is strict,
-   and `recent` is the heuristic view”: any explicit sort, on any view and on `recent`
-   too, is exact order by that key, and `recent` ranks gitignored files last only when
-   the caller chooses no sort ([G9](#g9-one-recency-ranking-on-every-route)). A was
-   chosen because an explicit sort means what it says, pure recency is one read
-   everywhere, no interface gains an option, and the `--ignored` filter still includes
-   or omits gitignored files.
+   **Decided 2026-12-01 by the maintainer:** option A (“option A seems cleanest”),
+   documented “cleanly that `--sort` is strict and `recent` is more heuristic”.
+   Any explicit sort, on any view and on `recent` too, is exact order by that key, and
+   `recent` ranks gitignored files last only when the caller chooses no sort
+   ([G9](#g9-one-recency-ranking-on-every-route)). A was chosen because an explicit sort
+   means what it says, pure recency is one read everywhere, no interface gains an
+   option, and the `--ignored` filter still includes or omits gitignored files.
    Under B, an explicit time sort would mean something other than time order, and pure
    recency over an opened root, which always observes ignore rules, would take two
    reads. C adds an option to every interface.

@@ -560,7 +560,7 @@ before packed buffers.
 
 ## Item States
 
-A snapshot as of 2026-12-01, with `main` at `1161690d`; stack #228’s lower six layers
+A snapshot as of 2026-12-01, with `main` at `6f90fac0`; stack #228’s lower six layers
 merged into `main` that day at `f7e82cf1`. Each bead carries the live state.
 The measured figures above are evidence of cause, not promised results.
 Wall-time effects of the merged layers are unrecorded (see
