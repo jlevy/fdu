@@ -408,10 +408,14 @@ Directory report filters use eligible subtree bytes and activity; raw entry proj
 retain inode attributes.
 Matching directories cover contents once for aggregate views, while flat rows retain
 every matching root, including overlapping ones.
-Opened report budgets charge the subtree-measurement pass and the selection walk before
-the read, and each view’s shaping after it, by the rows that view read from the walk’s
-retained result. A report refused before it reads anything visited no row, and a report
-the shaping took over its budget is refused with the rows it read.
+Opened report budgets price the subtree-measurement pass, whenever the read measures
+subtrees, and the selection walk before the read.
+Once the walk has run, what it retained prices each view’s shaping before any view
+shapes it: a listing its matches, a grouped view its counted files, extensions its
+buckets, and a tree the children of every directory the walk kept, of which it is
+charged the ones it examined.
+No report reads past its budget: one refused on its prediction visited no row, and one
+refused after its walk visited the walk’s rows.
 The default unfiltered tree still reads maintained roll-ups without constructing a flat
 inventory. Its age column reads each row’s newest activity from a maximum the index
 maintains per directory beside the roll-up, on both clocks, so either `--time` reads the
@@ -752,20 +756,28 @@ unwatched. So the observer watches around such a directory: each directory betwe
 start and the refusal is watched one level deep, and everything else as one recursive
 watch would have watched it.
 A one-level watch registers nothing created in it, and notify reports no refusal it
-meets later, so the consumer completes the plan before it verifies each batch: it
-registers every directory that arrived, which finds a refusal below it, tries a refused
-directory again when an event names it (becoming readable is such an event), and after
-an escalation registers what a one-level directory gained, leaving watches in place.
-Each directory the plan newly watches is relisted, unless it arrived and is relisted as
-such.
-The refused directory itself has no watch and no listing; discovery already reports
-it as a permission issue with partial coverage, so observation adds nothing to report.
-The native watch follows a symbolic link only where the scope does, because inotify
-gives every path to a directory one watch, and the plan applies only where it follows
-none; kqueue, which registers files too, and a scope that follows links keep failing on
-a refusal. `FSEvents` and Windows make one registration, which nothing below the root
-refuses. There nothing relists a directory made readable, so what it holds waits for a
-change inside it or a refresh.
+meets later, so the consumer completes the plan before it verifies each batch.
+It registers each directory moved in, which finds a refusal below it, and each directory
+created in a one-level directory.
+A directory created anywhere else notify registers as it reads the create, before
+anything is made inside it, so the plan only checks that the process can read it and
+records it as refused if not; a directory made unreadable inside a new one before notify
+reads the create is left unchecked.
+The plan tries a refused directory again when an event names it (becoming readable is
+such an event), and after an escalation registers what a one-level directory gained,
+leaving watches in place.
+A directory gone before its turn is passed over, and the registration goes on to its
+siblings. Each directory the plan newly watches is relisted whatever `relist_new_dirs`
+says, because its watch came after the batch settled; a directory moved in is relisted
+as such already. The refused directory itself has no watch and no listing; discovery
+already reports it as a permission issue with partial coverage, so observation adds
+nothing to report. The native watch follows a symbolic link only where the scope does,
+because inotify gives every path to a directory one watch, and the plan applies only
+where it follows none; kqueue, which registers files too, and a scope that follows links
+keep failing on a refusal.
+`FSEvents` and Windows make one registration, which nothing below the root refuses.
+There nothing relists a directory made readable, so what it holds waits for a change
+inside it or a refresh.
 The rule is `watch::WatchPlan`.
 
 Provider loss and consumer lag are different recovery boundaries:
@@ -780,6 +792,18 @@ The reconciliation that reads past it retires it, as that reconciliation retires
 issue it disproves, so a watched answer’s tree status is the cold answer’s once its
 scope is read again; the `Invalidated` change in the history records that the gap
 happened. A gap opened while a reconciliation runs is not one it read past, and stays.
+
+A failed watch registration is the exception, because a read does not repair it: the
+read verifies what the directory holds, and nothing in it reports a change afterwards.
+The observer reports it as `WatchRegistrationFailed`, and its gap survives every
+reconciliation, with its scope `Stale`, until the observer reports the scope watched (a
+`WatchSetupRace` at or above it, which the reconciliation it requests then retires) or
+the scope is removed.
+The plan tries a directory whose registration failed again when an event names it or an
+escalation covers it.
+notify’s own runtime registrations name no scope to try again when they meet the watch
+limit, so the worker reports that for the whole root, which then stays `Stale` for as
+long as the watch runs.
 
 ### Reads, Queries, and Paging
 
