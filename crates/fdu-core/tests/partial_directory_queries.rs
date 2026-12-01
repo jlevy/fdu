@@ -7,9 +7,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use fdu_core::content::AnalysisSet;
-use fdu_core::query::{
-    Basis, Delivery, Query, Request, Scope, Section, Selection, TimeWindow, ViewSpec,
-};
+use fdu_core::query::{Basis, Delivery, Query, Request, Scope, Section, TimeWindow, ViewSpec};
 use fdu_core::{CachePolicy, EntryKind, TimeBasis};
 
 #[test]
@@ -46,16 +44,13 @@ fn partial_cold_list_keeps_healthy_age_and_refuses_unknown_modification_times() 
     let (index, open_report) = opened.expect("partial answer");
     assert!(!open_report.is_complete());
     let now = SystemTime::now();
-    let mut request = Request::new(
-        basis,
-        Query {
-            views: vec![ViewSpec::List],
-            format: fdu_core::report_format::Format::Json,
-            selection: Selection { kinds: vec![EntryKind::Dir], ..Selection::default() },
-            ..Query::default()
-        },
-        now,
-    );
+    let mut query = Query {
+        views: vec![ViewSpec::List],
+        format: fdu_core::report_format::Format::Json,
+        ..Query::default()
+    };
+    query.selection.kinds = vec![EntryKind::Dir];
+    let mut request = Request::new(basis, query, now);
     let answer = fdu_core::query::report(&index, &request, now, None).expect("list report");
     assert!(!answer.status.complete, "root remains partial");
     let Section::Files { rows, .. } = &answer.sections[0] else {
@@ -129,16 +124,13 @@ fn cached_partial_directory_rows_match_cold_and_pruned_subtrees_remain_complete(
         .collect();
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).expect("restore");
     let now = SystemTime::now();
-    let mut request = Request::new(
-        basis,
-        Query {
-            views: vec![ViewSpec::List],
-            format: fdu_core::report_format::Format::Json,
-            selection: Selection { kinds: vec![EntryKind::Dir], ..Selection::default() },
-            ..Query::default()
-        },
-        now,
-    );
+    let mut query = Query {
+        views: vec![ViewSpec::List],
+        format: fdu_core::report_format::Format::Json,
+        ..Query::default()
+    };
+    query.selection.kinds = vec![EntryKind::Dir];
+    let mut request = Request::new(basis, query, now);
     for (position, result) in results.into_iter().enumerate() {
         let (index, report) = result.expect("partial answer");
         assert_eq!(

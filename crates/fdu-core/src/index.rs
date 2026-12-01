@@ -212,7 +212,11 @@ pub struct PartitionRollUp {
 }
 
 /// Constant-size directory totals suitable for bounded interactive rows.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct RollUpSummary {
     /// Descendant regular files.
     pub files: u64,

@@ -587,7 +587,12 @@ pub const MAX_ISSUE_MESSAGE_BYTES: usize = 512;
 pub const MAX_ISSUE_PATH_BYTES: usize = 4_096;
 
 /// Stable category for one non-fatal condition or terminal provider failure.
+///
+/// Non-exhaustive, so a later cause is an additive change: a match outside this crate
+/// names the causes it acts on and handles the rest as a group, and labels any with
+/// [`Self::as_str`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum IssueKind {
     /// The operating system refused access to a path.
     Permission,
@@ -601,6 +606,23 @@ pub enum IssueKind {
     ObservationGap,
     /// The provider failed for another reason.
     ProviderFailure,
+}
+
+impl IssueKind {
+    /// Stable label for wire adapters.
+    ///
+    /// Here rather than in each adapter, so a cause added later has its label where it is
+    /// defined and every surface spells it the same way.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Disappeared => "disappeared",
+            Self::InvalidMetadata => "invalid_metadata",
+            Self::ResourceBudget => "resource_budget",
+            Self::ObservationGap => "observation_gap",
+            Self::ProviderFailure => "provider_failure",
+        }
+    }
 }
 
 /// Bounded diagnostic evidence retained with an index state.
@@ -920,7 +942,11 @@ impl std::fmt::Debug for PortablePath {
 }
 
 /// One immutable retained entry returned by an opened-root read.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct EntryValue {
     /// Native path relative to the opened root.
     pub path: PathBuf,
@@ -958,9 +984,16 @@ pub enum Knowledge<T> {
 }
 
 /// One fdu-native projection requested under a coherent read boundary.
+///
+/// [`Self::Lookup`] and [`Self::Continue`] are non-exhaustive, so a field either gains
+/// later is an additive change: code outside the engine builds them with [`Self::lookup`]
+/// and [`Self::continue_from`], and matches them with `..`.
 #[derive(Clone, Debug)]
 pub enum ReadProjection {
     /// Look up one relative path with three-valued, portable-safe absence.
+    ///
+    /// Built outside the engine with [`Self::lookup`].
+    #[non_exhaustive]
     Lookup {
         /// Native path relative to the opened root.
         path: PathBuf,
@@ -1010,6 +1043,9 @@ pub enum ReadProjection {
     /// Evaluate the existing pure fdu query/report machinery at this read boundary.
     Report(ReportRequest),
     /// Resume a tree or flat page from handle-local retained traversal state.
+    ///
+    /// Built outside the engine with [`Self::continue_from`].
+    #[non_exhaustive]
     Continue {
         /// Opaque continuation returned by a prior page.
         continuation: ContinuationId,
@@ -1018,6 +1054,18 @@ pub enum ReadProjection {
     },
     /// Return fixed-size owner, scope, and retained-issue diagnostics.
     Diagnostics,
+}
+
+impl ReadProjection {
+    /// Look up one path relative to the opened root ([`Self::Lookup`]).
+    pub fn lookup(path: impl Into<PathBuf>) -> Self {
+        Self::Lookup { path: path.into() }
+    }
+
+    /// Resume the page chain `continuation` names, bounded by `page` ([`Self::Continue`]).
+    pub const fn continue_from(continuation: ContinuationId, page: PageRequest) -> Self {
+        Self::Continue { continuation, page }
+    }
 }
 
 /// Fixed-size diagnostics captured with a coherent read.
@@ -1051,7 +1099,11 @@ pub struct TreePage {
 }
 
 /// Retained fields copied into portable page rows.
+///
+/// Non-exhaustive, so a later shape is an additive change: a match outside this crate
+/// carries a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
 pub enum RowShape {
     /// Path, kind, attributes, and classification without directory roll-ups.
     #[default]
@@ -1083,7 +1135,11 @@ pub enum CountResult {
 /// The basis is the opened root's own and is never supplied here: a caller names what each
 /// read asks -- the query and the instant it is asked at -- and [`crate::query::Request`]
 /// composes the two for validation.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine builds
+/// one with [`Self::new`] and sets any other public field it needs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ReportRequest {
     /// Existing selection and view vocabulary shared by one-shot surfaces.
     pub query: crate::query::Query,
@@ -1095,6 +1151,17 @@ pub struct ReportRequest {
     /// report that needs exactly this many is answered whole, as
     /// [`PageRequest::max_work`] states.
     pub max_work: u64,
+}
+
+impl ReportRequest {
+    /// A report of `query` resolved against `now`, reading at most `max_work` rows.
+    pub const fn new(
+        query: crate::query::Query,
+        now: std::time::SystemTime,
+        max_work: u64,
+    ) -> Self {
+        Self { query, now, max_work }
+    }
 }
 
 /// Projection whose deterministic work allowance was exhausted.
@@ -1217,12 +1284,27 @@ pub struct ReadResponse {
 }
 
 /// Input to one blocking opened-root journal poll.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine builds
+/// one with [`Self::new`] and sets any other public field it needs.
+///
+/// A cancel is not a field. [`crate::OpenedIndex::changes_cancellable`] takes a
+/// [`crate::ChangeCancel`], which is shared state, neither `Copy` nor `Eq`, so as a field
+/// it would cost this request both derives and give one call two spellings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ChangeRequest {
     /// Exact live version after which commits are requested.
     pub after: EngineVersion,
     /// Maximum time to wait when the journal has not advanced.
     pub timeout: std::time::Duration,
+}
+
+impl ChangeRequest {
+    /// A poll for commits after `after`, waiting at most `timeout` for one.
+    pub const fn new(after: EngineVersion, timeout: std::time::Duration) -> Self {
+        Self { after, timeout }
+    }
 }
 
 /// Journal outcome at one coherent terminal version and state.
@@ -1730,7 +1812,11 @@ pub enum ImpactDomain {
 pub const MAX_DIRTY_PATHS: usize = 256;
 
 /// Bounded invalidation guidance derived from exact effective changes.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct Impact {
     /// Answer domains that may have changed, in stable enum order without duplicates.
     pub domains: Vec<ImpactDomain>,

@@ -152,6 +152,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
   exhaustive match over it needs the new arm.
 
+- **Breaking (Rust):** the public types the next releases extend are now
+  `#[non_exhaustive]`, taking the break once so that each later field, variant, or issue
+  cause is an additive change.
+  Code outside the engine crate builds the request types with a constructor or `Default`
+  and then sets public fields: `ChangeRequest::new(after, timeout)`,
+  `ReportRequest::new(query, now, max_work)`, and `query::Selection::default()`. It
+  builds the `Lookup` and `Continue` projections with `ReadProjection::lookup(path)` and
+  `ReadProjection::continue_from(continuation, page)` and matches them with `..`. An
+  exhaustive match over `RowShape`, `query::ViewSpec`, `IssueKind`, or `query::Section`
+  needs a wildcard arm, and `Section`’s `Tree`, `Extensions`, `Metrics`, and `Files`
+  variants are matched with `..`. `RollUpSummary`, `EntryValue`, `query::FileRow`,
+  `query::TreeNode`, `query::TreeDisplayLimits`, and `Impact` are read outside the
+  engine and no longer built there.
+  `IssueKind::as_str` is each cause’s stable label, the one every surface prints.
+  Python is unchanged.
+
 - **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
   release `rust-toolchain.toml` pins and every CI job builds with.
   The floor now moves with that pin, to each stable Rust release once it has been public

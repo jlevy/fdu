@@ -35,7 +35,11 @@ use crate::query::query_subtrees::newer_times;
 use crate::query::{Rejection, ReportProvenance, TreeStatus, query_subtrees, query_volumes};
 
 /// Which roll-up or listing a view reports.
+///
+/// Non-exhaustive, so a later view is an additive change: a match outside this crate
+/// carries a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum ViewSpec {
     /// Matching entries, rendered as a tree or a flat list by the format axis.
     List,
@@ -774,7 +778,11 @@ impl ReportSource {
 }
 
 /// One directory's row in a tree view.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TreeNode {
     /// Path relative to the index root; empty for the root itself.
     pub path: PathBuf,
@@ -960,7 +968,11 @@ impl TreeRemainder {
 }
 
 /// Resolved, independent display bounds for one hierarchical section.
+///
+/// Non-exhaustive, so a later bound is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeDisplayLimits {
     /// Deepest displayed entry; root is depth zero.
     pub depth: Bound,
@@ -1357,7 +1369,11 @@ pub struct ContentReportMetadata {
 
 /// One matching entry in a flat view. Directory size and times describe its subtree
 /// after exclusions; other entries carry their own metadata. Nested rows may overlap.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FileRow {
     /// Position of the row's root among the report's roots ([`Report::roots`]); 0 for a
     /// report over one root.
@@ -1430,11 +1446,17 @@ pub struct SummaryRow {
 }
 
 /// One view's results.
+///
+/// Non-exhaustive, and so is each variant with named fields, so a later section or field
+/// is an additive change: a match outside this crate carries a wildcard arm and reads a
+/// variant's fields with `..`; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Section {
     /// A code-first overview with selected totals and bounded language rows.
     Code(Box<CodeOverview>),
     /// A tree view.
+    #[non_exhaustive]
     Tree {
         /// The view whose directory hierarchy is shown.
         view: ViewSpec,
@@ -1451,6 +1473,7 @@ pub enum Section {
         roots: Option<Box<RootTrees>>,
     },
     /// A raw-extension view.
+    #[non_exhaustive]
     Extensions {
         /// The rows, already sorted and bounded.
         rows: Vec<TypeRow>,
@@ -1460,6 +1483,7 @@ pub enum Section {
         share_omitted: usize,
     },
     /// A generic type/family content summary.
+    #[non_exhaustive]
     Metrics {
         /// Requested preset that selected grouping and family filters.
         view: ViewSpec,
@@ -1470,6 +1494,7 @@ pub enum Section {
     ///
     /// Carries the view for the same reason `Metrics` does — three views share this shape
     /// and a reader has to be told which one produced the rows.
+    #[non_exhaustive]
     Files {
         /// Which of `files`, `largest`, or `recent` produced these rows.
         view: ViewSpec,

@@ -25,10 +25,10 @@ use fdu_core::query::{EntrySelection, Query, Selection};
 use fdu_core::{
     ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
-    Impact, ImpactDomain, IndexState, Issue, IssueKind, Knowledge, LifecyclePhase,
-    LimitedProjection, OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult,
-    ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary,
-    RowShape, SemanticIdentity, Source, StateTransition, Work,
+    Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase, LimitedProjection,
+    OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult, ReadDiagnostics,
+    ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary, RowShape,
+    SemanticIdentity, Source, StateTransition, Work,
 };
 
 create_exception!(fdu, OpenedIndexError, PyRuntimeError);
@@ -358,13 +358,9 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     let format: Option<String> = optional_string(dict, "format")?;
     let query =
         opened_read(selection.as_ref(), views, format.as_deref(), words_per_page, generated_at)?;
-    Ok(fdu_core::ReportRequest {
-        query,
-        // The instant this read resolves against, which is also what it reports as its
-        // `generated_at`; the wire field keeps its name.
-        now: generated_at,
-        max_work: required(dict, "max_work")?.extract()?,
-    })
+    // The instant this read resolves against, which is also what it reports as its
+    // `generated_at`; the wire field keeps its name.
+    Ok(fdu_core::ReportRequest::new(query, generated_at, required(dict, "max_work")?.extract()?))
 }
 
 fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadProjection> {
@@ -376,7 +372,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
         parse_page(&value)
     };
     match kind.as_str() {
-        "lookup" => Ok(ReadProjection::Lookup { path: path()? }),
+        "lookup" => Ok(ReadProjection::lookup(path()?)),
         "rollup" => Ok(ReadProjection::RollUp { path: path()? }),
         "tree" => {
             // Both default to what a caller gets today if they say nothing: one level,
@@ -430,10 +426,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
         }
         "continue" => {
             let continuation = mapping(required(&dict, "continuation")?, "continuation")?;
-            Ok(ReadProjection::Continue {
-                continuation: parse_continuation(&continuation)?,
-                page: page()?,
-            })
+            Ok(ReadProjection::continue_from(parse_continuation(&continuation)?, page()?))
         }
         "diagnostics" => Ok(ReadProjection::Diagnostics),
         other => Err(PyValueError::new_err(format!(
@@ -483,17 +476,6 @@ fn coverage_reason_label(value: CoverageReason) -> &'static str {
         CoverageReason::Cancelled => "cancelled",
         CoverageReason::Inaccessible => "inaccessible",
         CoverageReason::Failed => "failed",
-    }
-}
-
-fn issue_kind_label(value: IssueKind) -> &'static str {
-    match value {
-        IssueKind::Permission => "permission",
-        IssueKind::Disappeared => "disappeared",
-        IssueKind::InvalidMetadata => "invalid_metadata",
-        IssueKind::ResourceBudget => "resource_budget",
-        IssueKind::ObservationGap => "observation_gap",
-        IssueKind::ProviderFailure => "provider_failure",
     }
 }
 
@@ -718,7 +700,7 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
 
 fn issue_dict<'py>(py: Python<'py>, issue: &Issue) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("kind", issue_kind_label(issue.kind))?;
+    out.set_item("kind", issue.kind.as_str())?;
     out.set_item("path", issue.path.as_ref().map(|path| path.as_os_str()))?;
     out.set_item("message", &issue.message)?;
     out.set_item("os_error", issue.os_error)?;
@@ -1308,7 +1290,7 @@ impl PyOpenedIndex {
         cancel: Option<&Bound<'py, PyChangeCancel>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let after = parse_version(after)?;
-        let request = ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) };
+        let request = ChangeRequest::new(after, Duration::from_millis(timeout_ms));
         // A clone shares the handle's state, so the wait needs no Python reference.
         let cancel = cancel.map(|cancel| cancel.get().inner.clone());
         let poll = py
