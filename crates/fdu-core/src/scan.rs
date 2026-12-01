@@ -9137,7 +9137,10 @@ mod tests {
         assert_eq!(diagnostics.worker_policy.initial_workers, 1);
         assert_eq!(diagnostics.worker_policy.maximum_workers, 1);
         assert_eq!(diagnostics.worker_policy.peak_active_workers, 1);
-        assert!(diagnostics.worker_policy.windows.is_empty());
+        assert_eq!(
+            diagnostics.worker_policy.windows,
+            Vec::<crate::scan::WorkerPolicyWindow>::new()
+        );
         assert!(!diagnostics.worker_policy.events_truncated);
         assert_eq!(diagnostics.worker_policy.ready_directories_at_finish, 0);
         assert_eq!(diagnostics.worker_policy.in_flight_directories_at_finish, 0);
@@ -11475,7 +11478,7 @@ mod tests {
         let (index, _) = scan_into_index(dir.path(), &ScanConfig::default()).expect("scan");
 
         assert_eq!(index.clock(), crate::Clock::ZERO);
-        assert!(index.since(crate::Clock::ZERO).commits.is_empty());
+        assert_eq!(index.since(crate::Clock::ZERO).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -12162,7 +12165,7 @@ mod tests {
 
         assert_eq!(prefix.apply, ApplyStats::default());
         assert_eq!(remaining, VecDeque::from([(PathBuf::new(), 0, root_dev)]));
-        assert!(commits.is_empty());
+        assert_eq!(commits, Vec::<crate::Commit>::new());
         assert_eq!(index_fingerprint(&index), before);
 
         let serial = ScanConfig { threads: Some(1), ..config };
@@ -12499,7 +12502,10 @@ mod tests {
         assert!(report.is_complete());
         assert!(index.lookup(Path::new("src/added.rs")).is_some());
         assert_eq!(index.freshness_at(Path::new("src")), crate::Freshness::Fresh);
-        assert!(index.take_pending_invalidations().is_empty());
+        assert_eq!(
+            index.take_pending_invalidations(),
+            Vec::<(std::path::PathBuf, crate::InvalidateReason)>::new()
+        );
         assert!(applied.iter().any(|commit| commit_touches(commit, Path::new("src/added.rs"))));
     }
 
@@ -13165,7 +13171,7 @@ mod tests {
         .expect_err("mismatched scope must fail");
 
         assert!(matches!(error, Error::ScanScopeMismatch { .. }));
-        assert!(observations.is_empty());
+        assert_eq!(observations, Vec::<crate::Observation>::new());
     }
 
     #[cfg(unix)]

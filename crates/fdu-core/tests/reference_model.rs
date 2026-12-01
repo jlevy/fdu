@@ -1383,7 +1383,7 @@ fn bounded_journal_reports_loss_at_the_same_clock_as_the_model() {
     assert_eq!(actual.truncated, expected_truncated);
     assert_eq!(actual.commits, expected_commits);
     assert!(actual.truncated);
-    assert!(!actual.commits.is_empty());
+    assert_ne!(actual.commits, Vec::<fdu_core::Commit>::new());
 }
 
 #[cfg(unix)]

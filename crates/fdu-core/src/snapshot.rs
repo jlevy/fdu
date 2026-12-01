@@ -1809,7 +1809,7 @@ mod tests {
 
         // The loader must not leave the index looking like it has pending history.
         assert_eq!(restored.clock(), crate::Clock::ZERO);
-        assert!(restored.since(crate::Clock::ZERO).commits.is_empty());
+        assert_eq!(restored.since(crate::Clock::ZERO).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -1823,7 +1823,7 @@ mod tests {
 
         assert_eq!(restored.root_path(), Path::new("/some/root"));
         assert_eq!(restored.clock(), crate::Clock::ZERO);
-        assert!(restored.since(crate::Clock::ZERO).commits.is_empty());
+        assert_eq!(restored.since(crate::Clock::ZERO).commits, Vec::<crate::Commit>::new());
         assert_eq!(restored.len(), original.len());
         // Public roll-ups resolve assignment-ordered extension ids to stable names.
         let (restored_total, original_total) = (restored.total(), original.total());

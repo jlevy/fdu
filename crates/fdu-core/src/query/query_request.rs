@@ -2981,7 +2981,7 @@ mod tests {
         assert_eq!(request.basis.scope.max_depth, None);
         assert!(!request.basis.scope.one_filesystem);
         assert_eq!(request.query.views, vec![defaults.report_view(defaults.content)]);
-        assert!(request.query.omitted_views.is_empty());
+        assert_eq!(request.query.omitted_views, Vec::<crate::query::ViewSpec>::new());
         assert_eq!(request.query.words_per_page, defaults.words_per_page);
         assert_eq!(request.query.selection.size, defaults.size);
         assert!(request.query.selection.is_unfiltered());

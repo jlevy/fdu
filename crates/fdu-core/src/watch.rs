@@ -2420,7 +2420,10 @@ mod tests {
         assert_eq!(handle.clock().expect("clock"), before_clock);
         assert_eq!(handle.total().expect("total"), before_total);
         assert_eq!(handle.freshness().expect("freshness"), crate::Freshness::Fresh);
-        assert!(handle.take_pending_invalidations().expect("pending").is_empty());
+        assert_eq!(
+            handle.take_pending_invalidations().expect("pending"),
+            Vec::<(std::path::PathBuf, crate::InvalidateReason)>::new()
+        );
     }
 
     #[test]

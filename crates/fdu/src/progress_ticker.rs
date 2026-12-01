@@ -622,7 +622,7 @@ mod tests {
             state.stop();
             assert!(state.stopped);
         }
-        assert!(out.contents().is_empty());
+        assert_eq!(String::from_utf8_lossy(&out.contents()), "");
 
         let line = Line::new(Box::new(out.clone()));
         line.lock().draw("⠋ a frame");

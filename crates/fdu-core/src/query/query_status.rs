@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(recovered.lines.analyzed, 1);
         let status = TreeStatus::of(&index, &request);
         assert!(status.complete, "a successful reread clears the operational failure");
-        assert!(status.errors.is_empty());
+        assert_eq!(status.errors, Vec::<crate::query::StatusIssue>::new());
     }
 
     /// A walk can meet one unreadable directory from several workers. The summary fast

@@ -8259,7 +8259,7 @@ mod tests {
 
         assert_eq!(outcome.inserted, 1);
         assert_eq!(retained_total.files, 3);
-        assert!(!retained_history.commits.is_empty());
+        assert_ne!(retained_history.commits, Vec::<crate::Commit>::new());
         assert_eq!(retained_children.expect("src directory").len(), 2);
         assert!(retained_snapshot.lookup(Path::new("concurrent.txt")).is_none());
         assert!(handle.kind(Path::new("concurrent.txt")).expect("query").is_some());
@@ -9196,7 +9196,7 @@ mod tests {
         assert_eq!(stats.updated, 0);
         assert_eq!(index.total(), before);
         assert_eq!(index.clock(), mark);
-        assert!(index.since(mark).commits.is_empty());
+        assert_eq!(index.since(mark).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -9520,7 +9520,7 @@ mod tests {
         let mut index = Index::new("/root");
         let (started, start) = index.begin_reconcile(Path::new("src")).expect("begin");
         let start = start.expect("start commit");
-        assert!(start.changes.is_empty());
+        assert_eq!(start.changes, Vec::<crate::EffectiveChange>::new());
         assert_eq!(
             start.state,
             vec![
@@ -9551,7 +9551,7 @@ mod tests {
             .expect("finish")
             .commit
             .expect("finish commit");
-        assert!(finish.changes.is_empty());
+        assert_eq!(finish.changes, Vec::<crate::EffectiveChange>::new());
         assert_eq!(
             finish.state,
             vec![
@@ -10395,7 +10395,7 @@ mod tests {
         ));
         assert_eq!(index.clock(), before);
         assert_eq!(index.len(), 1);
-        assert!(index.since(before).commits.is_empty());
+        assert_eq!(index.since(before).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -10481,7 +10481,7 @@ mod tests {
         assert_eq!(outcome.commit.as_ref().expect("committed").changes.len(), 3);
         let since = index.since(Clock::ZERO);
         assert!(since.truncated);
-        assert!(since.commits.is_empty());
+        assert_eq!(since.commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -10597,7 +10597,10 @@ mod tests {
             }]))
             .expect_err("escaping invalidation");
         assert!(matches!(invalidation_error, crate::Error::PathEscapesRoot(_)));
-        assert!(index.take_pending_invalidations().is_empty());
+        assert_eq!(
+            index.take_pending_invalidations(),
+            Vec::<(std::path::PathBuf, crate::InvalidateReason)>::new()
+        );
         assert_eq!(index.freshness(), Freshness::Fresh);
     }
 
@@ -11778,7 +11781,7 @@ mod tests {
             )
             .expect("finish superseded older pass");
 
-        assert!(index.issues().is_empty());
+        assert_eq!(index.issues(), []);
         assert_eq!(index.state.coverage, Coverage::Complete);
         assert_eq!(index.state.freshness, Freshness::Fresh);
     }
