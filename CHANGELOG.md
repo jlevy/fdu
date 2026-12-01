@@ -19,6 +19,29 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
   under schema 3.
 
+- Lean is a code language.
+  `.lean` files, and `.hlean` files from Lean 3’s HoTT library, are the `lean` type, and
+  `--analyze code` counts their code, comment, and blank lines.
+  The counter follows Lean’s own tokenizer for `--` comments; nested `/- -/` comments,
+  whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
+  raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
+  comment marker inside can open or close; a prime in an identifier, as in `h'`, which
+  opens no literal; and `«»` names, which may hold any text.
+  An interpolated string such as `s!"…{…}…"` is read as a plain string.
+  `lean-toolchain` is not Lean.
+  On Mathlib, fdu and tokei 14.0.0 agree on 8,846 of 9,356 files.
+  The [differential](docs/project/research/evidence/lean-sloc-mathlib-2026-12-01.md)
+  traces the other 510 to three constructs: tokei counts a line on which a comment
+  closes as a comment even with code after it, reads no Lean strings, and counts a blank
+  line inside a string as blank, where fdu, like Mathlib’s own line-count linter, counts
+  it as code.
+
+- Lake’s compiled modules, `.olean` and the `.olean.server` and `.olean.private` parts
+  the module system splits off, are `bytecode`, and its `.ilean` reference indexes are
+  `json`, so the build output under a Lean project’s `.lake/` is named rather than
+  unknown. Lake’s `.trace`, `.hash`, `.ir`, `.ir.sig`, and `.extra` files stay
+  unclassified, because their names do not decide their format.
+
 ### Changed
 
 - **Breaking:** Content analysis is cached in one sidecar per analyzer unit,
@@ -53,6 +76,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   take the metadata snapshot path where they took the sidecar path, and
   `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as
   its one public field.
+
+- `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint,
+  so a content record cached by an earlier build is counted again once.
+  That includes a supplied registry that already named `.lean`, whose fingerprint did
+  not move and whose version-3 records call Lean unsupported.
+  Machine output names version 4 in `analysis.analyzers`.
 
 - A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
   `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for

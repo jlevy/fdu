@@ -173,6 +173,13 @@ id = "sql"
 family = "code"
 extensions = ["sql"]
 
+# Lean 3 HoTT used `.hlean`; linguist and the File Rollup registry map both to Lean.
+# `lean-toolchain` names a toolchain release, not a source file, so it is not Lean.
+[[kind]]
+id = "lean"
+family = "code"
+extensions = ["lean", "hlean"]
+
 [[kind]]
 id = "make"
 family = "code"
@@ -259,10 +266,11 @@ id = "latex"
 family = "markup"
 extensions = ["tex", "sty", "cls"]
 
+# A Lean `.ilean` is the JSON reference index Lake writes beside each compiled module.
 [[kind]]
 id = "json"
 family = "data"
-extensions = ["json", "jsonl", "ndjson"]
+extensions = ["json", "jsonl", "ndjson", "ilean"]
 
 [[kind]]
 id = "yaml"
@@ -327,10 +335,17 @@ extensions = ["exe", "dll", "dylib", "so", "a", "o", "class", "jar", "wasm"]
 # Compiled bytecode and package payloads. These carried real volume into `unknown` on
 # ordinary trees -- 90 MiB of .pyc across 4,752 files on one checkout -- and they are
 # binary, so a text analyzer must not open them either.
+#
+# Lean's compiled module images are here too: `.olean`, and the `.olean.server` and
+# `.olean.private` parts the module system splits off, which Lake writes under
+# `.lake/build/lib/lean/`. Lake's other outputs there stay unclassified, because their
+# names do not decide their format: a `.trace` is JSON from Lake but binary or text from
+# other tools, a `.hash` holds sixteen hex digits the text kind would count as a
+# document, and `.ir`, `.ir.sig`, and `.extra` have no documented format.
 [[kind]]
 id = "bytecode"
 family = "binary"
-extensions = ["pyc", "pyo", "pyd", "beam", "elc"]
+extensions = ["pyc", "pyo", "pyd", "beam", "elc", "olean", "olean.server", "olean.private"]
 
 [[kind]]
 id = "package-archive"

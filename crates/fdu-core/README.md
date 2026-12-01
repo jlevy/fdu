@@ -45,7 +45,7 @@ metrics; sparse type, family, and language summaries; and independently versione
 sidecar reuse without changing the metadata snapshot format or cost model for
 metadata-only consumers.
 `code-sloc-v1` covers Rust, Python, JavaScript, TypeScript, Go, Java, C, C++, C#, Ruby,
-PHP, Swift, Kotlin, shell, and SQL without adding a parser dependency.
+PHP, Swift, Kotlin, shell, SQL, and Lean without adding a parser dependency.
 `text-logical-v1` adds normalized words, paragraphs, and aggregate-derived pages;
 `markdown-prose-v1` adds a reader-visible CommonMark projection that excludes code and
 destinations. Exact names and extensions stay path-only, while unresolved and ambiguous
