@@ -4217,6 +4217,11 @@ mod tests {
     /// `PageRequest::max_work` documents, so an allowance equal to the work an answer needs
     /// returns that answer whole: no continuation, no limit, no lower bound. One row less
     /// stops it. A provider that stopped at `>=` would report the same budget incomplete.
+    ///
+    /// The tree compares its allowance in two places, as it reads a row and as it steps to
+    /// the next level's first parent. The empty directory `z` is that next level, so the
+    /// tree's answer ends by stepping into it, and each comparison is reached at exactly
+    /// the allowance.
     #[test]
     fn a_projection_whose_work_meets_its_budget_exactly_is_complete() {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
@@ -4228,6 +4233,11 @@ mod tests {
         let mut ops = vec![file("a0.rs"), file("a1.rs")];
         ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
         ops.push(file("c.rs"));
+        ops.push(Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: crate::Attrs::default(),
+        });
         opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
         let selection = crate::query::EntrySelection {
             query: crate::query::Selection {
