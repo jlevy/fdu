@@ -53,8 +53,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A refresh now closes all its paths in one commit and announces only a directory walk
   as reconciling, because only a directory walk can commit in several steps: directories
   the root holds in one commit at the start, and a new directory, or one that replaced a
-  file, once its walk finds it.
-  A refresh that finds a change still commits it first.
+  file, once its walk finds it, unless a newer verification of it or an ancestor has
+  already finished. A refresh that finds a change still commits it first.
   Journal followers see fewer commits and no `Freshness` transitions for a file refresh;
   the opened-session goldens record the new sequences.
 

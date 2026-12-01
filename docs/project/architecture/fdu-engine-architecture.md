@@ -741,6 +741,10 @@ reader never sees that directory held but unlisted while the index reads fresh, 
 refresh announces the walk as the observer announces its own.
 So a refresh that walks no directory and finds nothing changed moves the version once,
 and every version-keyed cache and pin downstream with it.
+A walk is not announced when a newer verification of its path or an ancestor has already
+superseded its pass, or the pass must be retried, because every fact it finds is then
+refused: the announcement would only move the version and read a verified path as
+reconciling again.
 
 #### Native Observation
 

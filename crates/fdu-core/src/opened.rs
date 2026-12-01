@@ -441,8 +441,9 @@ impl OpenedIndex {
     /// marking its scope [`crate::Freshness::Reconciling`], because it can commit in several
     /// steps: a walk of a directory the root holds is announced at the start, all of them in
     /// one commit, and a path the root held as a file, a symlink, or nothing is announced
-    /// only if its walk finds a directory there. A file or a missing path is verified in one
-    /// step, so a refresh that walks no directory and finds nothing changed moves the
+    /// only if its walk finds a directory there and no newer verification has superseded
+    /// it, since a superseded walk commits nothing. A file or a missing path is verified in
+    /// one step, so a refresh that walks no directory and finds nothing changed moves the
     /// version once, with no fact changed.
     pub fn refresh(&self, paths: &[PathBuf]) -> Result<crate::RefreshResult> {
         let _active = self.state.begin_refresh()?;
