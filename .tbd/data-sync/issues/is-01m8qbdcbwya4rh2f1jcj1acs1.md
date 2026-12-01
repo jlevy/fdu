@@ -5,7 +5,7 @@ title: Per-analyzer content record sets in the content cache
 kind: task
 status: in_progress
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -21,7 +21,11 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:34.650Z
-updated_at: 2026-12-01T15:21:55.880Z
+updated_at: 2026-12-01T20:44:57.037Z
 started_at: 2026-12-01T15:21:55.879Z
 ---
 Split the content sidecar into one record set per analyzer unit (lines, code, words, structure), each admitted under its own identity (engine, entry tier, that unit's analyzers, versions, and options), per the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, phase 1). A request loads the sets for the units it names, analyzes only files whose fingerprint no longer matches in a set it needs, and writes back only the sets it changed. Guarantees: no eviction across units (today --analyze=code, then words, then code reads all 39,370 files of this repository three times, about 7 s each); a version bump invalidates only its own set; cached and cold answers are byte-identical; each set has its own caps and a set over its cap is skipped and reported. FORMAT_VERSION moves, so the first run after upgrading reads every file once. Extend the path-independence test and add a cached-against-cold differential.
+
+## Notes
+
+PR #241 (draft, stacked on #239 in stack 240). Head f86cd648.
