@@ -1492,14 +1492,12 @@ fn listed_child_kind_and_attrs(
         let listing_kind_suffices = policy.skip_dir_symlink_stat
             && *searchability == Searchability::Proven
             && std_child_stat_never_automounts();
-        if listing_kind_suffices {
-            if let Ok(file_type) = entry.file_type() {
-                if file_type.is_dir() && !policy.one_filesystem {
-                    return Ok(Some((EntryKind::Dir, Attrs::default())));
-                }
-                if file_type.is_symlink() {
-                    return Ok(Some((EntryKind::Symlink, Attrs::default())));
-                }
+        if listing_kind_suffices && let Ok(file_type) = entry.file_type() {
+            if file_type.is_dir() && !policy.one_filesystem {
+                return Ok(Some((EntryKind::Dir, Attrs::default())));
+            }
+            if file_type.is_symlink() {
+                return Ok(Some((EntryKind::Symlink, Attrs::default())));
             }
         }
         let observed = observe_dir_entry(entry)?;
@@ -4533,10 +4531,10 @@ impl Drop for CaseFoldingGuard {
 #[cfg(test)]
 pub(crate) fn install_case_folding_control_lookup(root: &Path) -> CaseFoldingGuard {
     let mut roots = vec![root.to_path_buf()];
-    if let Ok(canonical) = root.canonicalize() {
-        if canonical != root {
-            roots.push(canonical);
-        }
+    if let Ok(canonical) = root.canonicalize()
+        && canonical != root
+    {
+        roots.push(canonical);
     }
     CASE_FOLDING_LOOKUPS
         .write()
@@ -4709,10 +4707,8 @@ fn send_detached_directories(
         diagnostics.handoff_sent();
     }
     let sent = sender.send(WalkMessage::DetachedDirectories { directories, recycle }).is_ok();
-    if !sent {
-        if let Some(diagnostics) = diagnostics {
-            diagnostics.handoff_received();
-        }
+    if !sent && let Some(diagnostics) = diagnostics {
+        diagnostics.handoff_received();
     }
     sent
 }
@@ -5189,11 +5185,12 @@ impl DirectoryQueue {
             // that reached the maximum pool. Without this shadow history a slow-prefix
             // expansion makes a later fast phase unobservable, precisely the
             // irreversible over-expansion case the evidence matrix must detect.
-            if let (Some(spec), Some(window)) = (controller_spec, completed_window) {
-                if self.diagnostics.is_some() && !finished {
-                    state.shadow_calibration =
-                        Some(RepeatedCalibration::starting_at(spec, window.end_entry_ordinal));
-                }
+            if let (Some(spec), Some(window)) = (controller_spec, completed_window)
+                && self.diagnostics.is_some()
+                && !finished
+            {
+                state.shadow_calibration =
+                    Some(RepeatedCalibration::starting_at(spec, window.end_entry_ordinal));
             }
             state.controller = None;
         }
@@ -5450,10 +5447,10 @@ fn scan_into_index_with_scanner(
         root,
         config,
         &mut |batch| {
-            if apply_error.is_none() {
-                if let Err(error) = index.apply_scanner_baseline(batch) {
-                    apply_error = Some(error);
-                }
+            if apply_error.is_none()
+                && let Err(error) = index.apply_scanner_baseline(batch)
+            {
+                apply_error = Some(error);
             }
         },
         collect_diagnostics,
@@ -5695,13 +5692,12 @@ pub fn revalidate(
                         baseline,
                     ));
                 }
-                if disposition == crate::admission::Disposition::ControlOnly {
-                    if let Some(control) = control {
-                        let guard = control_guard(&rel_path, baseline, |path| {
-                            index.relaxed_expectation(path)
-                        });
-                        batch.push(ObservationOp::if_state(control, guard));
-                    }
+                if disposition == crate::admission::Disposition::ControlOnly
+                    && let Some(control) = control
+                {
+                    let guard =
+                        control_guard(&rel_path, baseline, |path| index.relaxed_expectation(path));
+                    batch.push(ObservationOp::if_state(control, guard));
                 }
                 if batch.len() >= batch_limit {
                     sink(Observation::from_ops(std::mem::take(&mut batch)));
@@ -5736,18 +5732,18 @@ pub fn revalidate(
 
             if descend {
                 queue.push_back((rel_path, depth + 1, listed_device(attrs, dir_dev)));
-            } else if kind.is_dir() {
-                if let Some(children) = index.children(&rel_path) {
-                    for (child_name, _) in children {
-                        let child_path = rel_path.join(child_name);
-                        batch.push(ObservationOp::if_state(
-                            Op::Remove { path: child_path.clone() },
-                            index.relaxed_expectation(&child_path),
-                        ));
-                        if batch.len() >= batch_limit {
-                            sink(Observation::from_ops(std::mem::take(&mut batch)));
-                            batch.reserve(batch_limit);
-                        }
+            } else if kind.is_dir()
+                && let Some(children) = index.children(&rel_path)
+            {
+                for (child_name, _) in children {
+                    let child_path = rel_path.join(child_name);
+                    batch.push(ObservationOp::if_state(
+                        Op::Remove { path: child_path.clone() },
+                        index.relaxed_expectation(&child_path),
+                    ));
+                    if batch.len() >= batch_limit {
+                        sink(Observation::from_ops(std::mem::take(&mut batch)));
+                        batch.reserve(batch_limit);
                     }
                 }
             }
@@ -8934,10 +8930,11 @@ mod tests {
                 let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let hook_deleted = std::sync::Arc::clone(&deleted);
                 let race = install_walk_hook(&root, move |point| {
-                    if let WalkHookPoint::ControlLookup(looked_up) = point {
-                        if looked_up == control && fs::remove_file(looked_up).is_ok() {
-                            hook_deleted.store(true, std::sync::atomic::Ordering::SeqCst);
-                        }
+                    if let WalkHookPoint::ControlLookup(looked_up) = point
+                        && looked_up == control
+                        && fs::remove_file(looked_up).is_ok()
+                    {
+                        hook_deleted.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     None
                 });
@@ -9139,7 +9136,10 @@ mod tests {
         assert_eq!(diagnostics.worker_policy.initial_workers, 1);
         assert_eq!(diagnostics.worker_policy.maximum_workers, 1);
         assert_eq!(diagnostics.worker_policy.peak_active_workers, 1);
-        assert!(diagnostics.worker_policy.windows.is_empty());
+        assert_eq!(
+            diagnostics.worker_policy.windows,
+            Vec::<crate::scan::WorkerPolicyWindow>::new()
+        );
         assert!(!diagnostics.worker_policy.events_truncated);
         assert_eq!(diagnostics.worker_policy.ready_directories_at_finish, 0);
         assert_eq!(diagnostics.worker_policy.in_flight_directories_at_finish, 0);
@@ -10015,10 +10015,10 @@ mod tests {
         let mut depths_in_order: Vec<usize> = Vec::new();
         scan(dir.path(), &config, &mut |observation| {
             for op in &observation.ops {
-                if let Op::Upsert { path, kind, .. } = &op.op {
-                    if kind.is_dir() {
-                        depths_in_order.push(path.components().count());
-                    }
+                if let Op::Upsert { path, kind, .. } = &op.op
+                    && kind.is_dir()
+                {
+                    depths_in_order.push(path.components().count());
                 }
             }
         })
@@ -10045,10 +10045,10 @@ mod tests {
         let mut files: Vec<PathBuf> = Vec::new();
         scan(dir, &config, &mut |observation| {
             for op in &observation.ops {
-                if let Op::Upsert { path, kind, .. } = &op.op {
-                    if !kind.is_dir() {
-                        files.push(path.clone());
-                    }
+                if let Op::Upsert { path, kind, .. } = &op.op
+                    && !kind.is_dir()
+                {
+                    files.push(path.clone());
                 }
             }
         })
@@ -10152,10 +10152,10 @@ mod tests {
         let mut files: Vec<PathBuf> = Vec::new();
         scan(dir, &config, &mut |observation| {
             for op in &observation.ops {
-                if let Op::Upsert { path, kind, .. } = &op.op {
-                    if !kind.is_dir() {
-                        files.push(path.clone());
-                    }
+                if let Op::Upsert { path, kind, .. } = &op.op
+                    && !kind.is_dir()
+                {
+                    files.push(path.clone());
                 }
             }
         })
@@ -11528,7 +11528,7 @@ mod tests {
         let (index, _) = scan_into_index(dir.path(), &ScanConfig::default()).expect("scan");
 
         assert_eq!(index.clock(), crate::Clock::ZERO);
-        assert!(index.since(crate::Clock::ZERO).commits.is_empty());
+        assert_eq!(index.since(crate::Clock::ZERO).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -12215,7 +12215,7 @@ mod tests {
 
         assert_eq!(prefix.apply, ApplyStats::default());
         assert_eq!(remaining, VecDeque::from([(PathBuf::new(), 0, root_dev)]));
-        assert!(commits.is_empty());
+        assert_eq!(commits, Vec::<crate::Commit>::new());
         assert_eq!(index_fingerprint(&index), before);
 
         let serial = ScanConfig { threads: Some(1), ..config };
@@ -12552,7 +12552,10 @@ mod tests {
         assert!(report.is_complete());
         assert!(index.lookup(Path::new("src/added.rs")).is_some());
         assert_eq!(index.freshness_at(Path::new("src")), crate::Freshness::Fresh);
-        assert!(index.take_pending_invalidations().is_empty());
+        assert_eq!(
+            index.take_pending_invalidations(),
+            Vec::<(std::path::PathBuf, crate::InvalidateReason)>::new()
+        );
         assert!(applied.iter().any(|commit| commit_touches(commit, Path::new("src/added.rs"))));
     }
 
@@ -13218,7 +13221,7 @@ mod tests {
         .expect_err("mismatched scope must fail");
 
         assert!(matches!(error, Error::ScanScopeMismatch { .. }));
-        assert!(observations.is_empty());
+        assert_eq!(observations, Vec::<crate::Observation>::new());
     }
 
     #[cfg(unix)]

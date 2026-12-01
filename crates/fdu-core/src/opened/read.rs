@@ -38,13 +38,13 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
             scope: scope.entry_scope(),
             semantics: scope.semantic_identity(),
         };
-        if let Some(expected) = request.expected {
-            if expected != version {
-                return Err(Error::VersionUnavailable {
-                    requested: Box::new(expected),
-                    current: Box::new(version),
-                });
-            }
+        if let Some(expected) = request.expected
+            && expected != version
+        {
+            return Err(Error::VersionUnavailable {
+                requested: Box::new(expected),
+                current: Box::new(version),
+            });
         }
 
         let state = index.state();

@@ -72,10 +72,10 @@ impl<'a> IoFmt<'a> {
 
 impl fmt::Write for IoFmt<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.error.is_none() {
-            if let Err(error) = self.writer.write_all(text.as_bytes()) {
-                self.error = Some(error);
-            }
+        if self.error.is_none()
+            && let Err(error) = self.writer.write_all(text.as_bytes())
+        {
+            self.error = Some(error);
         }
         Ok(())
     }

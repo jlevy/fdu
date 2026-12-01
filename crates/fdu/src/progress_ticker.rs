@@ -101,7 +101,7 @@ impl ProgressIo {
     /// one that finished inside the delay, and no handler.
     #[cfg(test)]
     pub(crate) fn inert() -> Self {
-        let never = Duration::from_secs(60 * 60);
+        let never = Duration::from_hours(1);
         Self {
             out: Box::new(io::sink()),
             timing: Timing { delay: never, tick: never },
@@ -622,7 +622,7 @@ mod tests {
             state.stop();
             assert!(state.stopped);
         }
-        assert!(out.contents().is_empty());
+        assert_eq!(String::from_utf8_lossy(&out.contents()), "");
 
         let line = Line::new(Box::new(out.clone()));
         line.lock().draw("⠋ a frame");
