@@ -23,6 +23,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The repository root, for the shared atomic writer in scripts/atomic_write.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.atomic_write import open_atomic, write_bytes_atomic
+
 Counts = tuple[int, int, int]
 CLASSES = ("code", "comment", "blank")
 
@@ -63,7 +67,7 @@ def main() -> None:
     fdu, root, disagree, out_tsv = sys.argv[1:]
     with open(disagree) as handle:
         paths = [line.split("\t")[0] for line in handle.read().splitlines()[1:]]
-    with tempfile.TemporaryDirectory() as probe, open(out_tsv, "w") as out:
+    with tempfile.TemporaryDirectory() as probe, open_atomic(out_tsv, "w") as out:
         probe_dir = Path(probe)
         probe_file = probe_dir / "probe.lean"
         out.write("path\tline\tfdu_class\ttokei_class\ttext\n")
@@ -71,7 +75,7 @@ def main() -> None:
             lines = (Path(root) / path).read_bytes().split(b"\n")
 
             def counts(k: int, lines: list[bytes] = lines) -> tuple[Counts, Counts]:
-                probe_file.write_bytes(b"\n".join(lines[:k]) + b"\n" if k else b"")
+                write_bytes_atomic(probe_file, b"\n".join(lines[:k]) + b"\n" if k else b"")
                 return fdu_counts(fdu, probe_dir), tokei_counts(probe_file)
 
             low, high = 0, len(lines)

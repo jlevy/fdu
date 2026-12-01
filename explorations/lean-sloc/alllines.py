@@ -23,6 +23,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The repository root, for the shared atomic writer in scripts/atomic_write.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.atomic_write import open_atomic, write_bytes_atomic
+
 Counts = tuple[int, int, int]
 CLASSES = ("code", "comment", "blank")
 
@@ -63,7 +67,7 @@ def main() -> None:
     fdu, root, paths_file, out_tsv = sys.argv[1:]
     with open(paths_file) as handle:
         paths = [line for line in handle.read().splitlines() if line]
-    with tempfile.TemporaryDirectory() as probe, open(out_tsv, "w") as out:
+    with tempfile.TemporaryDirectory() as probe, open_atomic(out_tsv, "w") as out:
         probe_dir = Path(probe)
         probe_file = probe_dir / "probe.lean"
         out.write("path\tline\tfdu_class\ttokei_class\ttext\n")
@@ -73,7 +77,7 @@ def main() -> None:
                 lines.pop()
             f_before, t_before = (0, 0, 0), (0, 0, 0)
             for k in range(1, len(lines) + 1):
-                probe_file.write_bytes(b"\n".join(lines[:k]) + b"\n")
+                write_bytes_atomic(probe_file, b"\n".join(lines[:k]) + b"\n")
                 f_after, t_after = fdu_counts(fdu, probe_dir), tokei_counts(probe_file)
                 f_class, t_class = changed(f_after, f_before), changed(t_after, t_before)
                 if f_class != t_class:

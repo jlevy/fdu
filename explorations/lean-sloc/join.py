@@ -22,6 +22,11 @@ from __future__ import annotations
 import json
 import sys
 from collections import Counter
+from pathlib import Path
+
+# The repository root, for the shared atomic writer in scripts/atomic_write.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.atomic_write import open_atomic
 
 Counts = tuple[int, int, int]
 
@@ -69,7 +74,7 @@ def main() -> None:
     agree = 0
     apart = [0, 0, 0]
     signs: Counter[tuple[int, ...]] = Counter()
-    with open(out_tsv, "w") as out:
+    with open_atomic(out_tsv, "w") as out:
         out.write(
             "path\tfdu_code\tfdu_comment\tfdu_blank\ttokei_code\ttokei_comment\ttokei_blank\n"
         )

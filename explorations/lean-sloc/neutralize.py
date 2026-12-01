@@ -22,6 +22,10 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+# The repository root, for the shared atomic writer in scripts/atomic_write.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.atomic_write import write_bytes_atomic
+
 CLOSE_THEN_TEXT = re.compile(rb"-/([ \t]*[^\s])")
 
 
@@ -45,7 +49,7 @@ def main() -> None:
             text = TRANSFORMS[name](text)
         target = Path(out_dir) / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(text)
+        write_bytes_atomic(target, text)
     print(f"wrote {len(paths)} files under {out_dir}")
 
 
