@@ -1866,7 +1866,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-overview.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,333 +1,1 @@
+@@ -1,334 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -1989,9 +1989,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  unaffected by it, so an idle tree costs nothing between changes.
 -  The duration uses the age grammar: `[TIME]`, `[TIME]`, `1h30m`.
 -
--  largest and recent are presets over files, not more views to learn:
+-  largest is a preset over files; recent ranks gitignored files last:
 -    largest = files --sort size --limit 20, regular files only
--    recent  = files --sort time --limit 20, regular files only, gitignored last
+-    recent  = the 20 newest regular files, gitignored ones last
+-              (files --sort time is time order alone)
 -  --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
 -  Explicit bounds override it regardless of order. It leaves view, scan scope,
 -  population, and analysis unchanged. --view=full chooses views instead.

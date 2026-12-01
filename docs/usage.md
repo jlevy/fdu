@@ -150,8 +150,11 @@ repeated filesystem walks.
 | `files` | Every selected entry in name order |
 | `full` | Every applicable view but `list`, `files`, and `volumes` |
 
-`largest` and `recent` are presets over `files`. `--sort` and `--limit` override their
-defaults. Use `--limit=all` where a bounded view should print every row.
+`largest` is a preset over `files`, `files --sort size --limit 20` restricted to regular
+files.
+`recent` is its own ranked view, described next; `files --sort time` is time order
+alone. `--sort` and `--limit` override both views’ defaults.
+Use `--limit=all` where a bounded view should print every row.
 
 `recent` ranks gitignored files last, because installing dependencies writes thousands
 of files at once and time alone would answer “what changed recently?”
@@ -240,7 +243,7 @@ an alphabetic inventory.
 `--sort time --reverse` puts oldest entries first.
 `--limit N` caps data rows per section, including the root in a tree.
 `--breadth N` caps immediate children per directory.
-Both default to `all`, except the 20-row largest/recent presets.
+Both default to `all`, except `largest` and `recent`, which show 20 rows.
 `--depth all` expands all levels and `--min-share 0%` admits all sizes.
 Display bounds compose and leave aggregate measurements unchanged.
 On a partial scan, verified small files and complete subtrees still obey the share

@@ -453,12 +453,13 @@ metadata visible but does not retain a separate lower-level metric record for th
 - `--view documents` for words and pages by document format; it runs words analysis
   itself and is the default view for that analyzer.
 - `--view largest` for the 20 largest regular files, and `--view recent` for the 20 most
-  recently changed. Both are presets over `files`, not separate machinery: `largest` is
-  `files --sort size --limit 20` and `recent` is `files --sort time --limit 20`, each
-  restricted to regular files, and `--sort` and `--limit` still override them.
-  `recent` ranks gitignored files last, so a dependency install does not crowd out your
-  own work: it fills its rows with files no rule ignores before any ignored one, and a
-  note counts the newer gitignored files it passed over.
+  recently changed. `largest` is a preset over `files`, not separate machinery:
+  `files --sort size --limit 20`, restricted to regular files.
+  `recent` is its own ranked view, because it ranks gitignored files last, so a
+  dependency install does not crowd out your own work: it fills its rows with files no
+  rule ignores before any ignored one, and a note counts the newer gitignored files it
+  passed over. `files --sort time` is time order alone.
+  `--sort` and `--limit` still override both.
 - `--view files` for a complete flat listing: every matching entry, in name order.
   One-shot text adds the performance footer described below; use a machine format when
   output is consumed programmatically.
@@ -1100,9 +1101,10 @@ MORE COMPOSITIONS
   unaffected by it, so an idle tree costs nothing between changes.
   The duration uses the age grammar: `2s`, `200ms`, `1h30m`.
 
-  largest and recent are presets over files, not more views to learn:
+  largest is a preset over files; recent ranks gitignored files last:
     largest = files --sort size --limit 20, regular files only
-    recent  = files --sort time --limit 20, regular files only, gitignored last
+    recent  = the 20 newest regular files, gitignored ones last
+              (files --sort time is time order alone)
   --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
   Explicit bounds override it regardless of order. It leaves view, scan scope,
   population, and analysis unchanged. --view=full chooses views instead.

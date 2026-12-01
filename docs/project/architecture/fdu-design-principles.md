@@ -637,9 +637,14 @@ Bare `fdu` is safe discovery: it prints help and never assumes that the current
 directory, which may contain millions of entries, was meant to be scanned.
 The concrete test for “no more complexity”: before adding a view or a flag, show it
 cannot be expressed as a composition of what exists.
-`largest` and `recent` pass that test only as named presets over `files`
-(`files --sort size --limit 20` and `files --sort time --limit 20`, restricted to
-regular files), never as separate machinery.
+`largest` passes that test only as a named preset over `files`
+(`files --sort size --limit 20`, restricted to regular files), never as separate
+machinery. `recent` passes it as its own view, because it is the one that cannot be
+composed: ranked recency, regular files by time with gitignored ones ranked last, so
+that a dependency install does not answer “what changed recently?”, is a rule no axis
+expresses.
+`files --sort time` stays time order alone, because an explicit sort key means
+what it says.
 
 ### Six Axes, No One-Off Flags
 

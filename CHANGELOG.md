@@ -57,8 +57,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   section’s new `ignored_demoted` field, present only when nonzero (Rust
   `Section::Files::ignored_demoted`, Python `FilesSection.ignored_demoted`). Time alone
   still ranks a report that reads no rules (`--no-gitignore`, `read_controls=False`) and
-  `--sort time` on `files`. Tests check the ranking against an independent selection
-  over one root and several, in both directions, and through Python and an opened root.
+  `--sort time` on `files`, so `recent` is now its own ranked view rather than a preset
+  of `files --sort time --limit 20`. Tests check the ranking against an independent
+  selection over one root and several, in both directions, and through Python and an
+  opened root.
 
 - A panic inside the native engine during an opened-root call in Python now raises
   `fdu.opened.OpenedIndexPanicError`, a subclass of `OpenedIndexError`, with the panic’s

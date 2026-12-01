@@ -256,9 +256,10 @@ MORE COMPOSITIONS
 ",
             $watch_composition,
             r"
-  largest and recent are presets over files, not more views to learn:
+  largest is a preset over files; recent ranks gitignored files last:
     largest = files --sort size --limit 20, regular files only
-    recent  = files --sort time --limit 20, regular files only, gitignored last
+    recent  = the 20 newest regular files, gitignored ones last
+              (files --sort time is time order alone)
   --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
   Explicit bounds override it regardless of order. It leaves view, scan scope,
   population, and analysis unchanged. --view=full chooses views instead.
