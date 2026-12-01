@@ -3,9 +3,9 @@ type: is
 id: is-01m8qaqnm5fs8f5m173899hhwn
 title: "Public types evolve per Q3: mark every extended exhaustive public type #[non_exhaustive], with constructors, once, before item 6, U1, U8, G16, and G1"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 23
+version: 24
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
@@ -42,8 +42,12 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T19:55:20.268Z
+updated_at: 2026-12-01T21:03:51.178Z
 started_at: 2026-12-01T02:02:31.221Z
+closed_at: 2026-12-01T21:03:51.178Z
+close_reason: "Done in jlevy/fdu#242 (draft, base #235; head 19db3736, CI run 46742918771 green). Every Q3 type is #[non_exhaustive]: ChangeRequest::new, ReportRequest::new, Selection via Default; ReadProjection::lookup and ::continue_from for the Lookup and Continue variants; RowShape, ViewSpec, IssueKind, Section (and its named-field variants); RollUpSummary, EntryValue, FileRow, TreeNode, TreeDisplayLimits, Impact. IssueKind::as_str replaces three exhaustive label copies. Changelog entry written. make semver-check on a trial field in each request struct reports no new finding, check-release against the change's commit passes 196/196, and the same trial on #235's head fails constructible_struct_adds_field. The A6 note is confirmed: no cancel field on ChangeRequest. Open for a decision: ViewSpec::ALL is [Self; 14], so a new view still changes a public constant's type. Adding #242 to stack 228 failed (REST 422: missing key pull_requests)."
+resolution: null
+duplicate_of: null
 ---
 Implement Q3 of the query-semantics plan (decided 2026-11-30, as recommended; type list completed after review B on jlevy/fdu#223): take the break for every exhaustive public type the two plans extend once, in one step of the recommended order, in the minor release that carries #235 (a layer under #235, or #235 itself for Section), before item 6, U1, U8, G16, G1, G2, G11, U9, G15, U4, the node budget, G19, G20, or G25 extends any of them. The items decided on 2026-12-01 (Q10-Q23) added ViewSpec, IssueKind, and TreeDisplayLimits to the list.
 
