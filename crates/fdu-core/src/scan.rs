@@ -10977,7 +10977,8 @@ mod tests {
     /// The contract in the `crate::control` module documentation: the rules come from the
     /// root down, and no repository decides where they start. A `.gitignore` above the
     /// root applies to nothing, even beside a `.git` that makes it a repository's top-level
-    /// file git would apply, and the root's own rules apply either way.
+    /// file git would apply, and the root's own rules apply either way, including inside
+    /// `vendor`, a repository nested below the root where git would apply none of them.
     #[test]
     fn ignore_rules_come_from_the_root_down_and_never_from_a_repository() {
         for repository in [false, true] {
@@ -10990,6 +10991,8 @@ mod tests {
             write_file(&root.join(".gitignore"), b"build/\n");
             write_file(&root.join("trace.log"), b"above-the-root rule");
             write_file(&root.join("build/out.o"), b"root rule");
+            fs::create_dir_all(root.join("vendor/.git")).expect("nested repository marker");
+            write_file(&root.join("vendor/build/out.o"), b"root rule, nested repository");
 
             for threads in [1, 4] {
                 let config = ScanConfig {
@@ -11010,6 +11013,13 @@ mod tests {
                     index.is_ignored(Path::new("build/out.o")).expect("control state observed"),
                     Some(true),
                     "{case}: the root's own rule did not apply"
+                );
+                assert_eq!(
+                    index
+                        .is_ignored(Path::new("vendor/build/out.o"))
+                        .expect("control state observed"),
+                    Some(true),
+                    "{case}: the root's rule stopped at a nested repository"
                 );
             }
         }

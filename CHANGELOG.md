@@ -37,13 +37,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Three contracts that held but were unstated are now documented, with no behavior
   changed. Ignore rules come from the `.gitignore` files at or below the root and none
   above it, with no repository detection: a root outside any repository applies its
-  files, where git applies none, and a repository subdirectory does not apply the files
-  above it, where git does (the usage guide, `fdu --skill`, the `fdu_core::control`
-  documentation, and Python `ScanOptions.read_controls`). An opened root’s work
-  allowance, `max_work` on Rust `PageRequest`, `ReadProjection::Aggregate`, and
-  `ReportRequest` and on Python `Page`, `Aggregate`, and `ReportProjection`, is
-  inclusive: a projection that needs exactly its allowance answers whole, and only one
-  that needs more stops.
+  files, where git applies none; a repository subdirectory does not apply the files
+  above it, where git does; and a repository nested below the root still gets the rules
+  above it, where git in that repository applies none (the usage guide, `fdu --skill`,
+  the `fdu_core::control` documentation, and Python `ScanOptions.read_controls`). An
+  opened root’s work allowance, `max_work` on Rust `PageRequest`,
+  `ReadProjection::Aggregate`, and `ReportRequest` and on Python `Page`, `Aggregate`,
+  and `ReportProjection`, is inclusive: a projection that needs exactly its allowance
+  answers whole. A flat page, a count, or a report that needs more stops; a tree page,
+  which never stops before its first row, can read past its allowance, and a page with
+  no continuation omits nothing either way.
   And each `OpenedIndex.prioritize` call replaces the priority set, of at most 64 paths,
   so a longer list cannot be chunked across calls.
   New tests pin the first two.
