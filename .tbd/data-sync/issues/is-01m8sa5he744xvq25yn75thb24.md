@@ -5,11 +5,11 @@ title: "check-supply-chain trigger test misses `on: pull_request` and `on: [push
 kind: bug
 status: open
 priority: 2
-version: 2
+version: 3
 labels: []
 dependencies: []
 created_at: 2026-12-01T17:24:17.991Z
-updated_at: 2026-12-01T17:52:12.566Z
+updated_at: 2026-12-01T18:21:06.022Z
 ---
 Found by review C on jlevy/fdu#237 (https://github.com/jlevy/fdu/pull/237#issuecomment-7319032606), Outside this PR.
 
@@ -24,3 +24,7 @@ Reproduced on main at 1161690d: a workflow with `on: pull_request`, `permissions
 Caches stay refused on that path, so #237's cache claims hold; the pull-request rules (contents: read only, supply-chain gate first, npm ci without lifecycle scripts, checkout without persisted credentials) do not.
 
 Fix: read every `on:` form (scalar, flow sequence, block mapping at any indentation), or refuse any `on:` that is not a two-space block mapping, with a negative test per spelling. Related to fdu-uy18 (parser-grade checks), which would also fix it; this one is not a deliberate respelling, so it does not need to wait for that.
+
+## Notes
+
+2026-12-01 (#237 review D, D3): the trigger test (scripts/check-supply-chain.mjs:657 at ea9c073d) also misses a trailing comment ('  pull_request: # every PR'), 'pull_request: {}', and routes pull_request_target down the non-pull-request path. Such a workflow passes with contents: write, no supply-chain job and bare npm ci once it sets cache-mode: none and a timeout. Refusing any on: that is not a two-space block mapping can still miss the trailing comment. Reviewer's fail-closed probe closed all six spellings: on the non-pull-request path, refuse any non-comment line containing 'pull_request' (42/42 tests still pass, repo accepted). https://github.com/jlevy/fdu/pull/237#issuecomment-7320777416
