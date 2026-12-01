@@ -3140,6 +3140,13 @@ mod tests {
         assert!(!kept.is_cancelled());
         assert!(matches!(plain.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
         assert!(matches!(own.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        // The cancel woke all three, and the two it did not cancel go back to waiting.
+        // Commit only once all three have woken and both have resumed, so the count below
+        // cannot depend on whether the commit beat one of them back.
+        while opened.state.journal.wakeups() - wakeups < 3 || opened.state.journal.waiting() != 2 {
+            assert!(std::time::Instant::now() < deadline, "the other waits never resumed");
+            thread::yield_now();
+        }
 
         apply_and_notify(
             &opened,
@@ -3162,6 +3169,8 @@ mod tests {
         // Five wakeups: the cancel wakes all three waits and the commit the two that went
         // back to waiting. The slack admits the spurious wakeups a condition variable may
         // deliver; a waiter that spun would exceed it by orders of magnitude.
+        // A spurious wakeup can also land between the cancel and the commit, which only
+        // adds to the count.
         let woken = opened.state.journal.wakeups() - wakeups;
         assert!((5..=8).contains(&woken), "waiters woke {woken} times");
         opened.close().expect("close");
