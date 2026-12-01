@@ -297,8 +297,9 @@ The `crate::control` module documentation states the rule.
 
 The rules that apply are the `.gitignore` files at or below the root, and none above it.
 The engine never detects a repository: a root outside any repository applies its own
-files, where git would apply none, and a root inside one does not apply the files above
-it, where git would.
+files, where git would apply none; a root inside one does not apply the files above it,
+where git would; and a repository nested below the root still gets the rules above it,
+where git in that repository applies none.
 That is a contract rather than an approximation of git, because guessing a repository
 boundary would make the ignored set depend on where the root sits instead of on the tree
 under it, which
