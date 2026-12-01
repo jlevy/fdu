@@ -572,13 +572,16 @@ class Page:
 
     #: Rows to return at most, excluding the projection's fixed envelope.
     limit: int = 256
-    #: Retained-index rows to inspect at most. The bound is inclusive, and reaching it is
+    #: Retained-index rows the page may inspect. The bound is inclusive, and reaching it is
     #: not a refusal: a projection stays complete until admissible work is actually
-    #: refused, so one that needs exactly ``max_work`` rows returns its whole answer, and
-    #: only one that needs a row more stops short, with a continuation or a
-    #: :class:`LimitResult`. A page that inspected ``max_work`` rows and came back with no
-    #: continuation omits nothing. ``Aggregate`` and ``ReportProjection`` follow the same
-    #: rule.
+    #: refused, so one that needs exactly ``max_work`` rows returns its whole answer. A
+    #: flat page that needs a row more stops short, with a continuation or a
+    #: :class:`LimitResult`, and ``Aggregate`` and ``ReportProjection`` follow the same
+    #: rule. A tree page's allowance says where it stops, not how much it reads: it never
+    #: stops before its first row, so every page makes progress, it counts the row it stops
+    #: at, and it finishes a search for the next parent before checking. Its
+    #: ``work.rows_visited`` can exceed ``max_work``, and a tree that needed more can still
+    #: answer whole. Any page that came back with no continuation omits nothing.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -1565,13 +1568,17 @@ class ChangeCancel:
         self._native.cancel()
 
     @property
-    def cancelled(self) -> bool:
-        """Whether :meth:`cancel` has been called."""
+    def is_cancelled(self) -> bool:
+        """Whether :meth:`cancel` has been called.
 
-        return self._native.cancelled
+        A property, as the Rust ``is_cancelled`` and :attr:`ControlObservation.is_complete`
+        are named, not ``asyncio.Future.cancelled()``'s method.
+        """
+
+        return self._native.is_cancelled
 
     def __repr__(self) -> str:
-        return f"ChangeCancel(cancelled={self.cancelled})"
+        return f"ChangeCancel(is_cancelled={self.is_cancelled})"
 
 
 class OpenedIndex:
