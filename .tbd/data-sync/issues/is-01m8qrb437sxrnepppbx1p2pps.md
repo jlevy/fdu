@@ -5,7 +5,7 @@ title: "CI: cancel superseded PR runs, cache dependency builds, time out hangs"
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 delegate: claude-code@vm
 labels:
   - ci
@@ -13,7 +13,7 @@ dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-01T02:53:32.135Z
-updated_at: 2026-12-01T03:38:24.303Z
+updated_at: 2026-12-01T04:42:06.941Z
 started_at: 2026-12-01T02:53:35.798Z
 ---
 Make fdu CI fast and consistent (maintainer request). Quick pushes to stacked PR
@@ -38,3 +38,5 @@ against the repository limit.
 ## Notes
 
 Draft PR https://github.com/jlevy/fdu/pull/237 (head 836f9df2, branch claude/fdu-ci-fast). make check passed locally on 836f9df2 (2,216 s). Stays open until the PR merges. After merge: measure cache restore/save times and the Actions cache total; add timeout-minutes to sdist-newer-rust when #236 and this PR are both in; find why supply-chain job 142080273427 (run 46484488539, PR #219) hung for 6 hours.
+
+Review A addressed (fdu-fjwj): head ab5036a0, CI run 46575479525 20/20 green, reply https://github.com/jlevy/fdu/pull/237#issuecomment-7301004766. Open follow-ups: fdu-lazo (timeout-minutes check, held as local commit f94019ee, lands after #236 merges), fdu-iza4 (adopt rust-cache release with c8037a86), fdu-pusb (action-pin check misses flow-style and quoted uses keys).
