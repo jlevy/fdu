@@ -1,0 +1,14 @@
+---
+type: is
+id: is-01m8r503kcch4v3aqyhbdetd3d
+title: make target-owner finds no fingerprints under cargo 1.100's build-dir layout, so a shared target directory reuses another checkout's artifacts
+kind: bug
+status: open
+priority: 1
+version: 1
+labels: []
+dependencies: []
+created_at: 2026-12-01T06:34:42.668Z
+updated_at: 2026-12-01T06:34:42.668Z
+---
+Found while moving stack #228 onto main at 6deb48af (#236, Rust 1.100.0). The Makefile's target-owner recipe removes 'find $target -maxdepth 3 -type d -name .fingerprint' entries named fdu-*. Cargo 1.100 (the pinned toolchain since #236) keeps each unit's fingerprint at target/<profile>/build/<pkg>/<hash>/fingerprint (no dot, one level deeper; cross targets under target/<triple>/<profile>/build/...), and there is no .fingerprint directory anywhere, so the guard prints its note and removes nothing. The -C metadata hash is also path-independent (the same fdu-core/<hash> directory served two worktrees), so after building a newer checkout, make cross-lint in an older worktree finished in 0.04s per target without checking it. Observed on 2026-12-01: make cross-lint in wt for #220 after #235 built: 'note: ... last built from ...' then Finished in 0.04s for all five targets; touching the sources forced the real check. Fix: make target-owner remove the fdu-* units under the new layout (for example target/*/build/fdu*/ and target/*/*/build/fdu*/, or the units' fingerprint dirs), keep the old .fingerprint path for older cargo if needed, and add a check that fails when the guard matches nothing after a build. AGENTS.md's Build and Test section describes the guard.
