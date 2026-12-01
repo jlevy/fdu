@@ -1121,10 +1121,10 @@ class FilesSection:
     view: View
     files: tuple[FileRow, ...]
     bound: SectionBound | None = None
-    #: Gitignored files that time order alone would have shown on this page, left out
-    #: because ``recent`` ranks them last; zero for every other view and whenever the
-    #: ranking left none out. Reading no ignore rules (``ScanOptions(read_controls=False)``)
-    #: ranks by time alone.
+    #: Gitignored files that order ahead of this page's last row (newer, or older under
+    #: ``reverse``) but are not on it, passed over because ``recent`` ranks them last;
+    #: zero for every other view and whenever the ranking passed over none. Reading no
+    #: ignore rules (``ScanOptions(read_controls=False)``) ranks by time alone.
     ignored_demoted: int = 0
 
 
