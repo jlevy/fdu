@@ -3,9 +3,9 @@ type: is
 id: is-01m8qew4rds6tq6n11byw1efyx
 title: Migrate to notify 9 once it clears the cool-off (2026-12-05)
 kind: task
-status: in_progress
+status: open
 priority: 2
-version: 3
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
 delegate: claude-code@vm
 labels:
@@ -17,7 +17,7 @@ deferred_until: 2026-12-05T00:00:00.000Z
 hold: null
 hold_until: null
 created_at: 2026-12-01T00:08:04.109Z
-updated_at: 2026-12-01T03:04:06.953Z
+updated_at: 2026-12-01T03:04:12.514Z
 started_at: 2026-12-01T03:04:06.953Z
 ---
 notify 9.0.0 was published to crates.io on 2026-11-21 (rust-version 1.91) and clears the repository's 14-day cool-off on 2026-12-05; do not take it before then (SUPPLY-CHAIN-SECURITY.md). The toolchain-floor change (branch claude/fdu-toolchain-modern) raised fdu's floor to Rust 1.100 and moved the lock to notify 8.2.2 and notify-types 2.3.1, so the floor no longer blocks 9; only the cool-off does.
@@ -36,7 +36,4 @@ Do after 2026-12-05: `cargo update -p notify --precise 9.0.0` plus the Cargo.tom
 
 ## Notes
 
-Context from PR #219/#220 review B (2026-12-01):
-- #219 B2 residual (documented in watch.rs `WatchPlan`, the engine architecture's Native Observation, and the CHANGELOG): a directory created unreadable where notify registers it, and made readable after the batch naming its create was cut but before the consumer probes it, stays unwatched; and a directory made unreadable inside a new one before notify reads the create. Both are refusals notify 8.2 keeps to itself. notify 9's inotify reports a refused runtime registration with its path (`WalkFailure::Report` in handle_inotify's add_watches loop) and continues the walk; on migration, map that error to `WatchPlan::refused` (today `run_worker` escalates the root for any non-limit error) and drop `Look::Probe` and the `attributes_changed` create check if notify's report covers them.
-- #220 B5 (deferred): retry `WatchPlan::failed` entries on more occasions than an event naming them or an escalation covering them (for example after any later registration succeeds). Revisit once notify 9 scopes its watch-limit errors and retries incomplete recursive watches, since that changes which failures enter `failed`.
-- The lock moved to notify 8.2.1 in #219 (b82de661), whose inotify `remove_watch` ignores stale descriptors; `WatchPlan::cover` no longer depends on `unwatch` succeeding either way.
+2026-12-01, from review C on jlevy/fdu#219 (comment 7299271709), read from notify 9.0.0's source: (1) its recursive walk reports a refused directory and keeps going (walk.rs:15-22, inotify.rs:1166-1179); (2) its unwatch keeps coverage from a recursive watch above (notify-rs/notify#1097). Together these make most of fdu's WatchPlan (watch.rs, added in #219/#220) deletable, and WatchPlan's unwatch step will not work unchanged on notify 9, so migrate and delete rather than port. Also needs Rust >= 1.91: lands after #236 (MSRV = pinned 1.100).
