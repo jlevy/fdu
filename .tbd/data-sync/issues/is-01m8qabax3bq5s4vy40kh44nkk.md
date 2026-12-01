@@ -5,7 +5,7 @@ title: "PR #220 A1: retiring every observation gap silences a persistent watch-r
 kind: bug
 status: in_progress
 priority: 1
-version: 2
+version: 3
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -13,7 +13,11 @@ parent_id: is-01m8qab8r1cr8y2jxa0zw1nh2s
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:48:59.042Z
-updated_at: 2026-11-30T22:49:07.138Z
+updated_at: 2026-12-01T00:05:19.235Z
 started_at: 2026-11-30T22:49:07.138Z
 ---
 crates/fdu-core/src/index.rs:3492-3500; sources watch.rs:1189-1193 and :505. Review: https://github.com/jlevy/fdu/pull/220#issuecomment-7293998837
+
+## Notes
+
+Fixed in c676f62d (PR #220): InvalidateReason::WatchRegistrationFailed; index keeps unobserved scopes Stale with their gap until WatchSetupRace at/above or removal; WatchPlan::failed retried on events/escalations; notify MaxFilesWatch reported for root through Loss/sticky paths. Tests: a_failed_registration_stays_reported_until_the_directory_is_watched, a_registration_failure_outlasts_the_reconciliation_that_reads_it.
