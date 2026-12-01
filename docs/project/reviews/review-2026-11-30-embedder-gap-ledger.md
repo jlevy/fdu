@@ -13,7 +13,10 @@ Three are fixed in the stack’s open top layers, #219 and #220 (G21, G22, G23);
 needed only a decision, which the maintainer made on 2026-11-30 (G13 under Q7, G17 under
 Q8), and #230 states both rules; two fold into other items (G4, G10). Each of the rest
 is phrased as a problem for any fdu caller and is an item in one of two plans, which own
-the work, its order, and the decisions it needs:
+the work, its order, and its decision; the maintainer decided every one by 2026-12-01,
+and the semantics plan’s
+[pull request map](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#pull-request-map)
+names the pull request that carries each:
 
 - [Core efficiency and concurrency](../specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md):
   changes that keep every answer and make it cheaper.
@@ -21,7 +24,7 @@ the work, its order, and the decisions it needs:
   changes to what a read can ask for or return, with the
   [recommended order](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
   and the
-  [open questions](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans)
+  [decisions](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#decisions-both-plans)
   for both plans.
 
 The motivating embedder is Metabrowser, whose Python inventory provider sets the
@@ -121,9 +124,9 @@ lands.
 ## The Ledger
 
 Size: S is one small pull request, M several days, L a week or more.
-“Strict” is an improvement for every caller with no rule changed; “design” needs the
-maintainer’s decision, numbered Q1 to Q23 and marked decided or not in the plans’
-[open questions](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans).
+“Strict” is an improvement for every caller with no rule changed; “design” needed the
+maintainer’s decision, numbered Q1 to Q23 and all decided by 2026-12-01, in the plans’
+[decisions](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#decisions-both-plans).
 
 ### A. Change Stream and Incremental Updates
 
@@ -144,11 +147,11 @@ maintainer’s decision, numbered Q1 to Q23 and marked decided or not in the pla
 | --- | --- | --- | --- | --- | --- | --- |
 | G9 | `recent` does not rank ignored entries last | A newer ignored file, such as a fresh dependency install, outranks the caller’s own work (P10). A caller wanting its own work first runs `ignored=exclude` and `ignored=only` and merges them, doubling the walk and the charge | The row order has no ignored key (`query_report.rs:5148-5200`), though the architecture’s ranked-recency contract demotes ignored entries “in every branch” | Semantics plan G9, `fdu-lzxo`; decided (Q2); #235 | S | Design: the command line’s `--view recent` output changes where ignored files are newer |
 | G10 | No literal path-prefix predicate | A caller holding a path prefix as a string must translate it into anchored globs, escaping every glob metacharacter and every way an escape can continue | No prefix predicate; U6’s `under` names a directory only | Folded into U6, `fdu-uan9`; decided (Q1) | S | Strict |
-| G11 | Rows do not say which ancestor makes them ignored | A caller that shows why a row is ignored looks up its ancestors in a second read and validates that read against the journal | Rows carry only their own `ignored` (`query_report.rs:1380`) | Semantics plan G11, `fdu-u5x5`; Q12 | S | Design: replaces a non-goal in bounded form |
+| G11 | Rows do not say which ancestor makes them ignored | A caller that shows why a row is ignored looks up its ancestors in a second read and validates that read against the journal | Rows carry only their own `ignored` (`query_report.rs:1380`) | Semantics plan G11, `fdu-u5x5`; decided (Q12) | S | Design: replaces a non-goal in bounded form |
 | G12 | A POSIX backslash is not escaped (#215 F2, decision 6) | `a\b.txt` keeps its backslash (P5): a portable path then holds a Windows separator, and fdu’s own ancestor-name validation refuses any value holding `\`, so such a directory cannot be named in a filter. A provider that escapes it orders pages differently whenever a sibling has a byte from 0x26 to 0x5B at that position | `push_text` escapes only `%` (`opened/read.rs:1131-1143`) | Semantics plan G12, `fdu-q4qg`; decided (Q9) | M | Design, breaking |
 | G13 | Ignore rules outside any repository | fdu applies every `.gitignore` at or below the root, with no repository detection (P7); git applies none outside a repository | A documented rule (`control.rs:9-19`); an opened root always reads controls | Semantics plan G13–G14, `fdu-qxjo`; decided (Q7); #230 states the rule | — | Decision only |
 | G14 | Ignore rules above the root (#215 F21, decision 8) | Serving a repository subdirectory yields a different ignored set from git’s (P8) | Nothing above the root is read (`control.rs:9-12`) | Semantics plan G13–G14, `fdu-qxjo`; decided (Q7) | M | Design |
-| G15 | No group tally | A caller can select by registry group (U2) but not tally by it, so it folds `types` rows into groups by parsing the registry itself | `types` and `families` views only | Semantics plan G15, `fdu-xgkg`; Q19 | S | Design: a new view |
+| G15 | No group tally | A caller can select by registry group (U2) but not tally by it, so it folds `types` rows into groups by parsing the registry itself | `types` and `families` views only | Semantics plan G15, `fdu-xgkg`; decided (Q19) | S | Design: a new view |
 | G16 | No per-directory subtree completeness (#215 F6) | Totals over an unreadable descendant are lower bounds that do not say so: `a` reports 1 file and `complete=True` while `a/locked` is unreadable (P9). A caller must withhold every total until the root completes, which never happens with one unreadable directory, or show lower bounds as exact | `RollUpSummary` has no completeness (`index.rs:216-239`); `children_complete` covers only a directory’s own listing (`engine_contract.rs:922`) | Semantics plan G16, `fdu-0gyj` | M | Strict |
 | G17 | Work-budget edge | fdu stays complete when the work limit is reached without a refusal; a provider that stops at `>=` reports incompleteness at the same budget | Deliberate: a projection “remains complete until additional admissible work is actually refused” (`fdu-engine-architecture.md`) | No fdu work; decided (Q8); #230 states the rule | — | Decision only |
 | G18 | Planned semantics | Symlinks missing from the tree (U3), emptiness needing a probe (U8), selection by classification (U2), one selection model and portable rows (U1), the extension level (U4), a node-budget tree, subtree scope (U6) | — | Semantics plan Phases 1 and 2 | M–L | Mixed |
@@ -163,19 +166,19 @@ maintainer’s decision, numbered Q1 to Q23 and marked decided or not in the pla
 | G22 | Watch refusals below the root | — | — | Fixed by #219 on Linux inotify for scopes that follow no link (P9). kqueue and link-following scopes still fail, which is G20 | — | — |
 | G23 | A link to a directory shared its target’s watch | — | — | Fixed by #219: the native watcher follows a link only where the scope does (`watch.rs:593-616`) | — | — |
 | G24 | A directory made readable on macOS or Windows | Its contents wait for an unrelated change inside it, or a refresh. Linux works after #219 (P9) | `fdu-engine-architecture.md`, Native Observation | Semantics plan, `fdu-e5z2` | S–M | Strict |
-| G25 | No remote-filesystem detection or polling backend (#215 F20, F28, decision 12) | On NFS, SMB, FUSE, or bind mounts, missing native events leave fdu silently stale; a caller’s own poller feeding `refresh()` would be a second watcher, which the contract forbids | Observation never consults the filesystem type, though `capacity.rs` reads the mount table. `fdu-rhu3` was closed as implemented, but no polling backend exists on `main` or the stack | Semantics plan G25, `fdu-njx8`; Q20 | S–M, then M | Design |
-| G26 | A panic is a `BaseException` and poisons the root | A caller’s per-root error handling must catch `BaseException` | `fdu-py/python/fdu/opened.py:1450-1456` (documented) | Semantics plan G26, `fdu-e0dm`; Q21, not yet decided; #234 implements it pending that decision | S | Design |
+| G25 | No remote-filesystem detection or polling backend (#215 F20, F28, decision 12) | On NFS, SMB, FUSE, or bind mounts, missing native events leave fdu silently stale; a caller’s own poller feeding `refresh()` would be a second watcher, which the contract forbids | Observation never consults the filesystem type, though `capacity.rs` reads the mount table. `fdu-rhu3` was closed as implemented, but no polling backend exists on `main` or the stack | Semantics plan G25, `fdu-njx8`; decided (Q20) | S–M, then M | Design |
+| G26 | A panic is a `BaseException` and poisons the root | A caller’s per-root error handling must catch `BaseException` | `fdu-py/python/fdu/opened.py:1450-1456` (documented) | Semantics plan G26, `fdu-e0dm`; decided (Q21); #234 | S | Design |
 
 ### D. Cost
 
 | # | Gap | What any caller sees | Cause in fdu | Plan item and bead | Size | Kind |
 | --- | --- | --- | --- | --- | --- | --- |
 | G27 | A walking report holds the index guard | A commit waited 764 ms to 6.8 s behind walking reads | `read_with` holds the guard for every projection (`read.rs:33`) | Core plan item 1, `fdu-p7q1`: work on `claude/wip-wt-fdu-lock` (`74cb3350`), based on `main` | L | Strict |
-| G28 | Work ceiling | Filtered reports are refused above about 500k entries; unfiltered multi-view reports above about 333k | #224 charges a filtered report two passes where directories can match (`read.rs:412-421`) against `MAX_PAGE_WORK` (`engine_contract.rs:773`); unfiltered views charge a pass each, and `extensions` is charged its entries though it reads the interned tally (`read.rs:425-455`) | Partly #224, merged (`fdu-me3z`, review fixes `fdu-izps`; follow-up `fdu-5ao5`); core plan A3; Q10 | S–M | Design |
-| G29 | A roll-up tree costs a walk | 1.0–1.4 s at 51k entries and 13 s at 301k, 10 to 30 times the Python provider’s incremental roll-up | The report walks the subtree; the maintained per-directory tallies are read by no projection | Semantics plan U6, U4, node budget | L | Design |
-| G30 | Several filtered reports take several walks | Eight filtered reports in one read took 3.5 s at 301k after #227 | One walk per report projection | Core plan A3, `fdu-6wo3`; U11 (`fdu-9zjw`) waits for a measurement; Q14 | M | Strict |
+| G28 | Work ceiling | Filtered reports are refused above about 500k entries; unfiltered multi-view reports above about 333k | #224 charges a filtered report two passes where directories can match (`read.rs:412-421`) against `MAX_PAGE_WORK` (`engine_contract.rs:773`); unfiltered views charge a pass each, and `extensions` is charged its entries though it reads the interned tally (`read.rs:425-455`) | Partly #224, merged (`fdu-me3z`, review fixes `fdu-izps`; follow-up `fdu-5ao5`); core plan A3; decided (Q10) | S–M | Design |
+| G29 | A roll-up tree costs a walk | 1.0–1.4 s at 51k entries and 13 s at 301k, 10 to 30 times the Python provider’s incremental roll-up | The report walks the subtree; the maintained per-directory tallies are read by no projection | Semantics plan U6, U4, node budget; decided (Q15, Q16) | L | Design |
+| G30 | Several filtered reports take several walks | Eight filtered reports in one read took 3.5 s at 301k after #227 | One walk per report projection | Core plan A3, `fdu-6wo3`; U11 (`fdu-9zjw`) waits for a measurement, by decision (Q14) | M | Strict |
 | G31 | The rest of the selected-walk cost | Glob matching allocates per component (56% of a `tree` with `include`); `ignored=exclude` adds passes; a filtered `recent` builds a row per listed entry | `query_glob.rs` is unchanged by #227 | Core plan A7: `fdu-uat2`, `fdu-gz6f` | S–M | Strict |
-| G32 | Binding cost per row | Per-row Python objects for every page row | Rows are objects | Rows as tuples, #226 (`fdu-6cmy`); the columnar accessor (`fdu-g20s`) waits for a second caller; Q18 | M | Strict |
+| G32 | Binding cost per row | Per-row Python objects for every page row | Rows are objects | Rows as tuples, #226 (`fdu-6cmy`); the columnar accessor (`fdu-g20s`) waits for a second caller, by decision (Q18) | M | Strict |
 | G33 | Memory, 733 B/entry | 220.8 MB at 301k entries | Names and paths stored several times, arena slack, an unread recency order | Core plan item 5: A6 `fdu-5d6e` (`8ef2db2d`), A5 `fdu-xp09` (`a20034c3`), A4 `fdu-moka` (work on `claude/wip-wt-fdu-mem`, `39b5d892`), A3 `fdu-6wo3` | M–L | Strict |
 | G34 | Opened discovery on macOS | Opened discovery lists through portable `read_dir` and a stat per entry everywhere but glibc Linux; unmeasured on macOS | `scan.rs:1664-1714`; the `getattrlistbulk` reader serves one-shot scans only (#215 F16) | Core plan item 7, `fdu-5ymf` | M | Strict |
 
@@ -185,8 +188,8 @@ maintainer’s decision, numbered Q1 to Q23 and marked decided or not in the pla
 | --- | --- | --- | --- | --- | --- | --- |
 | G35 | Bounds are not exported (#215 F24) | Python callers hardcode 16, 4,096, 1,000,000, 256, 64, and 1,024 (P11) | `fdu.opened` exports no bound (P11); the native module exports only the one-shot watch interval’s, `MIN_` and `MAX_WATCH_INTERVAL_SECONDS` (`fdu-py/src/lib.rs:1576-1577`) | Semantics plan G35, `fdu-bosc`; #231 | S | Strict |
 | G36 | No free-threaded wheel; the sdist failed on new Rust | A free-threaded interpreter builds the sdist, which failed on Rust 1.100 | `abi3-py312` only (`fdu-py/Cargo.toml:34`) | The release-packaging plan: `fdu-q81h`, whose sdist fix is #236 (`fdu-470s`: the pinned Rust 1.100 becomes the floor, and the sdist builds on every stable Rust), and `fdu-8fu0` (free-threaded wheels) | M | Strict |
-| G37 | `prioritize` limits (#215 F4) | At most 64 paths, each call replaces the set, and no depth, so a chunked list keeps only its last chunk | `opened.rs:37, 312-317` | Semantics plan G37, `fdu-4oti`; #230 states the replacement rule; the depth waits for Q22 | S | Design (minor) |
-| G38 | Registry classification profile (#215 F1, decision 5) | A presentation-only registry change still needs an fdu release; #218 reads schema 5 (P6) | `classify/file_rollup_manifest.rs` | Semantics plan G38, `fdu-3j0w`; Q23 | S–M | Design |
+| G37 | `prioritize` limits (#215 F4) | At most 64 paths, each call replaces the set, and no depth, so a chunked list keeps only its last chunk | `opened.rs:37, 312-317` | Semantics plan G37, `fdu-4oti`; decided (Q22); #230 states the replacement rule | S | Design (minor) |
+| G38 | Registry classification profile (#215 F1, decision 5) | A presentation-only registry change still needs an fdu release; #218 reads schema 5 (P6) | `classify/file_rollup_manifest.rs` | Semantics plan G38, `fdu-3j0w`; decided (Q23) | S–M | Design |
 
 ## Measured Costs and Their Status
 

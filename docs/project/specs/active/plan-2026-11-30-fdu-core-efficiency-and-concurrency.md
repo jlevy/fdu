@@ -8,13 +8,17 @@
 Every item keeps each answer identical and makes it cheaper in time, memory, or waiting.
 Five items merged into `main` with stack #228’s lower layers at `f7e82cf1` on
 2026-12-01, others are in progress on branches, and the rest are proposed;
-[Item States](#item-states) records where each one stood that day.
+[Item States](#item-states) records where each one stood that day, and the companion
+plan’s
+[pull request map](plan-2026-11-30-fdu-query-semantics-paging-observation.md#pull-request-map)
+which pull request carries each.
+Every question this plan raised is decided.
 The companion plan,
 [query semantics, change following, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md),
 owns the changes that alter what a read can ask for or return, and holds the
 [recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
 and the
-[open questions](plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans)
+[decisions](plan-2026-11-30-fdu-query-semantics-paging-observation.md#decisions-both-plans)
 for both plans. The evidence behind both is the
 [upstream gap ledger](../../reviews/review-2026-11-30-embedder-gap-ledger.md).
 
@@ -356,8 +360,9 @@ change only in work values, each reviewed.
 
 Unfiltered reports keep a pass per view, and `extensions` is charged its entries though
 it reads the interned tally, until item 5 serves them from maintained state and charges
-`maintained_index_work`. Whether reports keep `MAX_PAGE_WORK` once reads walk a pin is
-Q10.
+`maintained_index_work`. Once reads walk a pin, pages keep `MAX_PAGE_WORK` and reports
+get their own documented maximum, re-derived from what it then protects (Q10, decided
+2026-12-01, `fdu-9q1b`).
 
 ### 4. A Python Row Costs Its Fields
 
@@ -509,7 +514,8 @@ performance loop, since nothing measures opened discovery on macOS today.
 ### Awaiting a Second Caller or a Measurement
 
 Two items rest on measurements of one host’s read pattern.
-Each comes back only under the condition stated.
+Each comes back only under the condition stated, which the maintainer decided on
+2026-12-01 (Q14, Q18).
 
 **U11, one walk for one read** (`fdu-9zjw`). When one opened read carries several report
 projections that each need a selection walk, they would share one traversal and test
@@ -567,9 +573,10 @@ Wall-time effects of the merged layers are unrecorded (see
 | 5. A6, fit the arena | `fdu-5d6e` | `claude/fdu-memory-1-arena-fit` (`8ef2db2d`) | In progress; opened roots also covered by `fdu-p7q1` |
 | 5. A5, a smaller slot | `fdu-xp09` | `claude/fdu-memory-2-slot-diet` (`a20034c3`) | In progress |
 | 5. A4, shared strings | `fdu-moka` | `claude/wip-wt-fdu-mem` (`39b5d892`, unreviewed snapshot) | In progress |
+| 3. A report maximum once reads walk a pin (Q10) | `fdu-9q1b` | None | Decided; after pinned reports |
 | 7. Opened discovery on macOS | `fdu-5ymf` | None | Proposed |
-| U11, one walk for one read | `fdu-9zjw` | None | Awaiting a measurement |
-| Columnar page accessor | `fdu-g20s` | None | Awaiting a second caller |
+| U11, one walk for one read | `fdu-9zjw` | None | Parked by decision (Q14) until a measurement |
+| Columnar page accessor | `fdu-g20s` | None | Parked by decision (Q18) until a second caller |
 | B1–B3 | None | None | Deferred |
 
 Those five pull requests were layers of stack #228 above #218, and merged with it.
@@ -612,6 +619,8 @@ places these items among the other plan’s.
   order, counting the demotion Q2 states; retire `recent_files` and
   `exact_name_by_directory` unless measurement keeps them.
 - [ ] Bounded and impact-only change polls, after the public-types step (Q3).
+- [ ] A report work maximum of its own once reads walk a pin (`fdu-9q1b`, Q10), after
+  pinned reports.
 
 ### Phase 2: Smaller Retained State
 
@@ -671,20 +680,24 @@ Python its two keyword arguments with defaults are additive.
 Retiring `recent_files` and `exact_name_by_directory` changes no public type.
 The command line’s output is unchanged throughout.
 
-## Open Questions
+## Decisions
 
 The decisions both plans depend on are numbered in one list, in the companion plan’s
-[Open Questions (Both Plans)](plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans).
+[Decisions (Both Plans)](plan-2026-11-30-fdu-query-semantics-paging-observation.md#decisions-both-plans),
+and every one is decided, each as recommended.
 This plan’s items depend on these:
 
-- **Q2, recency ranking (decided 2026-11-30):** A3’s descent serves the ranked order and
-  counts the demotion it states.
-- **Q3, how public types evolve (decided 2026-11-30):** the public-types step lands
-  before item 6.
-- **Q10, the report work maximum once reads walk a pin.**
-- **Q13, one recency order or none:** A3’s fallback.
-- **Q14, U11:** whether a measurement brings it back.
-- **Q18, the columnar accessor:** whether a second caller brings it back.
+- **Q2, recency ranking (2026-11-30):** A3’s descent serves the ranked order and counts
+  the demotion it states.
+- **Q3, how public types evolve (2026-11-30):** the public-types step lands before item
+  6\.
+- **Q10, the report work maximum once reads walk a pin (2026-12-01):** reports get their
+  own documented maximum; pages keep `MAX_PAGE_WORK`.
+- **Q13, one recency order or none (2026-12-01):** the best-first descent, retiring
+  `recent_files`, unless its measured worst case exceeds the bound.
+- **Q14, U11 (2026-12-01):** parked until the ledger jobs show repeated walks dominating
+  a read.
+- **Q18, the columnar accessor (2026-12-01):** parked until a second caller.
 
 ## References
 
