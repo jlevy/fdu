@@ -33,7 +33,8 @@ Read in order:
    and cloc against fdu on the Linux kernel; language coverage and cold-path speed gaps.
 4. [Code structure, symbols, and semantic indexes](research-2026-11-30-code-structure-and-semantic-indexes.md):
    treemap-ready rollups, symbol extraction, language servers, SCIP, and an export
-   format.
+   format. Carried by the
+   [code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md).
 
 Related reports: the
 [SLOC engine decision](../reports/report-2026-08-13-code-sloc-engine-decision.md),

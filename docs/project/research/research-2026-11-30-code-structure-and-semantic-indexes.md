@@ -10,6 +10,10 @@ Revised the same day after an independent design review (review A on PR #229), w
 corrected the size figures, the cache and placement claims, and the recommended order,
 and again for the decision to move fdu’s minimum Rust to 1.100, which settles where the
 native front ends can live.
+After that, the maintainer chose [Option F](#option-f-fdu-owned-streaming-scanners),
+small fdu-owned scanners with the parsers kept as test oracles; the
+[plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) carries it.
+The findings and options below are kept as researched.
 
 ## Overview
 
@@ -62,7 +66,15 @@ The short answers:
   releases. tree-sitter still compiles C, so it is the extension path for other
   languages, not the core of the required four.
   A sibling tool on `fdu-core` remains the alternative if that weight should stay out of
-  fdu. A spike with the gates as an exit criterion decides.
+  fdu.
+- **Small fdu-owned scanners avoid that cost, and were chosen.** fdu’s line counter
+  already lexes strings, comments, raw strings, heredocs, and regular expressions for 15
+  languages; adding a nesting stack and declaration recognition per language finds
+  definitions, docstrings, and imports accurately enough for rollups and pictures, in
+  the same 64 KiB streaming pass, cached per file, with no dependency.
+  The native parsers become accuracy oracles in a harness outside the engine.
+  See [Option F](#option-f-fdu-owned-streaming-scanners) and the
+  [plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md).
 - **Lean is the outlier.** fdu does not recognize `.lean` files at all, no Rust parser
   exists, and the tree-sitter grammar is unproven; but Lean’s own `.ilean` files hold a
   declaration-level reference graph and ship in Mathlib’s cache, so Lean’s semantic tier
@@ -375,6 +387,46 @@ no `cc`, `cmake`, `bindgen`, or `-sys` crate among them, so they are pure Rust.
 and 11 ruff’s or rust-analyzer’s. Their minimums also keep climbing (ruff’s parser went
 from 1.97 to 1.98 at 0.0.23), so fdu either raises its own minimum in step or holds a
 front end at an older release.
+
+**Size.** A probe that calls each front end on real files, built with fdu’s release
+profile (fat LTO, one codegen unit, stripped) on macOS arm64, measured what each adds to
+a binary ([evidence](evidence/code-structure-encodings-2026-11-30.md#front-end-size)):
+
+| Built with fdu’s release profile | Binary | gzip -9 | Clean release build | Build output |
+| --- | ---: | ---: | ---: | ---: |
+| fdu 0.6.0 standalone command line | 4.92 MB | 2.05 MB | 112 s | 94 MB |
+| fdu 0.6.0 Python native module, published (command line and library together) | 4.17 MB | wheels 2.2–2.5 MB | — | — |
+| Added by `oxc_parser` and `oxc_semantic` | 1.09 MB |  | 84 s alone |  |
+| Added by `ruff_python_parser` | 1.35 MB |  | 74 s alone |  |
+| Added by `ra_ap_syntax` | 0.33 MB |  | 65 s alone |  |
+| **Added by all three** | **2.76 MB** | **1.27 MB** | **78 s alone** | **343 MB** |
+
+The three costs add with almost no sharing.
+The command line would grow from about 4.9 to 7.7 MB and the Python module from about
+4.2 to 6.9 MB, a 55–65% increase that is small in absolute terms; a wheel download would
+grow from about 2.2 to 3.5 MB. These are floors: the extractor’s own visitors and tables
+add to them. The crate sources a Rust consumer downloads add 137 crate versions and 16.8
+MB compressed, against fdu’s 83 versions and about 21 MB today.
+The combined build was not measured; expect fdu’s clean build and the `make check` gate
+to grow substantially, since the final LTO link runs on one codegen unit.
+
+Who pays depends on the surface:
+
+- **A Rust library consumer** pays nothing with the build feature off: Cargo neither
+  downloads nor compiles optional dependencies that are not enabled.
+- **The Python package** cannot select compiled features at install time, and fdu ships
+  one native module (`_native.abi3.so`) behind both the `fdu` command and `import fdu`.
+  If the published wheel enables extraction, every Python user pays the 2.8 MB,
+  Metabrowser included, whether or not they extract structure.
+  Disabling it in the wheel alone would break the rule that every surface gives the same
+  answer. The alternative is a second Python package with its own native module, which is
+  Option E.
+- **At run time**, code that is never called is mapped but not paged in, so scans that
+  do not extract structure should see no memory change.
+
+Binary size is therefore not the deciding cost.
+Build time, the dependency count, and upgrade churn are.
+
 There are three placements:
 
 - **Inside `fdu-core`, behind a deletable build feature**, as `watch` is: oxc for
@@ -685,15 +737,19 @@ The earlier list comparison shows the larger cost is fields, not layout.
 
 ## Comparison Matrix
 
-Recommended source for each language and tier:
+Recommended source for each language and tier, as decided in the
+[plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md).
+The per-file column names the scanner and the oracle that measures it; the research
+originally recommended the oracles themselves as front ends
+([Option B](#option-b-an-fdu-owned-structure-analyzer)).
 
 | Language | Lines (fdu today) | Per-file structure | Resolved edges (batch, imported) | Live (later) |
 | --- | --- | --- | --- | --- |
-| Python | ✅ | `ruff_python_parser` pinned exactly, with a small fdu binder; tree-sitter-python as a fallback | Pyrefly `--report-scip` | ty over LSP |
-| TypeScript | ✅ | `oxc_parser` + `oxc_semantic`; `oxc_resolver` for import edges | scip-typescript now; a TypeScript 7 or tsrs indexer when one exists | TypeScript 7 over LSP |
-| Rust | ✅ | `ra_ap_syntax` (error-tolerant; `syn` fails a whole file on one error) | `rust-analyzer scip` | rust-analyzer over LSP |
-| Lean 4 | ❌ not recognized | fdu lexical declaration scanner | `.ilean` v6, joined by module name and declaration range to the lexical declarations, which supply kinds | `lake serve`, from `.ilean` |
-| Others | 11 more languages | tree-sitter with fdu-owned queries | any SCIP indexer | that language’s server |
+| Python | ✅ | fdu scanner; oracle: Python’s `ast` | Pyrefly `--report-scip` | ty over LSP |
+| TypeScript | ✅ | fdu scanner, with fdu import resolution; oracle: `oxc_parser` + `oxc_semantic` | scip-typescript now; a TypeScript 7 or tsrs indexer when one exists | TypeScript 7 over LSP |
+| Rust | ✅ | fdu scanner; oracle: `ra_ap_syntax` | `rust-analyzer scip` | rust-analyzer over LSP |
+| Lean 4 | ❌ not recognized | fdu scanner; oracle: `.ilean` declarations | `.ilean` v6, joined by module name and declaration range to the scanner’s declarations, which supply kinds | `lake serve`, from `.ilean` |
+| Others | 11 more languages | an fdu scanner per language, added with its corpus | any SCIP indexer | that language’s server |
 
 ## Options Considered
 
@@ -775,7 +831,8 @@ its own build feature, or in the sibling tool, for the languages after them.
 - The native variant brings three weekly-breaking dependency families (oxc, ruff,
   rust-analyzer), 129 crates new to fdu, each pinned exactly.
   Their minimum Rust keeps rising, so every upgrade may also move fdu’s minimum.
-  It also adds to binary size, unmeasured.
+  It adds about 2.8 MB to every binary and Python wheel that enables it, 137 crate
+  versions to the build, and 78 s of clean release build on its own.
 - The tree-sitter variant brings the first C into the workspace, which `make msrv` and
   `make cross-lint` cannot check without cross C toolchains, and C scanners run over
   untrusted files.
@@ -869,9 +926,50 @@ its own dependency list, any C toolchain, and its own release cadence.
 - Users install two things to answer one question, where the request was for one command
   line that emits the JSON.
 
+### Option F: fdu-Owned Streaming Scanners
+
+**Description:** Option B without the parsers.
+Each required language gets a small streaming scanner in `fdu-core` that reuses the
+`code-sloc-v1` lexer’s state (strings, comments, raw strings, heredocs, regular
+expressions), adds a capped bracket or indentation stack, and recognizes declarations,
+doc comments, and imports at the right nesting.
+Calls and type references are recorded as written.
+The native parsers measure each scanner’s accuracy on real corpora, in a harness with
+its own lock file, and never ship.
+Added after the review, at the maintainer’s direction; the
+[plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) details it.
+
+**Pros:**
+
+- No dependency, binary-size, build-time, or minimum-Rust cost, and no upstream churn.
+- Keeps the content pass as it is: 64 KiB chunks, bounded memory, no size cap, and
+  structure computed in the same read as line counts.
+- Caches per file like every analyzer; incremental by construction.
+- One answer on every surface, through the existing goldens and parity harness.
+- A new language costs a scanner and a corpus, starting from the counter’s syntax table.
+
+**Cons:**
+
+- Accuracy is 98–100%, not 100%: TypeScript generics against comparisons, JSX, template
+  literals, Python f-strings, and Lean notation are the hard cases, and the oracle
+  harness has to show the target is met per language.
+- No scoped references: calls match by name, as in tree-sitter, where `oxc_semantic`
+  would resolve them within a file.
+- Macro-, attribute-, and decorator-generated items are invisible, as in every syntactic
+  option.
+- fdu owns the maintenance of each scanner as its language evolves.
+
+**Against the parsers:** a rollup or a picture changes little when 1% of definitions are
+missing, and coverage says which languages are partial; the parsers’ 2.8 MB, 137 crates,
+weekly breaking releases, and whole-file memory are paid on every build and every file.
+
 ## Recommendations
 
-In order, each with the case against it:
+These were the research’s recommendations before the decision for
+[Option F](#option-f-fdu-owned-streaming-scanners); 5 and 6 are superseded by the
+[plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md), which keeps the
+others’ order: rows, Lean, and the per-analyzer cache first, then the scanners, then
+edges and export. In order, each with the case against it:
 
 1. **Ship the answer-model half of Option A first, with Lean classification and counting
    beside it** (`fdu-ew7q`, `fdu-e1nf`, `fdu-l3eo`). Every later table needs rows that
@@ -914,6 +1012,7 @@ In order, each with the case against it:
    It runs at the 1.100 minimum (`fdu-otdl`). *Against:* a five-parser benchmark is the
    most expensive item here; with tree-sitter failing the cross-target checks, it can
    narrow to the native front ends plus one tree-sitter grammar for comparison.
+   *Superseded:* `fdu-mxr2` is now the scanners’ oracle harness and speed budget.
 6. **Choose placement in a plan** (`fdu-zhcm`). With the minimum at 1.100, the default
    is Option B’s native variant inside `fdu-core`, behind a deletable build feature:
    oxc, the ruff parser, and `ra_ap_syntax` are pure Rust and fit the minimum, so the
@@ -922,9 +1021,12 @@ In order, each with the case against it:
    tree-sitter, for later languages, goes behind its own build feature or into a sibling
    tool, since it compiles C. *Against:* 129 new crates and three weekly-breaking
    dependency families in the engine’s build, upgrades that may move fdu’s minimum each
-   time, and a larger binary; Option E keeps all of that out of fdu at the cost of a
-   second install, cache, and test harness.
+   time, a longer build, and about 2.8 MB more in every binary and wheel, Metabrowser’s
+   included; Option E keeps all of that out of fdu at the cost of a second install,
+   cache, and test harness.
    If the spike shows the weight or churn is too high, Option E is the fallback.
+   *Superseded:* the plan places fdu-owned scanners (Option F) in `fdu-core`, with no
+   build feature needed since they add no dependency.
    Whatever the placement, extraction runs only on request, is bounded per file, and
    must not add cost to `--analyze=code`, whose cold path is already six times scc’s CPU
    (`fdu-xpwv`).
@@ -1006,7 +1108,9 @@ All three are consumer code.
 ## Next Steps
 
 Research is `fdu-daig`; review A’s findings are tracked under `fdu-ed9n`. Two epics
-carry the work, in the order of the [recommendations](#recommendations):
+carry the work, in the order of the
+[plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md), which links each
+bead below except the semantic-join spikes and Metabrowser’s path:
 
 **Lean 4 support, `fdu-2h8m`:**
 
@@ -1015,23 +1119,24 @@ carry the work, in the order of the [recommendations](#recommendations):
   scc on Mathlib (`fdu-l3eo`).
 - [ ] Spike: read `.ilean` files for declarations, references, and imports, after
   measuring Mathlib’s `.ilean` set (`fdu-3nno`).
-- [ ] A lexical Lean declaration and doc-comment extractor (`fdu-labw`), after the
-  structure plan; it belongs to the structure tier and is listed here because it is
-  Lean’s.
+- [ ] The Lean structure scanner (`fdu-labw`); it belongs to the structure tier and is
+  listed here because it is Lean’s.
 
 **Code structure tier, `fdu-0dc4`:**
 
+- [ ] Plan review: the
+  [plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) (`fdu-zhcm`),
+  open until an external design review approves it.
 - [ ] Every requested metric on every row (`fdu-ew7q`): the treemap use case, first.
-- [ ] Additive structure counts: doc-comment lines (`fdu-a51g`), then definitions by
-  kind (`fdu-kxnb`).
-- [ ] Decide how the content cache holds more than one analyzer (`fdu-mla0`).
+- [ ] Per-analyzer content record sets (`fdu-mla0`), so structure and line counts never
+  evict each other.
+- [ ] Scanner oracle harness and speed budget (`fdu-mxr2`).
+- [ ] Structure scanners for Python, TypeScript and JavaScript, and Rust (`fdu-7osi`).
+- [ ] Additive structure counts: doc-comment lines (`fdu-a51g`) and definitions by kind
+  (`fdu-kxnb`).
+- [ ] Edges as written, the bounded link pass, and the `imports` view (`fdu-qkpq`).
 - [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`).
-- [ ] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), which the native front ends need.
-- [ ] Spike: measure the structure front ends, gates included (`fdu-mxr2`).
-- [ ] Plan: placement, schema, keys, edges, bounds, and memory model (`fdu-zhcm`), after
-  the cache decision and the three spikes.
-- [ ] The structure analyzer and its symbol and edge tables (`fdu-7osi`), after the
-  plan.
+- [ ] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), no longer needed by this work.
 - [ ] Field projection and the compact columnar format (`fdu-1blp`), after the symbol
   and edge tables are measured; shares its column schema with `fdu-g20s`.
 - [ ] Treemap and graph adapters: CodeCharta, flat `id`/`parent`, node-link
@@ -1053,6 +1158,12 @@ The row metrics, the Lean counter, and the additive counts can start now.
   zstd 1.5.7 and Apple gzip on 2026-11-30; it measures encoding overhead only.
   Both outputs are recorded in
   [the evidence file](evidence/code-structure-encodings-2026-11-30.md).
+- The front-end size probe, whose source and commands are in the
+  [evidence file](evidence/code-structure-encodings-2026-11-30.md#front-end-size), was
+  built five ways (none, each front end alone, all three) and fdu’s command line once,
+  each from a clean target directory with the release profile and stable Rust 1.98. The
+  dependency counts come from `cargo tree` over the same pins, the source sizes from the
+  cached `.crate` files.
 - An independent design review (review A on PR #229) rechecked about 50 external claims
   against primary sources, corrected three, and probed the `cc` build-script behavior
   across four targets; this revision takes its corrections and reruns its local
@@ -1071,7 +1182,8 @@ The row metrics, the Lean counter, and the additive counts can start now.
 - Not measured: parser throughput on a common corpus, LSP request latency, rust-analyzer
   `scip` time on a large workspace, the Lean server’s memory on Mathlib, the Lean
   tree-sitter grammar’s parse rate on Mathlib, Mathlib’s `.ilean` size, symbol and edge
-  table sizes, and consumer parse time for any encoding.
+  table sizes, consumer parse time for any encoding, and fdu’s build time with the front
+  ends added.
 
 ## References
 

@@ -53,6 +53,11 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Completed work](../TODO.archive.md)
 - [Tracking consistency review](project/reviews/review-2026-09-27-tracking-consistency.md)
 
+## Active Implementation Plans
+
+- [Code structure from fdu-owned scanners](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md):
+  in design review
+
 ## Completed Implementation Plans
 
 - [Codebase analysis and consistent presentation](project/specs/done/plan-2026-09-26-code-analysis-presentation.md)
