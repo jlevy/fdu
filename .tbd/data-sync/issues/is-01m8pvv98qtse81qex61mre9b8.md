@@ -5,7 +5,7 @@ title: Performance improvements for every caller found integrating the opened ro
 kind: epic
 status: in_progress
 priority: 2
-version: 21
+version: 22
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
 labels:
   - performance
@@ -28,8 +28,9 @@ child_order_hints:
   - is-01m8qapb7pcqrdtejpf196a5fc
   - is-01m8q9zn41kp8wzhwry1wfanwr
   - is-01m8qew4rds6tq6n11byw1efyx
+  - is-01m8qk33bvs13v62xw4xvdvdng
 created_at: 2026-11-30T18:35:33.015Z
-updated_at: 2026-12-01T00:08:04.109Z
+updated_at: 2026-12-01T01:21:46.363Z
 ---
 Strict improvements in speed or simplicity for every fdu caller, found by measuring the opened root under an embedder (a 51k- and 301k-entry synthetic tree, Rust probe, callgrind, allocation counts). Each layer keeps every answer and Work counter identical and lands as one draft PR on the embedder stack. Layers: select before materializing (A1), allocation-free name classification (A2), Python rows without the dict round trip (A8), selected Report walks (A7). Planned follow-ups, out of scope here: unread serving indexes (A3), one shared string per name and path (A4), slot diet (A5), fitting the arena at completion (A6), bounded journal polls (A9), arena-packed entries (B1), allocator choice (B2), and reads that walk while holding the index read guard.
 
