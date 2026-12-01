@@ -1,0 +1,14 @@
+---
+type: is
+id: is-01m8svqvrseeh9016drj2dybxc
+title: Recover the warm --analyze all cost of per-unit content sidecars
+kind: task
+status: open
+priority: 2
+version: 1
+labels: []
+dependencies: []
+created_at: 2026-12-01T22:31:24.182Z
+updated_at: 2026-12-01T22:31:24.182Z
+---
+PR #241 (fdu-mla0) stores one content sidecar per analyzer unit. A warm --analyze all run now parses and applies three unit sets instead of one: about +10%, roughly 1-1.3 us per file (M1 Pro, internal SSD, warm page cache: +0.6 ms at 1,265 files, +3.4 ms at 3,200, +6.7 ms at 5,060; review B on #241). It still opens no files. Measure on a large tree and on Linux using the sidecar parse/apply timing counters (FDU_COUNTERS=1), try parsing the unit images concurrently or sharing work across sets, and record each experiment in the performance ledger.
