@@ -101,6 +101,12 @@ jobs:
         run: npm run test --workspace cli-animate
       - name: Check committed test data names no machine
         run: node scripts/check-portability.mjs
+      # The Makefile's target-directory guard against the pinned cargo's build layout
+      # (fdu-u8r9). It builds a crate, so it runs here, after the toolchain step, rather
+      # than with the supply-chain tests; its recipe needs make and a POSIX shell.
+      - name: Check the target-directory guard against the pinned cargo
+        if: runner.os != 'Windows'
+        run: node --test scripts/target-owner.test.mjs
       # The watch tests exercise a different notify backend on each of these runners —
       # inotify, FSEvents, and ReadDirectoryChangesW — which is the only way to catch
       # per-platform event semantics before a user does.
