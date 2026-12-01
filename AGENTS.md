@@ -120,24 +120,25 @@ If it passes, CI should.
 It runs the same build-feature combinations CI does, notably `--no-default-features`,
 which is how library consumers build and is otherwise never exercised locally.
 
-Give each worktree its own Cargo target directory for handoff gates.
+Give each worktree its own Cargo target directory for handoff gates, and its own build
+directory if `CARGO_BUILD_BUILD_DIR` or `build.build-dir` sets one to a fixed path (a
+`{workspace-path-hash}` template is already per checkout).
 The gates ask cargo where it builds (`cargo metadata`), so a `CARGO_TARGET_DIR` outside
-the checkout works. A shared `CARGO_TARGET_DIR` can reuse workspace artifacts from
-another branch based on source modification times, including a stale core library under
-a different toolchain (`fdu-8whh`), and so can a shared build directory
-(`CARGO_BUILD_BUILD_DIR` or `build.build-dir`), where cargo keeps its units.
-Every Make target that compiles a workspace crate first runs `target-owner`, which
-records the owning checkout in cargo’s build directory (the target directory unless
-something moves it) and removes the workspace crates’ build units there when another
-checkout, or an unrecorded one, built there last.
+the checkout works. A shared target directory can reuse workspace artifacts from another
+branch based on source modification times, including a stale core library under a
+different toolchain (`fdu-8whh`), and so can a shared build directory, where cargo keeps
+its units. Every Make target that compiles a workspace crate first runs `target-owner`,
+which records the owning checkout in cargo’s build directory (the target directory
+unless something moves it) and removes the workspace crates’ build units there when
+another checkout, or an unrecorded one, built there last.
 `make semver-check` builds rustdoc JSON through cargo-semver-checks outside the
-`target-owner` guard, so run it in a target directory this checkout owns.
-A cargo command run outside Make has no such guard: if reusing a target directory that
-way, invalidate the workspace artifacts or refresh all Rust source timestamps first,
-then verify that each tested toolchain recompiles the workspace crates.
-A fast “fresh” result after switching worktrees is not evidence of the new source.
-Keep golden and wheel consumers on that same verified build, and never let another
-worktree overwrite it during the gate.
+`target-owner` guard, so run it in target and build directories this checkout owns.
+A cargo command run outside Make has no such guard: if reusing a target or build
+directory that way, invalidate the workspace artifacts or refresh all Rust source
+timestamps first, then verify that each tested toolchain recompiles the workspace
+crates. A fast “fresh” result after switching worktrees is not evidence of the new
+source. Keep golden and wheel consumers on that same verified build, and never let
+another worktree overwrite it during the gate.
 
 Neither covers what caching does to an answer over file kinds a fixture does not
 contain. [The correctness runbook](docs/project/guides/correctness-runbook.md) is the

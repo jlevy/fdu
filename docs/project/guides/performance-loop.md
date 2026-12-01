@@ -1073,8 +1073,9 @@ from the other worktree’s sources: cargo judges freshness by modification time
 nothing prints `Compiling` (`fdu-8whh`). The build’s `target-owner` step prevents that
 by removing the workspace crates’ build units whenever another checkout built there
 last, so a candidate built through Make is always this checkout’s. Build a control by
-hand with `cargo` and the guard does not run; give it its own target directory, or
-confirm it recompiled.
+hand with `cargo` and the guard does not run; give it its own target and build
+directories, as [AGENTS.md](../../../AGENTS.md#build-and-test) says, or confirm it
+recompiled.
 
 The targets run `python -m benchmarks.realtree` through
 `uv run --project explorations/benchmarks` with `PYTHONPATH=explorations`; invoking the
