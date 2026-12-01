@@ -224,7 +224,10 @@ that lacks `-D warnings`, so that `make check` still predicts CI. A
 `target.<triple>.rustflags` in a personal Cargo configuration replaces it too, and
 nothing checks for that.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
-installer does, on the newest stable and a beta.
+installer does, on a stable release and a dated beta.
+Every toolchain CI installs must clear the cool-off, as the pin must, so the stable leg
+is the pin, built without this checkout’s configuration; a newer stable still inside the
+cool-off, which users may already have, is covered only by a local build.
 The release inspector refuses an artifact whose manifests or Rust sources deny or forbid
 any compiler lint other than `missing_docs` and `unsafe_code`: `warnings`, every lint
 group, and `deprecated` all grow with each Rust release.
