@@ -436,16 +436,19 @@ Neither reports nor pages are zero-copy exports.
 Complete paged enumeration can bound Python retention when previous pages are released,
 subject to continuation invalidation as the engine version changes.
 
-Every request is bounded in what it may name, every read in its work allowance, and the
-continuations, commit impacts, issues, and journal kept beside the index in what they
-may retain. `fdu.opened` exports each bound under the engine’s own name and value:
+Every request is bounded in what it may name, every flat page, count, and report in its
+work allowance, and the continuations, commit impacts, issues, and journal kept beside
+the index in what they may retain.
+`fdu.opened` exports each bound under the engine’s own name and value:
 `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REFRESH_PATHS`,
 `MAX_PRIORITY_PATHS`, `MAX_CONTINUATIONS`, `MAX_DIRTY_PATHS`, and the rest.
 Size requests from them rather than copying numbers; a request past an input bound
 raises `OpenedIndexLimitError` naming the limit.
-Two costs have no constant: discovery retains every entry under the root unless
-`OpenedOptions.max_files` caps its regular files, and refreshing a directory walks its
-whole subtree, since only the number of paths named is bounded.
+Three costs have no constant: discovery retains every entry under the root unless
+`OpenedOptions.max_files` caps its regular files; refreshing a directory walks its whole
+subtree, since only the number of paths named is bounded; and a tree page stops at its
+allowance but may read past it first, until it has a row and through one search for the
+next parent (`Page.max_work`).
 
 The wheel also exposes the native Rust CLI as the `fdu` console script.
 Argument parsing, help, streams, color, errors, broken-pipe handling, and exit status
