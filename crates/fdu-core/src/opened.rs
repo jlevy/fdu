@@ -202,10 +202,16 @@ impl OpenOptions {
 ///
 /// # Bounds
 ///
-/// Every operation is bounded, and each bound is a public constant, so a caller sizes its
-/// requests from these values rather than copying them. Python exports the same names
+/// Every request is bounded in what it may name, every read in its work allowance, and the
+/// continuations, commit impacts, issues, and journal kept beside the index in what they
+/// may retain. Each such bound, or for the journal its minimum and default, is a public
+/// constant, so a caller sizes its requests from these values rather than copying them. Python exports the same names
 /// from `fdu.opened`. A request past an input bound is refused whole with a typed error
 /// naming the limit, never truncated.
+///
+/// Two costs have no constant. Discovery retains every entry under the root unless
+/// [`DiscoveryBudget::max_files`] caps its regular files, and a [`Self::refresh`] of a
+/// directory walks that whole subtree, since only the number of paths it names is bounded.
 ///
 /// | Constant | Bounds |
 /// | --- | --- |
@@ -4413,6 +4419,11 @@ mod tests {
     /// `PageRequest::max_work` documents, so an allowance equal to the work an answer needs
     /// returns that answer whole: no continuation, no limit, no lower bound. One row less
     /// stops it. A provider that stopped at `>=` would report the same budget incomplete.
+    ///
+    /// The tree compares its allowance in two places, as it reads a row and as it steps to
+    /// the next level's first parent. The empty directory `z` is that next level, so the
+    /// tree's answer ends by stepping into it, and each comparison is reached at exactly
+    /// the allowance.
     #[test]
     fn a_projection_whose_work_meets_its_budget_exactly_is_complete() {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
@@ -4424,6 +4435,11 @@ mod tests {
         let mut ops = vec![file("a0.rs"), file("a1.rs")];
         ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
         ops.push(file("c.rs"));
+        ops.push(Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: crate::Attrs::default(),
+        });
         opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
         let selection = crate::query::EntrySelection {
             query: crate::query::Selection {

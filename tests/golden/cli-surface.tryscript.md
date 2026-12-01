@@ -789,8 +789,9 @@ separately. Unknown classifications cannot justify pruning.
 Only per-directory `.gitignore` files apply, not `core.excludesFile`,
 `.git/info/exclude`, or a global ignore file.
 They are the ones at or below `PATH`, never those above it, and fdu never looks for a
-repository: outside one it still applies them, where git applies none, and in a
-repository subdirectory it skips the files above `PATH`, which git applies.
+repository: outside one it still applies them, where git applies none; in a repository
+subdirectory it skips the files above `PATH`, which git applies; and a repository nested
+below `PATH` still gets the rules above it, which git in that repository ignores.
 Each is found as git opens it, so a `.GITIGNORE` counts on a case-insensitive volume;
 matching itself is case-sensitive.
 Unignored does not mean tracked: `.git` is unignored unless a rule names it.
