@@ -109,6 +109,7 @@ __all__ = [
     "OpenedIndexClosedError",
     "OpenedIndexError",
     "OpenedIndexLimitError",
+    "OpenedIndexPanicError",
     "OpenedIndexStoppedError",
     "OpenedOptions",
     "OpenedState",
@@ -175,6 +176,15 @@ class ChangeCursorUnavailableError(OpenedIndexError):
 
 class OpenedIndexLimitError(OpenedIndexError):
     """A request exceeded one of the opened engine's explicit public bounds."""
+
+
+class OpenedIndexPanicError(OpenedIndexError):
+    """The native engine panicked during the call, which is a bug in fdu.
+
+    The message is the panic's. A panic while the engine held its index write lock also
+    poisons the root, so every later operation on it raises ``OpenedIndexError``; the
+    root's other state is never served half-updated.
+    """
 
 
 # The engine's bounds, under its own names and taken from it, so a caller sizes its
@@ -1484,6 +1494,13 @@ def _projection_wire(projection: object) -> dict[str, object]:
 def _opened_call(function: Callable[..., Any], /, *args: object, **kwargs: object) -> Any:
     try:
         return function(*args, **kwargs)
+    except _native.PanicException as error:
+        # PyO3 makes a panic a `BaseException` so a broad handler cannot swallow a bug.
+        # Here it is an `OpenedIndexError` instead: the root fails closed after a panic
+        # that could leave it inconsistent, so nothing inconsistent is served, and a
+        # caller's per-root `except OpenedIndexError` handles it as it handles a poisoned
+        # root's later calls (fdu-e0dm).
+        raise OpenedIndexPanicError(str(error)) from error
     except _native.OpenedIndexClosedError as error:
         raise OpenedIndexClosedError(str(error)) from error
     except _native.OpenedIndexStoppedError as error:
@@ -1566,12 +1583,11 @@ class OpenedIndex:
     executor policy so the application owns task lifetime and shutdown.
 
     Every failure of an accepted call raises ``OpenedIndexError`` or one of its
-    subclasses. The exception is a panic inside the native engine on the calling thread,
-    which surfaces as ``pyo3_runtime.PanicException``: a ``BaseException``, so neither
-    ``except Exception`` nor ``except FduError`` catches it. A panic while the engine held
-    its index write lock also poisons the root: every later operation on it raises
-    ``OpenedIndexError``, and so does ``close()``, which still cancels and joins the root's
-    work before reporting the poison.
+    subclasses, a panic inside the native engine on the calling thread included: it raises
+    :class:`OpenedIndexPanicError` with the panic's message, chained from PyO3's
+    ``PanicException``. A panic while the engine held its index write lock also poisons
+    the root: every later operation on it raises ``OpenedIndexError``, and so does
+    ``close()``, which still cancels and joins the root's work before reporting the poison.
     """
 
     __slots__ = ("_native",)

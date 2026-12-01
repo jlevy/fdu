@@ -1383,6 +1383,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.py().get_type::<ChangeCursorUnavailableError>(),
     )?;
     module.add("OpenedIndexLimitError", module.py().get_type::<OpenedIndexLimitError>())?;
+    // The type PyO3 raises when a native call panics, a `BaseException`, named here so the
+    // public package can map it to `OpenedIndexPanicError` (fdu-e0dm).
+    module.add("PanicException", module.py().get_type::<pyo3::panic::PanicException>())?;
     Ok(())
 }
 
@@ -1419,6 +1422,39 @@ mod tests {
             std::thread::yield_now();
         }
         panic!("tiny opened root did not complete discovery")
+    }
+
+    /// A panic in a native call reaches Python as the type `register` exports as
+    /// `PanicException`, the one `fdu.opened` maps to `OpenedIndexPanicError`: the panic
+    /// crosses the same generated trampoline every method of the module does.
+    #[test]
+    fn a_native_panic_raises_the_exported_panic_type() {
+        #[pyfunction]
+        fn panics() {
+            panic!("injected native panic");
+        }
+
+        Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "panics").expect("module");
+            register(&module).expect("register");
+            let globals = PyDict::new(py);
+            globals.set_item("native", &module).expect("bind module");
+            globals
+                .set_item("panics", wrap_pyfunction!(panics, &module).expect("wrap"))
+                .expect("bind function");
+            // Caught in Python: a `PyErr` fetched back into Rust resumes the panic instead.
+            py.run(
+                c"try:\n    panics()\nexcept BaseException as error:\n    raised = error\n",
+                Some(&globals),
+                None,
+            )
+            .expect("the panic is raised as a Python exception");
+            let raised = globals.get_item("raised").expect("read").expect("an exception");
+            let exported = module.getattr("PanicException").expect("PanicException exported");
+            assert!(raised.get_type().is(&exported), "raised {}", raised.get_type());
+            assert!(raised.to_string().contains("injected native panic"), "{raised}");
+        });
     }
 
     /// Every bound `fdu.opened` re-exports is the engine's constant under the engine's

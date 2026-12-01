@@ -45,6 +45,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A panic inside the native engine during an opened-root call in Python now raises
+  `fdu.opened.OpenedIndexPanicError`, a subclass of `OpenedIndexError`, with the panic’s
+  message and chained from PyO3’s `PanicException`, where it raised that
+  `PanicException`, a `BaseException` that neither `except Exception` nor
+  `except OpenedIndexError` caught.
+  The root still fails closed after a panic under its index write lock, so every later
+  call raises `OpenedIndexError` as before; only the first call’s exception type
+  changes. Code that caught `BaseException` to survive a panic still catches it.
+
 - A refresh over an opened root (Rust `OpenedIndex::refresh`, Python
   `OpenedIndex.refresh`) that walks no directory and finds nothing changed moves the
   version once, recording only that its paths were verified, where it moved it twice per
