@@ -608,8 +608,8 @@ make release-stability
 
 In order, it:
 
-1. Creates a clean worktree of the commit with its own Cargo target directory, as
-   [AGENTS.md](../../../AGENTS.md#build-and-test) requires, and runs the four gates
+1. Creates a clean worktree of the commit, which builds in Cargo directories of its own
+   as [AGENTS.md](../../../AGENTS.md#build-and-test) requires, and runs the four gates
    there, each with its own log: `make check`, `make cross-lint`, `make semver-check`,
    and `make release-rehearse`.
 2. Builds the release wheel from that worktree, after the Makefile’s `target-owner`

@@ -17,28 +17,55 @@ NODE_INSTALL_STAMP := node_modules/.package-lock.json
 CARGO_TARGET = $(eval CARGO_TARGET := $(or $(shell $(CARGO) metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p'),$(if $(CARGO_TARGET_DIR),$(abspath $(CARGO_TARGET_DIR))),$(CURDIR)/target))$(CARGO_TARGET)
 DEBUG_FDU = $(CARGO_TARGET)/debug/fdu
 
-# A target directory shared by several checkouts serves one checkout's build to another.
+# Where cargo keeps build units, which need not be where it puts what it builds. Cargo
+# writes units to its build directory (build.build-dir, CARGO_BUILD_BUILD_DIR), which
+# defaults to the target directory but may be set apart from it, or to a per-checkout
+# template such as `{workspace-path-hash}`. Binaries, examples, packages, and wheels stay
+# in CARGO_TARGET; only the target-owner guard below reads this. Asked of cargo the same
+# way; a cargo that reports no build directory keeps its units in its target directory.
+CARGO_UNITS = $(eval CARGO_UNITS := $(or $(shell $(CARGO) metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"build_directory":"\([^"]*\)".*/\1/p'),$(CARGO_TARGET)))$(CARGO_UNITS)
+
+# A build directory shared by several checkouts serves one checkout's build to another.
 # Cargo judges a workspace crate fresh when its outputs are newer than its sources, and
 # another checkout's newer outputs pass that test however different its sources are: a
 # test binary then runs without the code under test, and nothing prints `Compiling`
 # (fdu-8whh). So every target that builds a workspace crate first records which checkout
-# owns the target directory. When the owner changes, or is unrecorded -- as for any
-# directory built before this check -- it removes the workspace crates' fingerprints, and
-# cargo rebuilds them from this checkout's sources. Dependencies keep theirs: they are
-# registry releases, identical in every checkout. The `fdu-*` pattern names exactly the
-# workspace packages (fdu, fdu-core, fdu-py); no dependency's name starts with it.
-TARGET_OWNER_STAMP = $(CARGO_TARGET)/.fdu-checkout
+# owns the build directory, beside the units. When the owner changes, or is unrecorded --
+# as for any directory built before this check -- it removes the workspace crates' build
+# units, and cargo rebuilds them from this checkout's sources. Dependencies keep theirs:
+# they are registry releases, identical in every checkout. The `fdu` and `fdu-*` names are
+# exactly the workspace packages (fdu, fdu-core, fdu-py), no dependency's name starts with
+# them, and scripts/target-owner.test.mjs checks both.
+#
+# Cargo keeps each package's units, fingerprints included, under
+# `<profile>/build/<package>/`, and a cross target's under `<triple>/<profile>/build/`.
+# Cargo 1.97, the pin before 1.100, kept fingerprints in `<profile>/.fingerprint/`
+# instead, and this guard, looking only there, silently removed nothing once the pin moved
+# (fdu-u8r9). It also looked only in the target directory, so a build directory set apart
+# from it kept every unit. `make target-owner-check` builds a crate with the pinned cargo,
+# in both layouts and under each kind of build directory, and fails if the guard leaves it
+# fresh or removes its dependency's units, so the next layout change fails `make check`
+# instead of quietly disabling the guard.
+TARGET_OWNER_STAMP = $(CARGO_UNITS)/.fdu-checkout
 
 target-owner:
-	@target="$(CARGO_TARGET)"; stamp="$(TARGET_OWNER_STAMP)"; \
+	@units="$(CARGO_UNITS)"; stamp="$(TARGET_OWNER_STAMP)"; \
 	owner="$$(cat "$$stamp" 2>/dev/null)"; \
-	if [ -d "$$target" ] && [ "$$owner" != "$(CURDIR)" ]; then \
-		echo "note: $$target was last built from $${owner:-an unrecorded checkout};"; \
-		echo "      removing its fdu crate fingerprints so cargo rebuilds them from $(CURDIR)"; \
-		find "$$target" -maxdepth 3 -type d -name .fingerprint -prune \
-			-exec sh -c 'for dir; do rm -rf -- "$$dir"/fdu-*; done' sh {} + || exit 1; \
+	if [ -d "$$units" ] && [ "$$owner" != "$(CURDIR)" ]; then \
+		echo "note: $$units was last built from $${owner:-an unrecorded checkout};"; \
+		echo "      removing its fdu crate build units so cargo rebuilds them from $(CURDIR)"; \
+		for build in "$$units"/*/build "$$units"/*/*/build; do \
+			[ -d "$$build" ] || continue; \
+			rm -rf -- "$$build"/fdu "$$build"/fdu-* || exit 1; \
+		done; \
 	fi; \
-	mkdir -p "$$target" && printf '%s\n' "$(CURDIR)" > "$$stamp"
+	mkdir -p "$$units" && printf '%s\n' "$(CURDIR)" > "$$stamp"
+
+# The guard against the pinned cargo rather than a planted layout. It builds a crate, so
+# CI runs it in the test job, where the pinned toolchain is installed, and not with the
+# supply-chain tests.
+target-owner-check:
+	$(NODE) --test scripts/target-owner.test.mjs
 
 # Every target whose recipe compiles a workspace crate, through cargo or maturin; the
 # recipe-coverage test in scripts/cargo-target.test.mjs keeps this list complete.
@@ -49,7 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -73,6 +100,7 @@ help:
 	@echo "make cli-animate-check  Typecheck and unit-test the terminal-recording tool"
 	@echo "make cli-animate-e2e    End-to-end cli-animate test (needs asciinema, Chromium, ffmpeg)"
 	@echo "make supply-chain  Verify release age, provenance, pins, and CI trust controls"
+	@echo "make target-owner-check  Check the target-directory guard against the pinned cargo"
 	@echo "make rust-module-names  Check Rust source filenames for ambiguity"
 	@echo "make admission-sites  Check every filesystem producer routes through admission"
 	@echo "make atomic-writes  Check every file is written whole, through the atomic helpers"
@@ -212,7 +240,7 @@ $(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
-check: uv-version wheel-python supply-chain rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
+check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
 
 # The uv.toml files express the supply-chain cool-off as a relative `exclude-newer`
 # ("14 days"). uv releases older than this cannot parse that form: they abort with
@@ -529,15 +557,20 @@ python-smoke:
 		wheel_path="$$(find "$$wheel_dir" -maxdepth 1 -type f -name '*.whl' -print -quit)" && \
 		$(UV) tool run --isolated --no-index --python $(WHEEL_PYTHON) --from "$$wheel_path" fdu --version
 
-# The sdist must build from its own contents. Under an exported CARGO_TARGET_DIR -- which
-# AGENTS.md recommends -- cargo would build it into the checkout's target directory, where
-# the same crates' newer outputs can pass for fresh and install instead (fdu-8whh).
+# The sdist must build from its own contents. In a target or build directory that a
+# checkout also builds in -- an exported CARGO_TARGET_DIR, which AGENTS.md recommends,
+# names one, and so can any other setting that moves either directory -- the same crates'
+# newer units can pass for fresh and install instead (fdu-8whh). So the install names both
+# directories, inside the one the trap removes: CARGO_TARGET_DIR wins over
+# CARGO_BUILD_TARGET_DIR and build.target-dir, and CARGO_BUILD_BUILD_DIR over
+# build.build-dir, all of which unsetting the two names would leave in charge.
 python-sdist-smoke:
 	cd crates/fdu-py && sdist_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/fdu-sdist.XXXXXX")" && \
 		trap 'rm -r -- "$$sdist_dir"' EXIT && \
 		$(UV) build --no-sources --sdist --out-dir "$$sdist_dir" && \
 		$(UV) venv --clear --python $(WHEEL_PYTHON) .venv-sdist && \
-		env -u CARGO_TARGET_DIR $(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
+		CARGO_TARGET_DIR="$$sdist_dir/target" CARGO_BUILD_BUILD_DIR="$$sdist_dir/build" \
+			$(UV) pip install --python .venv-sdist "$$sdist_dir/fdu-"*.tar.gz && \
 		$(UV) run --no-project --python .venv-sdist python tests/public_smoke.py
 
 # uv provides the interpreter so the release gates never depend on the host's system
