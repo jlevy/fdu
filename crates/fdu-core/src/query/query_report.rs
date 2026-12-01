@@ -10275,60 +10275,108 @@ mod tests {
     }
 
     /// `--sort` is strict: an explicit key means exactly that order on every view, `recent`
-    /// included. Only `recent` with no sort chosen ranks gitignored files last, so with
-    /// `--sort time` it is time order alone, in either direction: no file is passed over,
-    /// no note says one was, and machine output carries no `ignored_demoted`.
+    /// included. Only `recent` with no sort chosen ranks gitignored files last, so under
+    /// every key, the content metrics included, in either direction and at every bound, it
+    /// is the order `files` lists its regular files in: a bound only cuts that order short,
+    /// no file is passed over, no note says one was, and machine output carries no
+    /// `ignored_demoted`.
     #[test]
-    fn recent_with_an_explicit_time_sort_is_time_order_alone() {
+    fn recent_with_any_explicit_sort_is_that_order_alone() {
         let root = tempfile::tempdir().expect("root");
-        let index = installed_dependencies(root.path(), 0);
+        // A gitignored file that is the largest, the oldest, and the longest, so that under
+        // every key, in each direction, a gitignored file orders ahead of one no rule
+        // ignores, and ranking gitignored files last would change some page.
+        let big = root.path().join("deps/big.js");
+        fs::create_dir_all(big.parent().expect("parent")).expect("deps");
+        fs::write(&big, "x();\n".repeat(1_000)).expect("big");
+        fs::File::options()
+            .write(true)
+            .open(&big)
+            .expect("open for timestamp")
+            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1)))
+            .expect("set timestamp");
+        let mut index = installed_dependencies(root.path(), 0);
+        // A content metric is a key once its analyzer has run.
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest {
+                profile: AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+        );
         let names = |rows: &[FileRow]| {
             rows.iter().map(|row| row.path.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>()
         };
-        // The fixture's files by modification time alone, newest first.
-        let newest_first = ["deps/b.js", "deps/a.js", "keep-new.txt", "keep-old.txt", ".gitignore"];
-        for reverse in [false, true] {
-            let mut in_time = newest_first.map(str::to_owned).to_vec();
-            if reverse {
-                in_time.reverse();
-            }
-            for limit in 1..=newest_first.len() {
-                let selection = |sort| Selection {
+        // The fixture's files by modification time alone, newest first: an anchor for the
+        // listing each key's page is compared with.
+        let newest_first =
+            ["deps/b.js", "deps/a.js", "keep-new.txt", "keep-old.txt", ".gitignore", "deps/big.js"];
+        let keys = [SortKey::Size, SortKey::Count, SortKey::Time, SortKey::Name]
+            .into_iter()
+            .chain(crate::content::METRICS.iter().map(|metric| SortKey::Metric(metric.name)));
+        for key in keys {
+            for reverse in [false, true] {
+                let selection = |limit| Selection {
                     time: TimeBasis::Modified,
-                    limit: Some(Bound::Limit(limit)),
-                    sort,
+                    size: SizeMetric::Apparent,
+                    limit: Some(limit),
+                    sort: Some(key),
                     reverse,
                     ..Selection::default()
                 };
-                let report =
-                    run(&index, &query(&[ViewSpec::Recent], selection(Some(SortKey::Time))));
-                let (rows, demoted) = recent_of(&report);
-                assert_eq!(
-                    (names(&rows), demoted),
-                    (in_time[..limit].to_vec(), 0),
-                    "reverse={reverse} limit={limit}"
-                );
-                assert!(
-                    !report.notes.iter().any(|note| note.contains("gitignored files rank last")),
-                    "{:?}",
-                    report.notes
-                );
-                let json = crate::report_format::render(
-                    &report,
-                    crate::report_format::Format::Json,
-                    false,
-                )
-                .expect("json");
-                assert!(!json.contains("ignored_demoted"), "{json}");
-                // The same rows `files` sorted by time gives, over regular files.
-                let listed =
-                    Selection { kinds: vec![EntryKind::File], ..selection(Some(SortKey::Time)) };
-                let Section::Files { rows: files, .. } =
-                    &run(&index, &query(&[ViewSpec::Files], listed)).sections[0]
-                else {
-                    panic!("files")
+                // `files` over regular files is a listing, which never ranks: the order an
+                // explicit key means.
+                let listed = |limit| {
+                    let files = Selection { kinds: vec![EntryKind::File], ..selection(limit) };
+                    match &run(&index, &query(&[ViewSpec::Files], files)).sections[0] {
+                        Section::Files { rows, .. } => names(rows),
+                        other => panic!("expected a files section, got {other:?}"),
+                    }
                 };
-                assert_eq!(names(&rows), names(files), "reverse={reverse} limit={limit}");
+                let order = listed(Bound::All);
+                if key == SortKey::Time {
+                    let mut in_time = newest_first.map(str::to_owned).to_vec();
+                    if reverse {
+                        in_time.reverse();
+                    }
+                    assert_eq!(order, in_time, "reverse={reverse}");
+                }
+                // With no bound `recent` ranks nothing: it is that listing, each row carrying
+                // its file's ignored state.
+                let (everything, _) =
+                    recent_of(&run(&index, &query(&[ViewSpec::Recent], selection(Bound::All))));
+                assert_eq!(names(&everything), order, "{key:?} reverse={reverse}");
+                let first_ignored = everything.iter().position(|row| row.ignored == Some(true));
+                let last_unignored = everything.iter().rposition(|row| row.ignored == Some(false));
+                assert!(
+                    matches!((first_ignored, last_unignored), (Some(i), Some(u)) if i < u),
+                    "{key:?} reverse={reverse}: no gitignored file orders ahead of an unignored \
+                     one in {order:?}"
+                );
+                for limit in 1..=order.len() {
+                    let context = format!("{key:?} reverse={reverse} limit={limit}");
+                    let report =
+                        run(&index, &query(&[ViewSpec::Recent], selection(Bound::Limit(limit))));
+                    let (rows, demoted) = recent_of(&report);
+                    assert_eq!(names(&rows), order[..limit], "{context}");
+                    assert_eq!(names(&rows), listed(Bound::Limit(limit)), "{context}");
+                    assert_eq!(demoted, 0, "{context}");
+                    assert!(
+                        !report
+                            .notes
+                            .iter()
+                            .any(|note| note.contains("gitignored files rank last")),
+                        "{context}: {:?}",
+                        report.notes
+                    );
+                    let json = crate::report_format::render(
+                        &report,
+                        crate::report_format::Format::Json,
+                        false,
+                    )
+                    .expect("json");
+                    assert!(!json.contains("ignored_demoted"), "{context}: {json}");
+                }
             }
         }
         // With no sort chosen the same page differs: an unignored file comes first.

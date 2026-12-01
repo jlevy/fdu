@@ -522,6 +522,22 @@ $ fdu --cache off --view recent --time modified --limit 4 --size apparent --sort
 ? 0
 ```
 
+Every other key is as strict.
+`--sort size --reverse` puts the smallest files first, so the two gitignored ones lead
+the page, again with no note.
+
+```console
+$ fdu --cache off --view recent --time modified --limit 4 --size apparent --sort size --reverse recent
+2006-01-01T00:00:00.000000000Z  deps[SEP]b.js
+2005-01-01T00:00:00.000000000Z  deps[SEP]a.js
+2001-01-01T00:00:00.000000000Z  .gitignore
+2004-01-01T00:00:00.000000000Z  notes.md
+! note: display limits: 4 of 5 rows shown
+! tip: show more: --limit=all
+! perf: took [PERF_TIME] to walk 5 files (35 B) at [PERF_RATE]; 1 gitignore rule (1 file); content read 0 B; analysis 0 fresh, 0 cached; cold scan
+? 0
+```
+
 ### A Selection by Ignored State Needs the Rules
 
 ```console
