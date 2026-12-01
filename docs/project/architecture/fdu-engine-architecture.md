@@ -458,11 +458,21 @@ A file current in `lines` but absent or stale in another needed set is read once
 running only the units that missed; the cached part is joined only when the read agrees
 with it on bytes, fingerprint, detection, and lines outcome, and otherwise the file is
 analyzed again for every unit the request names.
+That comparison is a consistency check on the read, not a guarantee across sets.
+The trust boundary is the fingerprint, as it is for every cached record: a set of a unit
+the request does not name keeps its record under the live fingerprint, and a later
+request composes it whole, so a content change that keeps a file’s size and modification
+time can leave sets that describe two contents, as it can leave one stale record.
 Write-back rewrites only the sets that gained records or held stale ones, so a version
 or option change misses its own unit’s set alone, and `--analyze=code` after
 `--analyze=words` leaves the words set in place.
+A lines change still reads each file again for every unit, because nothing is restored
+or joined without a current lines record.
 Each set has its own bound (512 MiB and 5,000,000 records); a set over it is not
 written, and the warning names that unit.
+The next run reads those files again for that unit, except when the unit is `lines`:
+every other unit’s records are composed onto a lines record, so without a new lines set
+those files are read again for every unit, and the other units’ sets are rewritten.
 The in-memory tier still holds records of one request identity, the composed one:
 preparing it for another clears it, and `apply_analysis` refuses a record of another as
 stale. Restore inserts records, then rebuilds roll-ups once; live analyze still applies
@@ -481,6 +491,15 @@ opens nothing it does not need, at the price of a few more names in the cache di
 Format 8 and earlier wrote one sidecar for the whole analyzer set; this build reports it
 stale and removes it on its first content write, so the first analyzed run after
 upgrading reads every file once.
+That unlabelled name can be another metadata path’s unit sidecar (the legacy name of
+`foo.lines` is the lines set of `foo`), so a file there counts as the legacy sidecar
+only when its format version is 8 or earlier; one of a later format is the other
+snapshot’s, and status, save, and clear leave it alone.
+A sidecar named for a unit this build does not know, which a later build writes when it
+adds one, is still its snapshot’s: status lists it stale under its label, a clear
+removes it with the snapshot, and a save leaves it in place.
+An older build knows only the format-8 name, so it reports every unit’s sidecar as
+unrecognized and never clears it: clear the cache before downgrading.
 
 ### Serving Lifecycles
 

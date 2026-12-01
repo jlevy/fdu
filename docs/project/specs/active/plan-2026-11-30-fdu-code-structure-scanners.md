@@ -593,7 +593,7 @@ above wait on it (`fdu-zhcm`). Entity metrics (`fdu-twc0`) come after the stack.
 Valuable without any structure: treemaps from report rows, Lean repositories legible,
 and an end to re-reading the tree when the requested analysis changes.
 
-- [ ] Per-analyzer content record sets, with the path-independence and cached-against-
+- [x] Per-analyzer content record sets, with the path-independence and cached-against-
   cold tests extended (`fdu-mla0`).
 - [ ] Every requested metric on every list and tree row, file types on tree nodes, and
   per-population content totals (`fdu-ew7q`).

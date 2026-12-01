@@ -206,14 +206,18 @@ The entry `scope` exposes `population` and `control_fingerprint`; the latter is 
 `include` and binds a narrowed entry tier to its governing control limits.
 `content` is a list with one entry per sidecar with the sidecar magic beside the file,
 in unit order and then any earlier format’s, and is empty when there is none.
-Each entry names its `unit` (`null` for the one sidecar format 8 and earlier wrote), its
-`bytes`, and its own `state`: `current`, with its `records` and an `identity` that adds
-to the entry tier, which alone carries the type-rules fingerprint, the unit’s analyzer
-set, its options fingerprint, and its analyzers under the names a report’s `analysis`
-object uses, or `stale`, with its `stale_reason` and `format_version`. `fdu.cache/3` had
-one `content` object or `null`, because there was one sidecar.
+Each entry names its `unit` (the label of a unit a later build added, which this build
+reports `stale`, or `null` for the one sidecar format 8 and earlier wrote), its `bytes`,
+and its own `state`: `current`, with its `records` and an `identity` that adds to the
+entry tier, which alone carries the type-rules fingerprint, the unit’s analyzer set, its
+options fingerprint, and its analyzers under the names a report’s `analysis` object
+uses, or `stale`, with its `stale_reason` and `format_version`. `fdu.cache/3` had one
+`content` object or `null`, because there was one sidecar.
 Whether a sidecar is grouped with its snapshot and cleared with it is still decided by
 its magic, so a stale sidecar is labelled and removed like a current one.
+The one exception is the unlabelled name, which can be another snapshot’s unit sidecar
+(that of `foo.lines` is the lines set of `foo`): a file there is grouped with this
+snapshot only when its format version is 8 or earlier.
 Every fingerprint in either identity is a full 64-bit integer, written as a JSON number,
 and a consumer has to parse it exactly: a reader that converts numbers to IEEE doubles —
 JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and a rounded
@@ -394,7 +398,10 @@ What each path writes, in more detail:
   stale ones, so the other units’ sets stay as they were.
   Each set has its own bound of 512 MiB and 5,000,000 records; a set over it is not
   written, and the warning names the unit, so the next run reads those files again for
-  that unit alone.
+  that unit alone. The lines unit is the exception: every other unit’s records are
+  composed onto a lines record, so without a new lines set the next run reads those
+  files again for every unit and rewrites the other units’ sets, and the warning says
+  so.
 
 A stale answer is the one tier that can be stale, and it says so: its report carries
 `source: cache_only` and `freshness: stale`. It fails outright when no usable snapshot

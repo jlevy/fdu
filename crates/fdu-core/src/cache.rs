@@ -284,7 +284,8 @@ impl CacheStatus {
 /// What is known about one content sidecar beside a snapshot.
 ///
 /// Whether a sidecar is there is decided by its magic, as for a snapshot, so a sidecar this
-/// build cannot serve is still reported and cleared with its snapshot. Whether it is
+/// build cannot serve is still reported and cleared with its snapshot; at the unlabelled
+/// name, only one of format 8 or earlier is (see `paired_sidecar_bytes`). Whether it is
 /// current is decided by its own header: its format version and engine fingerprint.
 /// Whether it pairs with the snapshot beside it is a question of identity equality, which
 /// loading asks and status reports by carrying both identities.

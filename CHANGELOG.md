@@ -50,28 +50,43 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it. A request loads only the sets of the units it names, reads a file only for the
   units whose set has no current record of it, and writes back only the sets it changed.
   So alternating `--analyze=code` and `--analyze=words` reads each file once per unit
-  rather than once per run, and an analyzer version or option change misses only its own
-  unit’s set. Each set has its own bound of 512 MiB and 5,000,000 records; a set over it
-  is not written, and the warning names its unit.
+  rather than once per run, and a code or words analyzer version or option change misses
+  only its own unit’s set.
+  Every unit’s record is composed onto the file’s lines record, so a lines change reads
+  each file again for every unit.
+  Each set has its own bound of 512 MiB and 5,000,000 records; a set over it is not
+  written, and the warning names its unit and says that the next run reads those files
+  again for that unit or, when the set is lines, for every unit.
   No answer changed: cached and cold reports are identical for every combination of
   units and history, which the path-independence harness now checks in its `units`
   phase. The first analyzed run after upgrading reads every file once; it removes the
   earlier format’s single `<key>.analysis.bin`, which cache status reports as stale
-  until then. Over this repository’s checkout (4,990 files and 72 MiB read per analyzed
-  run; release build on macOS, warm page cache, `FDU_COUNTERS=1`), `--analyze=code`,
-  `words`, `code`, `words` in turn made 4,818 file opens and read 76,228,287 bytes on
-  every run before; now the third and fourth runs open and read nothing and took 36 ms
-  each instead of 242 and 264 ms.
-  The three sets take 2.2 MiB where the one set of the last run took 1.1 MiB.
+  until then. An older build knows only that name: it reports each unit’s sidecar as
+  unrecognized and leaves it in place, even under `--cache-clear=all`, so clear the
+  cache before downgrading.
+  Measured over this repository’s tracked files and its `node_modules` (3,200 files, 86
+  MiB read per analyzed run), with release builds of this change and of the one before
+  it, and the binaries, tree, and cache on the internal SSD of an Apple M1 Pro under
+  macOS with a warm page cache: `--analyze=code`, `words`, `code`, `words` in turn
+  opened 3,077 files and read 91,010,653 bytes on every run before (`FDU_COUNTERS=1`);
+  now the third and fourth runs open and read nothing and took 27 ms each instead of 180
+  and 153 ms (medians of 7 runs).
+  A warm `--analyze=all` run opens nothing either way, but now parses three sidecars
+  where it parsed one, and took 32.4 ms instead of 30.5 ms (medians of 21 interleaved
+  pairs; median paired difference 3.4 ms).
+  The three sets take 1.3 MiB where the one set of the last run took 0.7 MiB.
 
 - **Breaking:** Cache status is `fdu.cache/4`. A row’s `content` is a list with one
   entry per sidecar, each naming its `unit` (`lines`, `code`, `words`, or `null` for the
-  earlier format’s single sidecar), and is empty where `fdu.cache/3` had `null`. Text
-  status totals the sidecars, as `2.2 MiB content`, `1.1 MiB stale content`, or both.
-  Python `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
-  (`Analysis | None`), where it was one `ContentStatus` or `None`. In Rust,
-  `CacheStatus::content` is a `Vec<ContentStatus>`, `ContentStatus` gains
-  `unit: Option<ContentUnit>`, and `ContentUnit` is public.
+  earlier format’s single sidecar), and is empty where `fdu.cache/3` had `null`. A
+  sidecar of a unit only a later build knows is listed under its label as `stale`, and a
+  clear removes it with its snapshot.
+  Text status totals the sidecars, as `2.2 MiB content`, `1.1 MiB stale content`, or
+  both. Python `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
+  (`ContentUnit | str | None`, the `str` a later build’s label), where it was one
+  `ContentStatus` or `None`; `ContentUnit` (`LINES`, `CODE`, `WORDS`) is new.
+  In Rust, `CacheStatus::content` is a `Vec<ContentStatus>`, `ContentStatus` gains
+  `unit: Option<SidecarUnit>`, and `ContentUnit` and `SidecarUnit` are public.
   `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
   take the metadata snapshot path where they took the sidecar path, and
   `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as

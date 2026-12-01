@@ -410,11 +410,17 @@ fn worker_count(requested: usize, candidates: usize) -> usize {
 ///
 /// A candidate with [`AnalysisCandidate::cached`] outcomes is read for the units that
 /// missed alone, with the lines pass every unit runs on. The read's lines outcome, bytes,
-/// and detection must then equal the cached ones, which says the file holds the bytes the
-/// cached outcomes describe; the record is the read's outcomes joined with the cached
-/// ones. Lawful because no unit's outcome depends on which others ran beside it. When they
-/// differ, the file changed under one fingerprint, and it is read again for every unit,
-/// so a record never joins outcomes of two contents.
+/// and detection must then equal the cached ones; the record is the read's outcomes joined
+/// with the cached ones. Lawful because no unit's outcome depends on which others ran
+/// beside it. When they differ, the file changed under one fingerprint, and it is read
+/// again for every unit the request names.
+///
+/// That comparison is a consistency check on this read, not a guarantee across sets. The
+/// trust boundary is the fingerprint, as for every cached record: a set of a unit this
+/// request does not name keeps its record under the live fingerprint, and a later request
+/// composes it whole, so a content change that keeps a file's size and modification time
+/// can still leave sets that describe two contents. Equal outcomes also do not prove equal
+/// bytes; they only catch the changes the lines pass and the content probe can see.
 fn analyze_candidate(
     types: &TypeRegistry,
     mut candidate: AnalysisCandidate,

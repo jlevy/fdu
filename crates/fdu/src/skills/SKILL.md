@@ -763,8 +763,9 @@ Cache status is its own document, carrying the `fdu.cache/4` schema in every mac
 format rather than a report schema.
 A current snapshot’s row carries the `identity` of the entry and `.gitignore` tiers it
 holds, and every row a `content` list with one object per sidecar beside it, naming its
-`unit` (`null` for one an older format wrote) with its own `state` and a current
-sidecar’s `identity`; the list is empty when there is none.
+`unit` (`null` for one an older format wrote; a unit only a later build knows keeps its
+label and is `stale`) with its own `state` and a current sidecar’s `identity`; the list
+is empty when there is none.
 Each status row carries a `state`: `current`, `stale` for a snapshot another fdu version
 wrote or one this build cannot read, `leftover` for a file fdu left behind, with a
 `leftover_kind`, `unrecognized` for a file that is not fdu’s, or `absent`. Clearing
