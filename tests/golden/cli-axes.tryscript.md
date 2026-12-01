@@ -475,7 +475,7 @@ and the note counts `deps/a.js`, which time alone would have shown.
 Machine output gives the same count as the section’s `ignored_demoted`.
 
 ```console
-$ node -e "const fs=require('node:fs'); const at=(p,y)=>fs.utimesSync(p,new Date(y+'-01-01T00:00:00Z'),new Date(y+'-01-01T00:00:00Z')); fs.mkdirSync('recent/src',{recursive:true}); fs.mkdirSync('recent/deps'); for (const [p,c,y] of [['recent/.gitignore','deps/\\n',2001],['recent/src/main.rs','fn main() {}\\n',2003],['recent/notes.md','# Notes\\n',2004],['recent/deps/a.js','a()\\n',2005],['recent/deps/b.js','b()\\n',2006]]) { fs.writeFileSync(p,c); at(p,y); } console.log('recent fixture prepared')"
+$ node -e "const fs=require('node:fs'); const at=(p,y)=>fs.utimesSync(p,new Date(y+'-01-01T00:00:00Z'),new Date(y+'-01-01T00:00:00Z')); fs.mkdirSync('recent/src',{recursive:true}); fs.mkdirSync('recent/deps'); for (const [p,c,y] of [['recent/.gitignore','deps/\n',2001],['recent/src/main.rs','fn main() {}\n',2003],['recent/notes.md','# Notes\n',2004],['recent/deps/a.js','a()\n',2005],['recent/deps/b.js','b()\n',2006]]) { fs.writeFileSync(p,c); at(p,y); } console.log('recent fixture prepared')"
 recent fixture prepared
 ? 0
 ```
