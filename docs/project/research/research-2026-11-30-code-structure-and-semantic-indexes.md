@@ -367,8 +367,8 @@ analyzer’s `ra_ap_hir` with Cargo metadata, and
 ezno cannot yet check existing projects.
 
 **The build gates and the dependency weight decide where this code lives.** fdu’s
-minimum Rust is 1.85 today and is moving to 1.100 (`fdu-otdl`), a maintainer decision of
-2026-11-30 made for reasons beyond this brief.
+minimum Rust was 1.85 when this brief was written and is 1.100 since PR #236
+(`fdu-otdl`), a maintainer decision of 2026-11-30 made for reasons beyond this brief.
 At 1.100 every front end above fits, including tree-sitter 0.27 (Rust 1.90),
 `oxc_resolver` (1.95), and tsrs (1.100), so the minimum version no longer constrains
 placement. The gates still do: `make msrv` and CI’s minimum-Rust job run
@@ -1139,7 +1139,8 @@ bead below except the semantic-join spikes and Metabrowser’s path:
 - [ ] The cross-file link pass, relationship edges, and the `imports` view (`fdu-qkpq`).
 - [ ] Entity metrics such as function length and complexity, later (`fdu-twc0`).
 - [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`).
-- [ ] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), no longer needed by this work.
+- [x] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), landed in PR #236; no longer
+  needed by this work.
 - [ ] Field projection and the compact columnar format (`fdu-1blp`), after the symbol
   and edge tables are measured; shares its column schema with `fdu-g20s`.
 - [ ] Treemap and graph adapters: CodeCharta, flat `id`/`parent`, node-link
