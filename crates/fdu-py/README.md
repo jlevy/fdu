@@ -251,7 +251,7 @@ scan root. `cache_directory(cache_dir=...)` resolves that destination without a 
 `cache_path(root, cache_dir=...)` identifies the root’s `.metadata.bin` file; a matching
 `.<unit>.analysis.bin` per analyzer unit (`lines`, `code`, `words`) stores derived
 metrics without source bodies, and `CacheStatus.content` lists one `ContentStatus` for
-each.
+each, whose `unit` is a `ContentUnit`, or the plain label of a unit a later build added.
 
 ## Directory Inventories and Formats
 

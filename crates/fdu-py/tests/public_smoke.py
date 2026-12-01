@@ -944,6 +944,7 @@ def main() -> None:
     assert contract["cache_scopes"] == [value.value for value in fdu.CacheScope]
     assert contract["cache_states"] == [value.value for value in fdu.CacheState]
     assert contract["content_states"] == [value.value for value in fdu.ContentState]
+    assert contract["content_units"] == [value.value for value in fdu.ContentUnit]
     assert contract["stale_reasons"] == [value.value for value in fdu.StaleReason]
     assert contract["leftover_kinds"] == [value.value for value in fdu.LeftoverKind]
     assert contract["formats"] == [value.value for value in fdu.Format]
@@ -1045,7 +1046,7 @@ def main() -> None:
     )
     analyzed = fdu.cache_status(analyzed_root)
     assert analyzed is not None and analyzed.state is fdu.CacheState.CURRENT, analyzed
-    assert [item.unit for item in analyzed.content] == [fdu.Analysis.LINES], analyzed
+    assert [item.unit for item in analyzed.content] == [fdu.ContentUnit.LINES], analyzed
     (content,) = analyzed.content
     assert content.state is fdu.ContentState.CURRENT, content
     assert content.stale_reason is None and content.format_version is None, content

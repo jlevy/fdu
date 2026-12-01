@@ -1048,6 +1048,13 @@ def test_cache_models_read_wire_presence_without_native_padding() -> None:
                     "format_version": 1,
                 },
                 {
+                    "unit": "structure",
+                    "bytes": 5,
+                    "state": "stale",
+                    "stale_reason": "other_engine",
+                    "format_version": None,
+                },
+                {
                     "unit": None,
                     "bytes": 6,
                     "state": "stale",
@@ -1058,9 +1065,12 @@ def test_cache_models_read_wire_presence_without_native_padding() -> None:
         }
     )
     assert stale.stale_reason is fdu.StaleReason.OTHER_ENGINE
-    code, legacy = stale.content
-    assert code.unit is fdu.Analysis.CODE
+    code, later, legacy = stale.content
+    assert code.unit is fdu.ContentUnit.CODE
     assert code.format_version == 1 and code.identity is None
+    # A unit a later build added is named by its label, which no `ContentUnit` holds.
+    assert later.unit == "structure" and not isinstance(later.unit, fdu.ContentUnit)
+    assert later.stale_reason is fdu.StaleReason.OTHER_ENGINE
     # The single sidecar an earlier format wrote for every unit names none.
     assert legacy.unit is None and legacy.format_version == 8
 

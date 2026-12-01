@@ -281,6 +281,19 @@ class ContentState(StrEnum):
     STALE = "stale"
 
 
+class ContentUnit(StrEnum):
+    """An analyzer unit: the outcomes one content sidecar keeps a record set of.
+
+    Not an `Analysis`, which is a request: there ``CODE`` means lines and code, and
+    ``NONE`` and ``ALL`` name the whole axis. A unit is one analyzer's outcomes alone, and
+    ``LINES`` also holds what every unit shares.
+    """
+
+    LINES = "lines"
+    CODE = "code"
+    WORDS = "words"
+
+
 class StaleReason(StrEnum):
     """Why a snapshot fdu wrote cannot be served by this build."""
 
@@ -1489,8 +1502,9 @@ class ContentTierIdentity:
 class ContentStatus:
     """One content sidecar fdu wrote beside a snapshot.
 
-    Each analyzer unit keeps its own sidecar, and `unit` names it: `Analysis.LINES`,
-    `Analysis.CODE`, or `Analysis.WORDS`. It is `None` for the single sidecar an earlier
+    Each analyzer unit keeps its own sidecar, and `unit` names it: a `ContentUnit`, or the
+    label of a unit a later build added, as a plain `str`, whose sidecar this build reports
+    `STALE` and clears with its snapshot. It is `None` for the single sidecar an earlier
     format wrote for every unit at once, which this build reports `STALE` and replaces.
     `state` is one of the two values a sidecar takes, `ContentState.CURRENT` or
     `ContentState.STALE`. `records` and `identity` come from the header of a `CURRENT`
@@ -1498,7 +1512,7 @@ class ContentStatus:
     `format_version` only when the version is the reason.
     """
 
-    unit: Analysis | None
+    unit: ContentUnit | str | None
     bytes: int
     state: ContentState
     stale_reason: StaleReason | None
@@ -1597,6 +1611,14 @@ def _snapshot_identity(value: Mapping[str, Any] | None) -> SnapshotIdentity | No
     return SnapshotIdentity(entries=_entry_tier_identity(value["entries"]), ignore_rules=controls)
 
 
+def _content_unit(label: str) -> ContentUnit | str:
+    """The unit a sidecar's label names, or the label of one a later build added."""
+    try:
+        return ContentUnit(label)
+    except ValueError:
+        return label
+
+
 def _content_status(value: Mapping[str, Any]) -> ContentStatus:
     raw_identity = value.get("identity")
     identity = None
@@ -1612,7 +1634,7 @@ def _content_status(value: Mapping[str, Any]) -> ContentStatus:
         )
     raw_unit = value["unit"]
     return ContentStatus(
-        unit=None if raw_unit is None else Analysis(str(raw_unit)),
+        unit=None if raw_unit is None else _content_unit(str(raw_unit)),
         bytes=int(value["bytes"]),
         state=ContentState(value["state"]),
         stale_reason=_stale_reason(value.get("stale_reason")),
