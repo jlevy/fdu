@@ -1,0 +1,18 @@
+# Builds in this checkout treat compiler warnings as errors, as CI does through RUSTFLAGS.
+#
+# This is the warnings policy's home outside CI. It is not in the workspace manifest's
+# `[lints]`, because those are copied into the published crates and the source
+# distribution. Cargo caps the lints of a crate it downloads, but not of a package it
+# builds from a local path, which is how the source distribution builds: there a user's
+# newer Rust would turn the warnings it adds into a failed install, as it did for fdu
+# 0.6.0's source distribution on Rust 1.100. Neither `cargo package` nor maturin's
+# source distribution carries this file, and the release inspector
+# (scripts/release/inspect_artifacts.py) refuses an artifact that ships it or whose
+# manifests deny warnings.
+#
+# A RUSTFLAGS variable replaces this setting rather than adding to it: cargo reads one
+# source of flags. CI's RUSTFLAGS is `-D warnings`, so the policy holds there either way,
+# and the Makefile's `warnings-policy` preflight refuses to run the test targets under a
+# RUSTFLAGS that lacks it.
+[build]
+rustflags = ["-D", "warnings"]
