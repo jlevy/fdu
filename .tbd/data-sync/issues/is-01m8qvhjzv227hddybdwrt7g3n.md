@@ -1,0 +1,19 @@
+---
+type: is
+id: is-01m8qvhjzv227hddybdwrt7g3n
+title: "PR #236 B2: release inspector refuses only warnings, not deprecated, lint groups, or deny attributes"
+kind: bug
+status: in_progress
+priority: 2
+version: 2
+delegate: claude-code@vm
+labels: []
+dependencies: []
+parent_id: is-01m8qvhhjxkgaa2px475f9ejt1
+hold: null
+hold_until: null
+created_at: 2026-12-01T03:49:29.723Z
+updated_at: 2026-12-01T03:49:35.998Z
+started_at: 2026-12-01T03:49:35.998Z
+---
+Low. scripts/release/inspect_artifacts.py:37, :116-117, :133-141. deprecated = deny, future_incompatible = deny, and an inner deny(warnings) attribute in a crate root all pass inspect_sdist. Fix: refuse deny/forbid for every [lints.rust] key except an allowlist; refuse deny/forbid attributes outside it; tests. Review: https://github.com/jlevy/fdu/pull/236#issuecomment-7300015807
