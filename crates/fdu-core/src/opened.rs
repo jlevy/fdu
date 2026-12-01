@@ -7663,6 +7663,15 @@ mod tests {
     /// The native watch used to fail at that directory, so the open failed and a caller
     /// could serve the root only unobserved. The directory is partial coverage with a
     /// permission issue at its path, as a walk reports it, and nothing else.
+    ///
+    /// On inotify, where the watch plan runs, that holds at `Watching`. `FSEvents` can
+    /// deliver the fixture's own creates after its stream starts, and verification relists
+    /// each directory created as a registration race, an observation gap that says nothing
+    /// about the refusal. Those gaps retire once the relist finds the directory watched
+    /// (fdu-vcr1), so elsewhere the test waits, bounded, for them to go and then holds the
+    /// issues to the same exact list. A gap that never retires fails it.
+    /// `late_creates_over_an_unreadable_directory_leave_only_its_permission_issue` holds
+    /// that shape on every platform.
     #[cfg(all(unix, feature = "watch"))]
     #[test]
     fn an_observed_open_watches_around_an_unreadable_directory() {
@@ -7694,7 +7703,20 @@ mod tests {
         let opened = opened.inspect_err(|_| restore()).expect("an observed open");
 
         let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
-        let issues = opened.state.index.issues().expect("issues");
+        let planned =
+            <notify::RecommendedWatcher as notify::Watcher>::kind() == notify::WatcherKind::Inotify;
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let issues = loop {
+            let issues = opened.state.index.issues().expect("issues");
+            let racing = issues.iter().any(|issue| {
+                issue.kind == crate::IssueKind::ObservationGap
+                    && issue.message.ends_with("WatchSetupRace")
+            });
+            if planned || !racing || std::time::Instant::now() >= deadline {
+                break issues;
+            }
+            std::thread::yield_now();
+        };
         std::fs::write(root.path().join("c/live.txt"), b"live").expect("live mutation");
         let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
         let observed = loop {
@@ -7719,6 +7741,69 @@ mod tests {
         assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
         assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
         assert!(observed, "a change beside the unreadable directory was not observed");
+    }
+
+    /// The fixture of `an_observed_open_watches_around_an_unreadable_directory`, with its
+    /// own directory creates delivered after the observer starts, as `FSEvents` can deliver
+    /// them, through a scripted observer, so no watch plan runs on any platform.
+    ///
+    /// Verification relists each directory created as a registration race, and the gap
+    /// retires once the relist finds it watched (fdu-vcr1). So the only issue is the
+    /// refusal's, both at `Watching` and after the same creates arrive again and settle.
+    /// Without the retirement, both `WatchSetupRace` gaps stayed: the failure macOS CI
+    /// reported.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn late_creates_over_an_unreadable_directory_leave_only_its_permission_issue() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let late_creates = "create-dir\tb/locked\ncreate-dir\tc\n";
+        let scripts = tempfile::tempdir().expect("script root");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, late_creates).expect("script");
+        let controls = Arc::new(TestControls::default());
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .inspect_err(|_| restore())
+        .expect("open scripted observer");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let at_watching = opened.state.index.issues().expect("issues");
+        observe_then_settle(&opened, &controls, root.path(), late_creates);
+        let settled = opened.state.index.issues().expect("issues");
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        for (when, issues) in [("at Watching", &at_watching), ("once settled", &settled)] {
+            assert_eq!(issues.len(), 1, "{when}: {issues:?}");
+            assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{when}: {issues:?}");
+            assert_eq!(
+                issues[0].path.as_deref(),
+                Some(Path::new("b/locked")),
+                "{when}: {issues:?}"
+            );
+        }
     }
 
     #[cfg(feature = "watch")]
