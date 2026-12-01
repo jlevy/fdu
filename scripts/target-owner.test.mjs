@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -15,20 +15,12 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
-// The tests choose the build directory themselves, so one set in the caller's environment
-// cannot stand in for the default.
-function environment(env) {
-  const base = { ...process.env };
-  delete base.CARGO_BUILD_BUILD_DIR;
-  return { ...base, ...env };
-}
-
 // Every cargo call runs from this checkout, where rust-toolchain.toml selects the pin.
 function cargo(args, env = {}) {
   const result = spawnSync("cargo", args, {
     cwd: ROOT,
     encoding: "utf8",
-    env: environment(env),
+    env: { ...process.env, ...env },
     maxBuffer: 64 * 1024 * 1024,
   });
   assert.equal(result.status, 0, `cargo ${args.join(" ")}:\n${result.stderr}`);
@@ -44,7 +36,7 @@ function guard(variables = [], env = {}) {
   return spawnSync("make", ["--no-print-directory", "target-owner", ...variables], {
     cwd: ROOT,
     encoding: "utf8",
-    env: environment(env),
+    env: { ...process.env, ...env },
   });
 }
 
@@ -52,24 +44,48 @@ function guard(variables = [], env = {}) {
 // target directory but need not be it. A build directory shared by several checkouts is
 // the hazard the guard exists for; a per-checkout template keeps them apart, and the guard
 // must not fail there either.
+//
+// Each case names both directories inside its scratch directory, the default one too:
+// CARGO_TARGET_DIR wins over CARGO_BUILD_TARGET_DIR and build.target-dir, and
+// CARGO_BUILD_BUILD_DIR over build.build-dir, so no setting of the caller's, in the
+// environment or in Cargo configuration, can send a build, a stamp, or the guard into a
+// directory another checkout builds in.
 const BUILD_DIRECTORIES = {
-  "the default build directory": () => ({}),
-  "a build directory apart from the target directory": (scratch) => ({
-    CARGO_BUILD_BUILD_DIR: join(scratch, "build"),
-  }),
-  "a per-checkout build-directory template": (scratch) => ({
-    CARGO_BUILD_BUILD_DIR: join(scratch, "builds", "{workspace-path-hash}"),
-  }),
+  "the default build directory": (scratch) => join(scratch, "target"),
+  "a build directory apart from the target directory": (scratch) => join(scratch, "build"),
+  "a per-checkout build-directory template": (scratch) =>
+    join(scratch, "builds", "{workspace-path-hash}"),
 };
 
+// A scratch directory by its real path, so that cargo's answers compare with it.
+function makeScratch(prefix) {
+  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+}
+
+function environment(scratch, build) {
+  return { CARGO_TARGET_DIR: join(scratch, "target"), CARGO_BUILD_BUILD_DIR: build(scratch) };
+}
+
+// Where cargo puts a case's output and units: both inside the scratch directory, and the
+// same directory exactly when the case names the same one, or the case is not the one
+// its name says.
+function directories(name, scratch, env, manifest) {
+  const { target_directory: target, build_directory: units } = metadata(env, manifest);
+  for (const directory of [target, units]) {
+    const inner = relative(scratch, directory);
+    assert(inner && !inner.startsWith("..") && !isAbsolute(inner), `${name}: ${directory}`);
+  }
+  if (env.CARGO_BUILD_BUILD_DIR === env.CARGO_TARGET_DIR) assert.equal(units, target, name);
+  else assert.notEqual(units, target, name);
+  return { target, units };
+}
+
 test("the guard looks where cargo keeps this workspace's build units", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-units-"));
+  const scratch = makeScratch("fdu-target-owner-units-");
   try {
-    for (const [name, configure] of Object.entries(BUILD_DIRECTORIES)) {
-      const env = { CARGO_TARGET_DIR: join(scratch, "target"), ...configure(scratch) };
-      const { target_directory: target, build_directory: units } = metadata(env);
-      // Set apart, or the configuration is not the one named.
-      if (env.CARGO_BUILD_BUILD_DIR) assert.notEqual(units, target, name);
+    for (const [name, build] of Object.entries(BUILD_DIRECTORIES)) {
+      const env = environment(scratch, build);
+      const { units } = directories(name, scratch, env);
       const result = guard(["-n"], env);
       assert.equal(result.status, 0, `${name}: ${result.stderr}`);
       assert(result.stdout.includes(`units="${units}"`), `${name}:\n${result.stdout}`);
@@ -87,12 +103,12 @@ function hostTriple() {
   return /^host: (\S+)$/m.exec(result.stdout)[1];
 }
 
-for (const [name, configure] of Object.entries(BUILD_DIRECTORIES)) {
+for (const [name, build] of Object.entries(BUILD_DIRECTORIES)) {
   test(`cargo rebuilds a workspace crate once the guard runs for another checkout, with ${name} (fdu-u8r9)`, () => {
     // A crate named like a workspace package, with a path dependency that is not, built
     // for the host both without and with `--target`: cargo keeps the units under
     // `<profile>/build/` and `<triple>/<profile>/build/` respectively.
-    const scratch = mkdtempSync(join(tmpdir(), "fdu-target-owner-cargo-"));
+    const scratch = makeScratch("fdu-target-owner-cargo-");
     const crate = join(scratch, "fdu-probe");
     const dependency = join(scratch, "probe-dep");
     mkdirSync(join(crate, "src"), { recursive: true });
@@ -109,7 +125,10 @@ for (const [name, configure] of Object.entries(BUILD_DIRECTORIES)) {
     );
     writeFileSync(join(dependency, "src", "lib.rs"), "pub fn dep() {}\n");
     const manifest = join(crate, "Cargo.toml");
-    const env = { CARGO_TARGET_DIR: join(scratch, "target"), ...configure(scratch) };
+    const env = environment(scratch, build);
+    // Asked before anything is built. The probe is its own workspace, so the guard is
+    // handed the probe's build directory: under a template it is not this checkout's.
+    const { units } = directories(name, scratch, env, manifest);
     const host = hostTriple();
     const layouts = { "<profile>/build": [], "<triple>/<profile>/build": ["--target", host] };
     // Cargo's JSON messages say what it compiled, whatever CARGO_TERM_COLOR (CI's is
@@ -143,9 +162,6 @@ for (const [name, configure] of Object.entries(BUILD_DIRECTORIES)) {
         // Fresh now, so a rebuild below is the guard's doing.
         assert.deepEqual(compiled(layout), { probe: false, dependency: false }, layout);
       }
-      // The probe is its own workspace, so the guard is handed the probe's build
-      // directory: under a template it is not this checkout's.
-      const { build_directory: units } = metadata(env, manifest);
       writeFileSync(join(units, ".fdu-checkout"), "/elsewhere/other-worktree\n");
       const result = guard([`CARGO_UNITS=${units}`], env);
       assert.equal(result.status, 0, result.stderr);
