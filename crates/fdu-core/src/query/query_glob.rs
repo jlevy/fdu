@@ -420,10 +420,7 @@ mod tests {
     fn matches(pattern: &str, path: &str) -> bool {
         let compiled = Pattern::parse(pattern).expect("pattern compiles");
         let relative = PathBuf::from(path);
-        let name = relative
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = relative.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
         compiled.matches(&relative, &name)
     }
 

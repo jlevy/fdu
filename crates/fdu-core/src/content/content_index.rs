@@ -406,10 +406,10 @@ impl ContentIndex {
 
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
         let key = PathKey::new(path);
-        if let Some(previous) = self.files.remove(key.bytes()) {
-            if update_rollups {
-                self.merge_ancestors(&key.0, &previous, false);
-            }
+        if let Some(previous) = self.files.remove(key.bytes())
+            && update_rollups
+        {
+            self.merge_ancestors(&key.0, &previous, false);
         }
         if update_rollups {
             self.merge_ancestors(&key.0, &analysis, true);

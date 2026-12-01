@@ -2959,11 +2959,11 @@ impl Index {
                 continue;
             }
             let op = &observed.op;
-            if let (Some(max_files), Op::Upsert { path, kind, .. }) = (max_files, op) {
-                if self.files_after_upsert(path, *kind) > max_files {
-                    stats.resource_refused = stats.resource_refused.saturating_add(1);
-                    continue;
-                }
+            if let (Some(max_files), Op::Upsert { path, kind, .. }) = (max_files, op)
+                && self.files_after_upsert(path, *kind) > max_files
+            {
+                stats.resource_refused = stats.resource_refused.saturating_add(1);
+                continue;
             }
             match op {
                 Op::Upsert { path, kind, attrs } => {
@@ -3080,11 +3080,11 @@ impl Index {
         for (op_index, (observed, parent)) in prepared.ops.iter().zip(parents.iter()).enumerate() {
             match &observed.op {
                 Op::Upsert { path, kind, attrs } => {
-                    if let Some(max_files) = max_files {
-                        if self.files_after_upsert(path, *kind) > max_files {
-                            stats.resource_refused = stats.resource_refused.saturating_add(1);
-                            continue;
-                        }
+                    if let Some(max_files) = max_files
+                        && self.files_after_upsert(path, *kind) > max_files
+                    {
+                        stats.resource_refused = stats.resource_refused.saturating_add(1);
+                        continue;
                     }
                     let parent = match parent {
                         ResolvedParent::Existing(parent) => *parent,
@@ -3098,10 +3098,10 @@ impl Index {
                     let name = path.file_name().expect("scanner upserts are not root mutations");
                     crate::counters::bump(|counts| counts.upserts += 1);
                     self.upsert_beneath(parent, name, path, *kind, *attrs, &mut stats, effects);
-                    if kind.is_dir() {
-                        if let Some(ids) = &mut applied_ids {
-                            ids[op_index] = self.child(parent, name);
-                        }
+                    if kind.is_dir()
+                        && let Some(ids) = &mut applied_ids
+                    {
+                        ids[op_index] = self.child(parent, name);
                     }
                 }
                 Op::ControlUpsert { .. } | Op::ControlRemove { .. } => {}
@@ -3180,10 +3180,10 @@ impl Index {
                 match transition {
                     DiscoveryTransition::Begin => {
                         for slot in &mut self.arena {
-                            if let Slot::Occupied { entry, .. } = slot {
-                                if entry.kind == EntryKind::Dir {
-                                    entry.directory_mut().children_complete = false;
-                                }
+                            if let Slot::Occupied { entry, .. } = slot
+                                && entry.kind == EntryKind::Dir
+                            {
+                                entry.directory_mut().children_complete = false;
                             }
                         }
                         self.state = IndexState {
@@ -3696,10 +3696,10 @@ impl Index {
     pub(crate) fn set_initial_freshness(&mut self, complete: bool) {
         if complete {
             for slot in &mut self.arena {
-                if let Slot::Occupied { entry, .. } = slot {
-                    if entry.kind == EntryKind::Dir {
-                        entry.directory_mut().children_complete = true;
-                    }
+                if let Slot::Occupied { entry, .. } = slot
+                    && entry.kind == EntryKind::Dir
+                {
+                    entry.directory_mut().children_complete = true;
                 }
             }
         }
@@ -3756,10 +3756,10 @@ impl Index {
             return;
         }
         for slot in &mut self.arena {
-            if let Slot::Occupied { entry, .. } = slot {
-                if entry.kind.is_dir() {
-                    entry.directory_mut().children_complete = false;
-                }
+            if let Slot::Occupied { entry, .. } = slot
+                && entry.kind.is_dir()
+            {
+                entry.directory_mut().children_complete = false;
             }
         }
         let mut failed = Vec::with_capacity(errors.len());
@@ -3988,10 +3988,11 @@ impl Index {
                 .retain(|control| !in_scope(control) || !still_owned(control));
         }
         for error in errors.errors.iter().chain(errors.terminal) {
-            if let Some(control) = crate::control::unreadable_control(&self.root_path, error) {
-                if in_scope(&control) && still_owned(&control) {
-                    self.unreadable_control_paths.insert(control);
-                }
+            if let Some(control) = crate::control::unreadable_control(&self.root_path, error)
+                && in_scope(&control)
+                && still_owned(&control)
+            {
+                self.unreadable_control_paths.insert(control);
             }
         }
         // Each listed directory is recorded on its own listing, complete pass or not: the
@@ -5598,13 +5599,13 @@ impl Index {
                         reconcile_from: PathBuf::new(),
                     })?
             };
-            if let (Op::Upsert { kind, .. }, ResolvedParent::Existing(parent)) = (op, parent) {
-                if path.file_name().is_some_and(|name| {
+            if let (Op::Upsert { kind, .. }, ResolvedParent::Existing(parent)) = (op, parent)
+                && path.file_name().is_some_and(|name| {
                     self.child(parent, name).is_some_and(|child| self.entry(child).kind != *kind)
-                }) {
-                    replaces_kind = true;
-                    continue;
-                }
+                })
+            {
+                replaces_kind = true;
+                continue;
             }
             has_batch_parents |= matches!(parent, ResolvedParent::Earlier(_));
             parents.push(parent);
@@ -6219,18 +6220,12 @@ impl Index {
         // `Scanned` is excluded because it is *stronger* than `Revalidated`: a path
         // walked fresh this session is not improved by a sweep having covered it, and
         // its own scan time is already the right answer.
-        if entry.source >= Source::Revalidated {
-            if let Some(path) = self.path_of(id) {
-                if self.freshness_at(&path) == Freshness::Fresh {
-                    if let Some(verified_at) = self.verified_at(&path) {
-                        return Provenance {
-                            source: Source::Revalidated,
-                            observed_at_ns: verified_at,
-                            status,
-                        };
-                    }
-                }
-            }
+        if entry.source >= Source::Revalidated
+            && let Some(path) = self.path_of(id)
+            && self.freshness_at(&path) == Freshness::Fresh
+            && let Some(verified_at) = self.verified_at(&path)
+        {
+            return Provenance { source: Source::Revalidated, observed_at_ns: verified_at, status };
         }
         Provenance { source: entry.source, observed_at_ns: self.observed_at(entry.source), status }
     }
@@ -6539,10 +6534,10 @@ impl Index {
         // it, its queued descendants included, is rebuilt before it is popped.
         while let Some((depth, id)) = deepest_first.pop() {
             self.rebuild_maxima(id);
-            if let Some(parent) = self.entry(id).parent {
-                if queued.insert(parent) {
-                    deepest_first.push((depth - 1, parent));
-                }
+            if let Some(parent) = self.entry(id).parent
+                && queued.insert(parent)
+            {
+                deepest_first.push((depth - 1, parent));
             }
         }
     }
@@ -6643,11 +6638,11 @@ impl Index {
         // turns the common case into a single path comparison and skips both the
         // component vector and the descent below.
         crate::counters::bump(|c| c.upserts += 1);
-        if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
-            if let Some(parent) = parent_memo.get(dir) {
-                crate::counters::bump(|c| c.parent_memo_hits += 1);
-                return self.upsert_beneath(parent, name, path, kind, attrs, stats, effects);
-            }
+        if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+            && let Some(parent) = parent_memo.get(dir)
+        {
+            crate::counters::bump(|c| c.parent_memo_hits += 1);
+            return self.upsert_beneath(parent, name, path, kind, attrs, stats, effects);
         }
         crate::counters::bump(|c| c.parent_resolutions += 1);
 
@@ -8393,7 +8388,7 @@ mod tests {
 
         assert_eq!(outcome.inserted, 1);
         assert_eq!(retained_total.files, 3);
-        assert!(!retained_history.commits.is_empty());
+        assert_ne!(retained_history.commits, Vec::<crate::Commit>::new());
         assert_eq!(retained_children.expect("src directory").len(), 2);
         assert!(retained_snapshot.lookup(Path::new("concurrent.txt")).is_none());
         assert!(handle.kind(Path::new("concurrent.txt")).expect("query").is_some());
@@ -9330,7 +9325,7 @@ mod tests {
         assert_eq!(stats.updated, 0);
         assert_eq!(index.total(), before);
         assert_eq!(index.clock(), mark);
-        assert!(index.since(mark).commits.is_empty());
+        assert_eq!(index.since(mark).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -9654,7 +9649,7 @@ mod tests {
         let mut index = Index::new("/root");
         let (started, start) = index.begin_reconcile(Path::new("src")).expect("begin");
         let start = start.expect("start commit");
-        assert!(start.changes.is_empty());
+        assert_eq!(start.changes, Vec::<crate::EffectiveChange>::new());
         assert_eq!(
             start.state,
             vec![
@@ -9685,7 +9680,7 @@ mod tests {
             .expect("finish")
             .commit
             .expect("finish commit");
-        assert!(finish.changes.is_empty());
+        assert_eq!(finish.changes, Vec::<crate::EffectiveChange>::new());
         assert_eq!(
             finish.state,
             vec![
@@ -10529,7 +10524,7 @@ mod tests {
         ));
         assert_eq!(index.clock(), before);
         assert_eq!(index.len(), 1);
-        assert!(index.since(before).commits.is_empty());
+        assert_eq!(index.since(before).commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -10615,7 +10610,7 @@ mod tests {
         assert_eq!(outcome.commit.as_ref().expect("committed").changes.len(), 3);
         let since = index.since(Clock::ZERO);
         assert!(since.truncated);
-        assert!(since.commits.is_empty());
+        assert_eq!(since.commits, Vec::<crate::Commit>::new());
     }
 
     #[test]
@@ -10731,7 +10726,10 @@ mod tests {
             }]))
             .expect_err("escaping invalidation");
         assert!(matches!(invalidation_error, crate::Error::PathEscapesRoot(_)));
-        assert!(index.take_pending_invalidations().is_empty());
+        assert_eq!(
+            index.take_pending_invalidations(),
+            Vec::<(std::path::PathBuf, crate::InvalidateReason)>::new()
+        );
         assert_eq!(index.freshness(), Freshness::Fresh);
     }
 
@@ -12052,7 +12050,7 @@ mod tests {
             )
             .expect("finish superseded older pass");
 
-        assert!(index.issues().is_empty());
+        assert_eq!(index.issues(), []);
         assert_eq!(index.state.coverage, Coverage::Complete);
         assert_eq!(index.state.freshness, Freshness::Fresh);
     }

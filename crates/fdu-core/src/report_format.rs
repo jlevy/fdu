@@ -3000,7 +3000,7 @@ pub fn human_count_u128(value: u128) -> String {
     let digits = value.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, byte) in digits.bytes().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(char::from(byte));
@@ -4220,13 +4220,13 @@ mod tests {
             for sections in [false, true] {
                 let mut json = SchemaCheck::report(JsonSink::pretty(), false, sections);
                 emit_report(&mut json, &report, sections);
-                assert!(!json.finish().is_empty());
+                assert_ne!(json.finish(), "");
                 let mut line = SchemaCheck::report(JsonSink::line(), false, sections);
                 emit_report(&mut line, &report, sections);
-                assert!(!line.finish().is_empty());
+                assert_ne!(line.finish(), "");
                 let mut yaml = SchemaCheck::report(YamlSink::new(), false, sections);
                 emit_report(&mut yaml, &report, sections);
-                assert!(!yaml.finish().is_empty());
+                assert_ne!(yaml.finish(), "");
             }
         }
     }
@@ -4584,7 +4584,7 @@ mod tests {
             ..Query::default()
         };
         let mut request = crate::test_support::read_of(&index, query);
-        request.now = UNIX_EPOCH + Duration::from_secs(40 * 86_400);
+        request.now = UNIX_EPOCH + Duration::from_hours(40 * 24);
         let provenance = Provenance {
             scan_started_at: None,
             generated_at: request.now,
@@ -5041,7 +5041,7 @@ mod tests {
                 .expect("report");
         assert!(render(&blind_report, Format::Json, false).contains("\"ignore_rules\": null"));
         assert!(render(&blind_report, Format::Yaml, false).contains("\nignore_rules: null\n"));
-        assert!(blind_report.notes.is_empty());
+        assert_eq!(blind_report.notes, Vec::<String>::new());
 
         let mut observed =
             Index::new_with_scope("/root", crate::test_support::observing_controls());
@@ -6353,7 +6353,7 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
-        assert!(output.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output), "");
         let summary = fixture(&[ViewSpec::Summary]);
         assert_eq!(
             render_with_options(&summary, Format::Text, excessive).expect("no tree bar"),

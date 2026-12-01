@@ -675,10 +675,10 @@ pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
         }
     }
     for status in &listed {
-        if let CacheState::Leftover(kind) = status.state {
-            if clear_leftover(&status.path, kind)? {
-                summary.leftovers += 1;
-            }
+        if let CacheState::Leftover(kind) = status.state
+            && clear_leftover(&status.path, kind)?
+        {
+            summary.leftovers += 1;
         }
     }
     Ok(summary)
@@ -877,7 +877,10 @@ mod tests {
 
         assert!(clear_cache(&truncated).expect("clear one"), "a truncated snapshot is still fdu's");
         assert_eq!(clear_all_caches(cache.path()).expect("clear").snapshots, 5);
-        assert!(list_caches(cache.path()).expect("list").is_empty());
+        assert_eq!(
+            list_caches(cache.path()).expect("list"),
+            Vec::<crate::cache::CacheStatus>::new()
+        );
     }
 
     #[test]
@@ -1233,7 +1236,7 @@ mod tests {
     fn clearing_is_idempotent_and_an_absent_directory_is_empty() {
         let cache = tempfile::tempdir().expect("cache");
         let missing = cache.path().join("does-not-exist");
-        assert!(list_caches(&missing).expect("list").is_empty());
+        assert_eq!(list_caches(&missing).expect("list"), Vec::<crate::cache::CacheStatus>::new());
         assert!(clear_all_caches(&missing).expect("clear").is_empty());
         let absent = missing.join(layout_name(1));
         assert!(!clear_cache(&absent).expect("clear"));

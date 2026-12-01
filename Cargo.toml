@@ -4,7 +4,7 @@ members = ["crates/fdu-core", "crates/fdu", "crates/fdu-py"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/jlevy/fdu"
 authors = ["fdu contributors"]
@@ -22,10 +22,18 @@ must_use_candidate = "allow"
 too_many_lines = "allow"
 unwrap_used = "deny"
 
+# No `warnings = "deny"` here. These lints are copied into the published crates and the
+# source distribution. Cargo caps the lints of a crate it downloads, but wherever it
+# builds one from a local path (the source distribution, a path dependency, an unpacked
+# crate) a user's newer Rust turns each warning it adds (a new lint, a deprecation) into
+# a failed build: fdu 0.6.0's source distribution failed that way on Rust 1.100. Builds
+# in this checkout deny warnings through `.cargo/config.toml`, and CI through RUSTFLAGS;
+# neither reaches a user. The same goes for `deprecated` and every lint group: only the
+# two fixed rules below may deny, and the release inspector's DENIABLE_RUST_LINTS
+# (scripts/release/inspect_artifacts.py) refuses any other.
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "deny"
-warnings = "deny"
 
 [profile.release]
 opt-level = 3

@@ -2635,7 +2635,7 @@ mod tests {
             ProgressIo::inert(),
         );
         assert_eq!(status, 2);
-        assert!(out.is_empty());
+        assert_eq!(String::from_utf8_lossy(&out), "");
         assert_eq!(
             String::from_utf8(err).expect("UTF-8 diagnostics"),
             "fdu: --ignored=only needs .gitignore classification, and --no-gitignore turned it \
@@ -2811,8 +2811,8 @@ mod tests {
     #[test]
     fn an_interval_parses_without_overflowing_any_platforms_clock() {
         assert_eq!(parse_duration("2s").expect("seconds"), Duration::from_secs(2));
-        assert_eq!(parse_duration("1h30m").expect("compound"), Duration::from_secs(5_400));
-        assert_eq!(parse_duration("1w").expect("weeks"), Duration::from_secs(604_800));
+        assert_eq!(parse_duration("1h30m").expect("compound"), Duration::from_mins(90));
+        assert_eq!(parse_duration("1w").expect("weeks"), Duration::from_hours(7 * 24));
         assert_eq!(parse_duration("200ms").expect("milliseconds"), Duration::from_millis(200));
         assert!(parse_duration("0.2s").is_err(), "a fractional age stays rejected");
         assert!(parse_duration("banana").is_err(), "a non-duration must be rejected, not parsed");
@@ -2922,7 +2922,7 @@ mod tests {
         assert_eq!(help_status, 0);
         assert_eq!(bare_out, help_out, "bare fdu should be exactly the long-help surface");
         assert!(bare_err.is_empty(), "help belongs on stdout");
-        assert!(help_err.is_empty());
+        assert_eq!(String::from_utf8_lossy(&help_err), "");
         let bare_help = String::from_utf8(bare_out).expect("help is UTF-8");
         assert!(bare_help.contains("Usage: fdu"));
         assert!(
@@ -2994,7 +2994,7 @@ mod tests {
             inner.as_os_str(),
         ]);
         assert_eq!(status, 2, "{err}");
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(
             err.contains(&format!(
                 "{} is inside {}; name one or the other",
@@ -3579,7 +3579,7 @@ mod tests {
     fn an_explicit_view_overrides_the_derived_default() {
         let resolved = resolve_views(Some("tree"), AnalysisSet::ALL).expect("resolve");
         assert_eq!(resolved.selected, vec![ViewSpec::Tree]);
-        assert!(resolved.omitted.is_empty());
+        assert_eq!(resolved.omitted, Vec::<fdu_core::query::ViewSpec>::new());
     }
 
     #[test]
@@ -3593,7 +3593,7 @@ mod tests {
         assert!(!bare.selected.contains(&ViewSpec::Documents));
 
         let analyzed = resolve_views(Some("full"), AnalysisSet::ALL).expect("resolve");
-        assert!(analyzed.omitted.is_empty());
+        assert_eq!(analyzed.omitted, Vec::<fdu_core::query::ViewSpec>::new());
         // `full` is the summary views: both bounded presets are in, and the unbounded
         // enumeration is out, because an enumeration inside a digest destroys the digest.
         assert!(analyzed.selected.contains(&ViewSpec::Largest));
@@ -3809,7 +3809,7 @@ mod tests {
             ProgressIo::inert(),
         )
         .expect("quiet JSON report");
-        assert!(json_diagnostic.is_empty());
+        assert_eq!(String::from_utf8_lossy(&json_diagnostic), "");
         let json = String::from_utf8(json_out).expect("UTF-8 JSON");
         assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
         assert!(json.contains("\"schema\": \"fdu.report/12\""));
@@ -4431,7 +4431,7 @@ mod tests {
                 ProgressIo::inert(),
             );
             assert_eq!(status, 1);
-            assert!(out.is_empty());
+            assert_eq!(String::from_utf8_lossy(&out), "");
             assert_eq!(err.contains(&0x1b), colored);
         }
     }
@@ -4446,7 +4446,7 @@ mod tests {
             anyhow::Error::new(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"))
                 .context("render output");
         assert_eq!(finish(Err(broken_pipe), &mut diagnostic, false), 0);
-        assert!(diagnostic.is_empty());
+        assert_eq!(String::from_utf8_lossy(&diagnostic), "");
 
         let args = [OsString::from("fdu"), OsString::from("--help")];
         assert_eq!(
@@ -4530,7 +4530,7 @@ mod tests {
             ProgressIo::inert(),
         );
         assert_eq!(status, 2, "a value outside the grammar is a usage error");
-        assert!(out.is_empty());
+        assert_eq!(String::from_utf8_lossy(&out), "");
         let err = String::from_utf8(err).expect("UTF-8 diagnostics");
         assert!(err.contains("invalid value 'sometimes' for '--progress <WHEN>'"), "{err}");
     }
@@ -4675,7 +4675,7 @@ mod tests {
             run_with_io(&args, &mut out, &mut err.clone(), true, &interactive, shipped()),
             0
         );
-        assert!(!out.is_empty());
+        assert_ne!(String::from_utf8_lossy(&out), "");
         assert!(err.contents().is_empty(), "{:?}", err.text());
 
         let root = tempfile::tempdir().expect("tempdir");

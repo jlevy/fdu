@@ -87,6 +87,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
   exhaustive match over it needs the new arm.
 
+- **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
+  release `rust-toolchain.toml` pins and every CI job builds with.
+  The floor now moves with that pin, to each stable Rust release once it has been public
+  for 14 days. Wheels need no Rust, so this concerns only source builds.
+  The lock takes notify 8.2.2 and notify-types 2.3.1, which the old 1.85 floor held
+  back.
+
 ### Fixed
 
 - A resumed tree page over an opened root (Rust `ReadProjection::Continue`, Python
@@ -161,6 +168,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `observation_gap` error, and its subtree `stale`, until the directory is watched or
   removed. Such a failure was reported as `WatchOverflow`, and its subtree read fresh
   again once it was reconciled.
+
+- **Build and packaging.** Source builds work on every stable Rust from the floor up.
+  fdu 0.6.0’s Python source distribution failed to build on Rust 1.100, the first
+  release after it, as did a build of its source tree: the published manifests turned
+  every compiler warning into an error, and fdu called `fetch_update`, which Rust 1.100
+  deprecates. `cargo install fdu` was unaffected, because Cargo caps the lints of a crate
+  it downloads. The manifests now leave warnings as warnings (the repository still denies
+  them in its own builds and CI), fdu calls `update` and `try_update` instead, and CI
+  builds the source distribution as an installer does on the newest stable Rust and on a
+  beta.
 
 ## [0.6.0] - 2026-11-12
 

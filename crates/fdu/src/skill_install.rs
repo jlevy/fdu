@@ -136,10 +136,10 @@ pub(crate) fn install(content: &str, targets: &[PathBuf]) -> Result<Vec<Outcome>
             Some(_) => Action::Updated,
             None => Action::Installed,
         };
-        if action != Action::Unchanged {
-            if let Err(source) = replace(target, content) {
-                return Err(InstallError::Io { path: target.clone(), source, completed: outcomes });
-            }
+        if action != Action::Unchanged
+            && let Err(source) = replace(target, content)
+        {
+            return Err(InstallError::Io { path: target.clone(), source, completed: outcomes });
         }
         outcomes.push(Outcome { action, path: target.clone() });
     }
