@@ -37,8 +37,8 @@ use crate::engine_contract::{
 };
 use crate::execution::TreeRetention;
 use crate::index::{
-    DetachedIndexBuilder, Index, IndexHandle, ReconcileErrors, ReconcileFinish,
-    collect_child_expectations,
+    DetachedIndexBuilder, Index, IndexHandle, ReconcileAnnouncement, ReconcileClose,
+    ReconcileErrors, ReconcileFinish, collect_child_expectations,
 };
 use crate::query::ScopeAxis;
 use crate::stored_state::{ControlTierIdentity, EntryScope, EntryTierIdentity, SnapshotIdentity};
@@ -1274,6 +1274,32 @@ impl ReconcileTarget<'_> {
             Self::Controlled { handle, control } => {
                 control.check_active()?;
                 handle.begin_reconcile(path)
+            }
+        }
+    }
+
+    fn begin_reconciles(
+        &mut self,
+        paths: &[PathBuf],
+        announce: ReconcileAnnouncement,
+    ) -> Result<(Vec<u64>, Option<Commit>)> {
+        match self {
+            Self::Direct(index) => index.begin_reconciles(paths, announce),
+            Self::Shared(handle) => handle.begin_reconciles(paths, announce),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.begin_reconciles(paths, announce)
+            }
+        }
+    }
+
+    fn finish_reconciles(&mut self, closes: &[ReconcileClose<'_>]) -> Result<ReconcileFinish> {
+        match self {
+            Self::Direct(index) => index.finish_reconciles(closes),
+            Self::Shared(handle) => handle.finish_reconciles(closes),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.finish_reconciles(closes)
             }
         }
     }
@@ -5927,14 +5953,14 @@ fn reconcile_paths_target(
         return Ok(report);
     }
 
-    let mut opened = Vec::with_capacity(walked.len());
-    for subtree in walked {
-        let (started_at, commit) = target.begin_reconcile(&subtree)?;
-        if let Some(commit) = commit.as_ref() {
-            sink(commit);
-        }
-        opened.push((subtree, started_at));
+    // One commit announces every walk that re-verifies a retained directory, and none is
+    // spent on a path verified in one step (fdu-37a3).
+    let (epochs, commit) =
+        target.begin_reconciles(&walked, ReconcileAnnouncement::RetainedDirectories)?;
+    if let Some(commit) = commit.as_ref() {
+        sink(commit);
     }
+    let opened: Vec<(PathBuf, u64)> = walked.into_iter().zip(epochs).collect();
 
     // Each subtree closes on its own walk's outcome, so a subtree that could not be read
     // neither marks a verified sibling partial nor withholds the completeness its listing
@@ -5973,24 +5999,28 @@ fn reconcile_paths_target(
     let root = target.root_path()?;
     normalize_walk_errors(&root, &mut report.reconciliation.scan.errors);
     let failed_paths = failure_paths(target, &report.reconciliation.scan.errors)?;
-    for ((subtree, started_at), (complete, disproves_old)) in opened.into_iter().zip(outcomes) {
-        let commit = target.finish_reconcile(
-            &subtree,
-            started_at,
+    // Every pass closes in one commit, each on its own walk's outcome.
+    let closes: Vec<ReconcileClose<'_>> = opened
+        .iter()
+        .zip(outcomes)
+        .map(|((subtree, started_at), (complete, disproves_old))| ReconcileClose {
+            path: subtree,
+            started_at: *started_at,
             complete,
-            &listed_incomplete,
-            &failed_paths,
-            ReconcileErrors {
+            listed_incomplete: &listed_incomplete,
+            failed_paths: &failed_paths,
+            errors: ReconcileErrors {
                 errors: &report.reconciliation.scan.errors,
                 terminal: failure.as_ref(),
                 disproves_old,
             },
-        )?;
-        if let Some(commit) = commit.commit.as_ref() {
-            sink(commit);
-        }
-        report.reconciliation.retry_required |= commit.retry;
+        })
+        .collect();
+    let finished = target.finish_reconciles(&closes)?;
+    if let Some(commit) = finished.commit.as_ref() {
+        sink(commit);
     }
+    report.reconciliation.retry_required |= finished.retry;
 
     match failure {
         Some(error) => Err(error),

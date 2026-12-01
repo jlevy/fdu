@@ -721,6 +721,16 @@ Refresh cannot bypass admission, control files, resource budgets, or commit trut
 Its result reports accepted and rejected paths, terminal version and state, commit range
 or exact changes, bounded work, and issues.
 
+A refresh publishes what its walks find, then closes every pass in one commit that
+records each verified path.
+It announces a pass first, marking its scope reconciling, only where the pass walks a
+directory the root holds: that walk re-verifies retained descendants and can commit what
+it finds in several steps, and every such pass shares one announcing commit.
+A file, a symlink, or a path the root does not hold is verified in one step, and a
+directory that replaces one is a freshly listed subtree, incomplete until listed rather
+than stale. So a refresh that walks no directory and finds nothing changed moves the
+version once, and every version-keyed cache and pin downstream with it.
+
 #### Native Observation
 
 Filesystem events are scheduling hints, not facts.

@@ -458,9 +458,11 @@ fn coherent_projections_and_continuations() -> SessionTrace {
 }
 
 fn journal_and_observation_recovery() -> SessionTrace {
-    // Each refreshed file costs its refresh about three small commits, a little over 2 KiB
-    // of journal together, so this many overflow the minimum budget with room to spare.
-    const BULK_FILES: usize = 32;
+    // Each new file costs its refresh one small commit, about 800 bytes of journal, and the
+    // refresh's one closing commit names every file again, so this many overflow the
+    // minimum budget with room to spare. A refresh no longer brackets a file in two more
+    // state-only commits (fdu-37a3), which is why it takes four times the files it did.
+    const BULK_FILES: usize = 128;
     let root = tempfile::tempdir().expect("observation root");
     let scripts = tempfile::tempdir().expect("observation scripts");
     let script = scripts.path().join("events.script");

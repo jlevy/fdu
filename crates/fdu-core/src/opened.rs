@@ -427,6 +427,14 @@ impl OpenedIndex {
     /// by an accepted ancestor cost no second walk, and an empty set is a no-op. The
     /// returned `(after, version]` interval is safe as the next journal boundary even
     /// when another producer committed concurrently.
+    ///
+    /// A refresh commits what it finds and then closes in one commit that records each
+    /// verified path. Only a walk of a directory the root holds is announced first, in one
+    /// commit marking those scopes [`crate::Freshness::Reconciling`], because only such a
+    /// walk re-verifies retained descendants and can commit in several steps. A file, a
+    /// symlink, or a path the root does not hold is verified in one step, so a refresh that
+    /// walks no directory and finds nothing changed moves the version once, with no fact
+    /// changed.
     pub fn refresh(&self, paths: &[PathBuf]) -> Result<crate::RefreshResult> {
         let _active = self.state.begin_refresh()?;
         if paths.len() > MAX_REFRESH_PATHS {
@@ -6075,6 +6083,151 @@ mod tests {
         assert_eq!(result.work.observations, 1, "the verified observation is still work");
         assert_eq!(result.work.unchanged, 1, "the matching fact is reported as unchanged");
         assert_eq!(result.work.stale, 0);
+        opened.close().expect("close");
+    }
+
+    /// The commits a refresh published, read back from the journal.
+    fn refresh_commits(opened: &OpenedIndex, paths: &[&str]) -> Vec<crate::Commit> {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let result = opened.refresh(&paths).expect("refresh");
+        let poll = opened
+            .changes(crate::ChangeRequest {
+                after: result.after,
+                timeout: std::time::Duration::ZERO,
+            })
+            .expect("refresh commits");
+        match poll.outcome {
+            crate::ChangeOutcome::Changes { commits, .. } => {
+                assert_eq!(
+                    commits.last().map(|commit| commit.clock),
+                    Some(result.version.sequence)
+                );
+                commits
+            }
+            crate::ChangeOutcome::Idle => Vec::new(),
+            crate::ChangeOutcome::Reset { .. } => panic!("the journal lost the refresh"),
+        }
+    }
+
+    fn quiet_fixture() -> (tempfile::TempDir, OpenedIndex) {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("stable.txt"), b"stable").expect("fixture");
+        std::fs::create_dir_all(root.path().join("d/e")).expect("fixture directories");
+        std::fs::write(root.path().join("d/inner.txt"), b"inner").expect("fixture");
+        std::fs::write(root.path().join("d/e/deep.txt"), b"deep").expect("fixture");
+        std::fs::create_dir(root.path().join("f")).expect("fixture directory");
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        (root, opened)
+    }
+
+    /// A refresh that walks no directory and finds nothing changed moves the version once.
+    ///
+    /// Every path it names is verified in one step, a file stated or a missing path found
+    /// absent, so there is nothing in progress to announce: the freshness bracket, fresh to
+    /// reconciling and back, used to cost two state-only commits per path, and each moved
+    /// every version-keyed cache downstream. Now one commit records that the set was
+    /// verified, and no fact changes.
+    #[test]
+    fn a_refresh_that_finds_nothing_changed_commits_once() {
+        let (_root, opened) = quiet_fixture();
+        let commits = refresh_commits(&opened, &["stable.txt", "d/inner.txt", "missing.txt"]);
+
+        assert_eq!(commits.len(), 1, "{commits:#?}");
+        let commit = &commits[0];
+        assert!(commit.changes.is_empty(), "a fact changed: {:?}", commit.changes);
+        assert_eq!(
+            commit.state,
+            ["d/inner.txt", "missing.txt", "stable.txt"]
+                .map(|path| crate::StateTransition::Verified { path: PathBuf::from(path) }),
+            "only the verification is recorded, with no freshness bracket"
+        );
+        assert_eq!(opened.state.index.state().expect("state").freshness, crate::Freshness::Fresh);
+        opened.close().expect("close");
+    }
+
+    /// A refresh that walks retained directories announces the walk once and closes it
+    /// once, whatever it names: the bracket stays, because a walk can commit what it finds
+    /// in several steps, but every directory shares one opening and one closing commit.
+    #[test]
+    fn a_refresh_that_walks_directories_brackets_them_in_one_pair_of_commits() {
+        let (_root, opened) = quiet_fixture();
+        let commits = refresh_commits(&opened, &["d", "f", "stable.txt"]);
+
+        assert_eq!(commits.len(), 2, "{commits:#?}");
+        assert!(commits.iter().all(|commit| commit.changes.is_empty()));
+        let freshness = |commit: &crate::Commit| {
+            commit
+                .state
+                .iter()
+                .filter_map(|transition| match transition {
+                    crate::StateTransition::Freshness { path, current, .. } => {
+                        Some((path.clone(), *current))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            freshness(&commits[0]),
+            [
+                (PathBuf::from("d"), crate::Freshness::Reconciling),
+                (PathBuf::from("f"), crate::Freshness::Reconciling)
+            ],
+            "only the directories are announced"
+        );
+        assert_eq!(
+            freshness(&commits[1]),
+            [
+                (PathBuf::from("d"), crate::Freshness::Fresh),
+                (PathBuf::from("f"), crate::Freshness::Fresh)
+            ]
+        );
+        for path in ["d", "f", "stable.txt"] {
+            assert!(
+                commits[1]
+                    .state
+                    .contains(&crate::StateTransition::Verified { path: PathBuf::from(path) }),
+                "{path} was not recorded verified: {:?}",
+                commits[1].state
+            );
+        }
+        opened.close().expect("close");
+    }
+
+    /// A refresh that finds a change still commits it, and a file it changed is verified in
+    /// the same refresh: the fact, then the verification, and no bracket around a stat.
+    #[test]
+    fn a_refresh_that_finds_a_changed_file_commits_the_change_then_its_verification() {
+        let (root, opened) = quiet_fixture();
+        std::fs::write(root.path().join("stable.txt"), b"changed and longer").expect("change");
+        let commits = refresh_commits(&opened, &["stable.txt", "d/inner.txt"]);
+
+        assert_eq!(commits.len(), 2, "{commits:#?}");
+        assert!(matches!(
+            commits[0].changes.as_slice(),
+            [crate::EffectiveChange::Updated { path, .. }] if path == Path::new("stable.txt")
+        ));
+        assert!(commits[1].changes.is_empty());
+        assert!(
+            commits
+                .iter()
+                .flat_map(|commit| &commit.state)
+                .all(|transition| !matches!(transition, crate::StateTransition::Freshness { .. }))
+        );
+        let read = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Lookup {
+                    path: PathBuf::from("stable.txt"),
+                }],
+                ..crate::ReadRequest::default()
+            })
+            .expect("read");
+        let crate::ProjectionResult::Lookup(crate::Knowledge::Present(entry)) = &read.results[0]
+        else {
+            panic!("lookup: {:?}", read.results[0]);
+        };
+        assert_eq!(entry.attrs.size, 18);
         opened.close().expect("close");
     }
 
