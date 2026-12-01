@@ -200,10 +200,16 @@ impl OpenOptions {
 ///
 /// # Bounds
 ///
-/// Every operation is bounded, and each bound is a public constant, so a caller sizes its
-/// requests from these values rather than copying them. Python exports the same names
+/// Every request is bounded in what it may name, every read in its work allowance, and the
+/// continuations, commit impacts, issues, and journal kept beside the index in what they
+/// may retain. Each such bound, or for the journal its minimum and default, is a public
+/// constant, so a caller sizes its requests from these values rather than copying them. Python exports the same names
 /// from `fdu.opened`. A request past an input bound is refused whole with a typed error
 /// naming the limit, never truncated.
+///
+/// Two costs have no constant. Discovery retains every entry under the root unless
+/// [`DiscoveryBudget::max_files`] caps its regular files, and a [`Self::refresh`] of a
+/// directory walks that whole subtree, since only the number of paths it names is bounded.
 ///
 /// | Constant | Bounds |
 /// | --- | --- |
