@@ -3,18 +3,22 @@ type: is
 id: is-01m8qew4rds6tq6n11byw1efyx
 title: Migrate to notify 9 once it clears the cool-off (2026-12-05)
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+delegate: claude-code@vm
 labels:
   - watch
   - dependencies
 dependencies: []
 parent_id: is-01m8pvv98qtse81qex61mre9b8
 deferred_until: 2026-12-05T00:00:00.000Z
+hold: null
+hold_until: null
 created_at: 2026-12-01T00:08:04.109Z
-updated_at: 2026-12-01T01:08:30.862Z
+updated_at: 2026-12-01T03:04:06.953Z
+started_at: 2026-12-01T03:04:06.953Z
 ---
 notify 9.0.0 was published to crates.io on 2026-11-21 (rust-version 1.91) and clears the repository's 14-day cool-off on 2026-12-05; do not take it before then (SUPPLY-CHAIN-SECURITY.md). The toolchain-floor change (branch claude/fdu-toolchain-modern) raised fdu's floor to Rust 1.100 and moved the lock to notify 8.2.2 and notify-types 2.3.1, so the floor no longer blocks 9; only the cool-off does.
 
