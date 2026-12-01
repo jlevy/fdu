@@ -40,8 +40,8 @@ its final head is recorded on it.
 
 ## Setup
 
-- A checkout of the pull request’s head, with its own Cargo target directory, as
-  [AGENTS.md](../../../AGENTS.md#build-and-test) requires, owned by your ordinary user.
+- A checkout of the pull request’s head, owned by your ordinary user, with Cargo
+  directories of its own as [AGENTS.md](../../../AGENTS.md#build-and-test) requires.
 - The [toolchain versions](../../../AGENTS.md#toolchain-versions): uv at the Makefile’s
   floor, the Rust `rust-toolchain.toml` pins, and the rustup targets `make cross-lint`
   checks.
@@ -76,7 +76,7 @@ git -C <checkout> fetch origin && git -C <checkout> checkout --detach "$HEAD"
 ### 1. The stability pass on the pull request’s head, unprivileged
 
 The [stability pass](release-process.md#stability-pass) runs on any commit, in a clean
-worktree with its own Cargo target directory.
+worktree with Cargo directories of its own.
 Run it from the checkout, whose relative script path the command uses, as your ordinary
 user, with neither waiver set, so its `make check` runs every permission fixture and
 native watch test, and the correctness runbook’s refusal pass and its break are refused
