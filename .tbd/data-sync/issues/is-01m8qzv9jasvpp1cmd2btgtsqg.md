@@ -5,7 +5,7 @@ title: "Address stack #228 follow-up reviews: PR #220 review D, #230 review B, #
 kind: task
 status: in_progress
 priority: 1
-version: 10
+version: 11
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -21,7 +21,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-01T05:04:42.058Z
-updated_at: 2026-12-01T05:05:14.956Z
+updated_at: 2026-12-01T07:23:33.167Z
 started_at: 2026-12-01T05:05:14.956Z
 ---
 Follow-up review findings on formal stack #228 (#220 -> #230 -> #231 -> #232 -> #233 -> #234 -> #235). Reviews: https://github.com/jlevy/fdu/pull/220#issuecomment-7300776567 (D), https://github.com/jlevy/fdu/pull/230#issuecomment-7300776845 (B), https://github.com/jlevy/fdu/pull/231#issuecomment-7300777099 (B), https://github.com/jlevy/fdu/pull/233#issuecomment-7300807189 (F), https://github.com/jlevy/fdu/pull/235#issuecomment-7300807725 (H).
+
+## Notes
+
+All findings fixed and verified locally; stack merged onto main 6deb48af (Rust 1.100) per the coordinator; make check passed at becf3b68 on 1.100. Push refused by the session's permission classifier, so nothing is on GitHub yet and no disposition replies are posted (drafts disp-220/230/231/233/235.md and PR body drafts newbody-*.md in the session scratchpad). Local heads: 219 e81ae70b, 220 2a764155, 230 f9adfda3, 231 4898b190, 232 4f0de1e0, 233 cbfb599d, 234 63700ef3, 235 becf3b68.
