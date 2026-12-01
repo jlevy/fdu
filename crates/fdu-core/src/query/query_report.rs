@@ -1485,7 +1485,8 @@ pub enum Section {
         /// last; zero for every other view, and whenever the ranking passed over nothing.
         ///
         /// The ranking states itself as a bound does: the rows are what the ranking chose,
-        /// and this says how many newer ignored files it passed over to choose them. Machine
+        /// and this says how many ignored files it passed over to choose them, newer ones,
+        /// or older under [`Selection::reverse`](crate::query::Selection::reverse). Machine
         /// output names it `ignored_demoted` where it is not zero.
         ignored_demoted: usize,
     },
