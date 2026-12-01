@@ -4,8 +4,10 @@
 //
 // .cargo/config.toml denies warnings for every build in this checkout, but cargo takes its
 // flags from one source: RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, or a
-// CARGO_TARGET_<triple>_RUSTFLAGS in the environment replaces that setting, even when it
-// is empty. (CARGO_BUILD_RUSTFLAGS is the file's own setting, and adds to it.)
+// CARGO_TARGET_<triple>_RUSTFLAGS in the environment replaces that setting. An empty
+// RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaces it too; an empty per-target variable does
+// not, and leaves the file's flags in place. (CARGO_BUILD_RUSTFLAGS is the file's own
+// setting, and adds to it.)
 // `make clippy` passes `-D warnings` itself; the test targets rely on the file, so under,
 // say, RUSTFLAGS="-C target-cpu=native" they would pass a warning that CI, whose RUSTFLAGS
 // carries `-D warnings`, refuses, and `make check` would stop predicting CI. The
@@ -18,17 +20,33 @@
 import { pathToFileURL } from "node:url";
 
 const REPLACING = /^(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS)$/;
+const PER_TARGET = /^CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS$/;
+
+// Unicode White_Space, the property Rust's `str::trim` and `split_whitespace` use.
+// JavaScript's `trim` and `\s` differ from it (U+FEFF is whitespace to them, U+0085 is
+// not), so they would accept flags cargo reads differently.
+const WHITE_SPACE = /\p{White_Space}+/u;
+const EDGE_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 /**
- * Split one flags variable into the arguments rustc receives: CARGO_ENCODED_RUSTFLAGS on
- * the ASCII unit separator, so an argument may hold a space, and the others on the ASCII
- * space alone, as cargo splits them. A tab or newline stays inside its argument, so
- * `-D<tab>warnings` is one argument that denies nothing (review C4 on #236).
+ * Split one flags variable into the arguments rustc receives, as cargo 1.100 does:
+ * CARGO_ENCODED_RUSTFLAGS on the ASCII unit separator, so an argument may hold a space;
+ * RUSTFLAGS on the ASCII space, each piece trimmed of whitespace, so `-D<tab>warnings` is
+ * one argument that denies nothing; and a per-target variable, a configuration list, on
+ * any whitespace (reviews C4 and D1 on #236).
  */
 export function rustflagArguments(name, value) {
-  return name === "CARGO_ENCODED_RUSTFLAGS"
-    ? value.split("\x1f")
-    : value.split(" ").filter((argument) => argument !== "");
+  if (name === "CARGO_ENCODED_RUSTFLAGS") return value.split("\x1f");
+  const pieces =
+    name === "RUSTFLAGS"
+      ? value.split(" ").map((piece) => piece.replace(EDGE_WHITE_SPACE, ""))
+      : value.split(WHITE_SPACE);
+  return pieces.filter((argument) => argument !== "");
+}
+
+/** A value as one readable line: control characters and the encoded separator escaped. */
+function shown(value) {
+  return JSON.stringify(value).slice(1, -1);
 }
 
 /** Whether rustc arguments make warnings errors, in any of the spellings rustc accepts. */
@@ -49,11 +67,13 @@ export function deniesWarnings(args) {
 export function warningsPolicyViolations(environment) {
   return Object.entries(environment)
     .filter(([name, value]) => REPLACING.test(name) && typeof value === "string")
+    // An empty per-target variable leaves the file's flags in place (review D2 on #236).
+    .filter(([name, value]) => !(PER_TARGET.test(name) && rustflagArguments(name, value).length === 0))
     .filter(([name, value]) => !deniesWarnings(rustflagArguments(name, value)))
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(
       ([name, value]) =>
-        `${name}="${value.replaceAll("\x1f", " ")}" replaces the -D warnings in .cargo/config.toml.`,
+        `${name}="${shown(value)}" replaces the -D warnings in .cargo/config.toml.`,
     );
 }
 

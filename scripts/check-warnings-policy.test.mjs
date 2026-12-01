@@ -21,6 +21,12 @@ const KEEPS = {
   "a per-target -Dwarnings": { [TARGET_RUSTFLAGS]: "-Dwarnings" },
   "CARGO_BUILD_RUSTFLAGS without it": { CARGO_BUILD_RUSTFLAGS: "-C debuginfo=0" },
   "an unrelated flags variable": { RUSTDOCFLAGS: "" },
+  // Cargo trims each RUSTFLAGS piece and splits a per-target variable on any whitespace
+  // (review D1 on #236), and an empty per-target variable replaces nothing (D2).
+  "a RUSTFLAGS read from a CRLF file": { RUSTFLAGS: "-D warnings\r" },
+  "a tab after the space in RUSTFLAGS": { RUSTFLAGS: "-D \twarnings" },
+  "a per-target -D and warnings separated by a tab": { [TARGET_RUSTFLAGS]: "-D\twarnings" },
+  "an empty per-target variable": { [TARGET_RUSTFLAGS]: "" },
 };
 
 // Each environment replaces the file's flags with a set that does not deny warnings.
@@ -40,9 +46,13 @@ const DROPS = {
   // neighbours into one argument that denies nothing (review C4 on #236).
   "-D and warnings separated by a tab": [{ RUSTFLAGS: "-D\twarnings" }, ["RUSTFLAGS"]],
   "-D and warnings separated by a newline": [{ RUSTFLAGS: "-D\nwarnings" }, ["RUSTFLAGS"]],
+  // A no-break space is not one cargo splits RUSTFLAGS on, and a byte-order mark is not
+  // White_Space, so String.prototype.trim would wrongly accept it.
+  "-D and warnings separated by a no-break space": [{ RUSTFLAGS: "-D\u00a0warnings" }, ["RUSTFLAGS"]],
+  "a byte-order mark after warnings": [{ RUSTFLAGS: "-D warnings\ufeff" }, ["RUSTFLAGS"]],
   "a per-target variable without it": [{ [TARGET_RUSTFLAGS]: "-C debuginfo=0" }, [TARGET_RUSTFLAGS]],
   "one good variable beside two bad": [
-    { RUSTFLAGS: "-D warnings", CARGO_ENCODED_RUSTFLAGS: "", [TARGET_RUSTFLAGS]: "" },
+    { RUSTFLAGS: "-D warnings", CARGO_ENCODED_RUSTFLAGS: "", [TARGET_RUSTFLAGS]: "-C debuginfo=0" },
     ["CARGO_ENCODED_RUSTFLAGS", TARGET_RUSTFLAGS],
   ],
 };
