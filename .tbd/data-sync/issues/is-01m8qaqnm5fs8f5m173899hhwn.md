@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01m8qaqnm5fs8f5m173899hhwn
-title: Decide how public request and value structs evolve before item 6, U8, and U1
+title: "Public types evolve per Q3: mark every extended exhaustive public type #[non_exhaustive], with constructors, once, before item 6, U1, U8, G16, and G1"
 kind: task
 status: in_progress
 priority: 1
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
@@ -14,7 +14,17 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T02:02:31.221Z
+updated_at: 2026-12-01T02:02:56.384Z
 started_at: 2026-12-01T02:02:31.221Z
 ---
-Review A3 on #223. ChangeRequest (engine_contract.rs 1195-1202), RollUpSummary (index.rs 208-224), and ReportRequest are exhaustive structs with public fields built by struct literals, so the planned fields (item 6, U8, U1) break callers (cargo-semver-checks constructible_struct_adds_field). Decide once: mark caller-built request structs and returned value structs #[non_exhaustive] with constructors in the minor release that first extends them, so later fields are additive, or accept each addition as a breaking 0.x minor change named in the changelog. Python: new dataclass fields appended with defaults. Plan 2 open question.
+Implement Q3 of the query-semantics plan (decided 2026-11-30, as recommended; type list completed after review B on jlevy/fdu#223): take the break for every exhaustive public type the two plans extend once, in one step of the recommended order, in the minor release that carries #235 (a layer under #235, or #235 itself for Section), before item 6, U1, U8, G16, G1, G2, G11, or U9 extends any of them.
+
+Types (crates/fdu-core/src/ at the stack top 43c0ae32):
+- Request structs callers build: ChangeRequest (engine_contract.rs:1197, item 6), ReportRequest (engine_contract.rs:1065, U1 and G11), the one-shot Selection (query/query_selection.rs:309, U1's one-shot adoption under Q1).
+- Caller-built enum variants: ReadProjection::Lookup (engine_contract.rs:943, G1 and G5), ReadProjection::Continue (engine_contract.rs:991, U9).
+- Enums that gain variants or options: RowShape (engine_contract.rs:1033, G11), Section (query/query_report.rs:1417; #235 extends Section::Files with ignored_demoted).
+- Returned values: RollUpSummary (index.rs:216, U8 and G16), EntryValue (engine_contract.rs:903), FileRow (query/query_report.rs:1344), TreeNode (query/query_report.rs:761), Impact (engine_contract.rs:1709, G2).
+
+Rule: request structs become #[non_exhaustive] with constructors for their required fields (callers build with a constructor or Default, then set public fields); a caller-built variant gets a constructor function and becomes #[non_exhaustive]; returned values, their variants, and enums that gain variants become #[non_exhaustive]. The changelog names the change once; make semver-check confirms later fields are additive. Python: dataclass fields appended with defaults, unchanged by this step.
+
+Done when every listed type follows the rule, the changelog entry is written, and make semver-check shows a trial field addition to each request struct as non-breaking.

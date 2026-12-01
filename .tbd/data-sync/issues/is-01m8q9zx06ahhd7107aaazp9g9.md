@@ -3,11 +3,11 @@ type: is
 id: is-01m8q9zx06ahhd7107aaazp9g9
 title: Register the opened-read probe modes as realtree ledger jobs and record the perf stack's timings
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
-delegate: null
+delegate: claude-code@vm
 labels:
   - performance
 dependencies: []
@@ -15,7 +15,7 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:42:44.358Z
-updated_at: 2026-11-30T23:09:34.104Z
+updated_at: 2026-12-01T02:03:20.546Z
 started_at: 2026-11-30T23:08:56.917Z
 ---
 The perf stack's wall-time effects are unrecorded: every timing in #222, #225, #226, and #227 came from synthetic trees on a loaded four-core VM in cells of 7 or 15 pairs, so the changelog entries now state only allocation and instruction counts (reviews #222 B1, #225 B1, #226 A2, #227 A1).
