@@ -6330,7 +6330,7 @@ fn reconcile_target_inner(
             // A refresh opens a pass over a path the index did not hold as a directory
             // unannounced. Found to be one, it is walked like any directory, in several
             // commits, so it is announced before the first (fdu-37a3); a pass already
-            // announced commits nothing here.
+            // announced, superseded, or due for a retry commits nothing here.
             if let Some(commit) = target.announce_reconcile(started_at)? {
                 sink(&commit);
             }

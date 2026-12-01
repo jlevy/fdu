@@ -3963,7 +3963,10 @@ impl Index {
     /// does, and discovery and the observer agree on what a walk in progress looks like. The
     /// mark takes the pass's own epoch rather than a new one, so the pass's close retires it
     /// as it retires a mark made at the start, and it never replaces a newer mark at the
-    /// path. A pass already announced, or closed, commits nothing.
+    /// path. A pass already announced, or closed, commits nothing. Neither does a pass
+    /// that must be retried or that a newer verification of its path or an ancestor has
+    /// superseded: every op its walk finds is refused, so the mark would only move the
+    /// version and read a verified path as reconciling until the close took it back.
     pub(crate) fn announce_reconcile(&mut self, started_at: u64) -> crate::Result<Option<Commit>> {
         let Some(active) = self.active_reconciles.get(&started_at) else {
             return Ok(None);
@@ -3972,11 +3975,16 @@ impl Index {
             return Ok(None);
         }
         let path = active.path.clone();
+        // The predicate `close_reconcile` reads as `fully_superseded`, or a retry.
+        let refused = match &active.evidence {
+            ReconcileEvidence::Retry => true,
+            ReconcileEvidence::Scopes(scopes) => scopes.iter().any(|newer| path.starts_with(newer)),
+        };
         let next_clock = self.clock.checked_next().ok_or(crate::Error::ClockExhausted)?;
         if let Some(active) = self.active_reconciles.get_mut(&started_at) {
             active.announced = true;
         }
-        if self.freshness_marks.get(&path).is_some_and(|mark| mark.epoch > started_at) {
+        if refused || self.freshness_marks.get(&path).is_some_and(|mark| mark.epoch > started_at) {
             return Ok(None);
         }
         let previous_index_state = self.state;
@@ -9855,6 +9863,146 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Close `path`'s pass at `started_at` complete, as a walk that disproved what it held.
+    fn close_complete(index: &mut Index, path: &str, started_at: u64) -> ReconcileFinish {
+        index
+            .finish_reconcile(
+                Path::new(path),
+                started_at,
+                true,
+                &[],
+                &[],
+                ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+            )
+            .expect("close")
+    }
+
+    /// An announcement never replaces a hint that arrived after its pass began.
+    ///
+    /// A refresh opens its pass over `n`, which the index does not hold, unannounced. An
+    /// observer's invalidation then marks `n` stale at a newer epoch, and only after that
+    /// does the walk find a directory and announce. Taking the mark over at the pass's older
+    /// epoch would let the pass's close retire it, and `n` would read fresh although the
+    /// change the hint reported was never verified.
+    #[test]
+    fn an_announcement_never_replaces_a_newer_hint() {
+        let mut index = Index::new("/root");
+        let (epochs, begun) = index
+            .begin_reconciles(&[PathBuf::from("n")], ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin");
+        assert!(begun.is_none(), "a path the index does not hold opens unannounced");
+        index.apply_ok(&Observation::new(vec![Op::InvalidateSubtree {
+            path: PathBuf::from("n"),
+            reason: InvalidateReason::UnpairedRename,
+        }]));
+        assert_eq!(index.freshness_at(Path::new("n")), Freshness::Stale);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(epochs[0]).expect("announce").is_none());
+        assert_eq!(index.clock(), clock, "the announcement committed nothing");
+        assert_eq!(index.freshness_at(Path::new("n")), Freshness::Stale);
+
+        close_complete(&mut index, "n", epochs[0]);
+        assert_eq!(
+            index.freshness_at(Path::new("n")),
+            Freshness::Stale,
+            "the pass's close retired a hint that arrived after it began"
+        );
+    }
+
+    /// An older pass's announcement never replaces a newer pass's mark.
+    ///
+    /// Two refreshes open unannounced passes over `n`, and the newer walk finds the
+    /// directory and announces first. If the older one's announcement took the mark over at
+    /// its own epoch, the older pass's close would retire it and return `n` to fresh while
+    /// the newer walk was still committing what it lists.
+    #[test]
+    fn an_older_announcement_never_replaces_a_newer_walks_mark() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let (newer, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin newer");
+        let (older, newer) = (older[0], newer[0]);
+        assert!(index.announce_reconcile(newer).expect("announce newer").is_some());
+        assert_eq!(index.freshness_at(&n), Freshness::Reconciling);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(older).expect("announce older").is_none());
+        assert_eq!(index.clock(), clock, "the state was already reconciling");
+
+        close_complete(&mut index, "n", older);
+        assert_eq!(
+            index.freshness_at(&n),
+            Freshness::Reconciling,
+            "the older pass's close ended the newer walk's mark"
+        );
+        close_complete(&mut index, "n", newer);
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+    }
+
+    /// A pass a newer verification already superseded announces nothing.
+    ///
+    /// An unannounced refresh pass is open over `n` when a newer pass over `n` opens and
+    /// closes complete, so `n` reads fresh and the older pass can commit nothing its walk
+    /// finds. Its walk then finds a directory. Announcing it marked `n` reconciling again
+    /// and its close took the mark back: two commits that moved the version, and every
+    /// version-keyed cache with it, for a walk that could change nothing.
+    #[test]
+    fn a_superseded_pass_announces_nothing() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let (newer, _) = index.begin_reconcile(&n).expect("begin newer");
+        close_complete(&mut index, "n", newer);
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(older[0]).expect("announce").is_none());
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+        let closed = close_complete(&mut index, "n", older[0]);
+        assert!(closed.commit.is_none(), "the close of a superseded pass committed");
+        assert!(!closed.retry);
+        assert_eq!(index.clock(), clock, "a superseded walk moved the version");
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+    }
+
+    /// A pass that must be retried announces nothing either: its walk's ops are refused,
+    /// and its close reports the scope partial and asks for the retry, which announces
+    /// itself.
+    #[test]
+    fn a_pass_that_must_be_retried_announces_nothing() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let older = older[0];
+        // Newer verifications below `n` until the older pass's evidence overflows its scope
+        // budget, which discards its proof rather than widening it.
+        for child in ["n/a", "n/b", "n/c"] {
+            let (newer, _) = index.begin_reconcile(Path::new(child)).expect("begin newer");
+            close_complete(&mut index, child, newer);
+            if matches!(index.active_reconciles[&older].evidence, ReconcileEvidence::Retry) {
+                break;
+            }
+        }
+        assert!(matches!(index.active_reconciles[&older].evidence, ReconcileEvidence::Retry));
+
+        let clock = index.clock();
+        let previous = index.freshness_at(&n);
+        assert!(index.announce_reconcile(older).expect("announce").is_none());
+        assert_eq!(index.clock(), clock, "a pass that must be retried moved the version");
+        assert_eq!(index.freshness_at(&n), previous);
+        assert!(close_complete(&mut index, "n", older).retry);
     }
 
     #[cfg(feature = "watch")]
