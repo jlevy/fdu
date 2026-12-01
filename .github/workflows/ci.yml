@@ -30,10 +30,22 @@ env:
 # a supply-chain job hung on 2026-11-30 did until GitHub cancelled it.
 #
 # The jobs that compile the workspace restore third-party dependency builds with
-# Swatinem/rust-cache. Only a push to main saves one; a pull request restores main's and
-# never writes. The cache holds neither executables nor the workspace crates, so a hit, a
-# miss, or an eviction changes how long a job takes and never what it checks, and
-# scripts/check-supply-chain.mjs refuses a cache step in any other shape.
+# Swatinem/rust-cache. The cache holds no installed tools (`cache-bin` is off) and none of
+# the workspace crates, but it does hold compiled third-party build scripts and proc
+# macros, which a later build runs. It is safe because only a push to main, which runs
+# merged code, writes it: each step's `save-if` saves on nothing else, and a pull request
+# that saved anyway would write a cache GitHub scopes to that pull request alone. Given
+# that, a hit, a miss, or an eviction changes how long a job takes and never what it
+# checks. scripts/check-supply-chain.mjs refuses a cache step in any other shape
+# (SUPPLY-CHAIN-SECURITY.md has the reasoning).
+#
+# v2.9.3 leaves the virtual workspace's root Cargo.toml out of the cache key; upstream
+# fixed that in c8037a86, which no release contains yet. An edit to the root's `[profile]`
+# or `[workspace.dependencies]` that changes neither Cargo.lock nor the toolchain keeps
+# the key, so main finds an exact hit and saves nothing, and every run rebuilds what the
+# edit invalidated until something else changes the key. That turns the speed-up off and
+# nothing else. Bead fdu-iza4 adopts the first release with the fix once it clears the
+# 14-day cool-off.
 jobs:
   supply-chain:
     name: Supply-chain provenance
