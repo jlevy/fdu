@@ -659,6 +659,7 @@ REVIEWED_ENVIRONMENT_JOB = """
     needs: plan
     if: inputs.publish && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.2 min
     permissions:
       actions: read
       contents: read
@@ -687,6 +688,7 @@ REVIEWED_SEMVER_JOB = """
     name: Check the Rust API against the last compatible release
     needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # p95 5.7 min
     steps:
       - uses: actions/checkout@<pinned>
         with:
