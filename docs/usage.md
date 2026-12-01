@@ -146,7 +146,7 @@ repeated filesystem walks.
 | `code` | Source-line overview, language and population totals, and coverage; runs code analysis |
 | `documents` | Words and pages by document format; runs words analysis |
 | `largest` | Twenty largest regular files by default |
-| `recent` | Twenty most recently changed regular files by default, gitignored ones ranked last |
+| `recent` | Twenty most recently changed regular files by default; with no `--sort`, gitignored ones ranked last |
 | `files` | Every selected entry in name order |
 | `full` | Every applicable view but `list`, `files`, and `volumes` |
 

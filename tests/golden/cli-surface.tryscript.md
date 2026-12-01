@@ -1107,13 +1107,12 @@ MORE COMPOSITIONS
     recent  = the 20 newest regular files; with no --sort, gitignored ones
               last, so a dependency install does not crowd out your work
   --sort is strict: an explicit key gives exactly that order on every view,
-  recent included.
+  recent included. --limit overrides both views' default of 20.
   --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
   Explicit bounds override it regardless of order. It leaves view, scan scope,
   population, and analysis unchanged. --view=full chooses views instead.
-  --sort and --limit still override them. files alone is complete: every
-  matching entry, in name order. full combines applicable views, without list,
-  files, or volumes.
+  files alone is complete: every matching entry, in name order. full combines
+  applicable views, without list, files, or volumes.
 
 LIST FORMATS AND OLD BUILD DIRECTORIES
   The metadata default view is list; its default format is tree. These agree:

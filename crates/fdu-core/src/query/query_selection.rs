@@ -54,6 +54,12 @@ impl Default for SizeMetric {
 }
 
 /// Which key results are ordered by.
+///
+/// A key is strict: it gives exactly that order on every view,
+/// [`ViewSpec::Recent`](crate::query::ViewSpec::Recent) included. Naming the key a view
+/// would choose anyway is therefore not the same as naming none: `recent` ranks gitignored
+/// files last only when [`Selection::sort`] is `None`, and under `Some(SortKey::Time)` it
+/// is time order alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SortKey {
     /// Bytes, in the selected metric.
@@ -349,6 +355,12 @@ pub struct Selection {
     /// Optional rather than defaulted here because the sensible default differs by view:
     /// a tree and a type breakdown rank by size, while a flat file listing reads in name
     /// order. One shared default would be wrong for one of them.
+    ///
+    /// A key is strict: it gives exactly that order on every view,
+    /// [`ViewSpec::Recent`](crate::query::ViewSpec::Recent) included, which ranks
+    /// gitignored rows last only when this is `None`. So `None` and `Some(SortKey::Time)`
+    /// differ on `recent`, although time is its default key: the second is time order
+    /// alone.
     pub sort: Option<SortKey>,
     /// Whether the ordering is reversed.
     pub reverse: bool,
