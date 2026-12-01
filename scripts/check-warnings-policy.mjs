@@ -21,13 +21,14 @@ const REPLACING = /^(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+
 
 /**
  * Split one flags variable into the arguments rustc receives: CARGO_ENCODED_RUSTFLAGS on
- * the ASCII unit separator, so an argument may hold a space, and the others on
- * whitespace.
+ * the ASCII unit separator, so an argument may hold a space, and the others on the ASCII
+ * space alone, as cargo splits them. A tab or newline stays inside its argument, so
+ * `-D<tab>warnings` is one argument that denies nothing (review C4 on #236).
  */
 export function rustflagArguments(name, value) {
   return name === "CARGO_ENCODED_RUSTFLAGS"
     ? value.split("\x1f")
-    : value.split(/\s+/).filter((argument) => argument !== "");
+    : value.split(" ").filter((argument) => argument !== "");
 }
 
 /** Whether rustc arguments make warnings errors, in any of the spellings rustc accepts. */

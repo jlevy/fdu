@@ -36,6 +36,10 @@ const DROPS = {
     { CARGO_ENCODED_RUSTFLAGS: "-D warnings" },
     ["CARGO_ENCODED_RUSTFLAGS"],
   ],
+  // Cargo splits RUSTFLAGS on the ASCII space alone, so a tab or newline joins its
+  // neighbours into one argument that denies nothing (review C4 on #236).
+  "-D and warnings separated by a tab": [{ RUSTFLAGS: "-D\twarnings" }, ["RUSTFLAGS"]],
+  "-D and warnings separated by a newline": [{ RUSTFLAGS: "-D\nwarnings" }, ["RUSTFLAGS"]],
   "a per-target variable without it": [{ [TARGET_RUSTFLAGS]: "-C debuginfo=0" }, [TARGET_RUSTFLAGS]],
   "one good variable beside two bad": [
     { RUSTFLAGS: "-D warnings", CARGO_ENCODED_RUSTFLAGS: "", [TARGET_RUSTFLAGS]: "" },
