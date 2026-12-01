@@ -579,7 +579,7 @@ Wall-time effects of the merged layers are unrecorded (see
 | 2. A7, rows only for `recent` survivors | `fdu-gz6f` | None | Not started |
 | Ledger jobs for opened roots | `fdu-u9mr` | None | Not started; lands before or with A3 |
 | 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Decided (Q13); not started |
-| 6. Bounded change polls | `fdu-bxrr` | None | Not started; after the public-types step (Q3, `fdu-o7xt`) |
+| 6. Bounded change polls | `fdu-bxrr` | None | Not started; after the public-types step (Q3, `fdu-o7xt`, open as #242) |
 | 5. A6, fit the arena | `fdu-5d6e` | `claude/fdu-memory-1-arena-fit` (`8ef2db2d`) | In progress; opened roots also covered by `fdu-p7q1` |
 | 5. A5, a smaller slot | `fdu-xp09` | `claude/fdu-memory-2-slot-diet` (`a20034c3`) | In progress |
 | 5. A4, shared strings | `fdu-moka` | `claude/wip-wt-fdu-mem` (`39b5d892`, unreviewed snapshot) | In progress |

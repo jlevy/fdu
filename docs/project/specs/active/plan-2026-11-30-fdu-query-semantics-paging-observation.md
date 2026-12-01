@@ -10,11 +10,15 @@ say, and how a follower rereads a change.
 Phase 2 holds the designs that change a stated rule.
 Every question both plans raised is decided, each as recommended: the maintainer decided
 Q1 to Q9 on 2026-11-30 and Q10 to Q23 on 2026-12-01, Q11 with the rule for symlinks it
-states. Of stack #228’s three correctness and observation fixes below, #218 merged into
-`main` on 2026-12-01, and #219 and #220 are open drafts, approved in review.
-[Item States](#item-states) records where each item stood on 2026-12-01, and the
-[pull request map](#pull-request-map) which pull request carries each decision.
-This plan also holds the [recommended order](#recommended-order-both-plans) and the
+states.
+The same day, on an embedder’s review, the maintainer moved U9, U4, G11, and U3’s
+strict fix before the rebuild (Q24), kept symlinks out of type groups (Q25), and kept
+U10 parked (Q18). Of stack #228’s three correctness and observation fixes below, #218
+merged into `main` on 2026-12-01, and #219 and #220 are approved in review and marked
+ready for review. [Item States](#item-states) records where each item stood on
+2026-12-01, and the [pull request map](#pull-request-map) which pull request carries
+each decision. This plan also holds the
+[recommended order](#recommended-order-both-plans) and the
 [decisions](#decisions-both-plans) for itself and the companion plan,
 [core efficiency and concurrency](plan-2026-11-30-fdu-core-efficiency-and-concurrency.md),
 which owns the changes that keep answers identical and make them cheaper.
@@ -130,8 +134,9 @@ Changes that would serve only that host are [out of scope](#non-goals), with the
 
 Three pull requests in stack #228, verified against `main` at `9d6dba3`. #218, the
 stack’s bottom layer, merged into `main` with the companion plan’s five performance
-layers at `f7e82cf1` on 2026-12-01; #219 and #220, its lowest open layers, are drafts
-approved in review, with six later layers (#230 to #235) above them:
+layers at `f7e82cf1` on 2026-12-01; #219 and #220, its lowest open layers, are approved
+in review and marked ready for review, as are the six layers above them (#230 to #235),
+and #242, the public-types step, is an open draft above #235:
 
 - **#218** reads File Rollup registry schema 5, whose presentation field `chroma_ratio`
   stays outside the registry’s fingerprint (`fdu-qz8h`), and makes a refused watch name
@@ -285,6 +290,13 @@ listed in any of them is admitted, so “Python files and all data files” is o
 selection. Only a file has a classification, so a nonempty filter admits no directory,
 symlink, or other entry.
 
+**Symlinks and type groups, decided 2026-12-01 (Q25):** this stays.
+Type groups classify files only, as the `types` view already counts them, and a symlink
+is in no type group: it is listed and counted on its own, by a selection that names its
+kind (U3) and by the roll-up’s `symlinks` count (U8). An embedder that grouped links
+with files adapts: Metabrowser’s Python provider, whose Group by placed every symlink in
+the `other` group, changes to match.
+
 **Python:** the same three fields.
 `claude/fdu-classification-selection` implements them on `EntrySelection` for `Flat` and
 `Aggregate`; they move to U1’s filter.
@@ -297,8 +309,9 @@ already report these identities.
 **Retained:** nothing; evaluated from each file’s classification.
 
 **Verified:** one query, one answer: a `summary` under `kind_ids = [k]` equals the
-`types` row for `k`, and a family equals the sum of its kinds; ids are validated as the
-registry spells them.
+`types` row for `k`, and a family equals the sum of its kinds; a `summary` under any
+group, `other` included, counts no symlink; ids are validated as the registry spells
+them.
 
 #### U6: Subtree and Prefix Scope
 
@@ -385,6 +398,15 @@ turn on (`ScanConfig::unsupported_axis`), and following never reaches past the r
 This changes the default tree wherever a symlink exists, so it ships only with a
 report-schema bump and re-read goldens, and `--kind file,dir` reproduces today’s listing
 exactly.
+
+**When, decided 2026-12-01 (Q24):** the strict fix lands before the rebuild, and the
+default listing can follow.
+A host whose filtered trees keep symlinks, as Metabrowser’s do under a filter that only
+hides ignored files, otherwise lists none of them.
+
+**Type groups (Q25):** a classification filter admits no symlink (U2), so a tree under
+one lists none. A host that shows links beside its type groups lists them with a
+selection that names the `Symlink` kind and no classification.
 
 **Python and command line:** the existing `kinds` and `--kind`.
 
@@ -657,6 +679,11 @@ finishes without retained versions, which jlevy/fdu#215’s decision 1 preferred
 retaining them. **Verified:** the guarantee above as a generated-sequence property with
 commits interleaved between pages; the default’s stale-version behavior unchanged.
 
+**When, decided 2026-12-01 (Q24):** the implementation lands before the rebuild.
+A host’s whole-catalog listing asks for more rows than `MAX_PAGE_ROWS` (Metabrowser’s
+asks for pages of its whole discovery budget, `budget.max_files`), so it spans pages,
+and under the default it cannot finish while discovery commits.
+
 #### G13 and G14: Ignore Rules at the Repository Boundary
 
 **The rule today:** fdu applies every `.gitignore` at or below the root and none above
@@ -697,6 +724,11 @@ ignored ancestor set, with no second read to validate against the journal.
 follow-up lookup, costs a second read and a journal check.
 The [non-goals](#non-goals) exclude only an unbounded list of ancestors.
 
+**When, decided 2026-12-01 (Q24):** before the rebuild.
+A recent-files view that includes ignored files and marks the folders that make them
+ignored, as Metabrowser’s `/api/recent` does by default, otherwise rereads each row’s
+ancestors.
+
 #### G15: A Groups Tally
 
 **Decided 2026-12-01 (Q19):** a `groups` view beside `types` and `families`, on every
@@ -708,6 +740,11 @@ One query, one answer: a `summary` under `group_ids = [g]` equals the `groups` r
 **Accepted cost:** a new view on every surface.
 A group column on `types` rows was the smaller alternative; the view was chosen so each
 of the registry’s three levels is both a selection (U2) and a tally.
+
+**When (Q24):** a cost item, which can follow the rebuild.
+With U2, each group’s tally is one `summary` report under `group_ids = [g]`, several to
+a read, and the equality above makes it the same answer, so a host needs no code G15
+would remove; G15 saves the walks.
 
 #### U4: Tallies at the Registry’s Own Extension Level
 
@@ -725,6 +762,13 @@ their measured cardinality is bounded.
 unbounded; the architecture keeps per-directory tallies raw so detached and command-line
 answers stay what they were; the opened-root plan admits a new maintained key only with
 measurement and an amendment.
+
+**When, decided 2026-12-01 (Q24):** the view level lands before the rebuild, answered by
+the walk; maintaining keys is a cost item and can follow.
+Metabrowser’s navigation tallies extensions at the logical and canonical levels, and its
+shell reads that navigation at startup, through the root `/api/tree`, `/api/index/meta`,
+and `/api/capabilities`; raw rows would disagree with its filter, which matches logical
+extensions.
 
 #### A Tree Under a Node Budget
 
@@ -827,11 +871,20 @@ saves round trips, not capability.
 **Comes back when** a second caller, or an fdu surface such as a terminal tree column,
 needs it, as Q18 decided on 2026-12-01.
 
+**Its first caller, examined and declined (2026-12-01, Q18):** Metabrowser’s treemap
+colors each directory by its dominant extension, and
+[review A on jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255)
+argued that for a treemap the field is a capability, since one `extensions` report per
+node does not fit one read.
+The maintainer chose to drop that coloring from Metabrowser under fdu rather than unpark
+U10, so U10 stays parked: a host need was examined and declined.
+
 ## Item States
 
 A snapshot as of 2026-12-01, with `main` at `6f90fac0`. Stack #228’s lower six layers
-merged into `main` that day at `f7e82cf1`; its eight open layers, #219 (on `main`),
-#220, and #230 to #235, are drafts approved in review.
+merged into `main` that day at `f7e82cf1`. Of its nine open layers, #219 (on `main`),
+#220, and #230 to #235 are approved in review and marked ready for review, and #242, the
+public-types step above #235, is an open draft under review.
 Each bead carries the live state.
 The six small layers above #220 land when they are ready, ahead of larger items earlier
 in the [recommended order](#recommended-order-both-plans).
@@ -840,39 +893,39 @@ in the [recommended order](#recommended-order-both-plans).
 | --- | --- | --- | --- | --- |
 | Schema 5 registries | P6 | `fdu-qz8h` | jlevy/fdu#218 | Merged into `main` |
 | Refused watch keeps path and errno | — | `fdu-b827` | jlevy/fdu#218 | Merged into `main` |
-| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open draft pull request, approved in review; earlier review fixes in |
-| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open draft pull request above #219, approved in review |
+| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open pull request, approved in review and marked ready for review; earlier review fixes in |
+| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open pull request above #219, approved in review and marked ready for review |
 | A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#220 (`c676f62d`) | Fixed on #220 |
-| How public types evolve, per Q3 | — | `fdu-o7xt` | None | Decided; not started; lands in the minor release that carries #235 |
+| How public types evolve, per Q3 | — | `fdu-o7xt` | jlevy/fdu#242 | Decided; open draft pull request above #235 in stack #228, under review; lands in the minor release that carries #235 |
 | U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Decided (Q1); not started on the decided design, which reworks that snapshot |
 | U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet; moves to U1’s filter |
 | U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Decided (Q1); not started; with U1 |
 | U8 | G18 | `fdu-faqv` | None | Not started; after the public-types step (Q3) |
 | G16, subtree completeness | G16 | `fdu-0gyj` | None | Not started; after the public-types step (Q3) |
-| U3 | G18 | `fdu-15ie` | None | Not started; the default listing decided (Q11) |
+| U3 | G18 | `fdu-15ie` | None | Not started; the strict fix lands before the rebuild (Q24), the default listing (Q11) can follow; symlinks in no type group (Q25) |
 | Relist a directory made readable | G24 | `fdu-e5z2` | None | Not started |
 | G1, batched lookups | G1 | `fdu-x510` | None | Not started; after the public-types step (Q3) |
-| G7, cancellable wait | G7 | `fdu-ete1` | jlevy/fdu#232 | Open draft pull request: a `changes_cancellable` method and a `ChangeCancel` handle, leaving `ChangeRequest` unchanged |
-| G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open draft pull request |
-| G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open draft pull request, `MAX_REFRESH_PATHS` included |
+| G7, cancellable wait | G7 | `fdu-ete1` | jlevy/fdu#232 | Open pull request, approved and marked ready for review: a `changes_cancellable` method and a `ChangeCancel` handle, leaving `ChangeRequest` unchanged |
+| G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open pull request, approved and marked ready for review |
+| G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open pull request, approved and marked ready for review, `MAX_REFRESH_PATHS` included |
 | G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Not started; after G1 and U1 |
-| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2; `--sort` strict, 2026-12-01); open draft pull request, report schema 13 |
+| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2; `--sort` strict, 2026-12-01); open pull request, approved and marked ready for review, report schema 13 |
 | G2, exact changed paths | G2, G4 | `fdu-toux` | None | Decided (Q4); not started |
 | G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Decided (Q6); not started |
 | G12, backslash escaping | G12 | `fdu-q4qg` | None | Decided (Q9); not started; before or with U1 |
-| U9 | G6 | `fdu-ciw9` | None | Decided (Q5); not started |
-| G13 and G14, ignore rules at a repository boundary | G13, G14 | `fdu-qxjo` | jlevy/fdu#230 (G13) | Decided (Q7); #230, an open draft, states the rule; G14 not started |
+| U9 | G6 | `fdu-ciw9` | None | Decided (Q5); not started; lands before the rebuild (Q24) |
+| G13 and G14, ignore rules at a repository boundary | G13, G14 | `fdu-qxjo` | jlevy/fdu#230 (G13) | Decided (Q7); #230, approved and marked ready for review, states the rule; G14 not started |
 | G17, the work-budget edge | G17 | None | jlevy/fdu#230 | Decided (Q8); #230 states the rule |
-| G11, ignored-from field | G11 | `fdu-u5x5` | None | Decided (Q12); not started |
-| G15, groups tally | G15 | `fdu-xgkg` | None | Decided (Q19); not started |
-| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started |
+| G11, ignored-from field | G11 | `fdu-u5x5` | None | Decided (Q12); not started; lands before the rebuild (Q24) |
+| G15, groups tally | G15 | `fdu-xgkg` | None | Decided (Q19); not started; a cost item that can follow (Q24) |
+| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started; the view level lands before the rebuild (Q24) |
 | Tree node budget | G29 | `fdu-g27f` | None | Decided (Q16); not started |
 | Listed-directory registrations | — | `fdu-eru0` | None | Decided (Q17); not started; after #219 and #220 |
 | G25, remote filesystems | G25 | `fdu-njx8` | None | Decided (Q20); not started; polling a separate decision |
-| G26, panic mapping | G26 | `fdu-e0dm` | jlevy/fdu#234 | Decided (Q21); open draft pull request |
+| G26, panic mapping | G26 | `fdu-e0dm` | jlevy/fdu#234 | Decided (Q21); open pull request, approved and marked ready for review |
 | G37, `prioritize` | G37 | `fdu-4oti` | jlevy/fdu#230 (documentation) | Decided (Q22); #230 states the replacement rule; the depth not started |
 | G38, registry profile | G38 | `fdu-3j0w` | None | Decided (Q23); not started |
-| U10 | — | `fdu-v6cq` | None | Parked by decision (Q18) until a second caller |
+| U10 | — | `fdu-v6cq` | None | Parked by decision (Q18) until a second caller; its first caller’s need, Metabrowser’s treemap coloring, declined on 2026-12-01 |
 
 ## Implementation Plan
 
@@ -882,9 +935,9 @@ phases, each one stack of reviewable pull requests above stack #228, in the orde
 
 ### Phase 1: One Selection Model, Honest Aggregates, and Change Following
 
-- [ ] The public-types step (Q3, `fdu-o7xt`): every exhaustive public type the plans
-  extend becomes `#[non_exhaustive]`, with constructors where callers build it, once,
-  before any item below extends one.
+- [ ] The public-types step (Q3, `fdu-o7xt`, #242): every exhaustive public type the
+  plans extend becomes `#[non_exhaustive]`, with constructors where callers build it,
+  once, before any item below extends one.
 - [ ] U1: one admission-only filter for every opened projection; report rows carry
   `portable_path` and classification; nanosecond instants in Python (per Q1, with or
   after G12).
@@ -947,9 +1000,9 @@ Decided on 2026-12-01:
 The report schema moves once per release, so Phase 1’s new fields share one bump; #235
 already moves it to `fdu.report/13` for G9.
 
-Public types break once, per Q3: the public-types step marks every exhaustive public
-type the plans extend `#[non_exhaustive]`, with constructors for request structs and
-caller-built variants, in the minor release that carries #235, and that release’s
+Public types break once, per Q3: the public-types step (#242) marks every exhaustive
+public type the plans extend `#[non_exhaustive]`, with constructors for request structs
+and caller-built variants, in the minor release that carries #235, and that release’s
 changelog names the break once.
 After it, adding a field is additive in Rust, and each change below is named in the
 changelog of the minor release that carries it:
@@ -983,8 +1036,8 @@ Every pull request that carries this work, as of 2026-12-01 with `main` at `6f90
 with the plan items and gaps it implements, the decisions it carries out, its beads, and
 its state. Core plan items are numbered (item 1 to item 7, A1 to A7); this plan’s are U
 and G items; gaps are the ledger’s. Stack #228’s open layers sit on one another in the
-order listed, from #219 on `main` to #235; “approved” means its latest review, posted as
-a pull request comment, approves it.
+order listed, from #219 on `main` to #242; “approved” means its latest review, posted as
+a pull request comment, approves it, and “ready” that it is marked ready for review.
 
 | Pull request | Implements | Decisions | Beads | State |
 | --- | --- | --- | --- | --- |
@@ -994,18 +1047,19 @@ a pull request comment, approves it.
 | #225 | Core item 2, A2: classification without allocation | — | `fdu-qt5b` | Merged into `main` |
 | #226 | Core item 4, rows as tuples (G32, in part) | — | `fdu-6cmy` | Merged into `main` |
 | #227 | Core item 2, A7’s first three fixes; G31 is the rest | — | `fdu-q5e0` | Merged into `main` |
-| #219 | Observe around a directory the backend cannot register (G22, G23) | — | `fdu-idcf`, `fdu-u7q6`, `fdu-cj9i` | Open draft, approved |
-| #220 | Retire reconciled gaps; a failed registration stays reported (G21) | — | `fdu-vcr1`, `fdu-30of` | Open draft, approved |
-| #230 | G13’s rule, G17’s inclusive bound, and G37’s replacement rule, stated | Q7, Q8, Q22 (documentation) | `fdu-qxjo`, `fdu-4oti` | Open draft, approved |
-| #231 | G35, exported bounds | — | `fdu-bosc` | Open draft, approved |
-| #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open draft, approved |
-| #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open draft, approved |
-| #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open draft, approved |
-| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open draft, approved in review J; its release needs the public-types step (Q3) |
+| #219 | Observe around a directory the backend cannot register (G22, G23) | — | `fdu-idcf`, `fdu-u7q6`, `fdu-cj9i` | Open, approved, ready |
+| #220 | Retire reconciled gaps; a failed registration stays reported (G21) | — | `fdu-vcr1`, `fdu-30of` | Open, approved, ready |
+| #230 | G13’s rule, G17’s inclusive bound, and G37’s replacement rule, stated | Q7, Q8, Q22 (documentation) | `fdu-qxjo`, `fdu-4oti` | Open, approved, ready |
+| #231 | G35, exported bounds | — | `fdu-bosc` | Open, approved, ready |
+| #232 | G7, a cancellable change wait | — | `fdu-ete1` | Open, approved, ready |
+| #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open, approved, ready |
+| #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open, approved, ready |
+| #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open, approved in review J, ready; its release needs the public-types step (Q3, #242) |
+| #242 | The public-types step: every type Q3 lists becomes `#[non_exhaustive]`, with constructors | Q3 | `fdu-o7xt` | Open draft above #235, under review |
 | #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor; let chains | — | `fdu-470s`, under `fdu-q81h`; `fdu-hs34`; follow-up `fdu-ytra` | Merged into `main` (`6deb48af`) |
 | #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Merged into `main` (`6f90fac0`) |
 | #238 | #236’s follow-ups: the build guard on cargo 1.100’s layout, and the toolchain setup steps in `AGENTS.md` | — | `fdu-u8r9`, `fdu-zsr4` | Merged into `main` (`1161690d`) |
-| #223 | These two plans and the gap ledger | Q1 to Q23, recorded | `fdu-jwor`, `fdu-360v` | Open draft |
+| #223 | These two plans and the gap ledger | Q1 to Q25, recorded | `fdu-jwor`, `fdu-360v` | Open, ready |
 
 ## Recommended Order (Both Plans)
 
@@ -1016,7 +1070,7 @@ hardcoded bound) or as a host contract that differs from fdu’s.
 The numbered list is the order of need, not a merge order.
 Small independent items land when they are ready, so #230 to #234 (Q7’s, Q8’s, and Q22’s
 statements, G35, G7, G8, and G26) are landing ahead of steps 3 to 6, and #235 (G9) lands
-with step 3, which its change to `Section` needs.
+with step 3 (#242, the layer above it), which its change to `Section` needs.
 [What remains unimplemented](#what-remains-unimplemented) lists every item with no pull
 request yet.
 
@@ -1024,18 +1078,19 @@ request yet.
 
 1. **Stack #228 through #220.** Its lower six layers (#218, #222, #224, #225, #226,
    #227) merged into `main` at `f7e82cf1` on 2026-12-01, with #224’s charge fixes
-   (`fdu-izps`). #219 and #220 are open drafts, approved in review, with #219’s walk
-   around a directory that vanishes before registration (`fdu-cj9i`) and the watch-limit
-   loss (G21, `fdu-30of`, fixed on #220) in.
+   (`fdu-izps`). #219 and #220 are approved in review and marked ready for review, with
+   #219’s walk around a directory that vanishes before registration (`fdu-cj9i`) and the
+   watch-limit loss (G21, `fdu-30of`, fixed on #220) in.
    The stack’s claims are the figures its tests guard.
-2. **Q1 to Q9 decided** (done 2026-11-30, each as recommended; Q10 to Q23 followed on
+2. **Q1 to Q9 decided** (done 2026-11-30, each as recommended; Q10 to Q25 followed on
    2026-12-01). Most need little or no code; deciding them first means a rebuilt host
    adopts fdu’s rules instead of translating them.
    #230 states Q7’s and Q8’s rules.
 3. **Public types evolve per Q3** (`fdu-o7xt`), once, in the minor release that carries
-   #235: a layer under #235, or #235 itself for `Section`. Every type Q3 lists becomes
-   `#[non_exhaustive]`, with constructors for request structs and caller-built variants,
-   before item 6, U1, U8, G16, G1, or any other item extends one.
+   #235: #242, the layer above #235 in stack #228, an open draft under review.
+   Every type Q3 lists becomes `#[non_exhaustive]`, with constructors for request
+   structs and caller-built variants, before item 6, U1, U8, G16, G1, or any other item
+   extends one.
 4. **Pinned reports** (`fdu-p7q1`), brought from `claude/wip-wt-fdu-lock` up to `main`
    by merging. Without them every walking read stalls commits.
 5. **Backslash escaping** (G12) per Q9, before U1 or in the same minor release: U1’s
@@ -1047,9 +1102,16 @@ request yet.
    item 6), exact changed paths per Q4 (G2), a cancellable wait (G7, #232), and a
    refresh that commits at most once (G8, #233).
 9. **Observation degrades instead of failing** (G19, G20) per Q6.
-10. **Honest aggregates:** subtree completeness (G16) and leaf counts (U8), which share
-    one ancestor merge and one report-schema bump.
+10. **Honest trees and aggregates:** subtree completeness (G16) and leaf counts (U8),
+    which share one ancestor merge and one report-schema bump, and U3’s strict fix per
+    Q24: a selection that names symlinks lists them.
 11. **Exported bounds** (G35, #231).
+12. **Paging that finishes on a live tree:** continuations that resume by position (U9)
+    per Q5, implemented before the rebuild per Q24.
+13. **Tallies at the registry’s levels:** the `extensions` view’s level (U4) per Q15 and
+    Q24, answered by the walk.
+14. **Rows that say why they are ignored:** the ignored-from field (G11) per Q12 and
+    Q24.
 
 ### Can Follow
 
@@ -1061,11 +1123,10 @@ not a workaround.
 - **Cost:** A3 per Q13 (`fdu-6wo3`); the rest of A7 (`fdu-uat2`, `fdu-gz6f`); the
   volumes capacity count (`fdu-5ao5`); memory A6, A5, and A4; pinned pages and shallow
   copies; the report maximum per Q10 (`fdu-9q1b`), once reads walk a pin; macOS opened
-  discovery (`fdu-5ymf`).
-- **Semantics:** U3’s default listing per Q11, U4 per Q15, the node budget per Q16, the
-  groups tally (G15) per Q19, the ignored-from field (G11) per Q12, lookups that
-  evaluate a selection (G5), caller-named ancestor ignore rules (G14) per Q7, and U9’s
-  implementation per Q5, whose default is unchanged.
+  discovery (`fdu-5ymf`); the groups tally (G15) per Q19, which saves the walks of one
+  `summary` report per group (Q24); maintained keys for U4’s levels per Q15.
+- **Semantics:** U3’s default listing per Q11, the node budget per Q16, lookups that
+  evaluate a selection (G5), and caller-named ancestor ignore rules (G14) per Q7.
 - **Observation and platform:** relisting a directory made readable (`fdu-e5z2`),
   remote-filesystem detection (G25) per Q20, listing-derived registrations per Q17, the
   `prioritize` depth (G37) per Q22, panic mapping (G26, #234) per Q21, and notify 9 once
@@ -1076,25 +1137,26 @@ not a workaround.
   `fdu-hs34`) with #238’s follow-ups; faster CI, merged in #237 (`fdu-whpk`);
   free-threaded wheels (`fdu-8fu0`); and the registry profile (G38) per Q23.
 - **Parked by decision:** U11 until the ledger jobs show repeated walks dominating a
-  read (Q14), and U10 and the columnar accessor until a second caller (Q18).
+  read (Q14), and U10 and the columnar accessor until a second caller (Q18); U10’s first
+  caller’s need, Metabrowser’s treemap coloring, was declined on 2026-12-01.
 
 ### What Remains Unimplemented
 
 As of 2026-12-01, these items have no pull request, in the order above:
 
-- **Before the rebuild:** the public-types step (`fdu-o7xt`); pinned reports
-  (`fdu-p7q1`, in progress on `claude/wip-wt-fdu-lock`); G12 (`fdu-q4qg`); U1
-  (`fdu-2lvx`), U2 (`fdu-ab6j`, committed on `claude/fdu-classification-selection` on
-  `EntrySelection`), and U6 (`fdu-uan9`); G1 (`fdu-x510`), item 6 (`fdu-bxrr`), and G2
-  (`fdu-toux`); G19 and G20 (`fdu-61o0`); G16 (`fdu-0gyj`) and U8 (`fdu-faqv`).
+- **Before the rebuild:** pinned reports (`fdu-p7q1`, in progress on
+  `claude/wip-wt-fdu-lock`); G12 (`fdu-q4qg`); U1 (`fdu-2lvx`), U2 (`fdu-ab6j`,
+  committed on `claude/fdu-classification-selection` on `EntrySelection`), and U6
+  (`fdu-uan9`); G1 (`fdu-x510`), item 6 (`fdu-bxrr`), and G2 (`fdu-toux`); G19 and G20
+  (`fdu-61o0`); G16 (`fdu-0gyj`), U8 (`fdu-faqv`), and U3’s strict fix (`fdu-15ie`); U9
+  (`fdu-ciw9`); U4’s view level (`fdu-dkrn`); G11 (`fdu-u5x5`).
 - **Can follow, cost:** the ledger jobs (`fdu-u9mr`); A3 (`fdu-6wo3`); the rest of A7
   (`fdu-uat2`, `fdu-gz6f`); the volumes capacity count (`fdu-5ao5`); A6, A5, and A4
   (`fdu-5d6e`, `fdu-xp09`, `fdu-moka`, each in progress on a branch); pinned pages and
   shallow copies (`fdu-v19o`, `fdu-rztb`); the report maximum (`fdu-9q1b`); macOS opened
-  discovery (`fdu-5ymf`).
-- **Can follow, semantics:** U3 (`fdu-15ie`); G5 (`fdu-1hva`); U9 (`fdu-ciw9`); G14
-  (`fdu-qxjo`); G11 (`fdu-u5x5`); G15 (`fdu-xgkg`); U4 (`fdu-dkrn`); the node budget
-  (`fdu-g27f`).
+  discovery (`fdu-5ymf`); G15 (`fdu-xgkg`); U4’s maintained keys (`fdu-dkrn`).
+- **Can follow, semantics:** U3’s default listing (`fdu-15ie`); G5 (`fdu-1hva`); G14
+  (`fdu-qxjo`); the node budget (`fdu-g27f`).
 - **Can follow, observation and platform:** relisting a directory made readable
   (`fdu-e5z2`); listing-derived registrations (`fdu-eru0`); G25 (`fdu-njx8`); the
   `prioritize` depth (`fdu-4oti`); notify 9 (`fdu-ytra`, not before 2026-12-05).
@@ -1116,18 +1178,31 @@ As of 2026-12-01, these items have no pull request, in the order above:
   (review A1).
 - G16 and U8 land before the rebuild: a lower bound that does not say so is an answer
   fdu’s principles forbid, and the only host-side workaround is walking descendants.
+- U9, U4, G11, and U3’s strict fix land before the rebuild (Q24): review A on
+  jlevy/metabrowser#1003 checked each need against Metabrowser’s code, and without each
+  a rebuilt host writes the code this order’s test forbids or answers differently.
+  Its catalog spans pages, which under the default it retries and cannot finish while
+  discovery commits (U9). Its navigation, read at shell startup, needs logical and
+  canonical extension tallies (U4). Its recent-files view includes ignored files and
+  marks the folders that make them ignored, which takes a second read (G11). Its
+  filtered trees keep symlinks, which a selection lists only after U3.
+- G15 can follow as a cost item: with U2, each group’s tally is one `summary` report in
+  the same read, so a groups view saves walks, not host code (Q24).
 - G4 and G10 have no items of their own: G4 folds into G2, and G10 into U6.
 - U11, U10, and the columnar accessor wait for a measurement or a second caller (review
-  A6), now by decision (Q14, Q18).
+  A6), now by decision (Q14, Q18). U10’s first caller’s need was examined on 2026-12-01
+  and declined: Metabrowser drops its per-directory treemap coloring under fdu (Q18).
 
 ## Decisions (Both Plans)
 
 One numbered list for both plans.
-Every question is decided, each as recommended: the maintainer decided Q1 to Q9 on
-2026-11-30, because an embedder integration rebuilt on fdu needs them, and Q10 to Q23 on
-2026-12-01, Q11 with the rule for symlinks it states.
-On 2026-12-01 the maintainer also chose which requests Q2’s ranking governs (option A).
-Each keeps its question and recommendation, so the reason stays beside the decision.
+Every question is decided.
+The maintainer decided Q1 to Q9 on 2026-11-30, because an embedder integration rebuilt
+on fdu needs them, and Q10 to Q23 on 2026-12-01, each as recommended, Q11 with the rule
+for symlinks it states.
+On 2026-12-01 the maintainer also chose which requests Q2’s ranking governs (option A),
+and, on an embedder’s review, decided Q24 and Q25 and kept U10 parked (Q18). Each keeps
+its question and its recommendation or options, so the reason stays beside the decision.
 A decision to wait (Q14, Q18) keeps its item parked until the stated condition holds.
 
 The maintainer’s rule for every decision here: choose the best design, wherever it comes
@@ -1227,6 +1302,7 @@ one, fdu changes (Q9).
    Decide it before the rebuild so a host designs its assembly around it; the
    implementation can follow, because the default is unchanged.
    **Decided 2026-11-30:** as recommended.
+   Q24 moved the implementation before the rebuild on 2026-12-01.
 
 6. **Observation degrades instead of failing (G19, G20; #215 decision 7).**
    Recommendation: yes, as proposed, with `failed` kept for engine failure.
@@ -1299,6 +1375,14 @@ one, fdu changes (Q9).
     columns need a caller that processes whole pages; when one appears, plain columns
     come before packed buffers.
     **Decided 2026-12-01:** as recommended; both stay parked until a second caller.
+    The same day,
+    [review A on jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255)
+    named U10’s first caller: Metabrowser’s treemap colors each directory by its
+    dominant extension (`dominant_ext`), and one `extensions` report per node does not
+    fit one read, so for a treemap the field is a capability, not saved round trips.
+    **Decided 2026-12-01 by the maintainer:** drop that per-directory coloring from
+    Metabrowser under fdu rather than unpark U10, so U10 stays parked: a host need was
+    examined and declined.
 19. **A groups tally (G15).** Recommendation: adopt a `groups` view, so each of the
     registry’s three levels is both a selection (U2) and a tally.
     **Decided 2026-12-01:** as recommended.
@@ -1318,6 +1402,47 @@ one, fdu changes (Q9).
     it, with the profile naming exactly the fields it skips.
     **Decided 2026-12-01:** as recommended.
 
+### Decided on an Embedder’s Review
+
+[Review A on jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255),
+on the plan to rebuild Metabrowser’s inventory backend on fdu, checked the items it
+needs from [Can Follow](#can-follow) against Metabrowser’s code at `f5cc74682`. The
+maintainer decided what it raised on 2026-12-01, choosing among options put to them.
+
+24. **What must land before the rebuild (U9, U4, G11, U3, G15).** Review A verified each
+    need in Metabrowser’s code:
+    - **U9:** `/api/catalog` asks for pages of `budget.max_files` rows, more than
+      `MAX_PAGE_ROWS`, so its listing spans pages, and a page chain fails on any commit.
+    - **U4:** navigation, which tallies extensions at the logical and canonical levels,
+      is read at shell startup by the root `/api/tree`, `/api/index/meta`, and
+      `/api/capabilities`.
+    - **G11:** `/api/recent` includes ignored files by default, and the browser reads
+      the ignored folders it returns (`gitignored_dirs`).
+    - **U3:** filters that keep symlinks, such as one that only hides ignored files.
+    - **G15:** not needed, since with U2 each preset’s tally is one `summary` report per
+      group in the same read, which G15’s own equality makes the same answer.
+
+    Recommendation (review A): move U9, U4, G11, and U3’s strict fix before the rebuild,
+    and leave G15 where it is.
+    **Decided 2026-12-01 by the maintainer:** as review A recommends.
+    U9, U4, G11, and U3’s strict fix (a selection that names symlinks lists them) join
+    [Must Land](#must-land-before-an-embedder-integration-is-rebuilt), and G15 stays a
+    cost item. U3’s default listing (Q11) can follow, as before.
+    U4 joins as the view level Q15 decided, which the walk answers; maintaining its keys
+    changes only cost, so by this order’s rule it can follow.
+
+25. **Symlinks and type groups.** Metabrowser’s Python provider places every symlink in
+    the `other` type group under Group by, while fdu’s classification places a symlink
+    in no type group (U2), so an fdu-backed Group by could not give the provider’s
+    answer: a union of a kind and a classification is not one U1 filter, and merging two
+    reports is composition.
+    Review A asked for a decision: adopt fdu’s rule, or name an fdu item.
+    **Decided 2026-12-01 by the maintainer:** fdu’s rule stays.
+    Type groups classify files only, and symlinks are listed and counted on their own,
+    consistent with U3; Metabrowser’s Python backend changes to match.
+    A `summary` under a group therefore counts what the `types` view counts for it,
+    which is files only.
+
 ## References
 
 - [Core efficiency and concurrency](plan-2026-11-30-fdu-core-efficiency-and-concurrency.md)
@@ -1331,7 +1456,10 @@ one, fdu changes (Q9).
 - jlevy/fdu#215, the embedder’s decisions and proposed changes: decisions 1 and 4 to 12;
   F1 to F8, F12, F15, F20, F21, F24 to F26, F28
 - Stack #228, bottom to top: jlevy/fdu#218, #222, #224, #225, #226, and #227, merged;
-  then #219, #220, #230, #231, #232, #233, #234, and #235, open
+  then #219, #220, #230, #231, #232, #233, #234, #235, and #242, open
+- [Review A on jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255),
+  the embedder’s check of what it needs from this plan (Q24, Q25, and Q18’s first
+  caller)
 - Beads: `fdu-jwor` (epic), `fdu-wytt` (correctness fixes in stack #228), `fdu-eru0`,
   `fdu-dmcv` (pinned reads), `fdu-8w5k` (where `EntrySelection` came from), `fdu-2ig2`,
   `fdu-knyw`, `fdu-5hip`, `fdu-or38`, `fdu-rhu3`
