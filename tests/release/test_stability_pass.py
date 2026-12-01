@@ -199,6 +199,11 @@ class Scratch(unittest.TestCase):
     def tearDown(self) -> None:
         self.scratch.cleanup()
 
+    def assert_builds_in(self, env: Mapping[str, str], target: Path) -> None:
+        """A build's units go where its output does, whatever the caller's Cargo config says."""
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
+        self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(target))
+
     def trees(self, **changes: Any) -> sp.Trees:
         trees = sp.Trees(
             small=self.base / "small",
@@ -1081,7 +1086,7 @@ class RunTests(Scratch):
         for args, env in host.executed:
             self.assertEqual(set(env) & set(sp.MAKE_VARIABLES), set(), args)
             self.assertEqual(env["KEPT"], "yes")
-            self.assertEqual(env["CARGO_TARGET_DIR"], str(work / "target"))
+            self.assert_builds_in(env, work / "target")
 
     def test_the_harness_never_sees_the_make_that_started_the_pass(self) -> None:
         made = {name: MAINTAINER_EXPORTS[name] for name in sp.MAKE_VARIABLES}
@@ -1101,7 +1106,7 @@ class RunTests(Scratch):
             ["flock", "-s", "/lock", "make", gate] for gate in sp.GATES
         ])  # fmt: skip
         for _, env in host.executed:
-            self.assertEqual(env["CARGO_TARGET_DIR"], str(work / "target"))
+            self.assert_builds_in(env, work / "target")
         self.assertEqual(
             state["steps"]["semver-check"]["detail"],
             "`make semver-check` exited 0: fdu 0.3.0: starts a new compatibility series; "
@@ -1175,7 +1180,7 @@ class RunTests(Scratch):
         status, state, host, _ = self.run_gates(more=["--target-dir", self.base / "shared"])
         self.assertEqual({state["steps"][gate]["status"] for gate in sp.GATES}, {"passed"})
         for _, env in host.executed:
-            self.assertEqual(env["CARGO_TARGET_DIR"], str(self.base / "shared"))
+            self.assert_builds_in(env, self.base / "shared")
         self.assertTrue((self.base / "shared" / "kept").exists())
         self.assertTrue((work / "target" / "kept").exists())
 
@@ -1216,7 +1221,7 @@ class RunTests(Scratch):
             commands[1][:6], ["uv", "run", "--frozen", "--only-group", "dev", "maturin"]
         )
         for _, env in host.executed[:2]:
-            self.assertEqual(env["CARGO_TARGET_DIR"], str(work / "target"))
+            self.assert_builds_in(env, work / "target")
         self.assertEqual(
             state["steps"]["candidate"]["detail"],
             f"`fdu --version` printed `{VERSION}`, from `fdu-0.3.0-cp312-abi3-linux_x86_64.whl`",

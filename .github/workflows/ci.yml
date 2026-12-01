@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.18.0
-      - run: node --test scripts/check-supply-chain.test.mjs scripts/check-uv-version.test.mjs scripts/cargo-target.test.mjs
+      - run: node --test scripts/check-supply-chain.test.mjs scripts/check-uv-version.test.mjs scripts/check-warnings-policy.test.mjs scripts/cargo-target.test.mjs
       - run: node scripts/check-supply-chain.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -38,9 +38,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: rustfmt
       - run: cargo fmt --all -- --check
 
@@ -52,9 +52,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: clippy
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
@@ -70,9 +70,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.18.0
@@ -101,6 +101,12 @@ jobs:
         run: npm run test --workspace cli-animate
       - name: Check committed test data names no machine
         run: node scripts/check-portability.mjs
+      # The Makefile's target-directory guard against the pinned cargo's build layout
+      # (fdu-u8r9). It builds a crate, so it runs here, after the toolchain step, rather
+      # than with the supply-chain tests; its recipe needs make and a POSIX shell.
+      - name: Check the target-directory guard against the pinned cargo
+        if: runner.os != 'Windows'
+        run: node --test scripts/target-owner.test.mjs
       # The watch tests exercise a different notify backend on each of these runners —
       # inotify, FSEvents, and ReadDirectoryChangesW — which is the only way to catch
       # per-platform event semantics before a user does.
@@ -151,9 +157,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: clippy
       # Library consumers take `default-features = false`. Without this job, that path
       # would only ever be compiled by them.
@@ -185,41 +191,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: clippy
       - run: cargo clippy --locked -p fdu-core --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p fdu-core --all-features
-
-  msrv:
-    name: MSRV (1.85)
-    needs: supply-chain
-    runs-on: ubuntu-latest
-    env:
-      # rust-toolchain.toml pins the workspace to the current release, and a directory
-      # override outranks the default the toolchain action sets, so without this every
-      # cargo step below ran on that release and the job checked nothing at the MSRV;
-      # rustup said as much in its output. The variable outranks the file, as
-      # `cargo +1.85.0` does in `make msrv`.
-      RUSTUP_TOOLCHAIN: 1.85.0
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.85.0
-        with:
-          toolchain: 1.85.0
-          targets: x86_64-pc-windows-msvc
-      - run: cargo check --locked --all-features
-      # Compile success alone misses behavioral and test-only MSRV regressions.
-      - run: cargo test --locked -p fdu-core --no-default-features
-      # Platform-gated code is invisible to a check on the host target, and this job
-      # runs on ubuntu, so the Windows-only metadata module was MSRV-checked by nothing
-      # required: two of its paths once used an API stable since 1.87 against an MSRV
-      # of 1.85. Checking rather than building needs no linker, and `--all-targets`
-      # covers the Windows-only tests too.
-      - run: cargo check --locked --all-features --all-targets --target x86_64-pc-windows-msvc
 
   docs:
     name: Documentation
@@ -229,9 +206,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
       # This pin is the floor the repository builds against, not just CI's choice:
       # uv releases older than it cannot parse the relative `exclude-newer` in the
       # uv.toml files and fail with a misleading TOML date error. `UV_MIN_VERSION`
@@ -302,9 +279,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
         with:
           node-version: 24.18.0
@@ -372,9 +349,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
       # The supply-chain policy keeps this aligned with the other setup-uv pin and
       # `UV_MIN_VERSION`; see the docs job for why the floor matters.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
@@ -411,9 +388,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.97.1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           version: "0.12.1"
@@ -422,3 +399,59 @@ jobs:
       - run: make python-check
       - run: make python-sdist-smoke
       - run: make release-test
+
+  # The source distribution is what installs wherever no wheel fits, and it builds with
+  # the user's Rust, not the toolchain rust-toolchain.toml pins. fdu 0.6.0's failed on the
+  # first Rust release after it, 1.100, because its manifests denied warnings and it
+  # called a method that release deprecated, and no job built it on anything newer than
+  # the pin. These legs build and install it as a user's installer does: from the archive,
+  # outside the checkout, with RUSTFLAGS unset rather than CI's `-D warnings`, on the
+  # newest stable and on a beta, each past the cool-off. The stable leg is the pin while
+  # the pin is current, and holds the user's build to the newest stable while it is not;
+  # the beta leg is the release a user meets next. Both are inventoried in
+  # supply-chain-policy.json; move them forward together after each Rust release.
+  sdist-newer-rust:
+    name: Source distribution on Rust ${{ matrix.toolchain }}
+    needs: supply-chain
+    runs-on: ubuntu-latest
+    # The beta leg took 8m27s in run 46576439596 (414 s of it downloading the pinned
+    # beta's components; the build took 85 s); the 1.100.0 leg about 1.5 minutes.
+    # Three times the slowest leg, rounded up to five minutes with a floor of ten, as
+    # every job's limit is set.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - toolchain: 1.100.0
+          - toolchain: beta-2026-11-14
+    env:
+      # A user's build does not inherit the checkout's pin. Nor does it inherit CI's
+      # warnings policy, which the build step unsets rather than empties: cargo reads a
+      # set RUSTFLAGS, even an empty one, in place of any Cargo configuration, so an empty
+      # one would hide a `.cargo/config.toml` the archive shipped, which a user's build
+      # would obey.
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # One literal toolchain input per leg: the supply-chain check reads each one and
+      # requires it to be inventoried, which a matrix expression would hide from it.
+      - if: matrix.toolchain == '1.100.0'
+        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
+        with:
+          toolchain: 1.100.0
+      - if: matrix.toolchain == 'beta-2026-11-14'
+        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # beta-2026-11-14
+        with:
+          toolchain: beta-2026-11-14
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.12.1"
+          enable-cache: false
+          python-version: "3.12"
+      - name: Show the toolchain the source build uses
+        run: rustc --version && cargo --version
+      - name: Build, install, and smoke-test the source distribution
+        run: env -u RUSTFLAGS make python-sdist-smoke

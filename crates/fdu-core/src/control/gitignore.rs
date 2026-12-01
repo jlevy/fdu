@@ -577,11 +577,11 @@ impl Checks {
         // Every match contains each run somewhere; the prefix and suffix already pin
         // theirs, so only a run inside the glob adds to them, and only one of two or more
         // bytes rules out more than the byte classes already do.
-        if let Some((start, length)) = inner.filter(|(_, length)| *length >= 2) {
-            if let Ok(at) = u8::try_from(start) {
-                checks.required_at = at;
-                checks.required_len = saturate(length);
-            }
+        if let Some((start, length)) = inner.filter(|(_, length)| *length >= 2)
+            && let Ok(at) = u8::try_from(start)
+        {
+            checks.required_at = at;
+            checks.required_len = saturate(length);
         }
         checks
     }

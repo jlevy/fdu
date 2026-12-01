@@ -7,6 +7,109 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A custom file-type registry may be File Rollup registry schema 5, the schema of the
+  current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
+  Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,
+  `chroma_ratio`, a presentation value like `hue` and `lightness_rank`: it is checked by
+  shape (a number in `[0, 1]`, beside a `deviation`) and never retained, so a registry
+  written in schema 3, 4, or 5 is one classification identity and a snapshot recorded
+  under one is served under the others.
+  A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
+  under schema 3.
+
+### Changed
+
+- A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
+  `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
+  an entry it does not return.
+  It decides from the entry’s portable path and retained facts, which are everything a
+  selection reads, whether the selection admits it, and builds a native path, a portable
+  path, and a classification only for the rows it returns.
+  An entry such a read skips no longer allocates: counting the 300,002 files of a
+  301,107-entry synthetic tree allocates 3 times on the reading thread, where it
+  allocated 2,044,678 times.
+  No answer, `Work` counter, or public API changed.
+
+- A row an opened root returns, in a flat or tree page, now costs two allocations, its
+  native path and its portable path, and no reallocation.
+  Its classification shares the registry’s strings instead of copying up to five of
+  them, so a name copies only a logical extension the registry does not declare; its
+  native path is built in one buffer sized before it is filled; and a File Rollup
+  registry folds a capitalized basename on the stack rather than in a copy.
+  Listing the 50,002 files of a 51,107-entry synthetic tree as full rows fell from
+  290,120 allocations and 99,949 reallocations to 105,139 and none.
+  No answer or public API changed.
+
+- Python decodes an opened root’s rows with less work (`OpenedIndex.read` of `Flat`,
+  `Tree`, and `Lookup`). Each row crosses from the native module as a positional tuple
+  and becomes the same frozen `Entry`, `Attributes`, `NameClassification`, and
+  `PartitionRollUpSummary` without its fields being looked up by name and checked again,
+  where it crossed as three dictionaries.
+  No public type or value changed.
+
+- A filtered report does less work per entry on every route that walks a retained index:
+  the command line’s filtered reports and `--watch` repaints, Rust `query::report`,
+  Python `Index.report`, and an opened root’s `ReportProjection`. The walk asks once per
+  directory, not once per entry, whether its children’s ignore classification is known.
+  It spells each child’s path into reused buffers, extending an opened read’s escaped
+  path from its parent’s rather than escaping the whole path again, and builds a row
+  only for an entry it lists or counts.
+  It files each counted file under the extension bucket the index already interned for
+  it. A bounded `files`, `largest`, or `recent` view picks its rows without copying and
+  sorting every candidate.
+  On an opened root, one read of eight filtered reports (summary, extensions, and types
+  together; unignored types; the oldest file; and five windowed file summaries) made
+  1,123,419 allocations instead of 2,246,548 over a 51,107-entry synthetic tree and
+  6,590,258 instead of 13,213,387 over 301,107 entries, and ran 790,486,376 instructions
+  instead of 1,419,457,683 over 21,107 entries.
+  No answer changed.
+
+- **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
+  release `rust-toolchain.toml` pins and every CI job builds with.
+  The floor now moves with that pin, to each stable Rust release once it has been public
+  for 14 days. Wheels need no Rust, so this concerns only source builds.
+  The lock takes notify 8.2.2 and notify-types 2.3.1, which the old 1.85 floor held
+  back.
+
+### Fixed
+
+- A filtered report over an opened root (Rust `ReadProjection::Report`, Python
+  `ReportProjection`) is charged the rows it reads: its walk, then the rows each view
+  shapes from what the walk kept, where each view was charged a full pass over every
+  entry. At the largest work allowance, one million, a filtered files listing was refused
+  above about 333,000 entries and a tree with extensions above 250,000; a listing now
+  answers until its walk and its matches exceed the allowance.
+  A tree is admitted when the children of every directory its walk kept fit the
+  allowance, and charged the children it examined, which its share, depth, and breadth
+  bounds can make fewer; either is at most one pass.
+  A tree over a root still discovering, or one whose scan depth left a subtree unlisted,
+  is also charged the pass that measures its subtrees, which it always made.
+  `Work.rows_visited` reports the rows a report read, and no report reads past its
+  allowance: one refused before it reads anything reports none, where it claimed its
+  whole allowance, and one whose views could shape more than its walk leaves is refused
+  after the walk, before any view shapes it, and reports the walk, with the capacity
+  pass a `volumes` view made before the read when it made one.
+
+- A watch the operating system refuses (`fdu --watch`, Python `Index.watch()`, or an
+  observing opened root) fails naming the path it refused, which for a backend that
+  registers each directory may be one below the root, with the system’s error as its
+  source: Python’s `FilesystemError.errno` is the error number (13 for a permission
+  refusal, 2 for a path that vanished) and `filename` is that path.
+  It used to name the root, carry no error number, and mention the refused path only in
+  the message, as `about ["…"]`.
+
+- **Build and packaging.** Source builds work on every stable Rust from the floor up.
+  fdu 0.6.0’s Python source distribution failed to build on Rust 1.100, the first
+  release after it, as did a build of its source tree: the published manifests turned
+  every compiler warning into an error, and fdu called `fetch_update`, which Rust 1.100
+  deprecates. `cargo install fdu` was unaffected, because Cargo caps the lints of a crate
+  it downloads. The manifests now leave warnings as warnings (the repository still denies
+  them in its own builds and CI), fdu calls `update` and `try_update` instead, and CI
+  builds the source distribution as an installer does on the newest stable Rust and on a
+  beta.
+
 ## [0.6.0] - 2026-11-12
 
 fdu 0.6.0 finds what was written recently and puts the disk beside the tree.

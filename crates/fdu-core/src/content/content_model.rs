@@ -884,7 +884,7 @@ mod tests {
             let spelled = set.labels().join(",");
             assert_eq!(AnalysisSet::parse(&spelled), Ok(set), "round trip through {spelled:?}");
         }
-        assert!(AnalysisSet::NONE.labels().is_empty());
+        assert_eq!(AnalysisSet::NONE.labels(), Vec::<&str>::new());
     }
 
     /// The shortest spelling of a set is what a caller types, and parses back to the set.

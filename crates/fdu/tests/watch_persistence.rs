@@ -74,8 +74,7 @@ impl WatchChild {
         let stderr = self
             .stderr
             .lock()
-            .map(|buffer| String::from_utf8_lossy(&buffer).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|buffer| String::from_utf8_lossy(&buffer).into_owned());
         format!("the watcher was {status}; its stderr was {stderr:?}")
     }
 }
