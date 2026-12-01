@@ -5,7 +5,7 @@ title: "CI: cancel superseded PR runs, cache dependency builds, time out hangs"
 kind: task
 status: in_progress
 priority: 1
-version: 2
+version: 3
 delegate: claude-code@vm
 labels:
   - ci
@@ -13,7 +13,7 @@ dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-01T02:53:32.135Z
-updated_at: 2026-12-01T02:53:35.799Z
+updated_at: 2026-12-01T03:38:24.303Z
 started_at: 2026-12-01T02:53:35.798Z
 ---
 Make fdu CI fast and consistent (maintainer request). Quick pushes to stacked PR
@@ -34,3 +34,7 @@ Follow-ups: whichever of this PR and #236 lands second adds timeout-minutes to
 sdist-newer-rust (recorded 1.5 min per leg, so 10 by the same rule); after the first
 push to main, measure cache restore and save times and the Actions cache total
 against the repository limit.
+
+## Notes
+
+Draft PR https://github.com/jlevy/fdu/pull/237 (head 836f9df2, branch claude/fdu-ci-fast). make check passed locally on 836f9df2 (2,216 s). Stays open until the PR merges. After merge: measure cache restore/save times and the Actions cache total; add timeout-minutes to sdist-newer-rust when #236 and this PR are both in; find why supply-chain job 142080273427 (run 46484488539, PR #219) hung for 6 hours.
