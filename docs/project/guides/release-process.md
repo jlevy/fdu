@@ -88,10 +88,13 @@ If the release commit changes, start again with a new directory.
    summary; publication and announcement use artifacts on the runners and need no local
    copy.
 
-   Allow twenty minutes or more.
+   Allow fifteen minutes or so.
    Alongside the builds, the run’s `semver` job compiles `cargo-semver-checks` from
-   source, with no cache, before checking both crates with and without build features,
-   and it can be the last job to finish.
+   source, with no cache, before checking both crates with and without build features.
+   It took four to six minutes in each of its 15 successful runs from 2026-09-29 to
+   2026-11-12, and it can be the last job to finish.
+   Each job stops at its `timeout-minutes`, which `release.yml` sets beside the measured
+   duration it comes from.
 
 5. **Derive the release body**, then read `$RELEASE/notes.html`, the release page as
    GitHub will render it.
@@ -147,8 +150,7 @@ If the release commit changes, start again with a new directory.
 
    Its `Publish to crates.io and PyPI` job is *Waiting* once every job before it is
    green, `Confirm the release environment is protected` included.
-   The builds take about ten minutes, and the `semver` job, uncached here as in the
-   rehearsal, adds roughly ten minutes or more to that.
+   Those jobs are the rehearsal’s, `semver` uncached here too, and take about as long.
    Confirm the listing shows `workflow_dispatch`, `v$VERSION`, and `$COMMIT`, then
    approve the `release` environment once, under Review deployments on the run’s page or
    through the API as [Publish Through the Workflow](#publish-through-the-workflow)
