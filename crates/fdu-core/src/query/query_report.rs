@@ -4048,12 +4048,11 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
             facts.apparent = facts.apparent.saturating_add(file.bytes);
             facts.allocated = facts.allocated.saturating_add(file.allocated);
             facts.newest_file = newer_times(facts.newest_file, Some(file.times));
-            if let (Some(name), Some(record)) = (sort_metric, record) {
-                if let Some(value) =
+            if let (Some(name), Some(record)) = (sort_metric, record)
+                && let Some(value) =
                     measured_file_metric(record, classification.file_type.as_str(), name)
-                {
-                    facts.metric.add(value);
-                }
+            {
+                facts.metric.add(value);
             }
             let row = grouped.entry(language.clone()).or_insert_with(|| CodeLanguageRow {
                 language,

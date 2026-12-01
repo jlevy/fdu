@@ -504,10 +504,10 @@ impl Selection {
         if !self.ignored.admits(candidate.ignored) {
             return false;
         }
-        if let Some(min_size) = self.min_size {
-            if self.size_of(candidate) < min_size {
-                return false;
-            }
+        if let Some(min_size) = self.min_size
+            && self.size_of(candidate) < min_size
+        {
+            return false;
         }
         if !self.window.contains(candidate.times.get(self.time)) {
             return false;
@@ -613,10 +613,10 @@ impl EntrySelection {
         if !self.query.admits(candidate) {
             return false;
         }
-        if let Some(max_size) = self.max_size {
-            if self.query.size_of(candidate) > max_size {
-                return false;
-            }
+        if let Some(max_size) = self.max_size
+            && self.query.size_of(candidate) > max_size
+        {
+            return false;
         }
         if self.exclude_ignored && candidate.ignored {
             return false;

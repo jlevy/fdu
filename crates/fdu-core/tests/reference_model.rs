@@ -714,10 +714,10 @@ fn extension_bucket(name: &OsStr) -> String {
     if extension.len() <= 1 {
         return "(none)".into();
     }
-    if let Some(inner_dot) = stem.rfind('.') {
-        if stem[inner_dot..].eq_ignore_ascii_case(".tar") {
-            return format!(".tar{}", extension.to_ascii_lowercase());
-        }
+    if let Some(inner_dot) = stem.rfind('.')
+        && stem[inner_dot..].eq_ignore_ascii_case(".tar")
+    {
+        return format!(".tar{}", extension.to_ascii_lowercase());
     }
     extension.to_ascii_lowercase()
 }

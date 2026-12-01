@@ -1355,10 +1355,10 @@ impl ParentListings {
     fn lists(&mut self, root: &Path, rel: &Path) -> Option<bool> {
         let name = rel.file_name()?;
         let parent = parent_of(rel);
-        if let Some(Some(names)) = self.0.get(&parent) {
-            if names.contains(name) {
-                return Some(true);
-            }
+        if let Some(Some(names)) = self.0.get(&parent)
+            && names.contains(name)
+        {
+            return Some(true);
         }
         let names: Option<std::collections::HashSet<_>> = std::fs::read_dir(root.join(&parent))
             .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.file_name())).collect())

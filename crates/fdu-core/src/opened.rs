@@ -574,16 +574,16 @@ impl OpenedIndex {
             if matches!(outcome, Err(Error::OpenedIndexClosed)) && cancellation.is_cancelled() {
                 return Ok(());
             }
-            if let Err(error) = &outcome {
-                if !cancellation.is_cancelled() {
-                    publish_observation_transition(
-                        &index,
-                        &journal,
-                        crate::index::ObservationTransition::Failed(
-                            crate::Issue::from_error_under(&root, error),
-                        ),
-                    )?;
-                }
+            if let Err(error) = &outcome
+                && !cancellation.is_cancelled()
+            {
+                publish_observation_transition(
+                    &index,
+                    &journal,
+                    crate::index::ObservationTransition::Failed(crate::Issue::from_error_under(
+                        &root, error,
+                    )),
+                )?;
             }
             outcome
         })

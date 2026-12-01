@@ -675,10 +675,10 @@ pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
         }
     }
     for status in &listed {
-        if let CacheState::Leftover(kind) = status.state {
-            if clear_leftover(&status.path, kind)? {
-                summary.leftovers += 1;
-            }
+        if let CacheState::Leftover(kind) = status.state
+            && clear_leftover(&status.path, kind)?
+        {
+            summary.leftovers += 1;
         }
     }
     Ok(summary)

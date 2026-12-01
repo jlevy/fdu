@@ -543,10 +543,10 @@ fn observe(
     } else {
         None
     };
-    if let Some(kind) = listing_kind {
-        if *searchability == Searchability::Proven {
-            return Ok(Some(Outcome::Observed { kind, attrs: Attrs::default(), automount: false }));
-        }
+    if let Some(kind) = listing_kind
+        && *searchability == Searchability::Proven
+    {
+        return Ok(Some(Outcome::Observed { kind, attrs: Attrs::default(), automount: false }));
     }
     counts.stats += 1;
     let (kind, attrs, automount) = match statx_at(fd, name_with_nul) {
@@ -702,17 +702,14 @@ mod tests {
             .expect("portable listing")
             .filter_map(|item| {
                 let item = item.expect("portable entry");
-                if policy.skip_dir_symlink_stat {
-                    if let Ok(file_type) = item.file_type() {
-                        if file_type.is_dir() && !policy.one_filesystem {
-                            return Some((item.file_name(), (EntryKind::Dir, Attrs::default())));
-                        }
-                        if file_type.is_symlink() {
-                            return Some((
-                                item.file_name(),
-                                (EntryKind::Symlink, Attrs::default()),
-                            ));
-                        }
+                if policy.skip_dir_symlink_stat
+                    && let Ok(file_type) = item.file_type()
+                {
+                    if file_type.is_dir() && !policy.one_filesystem {
+                        return Some((item.file_name(), (EntryKind::Dir, Attrs::default())));
+                    }
+                    if file_type.is_symlink() {
+                        return Some((item.file_name(), (EntryKind::Symlink, Attrs::default())));
                     }
                 }
                 match item.metadata() {

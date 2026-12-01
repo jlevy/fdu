@@ -401,11 +401,11 @@ fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
         .and_then(|nanos| {
             std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(nanos))
         });
-    if let Some(pass_started) = pass_started {
-        if !matches!(metadata.modified(), Ok(modified) if modified >= pass_started) {
-            // Best effort, as for any kept image: a stale mtime understates freshness.
-            let _ = touch(path, pass_started);
-        }
+    if let Some(pass_started) = pass_started
+        && !matches!(metadata.modified(), Ok(modified) if modified >= pass_started)
+    {
+        // Best effort, as for any kept image: a stale mtime understates freshness.
+        let _ = touch(path, pass_started);
     }
     true
 }
