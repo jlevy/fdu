@@ -2846,6 +2846,10 @@ mod tests {
         Path::new("/tree")
     }
 
+    #[expect(
+        clippy::duration_suboptimal_units,
+        reason = "a Unix timestamp reads in seconds, not as 500,000 hours"
+    )]
     fn instant() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
     }

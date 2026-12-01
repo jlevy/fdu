@@ -426,7 +426,9 @@ class MetadataTests(unittest.TestCase):
         # The local target runs the same script, so a maintainer sees the same verdict.
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(workflow)
-        reviewed = REVIEWED_SEMVER_JOB.replace("<version>", semver_tool_version())
+        reviewed = REVIEWED_SEMVER_JOB.replace("<version>", semver_tool_version()).replace(
+            "<toolchain>", pinned_toolchain()
+        )
         self.assertEqual(flat(jobs["semver"]), flat(reviewed))
         self.assertRegex(jobs[PUBLISH_JOB], r"(?m)^    needs: \[[^\]]*\bsemver\b")
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
@@ -622,7 +624,8 @@ REVIEWED_ENVIRONMENT_JOB = """
 
 
 # The job whose failure stops a patch release that breaks the Rust API; `<version>` is the
-# cargo-semver-checks version supply-chain-policy.json inventories.
+# cargo-semver-checks version supply-chain-policy.json inventories, and `<toolchain>` the
+# Rust release rust-toolchain.toml pins, which moves with the floor.
 REVIEWED_SEMVER_JOB = """
     name: Check the Rust API against the last compatible release
     needs: plan
@@ -633,7 +636,7 @@ REVIEWED_SEMVER_JOB = """
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@<pinned>
         with:
-          toolchain: 1.97.1
+          toolchain: <toolchain>
       - uses: astral-sh/setup-uv@<pinned>
         with:
           version: "0.12.1"
@@ -643,6 +646,12 @@ REVIEWED_SEMVER_JOB = """
       - name: Compare fdu-core and fdu with the release they must stay compatible with
         run: uv run --no-project --python 3.12 python scripts/release/semver_check.py --root .
 """
+
+
+def pinned_toolchain() -> str:
+    """The Rust toolchain rust-toolchain.toml pins, which every release job builds with."""
+    toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    return toolchain["toolchain"]["channel"]
 
 
 def semver_tool_version() -> str:

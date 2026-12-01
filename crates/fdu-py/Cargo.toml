@@ -45,6 +45,7 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 too_many_lines = "allow"
 unwrap_used = "deny"
+collapsible_if = "allow"
 
 [lints.rust]
 missing_docs = "deny"

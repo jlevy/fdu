@@ -2811,8 +2811,8 @@ mod tests {
     #[test]
     fn an_interval_parses_without_overflowing_any_platforms_clock() {
         assert_eq!(parse_duration("2s").expect("seconds"), Duration::from_secs(2));
-        assert_eq!(parse_duration("1h30m").expect("compound"), Duration::from_secs(5_400));
-        assert_eq!(parse_duration("1w").expect("weeks"), Duration::from_secs(604_800));
+        assert_eq!(parse_duration("1h30m").expect("compound"), Duration::from_mins(90));
+        assert_eq!(parse_duration("1w").expect("weeks"), Duration::from_hours(7 * 24));
         assert_eq!(parse_duration("200ms").expect("milliseconds"), Duration::from_millis(200));
         assert!(parse_duration("0.2s").is_err(), "a fractional age stays rejected");
         assert!(parse_duration("banana").is_err(), "a non-duration must be rejected, not parsed");

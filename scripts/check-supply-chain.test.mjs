@@ -403,8 +403,8 @@ test("a second npx line escaping the pin is caught", () => {
 });
 
 const RUST_TOOLCHAINS = [
-  { version: "1.97.1", files: ["rust-toolchain.toml", "ci.yml"] },
-  { version: "1.85.0", files: ["ci.yml"] },
+  { version: "1.100.0", files: ["rust-toolchain.toml", "ci.yml"] },
+  { version: "beta-2026-11-14", files: ["ci.yml"] },
 ];
 
 function rustStep(comment, toolchain) {
@@ -416,8 +416,8 @@ function rustStep(comment, toolchain) {
 
 test("Rust pins are read from the keys that select a toolchain", () => {
   validateRustToolchainPins(RUST_TOOLCHAINS, {
-    "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-    "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.85.0", '"1.85.0"'),
+    "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+    "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("beta-2026-11-14", '"beta-2026-11-14"'),
   });
 });
 
@@ -425,23 +425,23 @@ test("a Rust version present only outside the toolchain keys is not a pin", () =
   const drifted = {
     // The action's trailing comment still names the reviewed version.
     "a comment beside a drifted toolchain input": {
-      "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-      "ci.yml": rustStep("1.97.1", "1.98.0") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.1") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
     "one job drifted while another still pins": {
-      "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-      "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.97.1", "1.98.0") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("1.100.0", "1.100.1") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
     "a commented-out channel": {
-      "rust-toolchain.toml": '[toolchain]\n# channel = "1.97.1"\nchannel = "1.98.0"\n',
-      "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\n# channel = "1.100.0"\nchannel = "1.100.1"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
   };
   for (const [label, texts] of Object.entries(drifted)) {
     // Every drifted file still contains the version string, which is all a substring
     // check can see.
-    assert(Object.values(texts).every((text) => text.includes("1.97.1")), label);
-    assert.throws(() => validateRustToolchainPins(RUST_TOOLCHAINS, texts), /pins Rust 1\.98\.0/, label);
+    assert(Object.values(texts).every((text) => text.includes("1.100.0")), label);
+    assert.throws(() => validateRustToolchainPins(RUST_TOOLCHAINS, texts), /pins Rust 1\.100\.1/, label);
   }
 });
 
@@ -457,7 +457,7 @@ test("a cargo tool is installed locked at exactly its reviewed version", () => {
     "ci.yml": "      - run: cargo test --locked\n",
   });
   validateCargoToolPins(CARGO_TOOLS, {
-    "release.yml": installStep("cargo +1.97.1 install cargo-semver-checks --locked --version=0.50.0"),
+    "release.yml": installStep("cargo +1.100.0 install cargo-semver-checks --locked --version=0.50.0"),
   });
 });
 

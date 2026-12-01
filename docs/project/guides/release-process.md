@@ -303,7 +303,9 @@ against, so the rehearsal packages both in one `cargo package` invocation rather
 two.
 
 The Rust crate supports the default CLI with watch support and a minimal library build
-through `default-features = false`. Rust 1.85 is the minimum supported version.
+through `default-features = false`. Its minimum supported Rust is the toolchain
+`rust-toolchain.toml` pins, which `rust-version` names; see
+[Toolchain Versions](../../../AGENTS.md#toolchain-versions) for how the two move.
 
 The Python package supports CPython 3.12 and newer through one `abi3-py312` extension,
 built for:

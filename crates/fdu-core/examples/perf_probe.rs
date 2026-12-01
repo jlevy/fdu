@@ -307,7 +307,12 @@ impl Arguments {
                         Some("staged-gated") => {
                             fdu_core::scan::WorkerPolicyExperiment::StagedGatedWindows
                         }
-                        _ => return Err(ProbeError(format!("unknown worker policy {value:?}"))),
+                        _ => {
+                            return Err(ProbeError(format!(
+                                "unknown worker policy \"{}\"",
+                                value.display()
+                            )));
+                        }
                     };
                     diagnostics = true;
                     walk_only_flag = Some("--worker-policy");
@@ -324,7 +329,12 @@ impl Arguments {
                     scan.order = match value.to_str() {
                         Some("breadth-first") => ScanOrder::BreadthFirst,
                         Some("depth-first") => ScanOrder::DepthFirst,
-                        _ => return Err(ProbeError(format!("unknown order {value:?}"))),
+                        _ => {
+                            return Err(ProbeError(format!(
+                                "unknown order \"{}\"",
+                                value.display()
+                            )));
+                        }
                     };
                     walk_only_flag = Some("--order");
                 }
@@ -336,7 +346,7 @@ impl Arguments {
                     scan.max_depth = Some(next_usize(&mut arguments, "--max-depth")?);
                     walk_only_flag = Some("--max-depth");
                 }
-                _ => return Err(ProbeError(format!("unknown argument {flag:?}"))),
+                _ => return Err(ProbeError(format!("unknown argument \"{}\"", flag.display()))),
             }
         }
         let root = roots.first().cloned().ok_or_else(|| ProbeError("--root is required".into()))?;
@@ -2562,8 +2572,8 @@ impl Sha256 {
         self.buffer[56..].copy_from_slice(&bit_length.to_be_bytes());
         Self::compress(&mut self.state, &self.buffer);
         let mut output = [0_u8; 32];
-        for (chunk, word) in output.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
+        for (chunk, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *chunk = word.to_be_bytes();
         }
         output
     }
@@ -2637,10 +2647,8 @@ impl Sha256 {
             0xc671_78f2,
         ];
         let mut words = [0_u32; 64];
-        for (index, chunk) in block.chunks_exact(4).enumerate() {
-            let mut word = [0_u8; 4];
-            word.copy_from_slice(chunk);
-            words[index] = u32::from_be_bytes(word);
+        for (index, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            words[index] = u32::from_be_bytes(*chunk);
         }
         for index in 16..64 {
             let s0 = words[index - 15].rotate_right(7)

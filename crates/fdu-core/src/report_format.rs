@@ -3000,7 +3000,7 @@ pub fn human_count_u128(value: u128) -> String {
     let digits = value.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, byte) in digits.bytes().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(char::from(byte));
@@ -4584,7 +4584,7 @@ mod tests {
             ..Query::default()
         };
         let mut request = crate::test_support::read_of(&index, query);
-        request.now = UNIX_EPOCH + Duration::from_secs(40 * 86_400);
+        request.now = UNIX_EPOCH + Duration::from_hours(40 * 24);
         let provenance = Provenance {
             scan_started_at: None,
             generated_at: request.now,

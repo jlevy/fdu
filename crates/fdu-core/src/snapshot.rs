@@ -204,7 +204,7 @@ const MAX_TEMP_CREATE_ATTEMPTS: usize = 1024;
 /// Shared with the cache lifecycle, which reclaims the same corpses on request rather
 /// than waiting for the next writer, and must answer "old enough to be nobody's" the same
 /// way this does.
-pub(crate) const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+pub(crate) const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_hours(24);
 
 /// Largest encoded root or entry name accepted from a snapshot.
 const MAX_PATH_BYTES: u32 = 1024 * 1024;
@@ -576,22 +576,19 @@ pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
 /// bit-identical to the byte-at-a-time form, which a test asserts over uneven
 /// lengths alongside the standard check value.
 fn crc32c_update(mut state: u32, bytes: &[u8]) -> u32 {
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let low = (state ^ u32::from_le_bytes(chunk[..4].try_into().expect("chunk holds 8 bytes")))
-            .to_le_bytes();
-        let high =
-            u32::from_le_bytes(chunk[4..].try_into().expect("chunk holds 8 bytes")).to_le_bytes();
+    let (blocks, remainder) = bytes.as_chunks::<8>();
+    for &[b0, b1, b2, b3, b4, b5, b6, b7] in blocks {
+        let low = (state ^ u32::from_le_bytes([b0, b1, b2, b3])).to_le_bytes();
         state = CRC32C_TABLES[7][usize::from(low[0])]
             ^ CRC32C_TABLES[6][usize::from(low[1])]
             ^ CRC32C_TABLES[5][usize::from(low[2])]
             ^ CRC32C_TABLES[4][usize::from(low[3])]
-            ^ CRC32C_TABLES[3][usize::from(high[0])]
-            ^ CRC32C_TABLES[2][usize::from(high[1])]
-            ^ CRC32C_TABLES[1][usize::from(high[2])]
-            ^ CRC32C_TABLES[0][usize::from(high[3])];
+            ^ CRC32C_TABLES[3][usize::from(b4)]
+            ^ CRC32C_TABLES[2][usize::from(b5)]
+            ^ CRC32C_TABLES[1][usize::from(b6)]
+            ^ CRC32C_TABLES[0][usize::from(b7)];
     }
-    for byte in chunks.remainder() {
+    for byte in remainder {
         let index = usize::from(state.to_le_bytes()[0] ^ *byte);
         state = CRC32C_TABLES[0][index] ^ (state >> 8);
     }
@@ -1171,14 +1168,10 @@ fn os_string_from_bytes(bytes: &[u8]) -> OsString {
 #[cfg(windows)]
 fn os_string_from_bytes(bytes: &[u8]) -> Option<OsString> {
     use std::os::windows::ffi::OsStringExt;
-    // Stable since 1.87, against an MSRV of 1.85 — see the note in content_cache.rs.
-    if bytes.len() % std::mem::size_of::<u16>() != 0 {
+    let (units, []) = bytes.as_chunks::<{ std::mem::size_of::<u16>() }>() else {
         return None;
-    }
-    let units: Vec<u16> = bytes
-        .chunks_exact(std::mem::size_of::<u16>())
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
+    };
+    let units: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
     Some(OsString::from_wide(&units))
 }
 

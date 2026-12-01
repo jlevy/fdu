@@ -4,7 +4,7 @@ members = ["crates/fdu-core", "crates/fdu", "crates/fdu-py"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/jlevy/fdu"
 authors = ["fdu contributors"]
@@ -21,6 +21,10 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 too_many_lines = "allow"
 unwrap_used = "deny"
+# Rust 1.88 brought `if let` chains, and with the floor past it Clippy asks for every
+# nested `if let` to be collapsed into one: a style rewrite of some sixty sites, kept out
+# of the toolchain change that made it possible. fdu-hs34 adopts them and removes this.
+collapsible_if = "allow"
 
 [workspace.lints.rust]
 missing_docs = "deny"

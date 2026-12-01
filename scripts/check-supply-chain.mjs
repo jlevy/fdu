@@ -669,7 +669,7 @@ export function validateBootstrapPin(filePath, text, item, versionSourceText = n
  * Require each inventoried file to select exactly the Rust toolchains the policy lists
  * for it.
  *
- * A version string somewhere in the file is not a pin: the `# 1.97.1` comment beside a
+ * A version string somewhere in the file is not a pin: the `# 1.100.0` comment beside a
  * SHA-pinned toolchain action survives a change to the `toolchain:` input it describes.
  * So the pins are read from the keys that select a toolchain, `channel` in a
  * rust-toolchain.toml and a `toolchain:` input in a workflow, and every one found must

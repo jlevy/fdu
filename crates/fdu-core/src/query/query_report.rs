@@ -2772,7 +2772,7 @@ struct Walked {
 impl Walked {
     /// One directory's filtered totals, with an ignored share exactly when observed.
     fn summary_of(&self, id: EntryId) -> SummaryRow {
-        let mut row = self.per_directory.get(&id).map(|tally| tally.summary).unwrap_or_default();
+        let mut row = self.per_directory.get(&id).map_or_default(|tally| tally.summary);
         row.ignored = (self.observed && !self.unknown_ignored.contains(&id))
             .then(|| row.ignored.unwrap_or_default());
         row
@@ -5613,7 +5613,7 @@ mod tests {
         fs::write(root.path().join("fresh.txt"), "written now").expect("fresh");
         fs::write(root.path().join("copied.txt"), "kept an old time").expect("copied");
         // What `cp -p`, `tar -x`, and `touch -d` do: restore an old modification time.
-        let two_years = Duration::from_secs(2 * 365 * 86_400);
+        let two_years = Duration::from_hours(2 * 365 * 24);
         fs::File::options()
             .write(true)
             .open(root.path().join("copied.txt"))
@@ -5644,7 +5644,7 @@ mod tests {
         assert_eq!(names(now, before("365d", changed)), none);
 
         // Four hundred days on, both files are old by both clocks.
-        let later = now + Duration::from_secs(400 * 86_400);
+        let later = now + Duration::from_hours(400 * 24);
         for time in [changed, modified] {
             assert_eq!(names(later, since("365d", time)), none, "{time:?}");
             assert_eq!(names(later, before("365d", time)), both, "{time:?}");

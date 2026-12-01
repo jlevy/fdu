@@ -51,7 +51,7 @@ impl crate::SessionId {
         static NEXT: AtomicU64 = AtomicU64::new(FIRST_SESSION_ORDINAL);
 
         let ordinal = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
             .map_err(|_| Error::OpenedIdentityExhausted)?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

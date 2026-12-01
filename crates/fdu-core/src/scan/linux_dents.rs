@@ -20,12 +20,11 @@
 //! treats as passing the flag (`fs/stat.c`: `getname_statx_lookup_flags` against
 //! `vfs_fstatat`). std stats with `statx` and without the flag on glibc
 //! (`cfg_has_statx` is `all(target_os = "linux", target_env = "gnu")` in
-//! `library/std/src/sys/pal/unix/fs.rs` at 1.85.0 and `library/std/src/sys/fs/unix.rs`
-//! at 1.97.1), for `DirEntry::metadata`, `symlink_metadata`, and `DirEntry::file_type`
-//! of a `DT_UNKNOWN` entry alike; on musl the same functions are `fstatat` and `lstat`
-//! (`DirEntry::metadata` at 1.85.0 line 915 and 1.97.1 line 1080, `lstat` at 1.85.0
-//! line 1893 and 1.97.1 line 2183), so a musl build never mounts by a stat and needs
-//! none of this.
+//! `library/std/src/sys/fs/unix.rs` at 1.100.0, the toolchain floor), for
+//! `DirEntry::metadata`, `symlink_metadata`, and `DirEntry::file_type` of a `DT_UNKNOWN`
+//! entry alike; on musl the same functions are `fstatat` and `lstat` (`DirEntry::metadata`
+//! at line 1046 and `lstat` at line 2068 there), so a musl build never mounts by a stat
+//! and needs none of this.
 //!
 //! On glibc, then, every stat of a listed child goes through this module, so that an
 //! unmounted trigger among the children is reported as the trigger directory on every

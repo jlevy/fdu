@@ -6,7 +6,6 @@ CARGO ?= cargo
 NODE ?= node
 NPM ?= npm
 UV ?= uv
-MSRV ?= 1.85.0
 NODE_INSTALL_STAMP := node_modules/.package-lock.json
 
 # Where cargo writes build output, asked of cargo rather than assumed to be `target/`:
@@ -45,12 +44,12 @@ target-owner:
 # recipe-coverage test in scripts/cargo-target.test.mjs keeps this list complete.
 TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-golden \
 	opened-root-golden-update yaml-selfcheck performance-probe clippy cross-lint docs \
-	lib-only msrv fix parity-venv python-check python-concurrency python-smoke \
+	lib-only fix parity-venv python-check python-concurrency python-smoke \
 	release-rehearse cli perf-probe-release perf-probe-profiling
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner build release test rust-test reference-model test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only msrv audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner build release test rust-test reference-model test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -77,7 +76,6 @@ help:
 	@echo "make rust-module-names  Check Rust source filenames for ambiguity"
 	@echo "make admission-sites  Check every filesystem producer routes through admission"
 	@echo "make atomic-writes  Check every file is written whole, through the atomic helpers"
-	@echo "make msrv       Compile all features and test the core contract on Rust $(MSRV)"
 	@echo "make fix        Apply formatting and machine-applicable lint fixes"
 	@echo "make audit      Dependency advisory and license audit (needs cargo-deny)"
 	@echo "make python-concurrency  Prove Python GIL release and runtime borrow exclusion"
@@ -142,7 +140,7 @@ permission-bits:
 	rm -f "$$probe"
 
 # Every target that runs the crates' tests, so the preflight fires before the first one.
-PERMISSION_FIXTURE_TARGETS := rust-test lib-only msrv
+PERMISSION_FIXTURE_TARGETS := rust-test lib-only
 
 $(PERMISSION_FIXTURE_TARGETS): permission-bits
 
@@ -201,7 +199,7 @@ $(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
-check: uv-version wheel-python supply-chain rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only msrv audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
+check: uv-version wheel-python supply-chain rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
 
 # The uv.toml files express the supply-chain cool-off as a relative `exclude-newer`
 # ("14 days"). uv releases older than this cannot parse that form: they abort with
@@ -469,20 +467,6 @@ lib-only:
 	@tree="$$($(CARGO) tree -p fdu-core --all-features --prefix none)" || exit 1; \
 		! printf '%s\n' "$$tree" | grep -qE '^(clap|anyhow) ' \
 		|| { echo 'fdu-core must not depend on clap or anyhow; they belong to fdu'; exit 1; }
-
-# The Windows target is checked on the MSRV as well, because platform-gated code is
-# invisible to a check on the host target and CI's MSRV job runs on ubuntu; the job
-# installs the target, and locally this skips it when the MSRV toolchain lacks it, as
-# cross-lint does, rather than failing a machine that has not added it.
-msrv:
-	$(CARGO) +$(MSRV) check --locked --all-features
-	$(CARGO) +$(MSRV) test --locked -p fdu-core --no-default-features
-	@if rustup +$(MSRV) target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-msvc; then \
-		echo "== msrv check: x86_64-pc-windows-msvc"; \
-		$(CARGO) +$(MSRV) check --locked --all-features --all-targets --target x86_64-pc-windows-msvc || exit 1; \
-	else \
-		echo "== skipping x86_64-pc-windows-msvc on $(MSRV) (rustup +$(MSRV) target add x86_64-pc-windows-msvc)"; \
-	fi
 
 fix:
 	$(CARGO) fmt --all

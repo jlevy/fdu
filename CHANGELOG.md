@@ -7,6 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
+  release `rust-toolchain.toml` pins and every CI job builds with.
+  The floor now moves with that pin, to each stable Rust release once it has been public
+  for 14 days. Wheels need no Rust, so this concerns only source builds.
+
 ## [0.6.0] - 2026-11-12
 
 fdu 0.6.0 finds what was written recently and puts the disk beside the tree.
