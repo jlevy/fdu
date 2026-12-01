@@ -192,8 +192,11 @@ floor, and there is no separate MSRV gate.
 
 Moving the pin touches `channel` in `rust-toolchain.toml`, `rust-version` in
 `Cargo.toml`, every `toolchain:` input in `.github/workflows/`, and the `rustToolchains`
-inventory in [supply-chain-policy.json](supply-chain-policy.json), whose manifest digest
-and release date `make supply-chain` verifies against static.rust-lang.org.
+inventory in [supply-chain-policy.json](supply-chain-policy.json).
+An entry’s `manifest` must be the one its `version` names on static.rust-lang.org
+(`channel-rust-<version>.toml`, or `<date>/channel-rust-beta.toml` for a dated beta),
+and `make supply-chain` checks that manifest’s digest, that its rustc is that release,
+and that its release date has cleared the cool-off.
 It also moves the minimum Rust that [README.md](README.md) states twice and
 [crates/fdu/README.md](crates/fdu/README.md) once, and two comments that cite the floor:
 the one on the `windows-sys` dependency in `crates/fdu-core/Cargo.toml` (std still
