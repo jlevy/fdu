@@ -5,14 +5,16 @@ title: make target-owner finds no fingerprints under cargo 1.100's build-dir lay
 kind: bug
 status: closed
 priority: 1
-version: 3
+version: 4
 delegate: claude-code@vm
 labels: []
 dependencies: []
+child_order_hints:
+  - is-01m8rdxg6qf4ambgcyt24fcwm1
 hold: null
 hold_until: null
 created_at: 2026-12-01T06:34:42.668Z
-updated_at: 2026-12-01T08:32:09.886Z
+updated_at: 2026-12-01T09:10:34.454Z
 started_at: 2026-12-01T07:07:43.621Z
 closed_at: 2026-12-01T08:32:09.885Z
 close_reason: "Fixed in draft PR #238 (https://github.com/jlevy/fdu/pull/238), branch claude/fdu-toolchain-followup, commits 170ec539, e8d3c50c, 1cfb3980. The guard removes the fdu and fdu-* package directories under */build and */*/build, cargo 1.100's unit layout (also beta 1.101.0-beta.2's). Only the current layout is covered: cargo 1.85.0 and 1.97.1 refuse the workspace (fdu-core requires rustc 1.100). scripts/target-owner.test.mjs (make target-owner-check, part of make check; CI test job on Linux and macOS) builds a probe crate with the pinned cargo and fails if the guard leaves it fresh; it fails on main's Makefile. Two-checkout repro: main's guard served the other checkout's fdu-core in 0.02s; the fixed guard made cargo compile it again. make check and CI run 46604129071 green on 1cfb3980."
