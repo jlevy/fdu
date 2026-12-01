@@ -316,6 +316,7 @@ class InvalidateReason(StrEnum):
     WATCH_OVERFLOW = "watch_overflow"
     UNPAIRED_RENAME = "unpaired_rename"
     WATCH_SETUP_RACE = "watch_setup_race"
+    WATCH_REGISTRATION_FAILED = "watch_registration_failed"
     PERIODIC_SWEEP = "periodic_sweep"
     VERIFICATION_FAILED = "verification_failed"
     UNKNOWN_ANCESTRY = "unknown_ancestry"
@@ -1069,9 +1070,10 @@ def _entry(value: object) -> Entry:
 
     A read returns rows in bulk, so they cross as nested tuples in ``Entry``'s field order
     rather than as dictionaries, and each field arrives already a ``str``, ``int``,
-    ``bool``, or ``None``. The native module ships in this wheel, so the order is checked
-    where it is written, and nothing here looks up a key or converts a field again: those
-    steps were most of what a page of rows cost a caller.
+    ``bool``, or ``None``. The native module ships in this wheel, so nothing here looks up
+    a key or converts a field again: those steps were most of what a page of rows cost a
+    caller. ``tests/test_opened_rows.py`` checks the order, with a value for every field of
+    a row that no other field has.
     """
 
     path, portable_path, kind, attrs, ignored, classification, rollup, complete = cast(

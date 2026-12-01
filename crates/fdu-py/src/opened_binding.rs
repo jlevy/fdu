@@ -513,6 +513,7 @@ fn invalidation_reason_label(value: fdu_core::InvalidateReason) -> &'static str 
         fdu_core::InvalidateReason::WatchOverflow => "watch_overflow",
         fdu_core::InvalidateReason::UnpairedRename => "unpaired_rename",
         fdu_core::InvalidateReason::WatchSetupRace => "watch_setup_race",
+        fdu_core::InvalidateReason::WatchRegistrationFailed => "watch_registration_failed",
         fdu_core::InvalidateReason::PeriodicSweep => "periodic_sweep",
         fdu_core::InvalidateReason::VerificationFailed => "verification_failed",
         fdu_core::InvalidateReason::UnknownAncestry => "unknown_ancestry",
@@ -675,6 +676,10 @@ fn partition_rollup_dict(
 /// module ship in one wheel, so the order is the contract, and `_entry` builds the public
 /// dataclasses from it without looking up or re-checking a key. The fields and nesting
 /// are `Entry`'s, `Attributes`', `NameClassification`'s, and `PartitionRollUpSummary`'s.
+/// Nothing here checks the order: `tests/test_opened_rows.py` does, with a value for every
+/// field of a row that no other field has. A roll-up also crosses by name, in
+/// `partition_rollup_dict` for the `RollUp` projection, so a field added to `RollUpSummary`
+/// belongs in both.
 fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, PyAny>> {
     let attrs = entry.attrs;
     let classification = entry.classification.as_ref().map(|classification| {
