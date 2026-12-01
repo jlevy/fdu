@@ -406,6 +406,16 @@ class MetadataTests(unittest.TestCase):
         for checkout in checkouts:
             self.assertIn("persist-credentials: false", checkout.split("\n      - ", 1)[0])
 
+    def test_no_release_job_can_restore_or_save_a_cache(self) -> None:
+        # A release builds from its locked sources alone, never from what CI compiled.
+        # GitHub's workflow-level `cache-mode: none` refuses every cache restore and save
+        # with scoped cache tokens, and a job's own `cache-mode` would override it, so the
+        # workflow sets the one and no job sets another.
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertEqual(
+            re.findall(r"(?m)^[ \t]*cache-mode:.*$", code(workflow)), ["cache-mode: none"]
+        )
+
     def test_workflow_and_local_rehearsal_run_the_same_crate_smoke(self) -> None:
         # A plain `cargo install --locked` of the packaged `fdu` cannot resolve an
         # unpublished `fdu-core`; both paths must use the script that patches it (fdu-y5zc).
