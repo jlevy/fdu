@@ -146,12 +146,23 @@ repeated filesystem walks.
 | `code` | Source-line overview, language and population totals, and coverage; runs code analysis |
 | `documents` | Words and pages by document format; runs words analysis |
 | `largest` | Twenty largest regular files by default |
-| `recent` | Twenty most recently changed regular files by default |
+| `recent` | Twenty most recently changed regular files by default, gitignored ones ranked last |
 | `files` | Every selected entry in name order |
 | `full` | Every applicable view but `list`, `files`, and `volumes` |
 
 `largest` and `recent` are presets over `files`. `--sort` and `--limit` override their
 defaults. Use `--limit=all` where a bounded view should print every row.
+
+`recent` ranks gitignored files last, because installing dependencies writes thousands
+of files at once and time alone would answer “what changed recently?”
+with them.
+It fills its rows with files no rule ignores, newest first, before any ignored
+one, and shows the rows it chose newest first, so an ignored file that fills a row sits
+among the others by its time.
+When that passed over newer gitignored files, a note counts them
+(`note: gitignored files rank last: 2 newer not shown`) and machine output gives the
+count as `ignored_demoted`. `--no-gitignore` ranks by time alone, and
+`--sort=time --view=files` is a listing by time alone.
 `--depth` limits reported tree levels, not scan depth; `--scan-depth` limits what can be
 scanned and therefore changes the cache scope.
 
@@ -689,7 +700,8 @@ the exact name counts.
 fdu names such a file `.gitignore` wherever it reports one, as `git check-ignore -v`
 does. Pattern matching itself stays case-sensitive.
 
-For the most recent working files without ignored entries or repository internals:
+`recent` ranks ignored entries last already; to leave them and repository internals out
+of the most recent working files entirely:
 
 ```shell
 fdu . --view=recent --limit=10 --ignored=exclude --exclude='.git/**'

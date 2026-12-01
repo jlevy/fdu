@@ -306,7 +306,7 @@ quiet removes it, so it cannot be the marker.
 
 The engine’s own notes follow the notes the epilogue derives from the result (what
 totals include, what percentages measure, display limits), in this order where several
-apply. Five belong to selection, time, and capacity:
+apply. Six belong to selection, time, ranking, and capacity:
 
 1. Selection coverage, when a selection narrowed what the scan retained, or a time bound
    admitted everything: `note: selected 2,951 of 27,060 files, 704 MiB of 1.8 GiB`, or
@@ -322,6 +322,10 @@ apply. Five belong to selection, time, and capacity:
 5. A time sort beside rows that carry no time:
    `note: type and extension rows carry no time, so they keep size order`, ending
    `size order, reversed` under `--reverse`, which reverses those rows too.
+6. Gitignored files `recent` passed over to rank them last, when its row bound left any
+   out that time alone would have shown before its last row:
+   `note: gitignored files rank last: 2 newer not shown`, `older` under `--reverse`. The
+   row-limit tip beside it already shows them.
 
 One more follows them, for a tree that shows a directory it could not list in full below
 its share threshold:

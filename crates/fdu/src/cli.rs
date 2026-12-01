@@ -258,7 +258,7 @@ MORE COMPOSITIONS
             r"
   largest and recent are presets over files, not more views to learn:
     largest = files --sort size --limit 20, regular files only
-    recent  = files --sort time --limit 20, regular files only
+    recent  = files --sort time --limit 20, regular files only, gitignored last
   --full expands to --depth=all --breadth=all --limit=all --min-share=0%.
   Explicit bounds override it regardless of order. It leaves view, scan scope,
   population, and analysis unchanged. --view=full chooses views instead.
@@ -430,7 +430,7 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/12; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/13; watch changes use fdu.stream/3.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -3689,7 +3689,7 @@ mod tests {
             .expect("run content report");
         assert_eq!(outcome, RunOutcome::Complete);
         let output = String::from_utf8(output).expect("UTF-8 JSON");
-        assert!(output.contains("\"schema\": \"fdu.report/12\""), "{output}");
+        assert!(output.contains("\"schema\": \"fdu.report/13\""), "{output}");
         assert!(output.contains("\"physical_lines\": 3"), "{output}");
         assert!(output.contains("\"raw_words\": 3"), "{output}");
         assert!(output.contains("\"words_per_page\": 250"), "{output}");
@@ -3812,7 +3812,7 @@ mod tests {
         assert!(json_diagnostic.is_empty());
         let json = String::from_utf8(json_out).expect("UTF-8 JSON");
         assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
-        assert!(json.contains("\"schema\": \"fdu.report/12\""));
+        assert!(json.contains("\"schema\": \"fdu.report/13\""));
         assert!(json.contains("\"view\": \"summary\""));
     }
 

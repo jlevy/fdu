@@ -45,6 +45,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** the report schema is `fdu.report/13`. The `recent` view ranks gitignored
+  files last on every route (the command line’s `--view recent`, Rust `query::report`
+  and opened `ReportProjection`, Python `fdu.report`, `Index.report`, and
+  `opened.ReportProjection`), as the engine architecture’s ranked-recency contract
+  requires: a bound is filled with files no rule ignores, newest first, before any
+  ignored one, and the rows chosen are shown newest first.
+  A dependency install newer than your own work no longer fills the page.
+  Where an ignored file is newer than the last row shown, output changes: a note says
+  `gitignored files rank last: 2 newer not shown`, and machine output counts them in the
+  section’s new `ignored_demoted` field, present only when nonzero (Rust
+  `Section::Files::ignored_demoted`, Python `FilesSection.ignored_demoted`). Time alone
+  still ranks a report that reads no rules (`--no-gitignore`, `read_controls=False`) and
+  `--sort time` on `files`. Tests check the ranking against an independent selection
+  over one root and several, in both directions, and through Python and an opened root.
+
 - A panic inside the native engine during an opened-root call in Python now raises
   `fdu.opened.OpenedIndexPanicError`, a subclass of `OpenedIndexError`, with the panic’s
   message and chained from PyO3’s `PanicException`, where it raised that

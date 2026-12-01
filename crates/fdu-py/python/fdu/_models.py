@@ -1113,12 +1113,19 @@ class FilesSection:
     """A flat list of matching files and directories, with subtree metrics for directories.
 
     ``view`` preserves the requested list or legacy preset. ``largest`` and ``recent``
-    produce this shape with their bounded regular-file selection.
+    produce this shape with their bounded regular-file selection. ``recent`` ranks
+    gitignored files last: a bound is filled with unignored files, newest first, before
+    any ignored one, and the page is shown newest first.
     """
 
     view: View
     files: tuple[FileRow, ...]
     bound: SectionBound | None = None
+    #: Gitignored files that time order alone would have shown on this page, left out
+    #: because ``recent`` ranks them last; zero for every other view and whenever the
+    #: ranking left none out. Reading no ignore rules (``ScanOptions(read_controls=False)``)
+    #: ranks by time alone.
+    ignored_demoted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -2233,6 +2240,7 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                         for row in rows
                     ),
                     _bound(raw),
+                    ignored_demoted=int(raw["ignored_demoted"]) if "ignored_demoted" in raw else 0,
                 )
             )
         elif "tree" in raw and view in (View.LIST, View.TREE, View.FILES):
