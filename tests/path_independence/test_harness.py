@@ -569,6 +569,96 @@ class CompareTests(unittest.TestCase):
                 vacuous = run.phase_implied()
             self.assertEqual(vacuous[0].verdict.kind, "outcome_class")
 
+    def test_units_phase_holds_every_covered_reader_to_serving_and_reuse(self) -> None:
+        import matrix
+        from fixture import FixtureFacts
+        from runner import MatrixRun, Surfaces, Workspace
+
+        # The analyzer units each request enables, as its `request.analyze` states them.
+        units = {
+            "a_lines": ["lines"],
+            "a_code": ["lines", "code"],
+            "a_words": ["lines", "words"],
+            "a_all": ["lines", "code", "words"],
+            "v_code": ["lines", "code"],
+            "v_documents": ["lines", "words"],
+            "v_code_documents": ["lines", "code", "words"],
+            "a_lines_v_documents": ["lines", "words"],
+        }
+        named = {id(matrix.REQUESTS[request]): request for request in units}
+
+        def body(request: str, provenance: dict[str, Any]) -> dict[str, Any]:
+            asked = {"scope": {"read_controls": True}, "analyze": units[request], "views": []}
+            return answer(request=asked, provenance=provenance)
+
+        def cache(evicts: bool) -> Any:
+            """A fake `run_cli` over one cache home per case: a unit set per analyzer
+            unit, or, with `evicts`, one set per request that the next run replaces."""
+            held: dict[Path, set[str]] = {}
+
+            def run(_s: Any, _root: Any, spec: Any, policy: str, xdg: Path) -> Invocation:
+                request = named[id(spec)]
+                wanted = set(units[request])
+                stored = held.setdefault(xdg, set())
+                served = wanted == stored if evicts else wanted <= stored
+                if policy == matrix.STALE_OK:
+                    if not served:
+                        return cli(None, exit=1, stderr="fdu: snapshot is not usable: no sidecar")
+                    tiers = {"content": {"source": "cached"}}
+                    provenance = {"source": "cache_only", "freshness": "stale", "tiers": tiers}
+                    return cli(body(request, provenance))
+                held[xdg] = wanted if evicts else stored | wanted
+                tiers = {"content": {"source": "revalidated" if served else "scanned"}}
+                provenance = {"source": "warm_revalidate", "freshness": "fresh", "tiers": tiers}
+                return cli(body(request, provenance))
+
+            return run
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            run = MatrixRun(
+                matrix.FULL,
+                Surfaces(Path("unused-fdu"), None),
+                Workspace(base),
+                FixtureFacts(base / "tree", False, False),
+            )
+            run.cold = {request: cli(body(request, {})) for request in units}
+            with patch("runner.run_cli", side_effect=cache(evicts=False)):
+                healthy = run.phase_units()
+            with patch("runner.run_cli", side_effect=cache(evicts=True)):
+                evicting = run.phase_units()
+
+        histories, readers = len(matrix.UNIT_HISTORIES), len(matrix.UNIT_READERS)
+        # Each reader after each history, under --stale-ok and then auto.
+        self.assertEqual(len(healthy), histories * readers * 2)
+        self.assertEqual(len(evicting), len(healthy))
+        self.assertTrue(all(case.verdict.allowed for case in healthy), healthy)
+        # A reader naming a unit no step of its history ran may refuse under --stale-ok;
+        # a reader every unit of which some step ran may not.
+        refused = {case.key for case in healthy if case.verdict.kind == "refused"}
+        self.assertIn("units/cli-report/stale-ok/a_lines+a_code/-/a_words", refused)
+        self.assertIn("units/cli-report/stale-ok/a_lines+a_code/-/a_all", refused)
+        self.assertNotIn("units/cli-report/stale-ok/a_lines+a_code/-/a_code", refused)
+        self.assertNotIn("units/cli-report/stale-ok/a_code+a_words/-/a_all", refused)
+        # A cache that keeps one set per request fails the covered readers it evicted:
+        # after code, words, and code again, words is covered and must still serve.
+        failed = {case.key for case in evicting if not case.verdict.allowed}
+        self.assertIn("units/cli-report/stale-ok/a_code+a_words+a_code/-/a_words", failed)
+        self.assertIn("units/cli-report/auto/a_code+a_words+a_code/-/a_words", failed)
+        self.assertIn("units/cli-report/stale-ok/a_all+a_lines/-/a_all", failed)
+        self.assertIn("units/cli-report/auto/v_code+v_documents/-/v_code_documents", failed)
+        self.assertIn("units/cli-report/stale-ok/a_lines+a_code/-/a_lines", failed)
+        # An uncovered reader is held to its cold answer alone, which either cache gives.
+        self.assertNotIn("units/cli-report/auto/a_lines+a_code/-/a_words", failed)
+        reused = [case for case in evicting if case.key.startswith("units/cli-report/auto/")]
+        self.assertTrue(
+            all(
+                case.verdict.paths == ("provenance.tiers.content.source",)
+                for case in reused
+                if not case.verdict.allowed
+            )
+        )
+
     def test_an_answer_where_cold_refused_is_an_outcome_difference(self) -> None:
         refused = cli(None, exit=2, stderr="fdu: requires content analysis")
         verdict = compare(refused, cli(answer()), policy="stale-ok")

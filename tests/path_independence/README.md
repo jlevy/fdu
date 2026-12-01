@@ -24,6 +24,7 @@ kind of outcome.
 | `warm` | One warming request, then `auto`, `on`, and `--stale-ok` |
 | `serves` | A complete `--cache on` run of the identical request, then `--stale-ok` through the command line and both cache-reading Python routes |
 | `implied` | A content view and the analyzer it implies (`--view code` and `--analyze code`): equal cold answers; then a complete `--cache on` run of either and `--stale-ok` of the other on every cache-reading route, which must serve from the shared sidecar; and an `auto` run of either and `auto` of the other, whose content tier must report `revalidated` |
+| `units` | A history of analyzer-unit runs under `auto`, such as code, then words, then code again: each lines, code, words, or combined reader must equal its cold answer, and one whose every unit some run enabled must be served by `--stale-ok` and report its content tier `revalidated` under `auto` |
 | `selfwarm` | The request itself, then `auto`, `on`, and `--stale-ok` in turn |
 | `mutation` | A warming request, then a file change: rewrite, touch, add, delete, `.gitignore` edits, a symlink retarget, or an unreadable directory |
 | `cross` | Cold and warm, read through `fdu.report`, `fdu.open`, and `fdu.scan`, one-shot CLI reports, and the complete initial CLI watch report |

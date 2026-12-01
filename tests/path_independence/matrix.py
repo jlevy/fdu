@@ -236,6 +236,33 @@ IMPLIED: tuple[tuple[str, str], ...] = (
     ("v_code_documents", "a_all"),
 )
 
+# Histories of analyzer-unit runs, each under `auto`, oldest first, named by their steps.
+# Each analyzer unit keeps its own content sidecar (fdu-mla0), so a run of one unit
+# neither evicts nor replaces another's records, and a request is answered from the sets
+# of the units it names whichever runs wrote them. After a history, a reader whose every
+# unit some step enabled must serve under `--stale-ok` and reuse every record under
+# `auto`; every reader must equal its cold answer whatever the history.
+UNIT_HISTORIES: dict[str, tuple[str, ...]] = {
+    "a_code+a_words": ("a_code", "a_words"),
+    "a_words+a_code": ("a_words", "a_code"),
+    "a_code+a_words+a_code": ("a_code", "a_words", "a_code"),
+    "a_lines+a_code+a_words": ("a_lines", "a_code", "a_words"),
+    "a_all+a_lines": ("a_all", "a_lines"),
+    "v_code+v_documents": ("v_code", "v_documents"),
+    "a_lines+a_code": ("a_lines", "a_code"),
+}
+
+# What each unit history is asked: every unit alone, all of them at once, and requests
+# whose units are named on one axis and implied on the other.
+UNIT_READERS: tuple[str, ...] = (
+    "a_lines",
+    "a_code",
+    "a_words",
+    "a_all",
+    "v_code_documents",
+    "a_lines_v_documents",
+)
+
 # A warmer's spec and the cache policy its own run uses. A metadata warmer exists to
 # leave a snapshot of its scope, which a one-shot report does only under `on`; analysis
 # warmers leave theirs under `auto`, which is the path they cover. `W_auto` is the default
@@ -382,6 +409,7 @@ class Tier:
     mutations: tuple[str, ...]
     mutation_warmers: tuple[str, ...]
     cross_warmers: tuple[str, ...]
+    unit_histories: tuple[str, ...]
 
 
 FULL = Tier(
@@ -403,6 +431,7 @@ FULL = Tier(
     # content view never widens, so on that route a view warmer is refused and warms
     # nothing.
     cross_warmers=("W_default", "W_all", "W_lines", "W_summary"),
+    unit_histories=tuple(UNIT_HISTORIES),
 )
 
 SUBSET = Tier(
@@ -454,6 +483,15 @@ SUBSET = Tier(
     # is also detected from a sidecar no `--analyze` named.
     mutation_warmers=("W_default", "W_all", "W_code", "W_view_documents"),
     cross_warmers=("W_default", "W_all"),
+    # Alternation, which the format before per-unit sets answered by reading every file
+    # again each time; a wider run then a narrower one; units a view implied; and a
+    # history with no words run, whose words readers read each file for words alone.
+    unit_histories=(
+        "a_code+a_words+a_code",
+        "a_all+a_lines",
+        "v_code+v_documents",
+        "a_lines+a_code",
+    ),
 )
 
 TIERS = {tier.name: tier for tier in (SUBSET, FULL)}

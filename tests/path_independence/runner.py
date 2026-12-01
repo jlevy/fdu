@@ -577,6 +577,15 @@ def content_tier_source(invocation: Invocation) -> str | None:
     return ((provenance.get("tiers") or {}).get("content") or {}).get("source")
 
 
+def analyzed_units(invocation: Invocation) -> set[str]:
+    """The analyzer units a run enabled, as its own `request.analyze` states them.
+
+    Empty for a failure or a metadata request, so neither covers any reader.
+    """
+    analyze = ((invocation.answer or {}).get("request") or {}).get("analyze")
+    return {str(unit) for unit in analyze} if isinstance(analyze, list) else set()
+
+
 def is_cache_miss(invocation: Invocation) -> bool:
     """Whether a failure is the named cache-only miss rather than a crash or other error."""
     if invocation.answer is not None or invocation.exit != 1:
@@ -870,6 +879,7 @@ class MatrixRun:
         result.cases += self.phase_warm()
         result.cases += self.phase_cache_contract()
         result.cases += self.phase_implied()
+        result.cases += self.phase_units()
         if self.tier.selfwarm:
             result.cases += self.phase_selfwarm()
         result.cases += self.phase_mutation()
@@ -1169,6 +1179,69 @@ class MatrixRun:
             for seed, reader in ((analyzer, view), (view, analyzer))
         ]
         return results + _parallel(one, cases) + _parallel(reused, histories)
+
+    def phase_units(self) -> list[CaseResult]:
+        """A history of analyzer-unit runs, then each unit reader under `--stale-ok` and `auto`.
+
+        Each analyzer unit keeps its own content sidecar, so a run of one unit neither
+        evicts nor replaces another's records. After the history, a reader every unit of
+        which some step enabled must be served under `--stale-ok`, and under `auto` must
+        report its content tier `revalidated`, every record reused and no file read.
+        Every reader, covered or not, must equal its cold answer: an uncovered one joins
+        cached units to the ones it reads, and that join is what this holds to the cold
+        answer. Units are each run's own `request.analyze`, never its arguments, so a
+        unit a content view implied counts as one an analyzer named.
+        """
+        cases = [
+            (history_id, reader_id)
+            for history_id in self.tier.unit_histories
+            for reader_id in matrix.UNIT_READERS
+            if reader_id in self.tier.requests
+        ]
+
+        def one(case: tuple[str, str]) -> list[CaseResult]:
+            history_id, reader_id = case
+            reader = matrix.REQUESTS[reader_id]
+            oracle = self.cold[reader_id]
+            xdg = self.ws.fresh(f"units-{history_id}-{reader_id}")
+            try:
+                steps = [
+                    run_cli(self.surfaces, self.facts.root, matrix.REQUESTS[step], "auto", xdg)
+                    for step in matrix.UNIT_HISTORIES[history_id]
+                ]
+                history = tuple(step.command for step in steps)
+                unfinished = next((step for step in steps if step.outcome != "complete"), None)
+                stored = {unit for step in steps for unit in analyzed_units(step)}
+                wanted = analyzed_units(oracle)
+                covered = bool(wanted) and wanted <= stored
+                results: list[CaseResult] = []
+                # `--stale-ok` first: it writes nothing, so the `auto` read after it is
+                # still asked of the history alone.
+                for policy in (matrix.STALE_OK, "auto"):
+                    key = case_key("units", matrix.CLI_ROUTE, policy, history_id, "-", reader_id)
+                    if unfinished is not None:
+                        # A history that did not finish warmed nothing this phase can hold
+                        # a reader to.
+                        verdict = Verdict("outcome_class", ("<history:not-complete>",))
+                        results.append(CaseResult(key, verdict, oracle, unfinished, history))
+                        continue
+                    measured = run_cli(self.surfaces, self.facts.root, reader, policy, xdg)
+                    must_serve = covered and policy == matrix.STALE_OK
+                    verdict = compare(oracle, measured, policy=policy, must_serve=must_serve)
+                    source = content_tier_source(measured)
+                    reused = source == "revalidated"
+                    if policy == "auto" and covered and verdict.kind == "same" and not reused:
+                        verdict = Verdict(
+                            "differs",
+                            ("provenance.tiers.content.source",),
+                            (f"expected revalidated, got {source}",),
+                        )
+                    results.append(CaseResult(key, verdict, oracle, measured, history))
+                return results
+            finally:
+                self.ws.discard(xdg)
+
+        return _parallel(one, cases)
 
     def phase_mutation(self) -> list[CaseResult]:
         """Warm, change the tree, then ask every request under every policy."""
