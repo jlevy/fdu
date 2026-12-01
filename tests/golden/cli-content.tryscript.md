@@ -759,14 +759,27 @@ $ fdu --analyze code --view summary --size apparent content-project
 ```
 
 A request naming both units is answered from the sidecars the separate runs wrote, even
-from the cache alone.
+from the cache alone, with the numbers a cold run of both gives.
 
 ```console
-$ fdu --stale-ok --analyze code,words --view summary --size apparent content-project
-     256 B  7 files, 4 directories
-! note: code and words analysis not shown by summary
+$ fdu --stale-ok --view code,documents --size apparent content-project
+CODE
+Code lines   Share  Comments  Blank  Analyzed files  Language
+         3   75.0%         0      1             1/1  Rust     (0 gitignored)
+         1   25.0%         1      1             1/1  Python   (0 gitignored)
+         4  100.0%         1      2             2/2  TOTAL    (0 gitignored)
+
+DOCUMENTS
+      42 B   66.7%  markdown           1 file
+                                         5 lines (3 nonblank, 2 blank)
+                                         6 words (0.0 pages)
+      35 B   33.3%  text               2 files
+                                         3 lines (2 nonblank, 1 blank)
+                                         3 words (0.0 pages)
+                                         1 binary
+! note: percentages are shares of code lines (CODE), document words (DOCUMENTS)
+! note: 2 languages analyzed
 ! warn: stale answer: served from the snapshot without filesystem verification; drop --stale-ok for a fresh answer
-! tip: show it: --view code,documents
 ! perf: took [PERF_TIME] to walk 0 files (0 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 0 B; analysis 0 fresh, 7 cached (256 B); cache only
 ? 0
 ```
