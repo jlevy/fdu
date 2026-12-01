@@ -8,16 +8,49 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes the run for its previous commit, and that run
+# is cancelled so it stops holding runners nobody is waiting on. Left running, superseded
+# runs filled the account's concurrent-job limit and kept new runs queued for up to an
+# hour. Every other run, a push to main, is a group of its own, so no run on main is ever
+# cancelled, or left pending and replaced, by a later one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   NPM_CONFIG_IGNORE_SCRIPTS: "true"
   RUSTFLAGS: "-D warnings"
 
+# Each job's timeout is about three times its slowest leg's 95th-percentile duration over
+# the 130 successful runs from 2026-11-08 to 2026-12-01, all built without a cache, rounded
+# up to five minutes and never under ten. The comment beside each gives that p95. A hang
+# then fails within minutes instead of holding a runner for GitHub's six-hour default, as
+# a supply-chain job hung on 2026-11-30 did until GitHub cancelled it.
+#
+# The jobs that compile the workspace restore third-party dependency builds with
+# Swatinem/rust-cache. The cache holds no installed tools (`cache-bin` is off) and none of
+# the workspace crates, but it does hold compiled third-party build scripts and proc
+# macros, which a later build runs. It is safe because only a push to main, which runs
+# merged code, writes it: each step's `save-if` saves on nothing else, and a pull request
+# that saved anyway would write a cache GitHub scopes to that pull request alone. Given
+# that, a hit, a miss, or an eviction changes how long a job takes and never what it
+# checks. scripts/check-supply-chain.mjs refuses a cache step in any other shape
+# (SUPPLY-CHAIN-SECURITY.md has the reasoning).
+#
+# v2.9.3 leaves the virtual workspace's root Cargo.toml out of the cache key; upstream
+# fixed that in c8037a86, which no release contains yet. An edit to the root's `[profile]`
+# or `[workspace.dependencies]` that changes neither Cargo.lock nor the toolchain keeps
+# the key, so main finds an exact hit and saves nothing, and every run rebuilds what the
+# edit invalidated until something else changes the key. That turns the speed-up off and
+# nothing else. Bead fdu-iza4 adopts the first release with the fix once it clears the
+# 14-day cool-off.
 jobs:
   supply-chain:
     name: Supply-chain provenance
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.7 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -34,6 +67,7 @@ jobs:
     name: Format check
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.3 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -48,6 +82,7 @@ jobs:
     name: Clippy
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.3 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -56,12 +91,17 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
     needs: supply-chain
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35 # p95 10.4 min (Windows); macOS max 20.3
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +122,10 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: npm ci --ignore-scripts
       - name: Test Rust module filename policy
         run: node --test scripts/check-rust-module-names.test.mjs
@@ -153,6 +197,7 @@ jobs:
     name: Test library build-feature boundaries
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 25 # p95 7.3 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -161,6 +206,10 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       # Library consumers take `default-features = false`. Without this job, that path
       # would only ever be compiled by them.
       - run: cargo test --locked -p fdu-core --no-default-features
@@ -187,6 +236,7 @@ jobs:
     # workflow's, as for the Linux test job: `FDU_TEST_ALLOW_*` stay unset, so a pass
     # proves the permission and native-watch assertions ran.
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10 # p95 3.3 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -195,6 +245,10 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: cargo clippy --locked -p fdu-core --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p fdu-core --all-features
 
@@ -202,6 +256,7 @@ jobs:
     name: Documentation
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.2 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -218,6 +273,10 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -227,6 +286,7 @@ jobs:
     name: Performance evidence
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 25 # p95 6.9 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -257,6 +317,7 @@ jobs:
     name: Dependency audit
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.9 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -275,6 +336,7 @@ jobs:
     name: Python CLI parity
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # p95 4.1 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -289,6 +351,10 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: npm ci --ignore-scripts
       # The parity surface must be the built wheel, not the working tree: a shim
       # importing python/fdu/ directly would pass while the built package was broken.
@@ -340,6 +406,7 @@ jobs:
     name: Python ${{ matrix.python }} wheel (${{ matrix.os }})
     needs: supply-chain
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # p95 6.1 min (Windows); macOS max 12.6
     strategy:
       fail-fast: false
       matrix:
@@ -359,6 +426,14 @@ jobs:
           version: "0.12.1"
           enable-cache: false
           python-version: ${{ matrix.python }}
+      # The cache key separates operating systems but not matrix values, and PyO3's build
+      # depends on the interpreter it finds, so each Python gets its own entry rather than
+      # two legs on one runner racing to save the same key.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: python-${{ matrix.python }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - name: Test GIL release and Python object borrow exclusion
         working-directory: crates/fdu-py
         run: uv run --frozen --only-group dev python tests/run_concurrency.py
@@ -384,6 +459,7 @@ jobs:
     name: Python lint, types, and source distribution
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # p95 3.8 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -396,6 +472,12 @@ jobs:
           version: "0.12.1"
           enable-cache: false
           python-version: "3.12"
+      # The source-distribution smoke test builds outside this target directory, as a
+      # user's installer does, so only the pytest build reads the cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
       - run: make python-check
       - run: make python-sdist-smoke
       - run: make release-test
