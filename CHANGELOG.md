@@ -66,6 +66,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
+- **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
+  exhaustive match over it needs the new arm.
+
 ### Fixed
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python

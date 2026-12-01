@@ -794,10 +794,15 @@ reconciliation, with its scope `Stale`, until the observer reports the scope wat
 `WatchSetupRace` at or above it, which the reconciliation it requests then retires) or
 the scope is removed.
 The plan tries a directory whose registration failed again when an event names it or an
-escalation covers it.
-notify’s own runtime registrations name no scope to try again when they meet the watch
-limit, so the worker reports that for the whole root, which then stays `Stale` for as
-long as the watch runs.
+escalation covers it, and reports it watched when that, or a registration of a directory
+above it, succeeds.
+A retry that fails again reports the failure again only over a create of the directory
+pending in the same batch, which verification would otherwise relist as a
+`WatchSetupRace`.
+notify’s own runtime registrations stop at the watch limit with an error that names only
+the directory where that walk stopped, and skip the rest of the walk and every other
+arrival read with it unnamed, so the worker reports the limit for the whole root, which
+then stays `Stale` for as long as the watch runs.
 
 ### Reads, Queries, and Paging
 
