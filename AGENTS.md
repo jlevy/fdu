@@ -124,11 +124,14 @@ Give each worktree its own Cargo target directory for handoff gates.
 The gates ask cargo where it builds (`cargo metadata`), so a `CARGO_TARGET_DIR` outside
 the checkout works. A shared `CARGO_TARGET_DIR` can reuse workspace artifacts from
 another branch based on source modification times, including a stale core library under
-a different toolchain (`fdu-8whh`). Every Make target that compiles a workspace crate
-first runs `target-owner`, which records the owning checkout in the target directory and
-removes the workspace crates’ build units when another checkout, or an unrecorded one,
-built there last. `make semver-check` builds rustdoc JSON through cargo-semver-checks
-outside the `target-owner` guard, so run it in a target directory this checkout owns.
+a different toolchain (`fdu-8whh`), and so can a shared build directory
+(`CARGO_BUILD_BUILD_DIR` or `build.build-dir`), where cargo keeps its units.
+Every Make target that compiles a workspace crate first runs `target-owner`, which
+records the owning checkout in cargo’s build directory (the target directory unless
+something moves it) and removes the workspace crates’ build units there when another
+checkout, or an unrecorded one, built there last.
+`make semver-check` builds rustdoc JSON through cargo-semver-checks outside the
+`target-owner` guard, so run it in a target directory this checkout owns.
 A cargo command run outside Make has no such guard: if reusing a target directory that
 way, invalidate the workspace artifacts or refresh all Rust source timestamps first,
 then verify that each tested toolchain recompiles the workspace crates.
@@ -188,8 +191,13 @@ fdu ships binary wheels with the command line compiled into the same module, so 
 build is the fallback rather than the main install path, and an older floor cost more
 than it bought: a second toolchain in every gate, hand-written stand-ins for newer
 standard-library APIs, and dependency updates held back.
-Because the floor is the pin, every build and test in `make check` and CI runs on the
-floor, and there is no separate MSRV gate.
+Because the floor is the pin, every build and test in `make check` and CI that runs in
+the checkout runs on the floor, and there is no separate MSRV gate.
+The source distribution is the exception by design: it builds outside the checkout, as a
+user’s installer does, where `rust-toolchain.toml` does not reach.
+`make python-sdist-smoke` builds it with rustup’s default toolchain, which CI sets to
+the pin and which on your machine is whatever `rustup default` names, and CI’s
+`sdist-newer-rust` job builds it on the toolchains it names, described below.
 
 Moving the pin touches `channel` in `rust-toolchain.toml`, `rust-version` in
 `Cargo.toml`, every `toolchain:` input in `.github/workflows/`, and the `rustToolchains`
@@ -226,8 +234,11 @@ nothing checks for that.
 CI’s `sdist-newer-rust` job builds and installs the source distribution as a user’s
 installer does, on a stable release and a dated beta.
 Every toolchain CI installs must clear the cool-off, as the pin must, so the stable leg
-is the pin, built without this checkout’s configuration; a newer stable still inside the
-cool-off, which users may already have, is covered only by a local build.
+is the pin, built without this checkout’s configuration.
+A newer stable still inside the cool-off, which users may already have, is covered only
+by `make python-sdist-smoke`, which `make check` runs, and only on a machine whose
+default toolchain is that stable: the source distribution ships no
+`rust-toolchain.toml`, so that build uses your default rather than the pin.
 The release inspector refuses an artifact whose manifests or Rust sources deny or forbid
 any compiler lint other than `missing_docs` and `unsafe_code`: `warnings`, every lint
 group, and `deprecated` all grow with each Rust release.
