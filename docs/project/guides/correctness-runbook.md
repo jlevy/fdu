@@ -55,8 +55,8 @@ Over the refusal-free tree, a wrapper that rewrites `--cache on` to `--cache off
 make both scripts exit 1. In `warm_cold.py` every case fails: each metadata case reports
 `NO-SNAPSHOT`, and each analysis case reports `NOT-WARM(scanned)`, because its `auto`
 run scans and then writes a snapshot, which the `--stale-ok` run finds.
-`cross_warm.py` holds only pairs whose warmer and ask enable the same analyzer set to
-serving, and each of those reports `NOT-WARM(scanned)`. Over the refusal tree, a wrapper
+`cross_warm.py` holds to serving only pairs whose warmer stored every unit the ask
+enables, and each of those reports `NOT-WARM(scanned)`. Over the refusal tree, a wrapper
 that answers `--stale-ok` with the cold output relabeled `cache_only` must make every
 case report `PARTIAL-STORED` and `--refusals-only` exit 1. A partial answer exits 2, so
 a check that trusted a zero exit would have called that stored snapshot `withheld`; the
@@ -181,11 +181,12 @@ at store time. Both passed their own tests, because those tests asserted cache h
 rather than answers.
 
 It compares the full report body and `analysis.analyze` against a cold answer to the
-request that was asked, and when the warmer stored the same analyzer set it requires the
-ask’s content tier to report `revalidated`: a wider stored set is not yet reused (the
-containment deferral in `fdu-7dj6`), so only matching pairs are held to serving.
-The field’s documented meaning is what the report *requested*, so serving it from a
-wider stored set is itself the defect — a warm `--analyze lines` after `--analyze all`
+request that was asked, and when the warmer stored every analyzer unit the ask names it
+requires the ask’s content tier to report `revalidated`: each unit keeps its own sidecar
+(`fdu-mla0`), so a wider warmer serves a narrower ask, and only a pair whose ask names a
+unit the warmer did not run may read files.
+The field’s documented meaning is what the report *requested*, so answering with the
+warmer’s wider set is itself the defect — a warm `--analyze lines` after `--analyze all`
 must report `["lines"]`, never the stored set.
 
 A request’s analyzer set has two sources: what `--analyze` names, and what its content
