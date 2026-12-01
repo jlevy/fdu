@@ -3,17 +3,21 @@ type: is
 id: is-01m8sa5r0zybn3xpdww49nynde
 title: "Address PR #237 review C: timeout reader indentation, reusable-workflow calls, release timings, cache-mode"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 2
+version: 3
 delegate: claude-code@vm
 labels: []
 dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-01T17:24:24.735Z
-updated_at: 2026-12-01T17:24:27.065Z
+updated_at: 2026-12-01T18:03:15.808Z
 started_at: 2026-12-01T17:24:27.065Z
+closed_at: 2026-12-01T18:03:15.808Z
+close_reason: "Review C on jlevy/fdu#237 addressed at ea9c073d: C1 and C2 fixed in 49ba2f98, C4 fixed in 5e4ec66b, C3 fixed in ea9c073d; CI run 46708052593 passed 21/21. Dispositions: https://github.com/jlevy/fdu/pull/237#issuecomment-7320323048. Outside-PR trigger gap tracked as fdu-rxdv."
+resolution: null
+duplicate_of: null
 ---
 Review C on jlevy/fdu#237 (https://github.com/jlevy/fdu/pull/237#issuecomment-7319032606), at head 533a96a2, base main 1161690d.
 
