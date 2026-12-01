@@ -2590,10 +2590,10 @@ fn report_of(
     }
     notes.extend(timeless_rows_note(query));
     for section in &sections {
-        if let Section::Files { ignored_demoted, .. } = section {
-            if *ignored_demoted > 0 {
-                notes.push(passed_over_note(*ignored_demoted, query.selection.reverse));
-            }
+        if let Section::Files { ignored_demoted, .. } = section
+            && *ignored_demoted > 0
+        {
+            notes.push(passed_over_note(*ignored_demoted, query.selection.reverse));
         }
     }
     if shows_incomplete_row_below_share(&sections, query) {
