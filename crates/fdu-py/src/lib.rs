@@ -1565,7 +1565,8 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 }
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyo3(name = "_native")]
+fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     // The defaults table, so the Python models state one default rather than a second copy
     // of it: `Query.words_per_page` and `Selection.size` read these.

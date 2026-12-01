@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   parseActionUses,
   parseCargoLock,
   parseUvLock,
+  rustManifestUrl,
   selectGithubToken,
   validateBootstrapPin,
   validateCargoToolPins,
@@ -23,6 +25,7 @@ import {
   shellFilesUnder,
   validateSupplyChainTestLists,
   validateWorkflowSecurity,
+  verifyRustToolchains,
 } from "./check-supply-chain.mjs";
 
 const NOW = new Date("2026-08-09T12:00:00Z");
@@ -403,8 +406,8 @@ test("a second npx line escaping the pin is caught", () => {
 });
 
 const RUST_TOOLCHAINS = [
-  { version: "1.97.1", files: ["rust-toolchain.toml", "ci.yml"] },
-  { version: "1.85.0", files: ["ci.yml"] },
+  { version: "1.100.0", files: ["rust-toolchain.toml", "ci.yml"] },
+  { version: "beta-2026-11-14", files: ["ci.yml"] },
 ];
 
 function rustStep(comment, toolchain) {
@@ -416,8 +419,8 @@ function rustStep(comment, toolchain) {
 
 test("Rust pins are read from the keys that select a toolchain", () => {
   validateRustToolchainPins(RUST_TOOLCHAINS, {
-    "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-    "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.85.0", '"1.85.0"'),
+    "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+    "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("beta-2026-11-14", '"beta-2026-11-14"'),
   });
 });
 
@@ -425,23 +428,148 @@ test("a Rust version present only outside the toolchain keys is not a pin", () =
   const drifted = {
     // The action's trailing comment still names the reviewed version.
     "a comment beside a drifted toolchain input": {
-      "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-      "ci.yml": rustStep("1.97.1", "1.98.0") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.1") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
     "one job drifted while another still pins": {
-      "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
-      "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.97.1", "1.98.0") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.0"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("1.100.0", "1.100.1") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
     "a commented-out channel": {
-      "rust-toolchain.toml": '[toolchain]\n# channel = "1.97.1"\nchannel = "1.98.0"\n',
-      "ci.yml": rustStep("1.97.1", "1.97.1") + rustStep("1.85.0", "1.85.0"),
+      "rust-toolchain.toml": '[toolchain]\n# channel = "1.100.0"\nchannel = "1.100.1"\n',
+      "ci.yml": rustStep("1.100.0", "1.100.0") + rustStep("beta-2026-11-14", "beta-2026-11-14"),
     },
   };
   for (const [label, texts] of Object.entries(drifted)) {
     // Every drifted file still contains the version string, which is all a substring
     // check can see.
-    assert(Object.values(texts).every((text) => text.includes("1.97.1")), label);
-    assert.throws(() => validateRustToolchainPins(RUST_TOOLCHAINS, texts), /pins Rust 1\.98\.0/, label);
+    assert(Object.values(texts).every((text) => text.includes("1.100.0")), label);
+    assert.throws(() => validateRustToolchainPins(RUST_TOOLCHAINS, texts), /pins Rust 1\.100\.1/, label);
+  }
+});
+
+const DIST = "https://static.rust-lang.org/dist";
+
+// A channel manifest's shape: cargo's version comes before rustc's, so a reader that takes
+// the first `version` it finds reads the wrong package.
+function channelManifest(date, rustc) {
+  return (
+    `manifest-version = "2"\ndate = "${date}"\n\n` +
+    `[pkg.cargo]\nversion = "0.101.0 (5d0d2a8a1 2026-11-04)"\n\n` +
+    `[pkg.rustc]\nversion = "${rustc}"\ngit_commit_hash = "0ef1bc386059596dada8fb65b50425aab2ea637a"\n\n` +
+    `[pkg.rustc.target.x86_64-unknown-linux-gnu]\navailable = true\n`
+  );
+}
+
+const RUST_1_100_0 = channelManifest("2026-11-12", "1.100.0 (0ef1bc386 2026-11-09)");
+const RUST_1_100_1 = channelManifest("2026-11-27", "1.100.1 (20ddd0171 2026-11-25)");
+const RUST_BETA = channelManifest("2026-11-14", "1.101.0-beta.2 (63931fb6b 2026-11-12)");
+const MANIFESTS = {
+  [`${DIST}/channel-rust-1.100.0.toml`]: RUST_1_100_0,
+  [`${DIST}/channel-rust-1.100.1.toml`]: RUST_1_100_1,
+  [`${DIST}/2026-11-14/channel-rust-beta.toml`]: RUST_BETA,
+};
+// The day review B ran its probe: 1.100.0 has cleared the cool-off, 1.100.1 has not.
+const RUST_CONTEXT = {
+  now: new Date("2026-12-01T12:00:00Z"),
+  minimumAgeDays: 14,
+  exceptions: [],
+  firstParty: [],
+};
+
+function serveManifests(manifests) {
+  return async (url) => {
+    if (!Object.hasOwn(manifests, url)) {
+      throw new Error(`fetched an unserved manifest: ${url}`);
+    }
+    return Buffer.from(manifests[url]);
+  };
+}
+
+function rustEntry(version, manifest, text) {
+  return { version, manifest, sha256: createHash("sha256").update(text).digest("hex"), files: [] };
+}
+
+test("a Rust manifest is named by its version, for versions whose manifest never changes", () => {
+  assert.equal(rustManifestUrl("1.100.0"), `${DIST}/channel-rust-1.100.0.toml`);
+  assert.equal(rustManifestUrl("beta-2026-11-14"), `${DIST}/2026-11-14/channel-rust-beta.toml`);
+  // Each of these names a manifest that is replaced in place by the next release.
+  for (const version of ["stable", "beta", "nightly", "1.100", "beta-2026-11", "1.101.0-beta.2", " 1.100.0"]) {
+    assert.throws(() => rustManifestUrl(version), /neither a numbered release nor a dated beta/, version);
+  }
+});
+
+test("each inventoried toolchain is verified against its own release's manifest", async () => {
+  await verifyRustToolchains(
+    [
+      rustEntry("1.100.0", `${DIST}/channel-rust-1.100.0.toml`, RUST_1_100_0),
+      rustEntry("beta-2026-11-14", `${DIST}/2026-11-14/channel-rust-beta.toml`, RUST_BETA),
+    ],
+    RUST_CONTEXT,
+    serveManifests(MANIFESTS),
+  );
+});
+
+test("a pin moved into the cool-off fails however much of its entry moved with it", async () => {
+  // Review B's probe: the version and every pin moved to 1.100.1, published 2026-11-27,
+  // with the manifest and its digest left at 1.100.0. The check aged 1.100.0's manifest
+  // and passed while every build ran 1.100.1.
+  const probes = {
+    "the manifest and digest left at the old release": [
+      rustEntry("1.100.1", `${DIST}/channel-rust-1.100.0.toml`, RUST_1_100_0),
+      /Rust 1\.100\.1 names the manifest \S*channel-rust-1\.100\.0\.toml, but that release's manifest is \S*channel-rust-1\.100\.1\.toml/,
+    ],
+    "only the digest left at the old release": [
+      rustEntry("1.100.1", `${DIST}/channel-rust-1.100.1.toml`, RUST_1_100_0),
+      /Rust 1\.100\.1 channel manifest digest mismatch/,
+    ],
+    "the whole entry moved": [
+      rustEntry("1.100.1", `${DIST}/channel-rust-1.100.1.toml`, RUST_1_100_1),
+      /rust@1\.100\.1 has not cleared the 14-day cool-off/,
+    ],
+  };
+  for (const [label, [entry, error]] of Object.entries(probes)) {
+    await assert.rejects(verifyRustToolchains([entry], RUST_CONTEXT, serveManifests(MANIFESTS)), error, label);
+  }
+});
+
+test("a manifest that describes another release is refused even when its digest matches", async () => {
+  // The digest says the file is the one reviewed, not which release it describes; the
+  // manifest's own rustc and date do.
+  const cases = {
+    "a numbered pin served another release's manifest": [
+      "1.100.1",
+      RUST_1_100_0,
+      /manifest for Rust 1\.100\.1 describes rustc 1\.100\.0 \(0ef1bc386 2026-11-09\)/,
+    ],
+    "a dated beta served a stable manifest": [
+      "beta-2026-11-14",
+      channelManifest("2026-11-14", "1.100.0 (0ef1bc386 2026-11-09)"),
+      /manifest for Rust beta-2026-11-14 describes rustc 1\.100\.0/,
+    ],
+    "a dated beta served another day's beta": [
+      "beta-2026-11-14",
+      channelManifest("2026-11-13", "1.101.0-beta.1 (2b0d35a4e 2026-11-10)"),
+      /manifest for Rust beta-2026-11-14 is dated 2026-11-13/,
+    ],
+    "a manifest without rustc": [
+      "1.100.0",
+      'manifest-version = "2"\ndate = "2026-11-12"\n\n[pkg.cargo]\nversion = "1.100.0"\n',
+      /manifest for Rust 1\.100\.0 names no rustc version/,
+    ],
+    "a manifest without a date": [
+      "1.100.0",
+      channelManifest("2026-11-12", "1.100.0 (0ef1bc386 2026-11-09)").replace(/^date = .*\n/m, ""),
+      /manifest for Rust 1\.100\.0 has no release date/,
+    ],
+  };
+  for (const [label, [version, text, error]] of Object.entries(cases)) {
+    const url = rustManifestUrl(version);
+    await assert.rejects(
+      verifyRustToolchains([rustEntry(version, url, text)], RUST_CONTEXT, serveManifests({ [url]: text })),
+      error,
+      label,
+    );
   }
 });
 
@@ -457,7 +585,7 @@ test("a cargo tool is installed locked at exactly its reviewed version", () => {
     "ci.yml": "      - run: cargo test --locked\n",
   });
   validateCargoToolPins(CARGO_TOOLS, {
-    "release.yml": installStep("cargo +1.97.1 install cargo-semver-checks --locked --version=0.50.0"),
+    "release.yml": installStep("cargo +1.100.0 install cargo-semver-checks --locked --version=0.50.0"),
   });
 });
 
