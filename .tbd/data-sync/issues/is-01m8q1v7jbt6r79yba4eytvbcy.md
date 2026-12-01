@@ -5,13 +5,13 @@ title: Separate documentation-comment lines in code counts
 kind: task
 status: open
 priority: 3
-version: 2
-spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
+version: 4
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
 dependencies: []
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 created_at: 2026-11-30T20:20:22.729Z
-updated_at: 2026-11-30T23:09:17.285Z
+updated_at: 2026-12-01T01:55:22.252Z
 ---
-Optional doc_comment_lines metric beside comment_lines for languages with a lexical doc-comment form: Lean /-- and /-!, Rust /// and //!, JSDoc /** */; Python docstrings need the structure tier. Measures documentation coverage without a parser. Decide whether it belongs in code-sloc or the structure analyzer; it must not change code_lines.
+Count documentation-comment lines (Python docstrings, /** */ JSDoc, Rust ///, //! and #[doc], Lean /-- and /-!) separately from other comments, as an additive metric. The plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) places doc_comment_lines in the structure unit so code-sloc-v1's identity does not move; open question 2 asks whether it belongs in the code unit instead.

@@ -1,12 +1,12 @@
 ---
 type: is
 id: is-01m8qbdcbwya4rh2f1jcj1acs1
-title: Decide how the content cache holds more than one analyzer
+title: Per-analyzer content record sets in the content cache
 kind: task
 status: open
 priority: 2
-version: 3
-spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
+version: 5
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
 dependencies:
@@ -16,6 +16,6 @@ dependencies:
     target: is-01m8qbdg4t3baejwn1a0g76sem
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 created_at: 2026-11-30T23:07:34.650Z
-updated_at: 2026-11-30T23:08:59.034Z
+updated_at: 2026-12-01T01:55:25.772Z
 ---
-PR #229 review A2. The content sidecar holds one analyzer set per root and admits a request only on an equal identity (fdu-engine-architecture.md, content sidecar section); --analyze=code then words then code reads every file each time. A cached structure analyzer would evict line counts and be evicted by them, and any analyzer version bump misses the whole sidecar. Before fdu-7osi, choose: per-analyzer content tiers (separate sidecars or sections, each with its own identity), the first proven projection from a wider stored set (with the path-independence test extended to cover it), or no cached symbol tables in v1 with extraction on demand. Check the 512 MiB / 5,000,000-record sidecar caps against structure-record sizes measured in fdu-mxr2.
+Split the content sidecar into one record set per analyzer unit (lines, code, words, structure), each admitted under its own identity (engine, entry tier, that unit's analyzers, versions, and options), per the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, phase 1). A request loads the sets for the units it names, analyzes only files whose fingerprint no longer matches in a set it needs, and writes back only the sets it changed. Guarantees: no eviction across units (today --analyze=code, then words, then code reads all 39,370 files of this repository three times, about 7 s each); a version bump invalidates only its own set; cached and cold answers are byte-identical; each set has its own caps and a set over its cap is skipped and reported. FORMAT_VERSION moves, so the first run after upgrading reads every file once. Extend the path-independence test and add a cached-against-cold differential.

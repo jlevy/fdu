@@ -1,12 +1,12 @@
 ---
 type: is
 id: is-01m8q1w3b40gpyej8z0r9htgzd
-title: "Spike: measure structure front ends against fdu's counter"
+title: Structure scanner oracle harness and speed budget
 kind: task
 status: open
 priority: 2
-version: 6
-spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
+version: 8
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
 dependencies:
@@ -16,6 +16,6 @@ dependencies:
     target: is-01m8qbdg4t3baejwn1a0g76sem
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 created_at: 2026-11-30T20:20:51.167Z
-updated_at: 2026-12-01T00:31:28.165Z
+updated_at: 2026-12-01T01:55:33.034Z
 ---
-Measure the structure front ends at the 1.100 minimum (fdu-otdl), before the plan (fdu-zhcm) fixes placement. Default candidate: the native front ends inside fdu-core behind a deletable build feature -- oxc_parser + oxc_semantic (TypeScript, JavaScript), ruff_python_parser (Python), ra_ap_syntax (Rust) -- which resolve to 142 pure-Rust crates (no cc, cmake, bindgen, or -sys), 129 of them new to fdu. Compare one tree-sitter 0.27 grammar with fdu-owned queries as the extension path. Record: marginal wall time of extraction through fdu's content pipeline, end to end (a cold --analyze=code run reads content at 41-61 MiB/s across workers, against the counter's 156 MB/s single-thread kernel figure); peak memory per file (every parser needs the whole file, unlike the 64 KiB chunked counter); extraction recall against a hand-checked sample; structure-record bytes per source megabyte on Linux and Mathlib against the sidecar caps (512 MiB, 5,000,000 records) and warm-load time; import-resolution and link-pass cost; build time, binary size, and compile time added to make check. Exit criterion: the candidate wired into a branch where make check, make msrv, and make cross-lint pass; tree-sitter's cc build script is expected to fail the Windows and i686 cross checks without cross C toolchains, so record that rather than wiring it into the default build. Follow the performance loop and record it in the ledger. If weight or churn is too high, Option E (a sibling tool on fdu-core) is the fallback.
+Build the accuracy and speed harness for the fdu-owned structure scanners (plan: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, phase 2). Oracles run outside the engine's dependency graph, with their own lock file, driven by a Make target that make check does not run: Python's ast module for Python; oxc for TypeScript and JavaScript; ra_ap_syntax for Rust; the declarations in Mathlib's .ilean files for Lean. Corpora: the CPython standard library and one large application; the TypeScript compiler's sources and one React application; this repository and a large crate set; Mathlib. Report recall and precision per language for definitions, doc attachment, and imports (targets 99%, 98%, 98%), each disagreement fixed or reduced to a minimal file and recorded as a known limit. Speed budget: the marginal cost of --analyze=code,structure over --analyze=code, cold and warm, on this repository, a large TypeScript tree, and Mathlib, under the performance loop and recorded in the ledger; --analyze=code alone must not regress. The native parser crates are oracles only and never enter fdu-core; their binary and build cost is measured in docs/project/research/evidence/code-structure-encodings-2026-11-30.md.
