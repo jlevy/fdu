@@ -1428,6 +1428,7 @@ mod tests {
     use crate::{OpenFixture, ScanConfig};
 
     /// Every analyzer unit, as a caller that changed every unit's set passes it.
+    #[cfg(unix)]
     fn every_unit() -> crate::content::ContentUnits {
         crate::content::ContentUnits::of(crate::content::AnalysisSet::ALL)
     }
