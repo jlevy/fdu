@@ -6,9 +6,10 @@
 
 **Status:** Draft, for the maintainer’s review.
 Every item keeps each answer identical and makes it cheaper in time, memory, or waiting.
-Five items are open draft pull requests in stack #228, others are in progress on
-branches, and none has merged; [Item States](#item-states) records where each one
-stands. The companion plan,
+Five items merged into `main` with stack #228’s lower layers at `f7e82cf1` on
+2026-12-01, others are in progress on branches, and the rest are proposed;
+[Item States](#item-states) records where each one stood that day.
+The companion plan,
 [query semantics, change following, paging, and observation](plan-2026-11-30-fdu-query-semantics-paging-observation.md),
 owns the changes that alter what a read can ask for or return, and holds the
 [recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
@@ -44,11 +45,12 @@ than the engine work they carry, and lists opened discovery on macOS through the
 reader one-shot scans already use.
 
 None of this changes an answer.
-In particular, A3 serves `recent` in the order the view answers today; whether `recent`
-should rank ignored entries last is a decision the companion plan owns (G9, Q2). The
-items apply to every caller that retains an index: the command line’s one-shot reports
-(the walk improvements), the Python `Index` API, and opened roots, whether one-shot jobs
-or long-lived services.
+In particular, A3 serves `recent` in whatever order the view answers.
+The companion plan’s G9 decided that order (Q2, 2026-11-30): files no rule ignores rank
+first on every route, and #235 implements it.
+The items apply to every caller that retains an index: the command line’s one-shot
+reports (the walk improvements), the Python `Index` API, and opened roots, whether
+one-shot jobs or long-lived services.
 
 ## Use Case
 
@@ -189,7 +191,8 @@ about 26 µs per change: 775 ms of decoding to follow discovery at 51k and 2.6 s
 
 ### Where the memory goes
 
-Live heap of an opened index, settled after discovery:
+Live heap of an opened index, settled after discovery, from the integration
+retrospective:
 
 | Component | 51k | 301k | B/entry at 301k |
 | --- | ---: | ---: | ---: |
@@ -203,6 +206,11 @@ Live heap of an opened index, settled after discovery:
 | Journal (4 MiB budget) | 3.2 MB | 4.6 MB | constant |
 | **Total** | **41.7 MB** | **220.8 MB** | **733** |
 
+The totals are the measured live heap.
+The component rows are a separate attribution, structure by structure, and they do not
+partition the totals: they sum to 42.9 MB and 227.9 MB, about 757 B/entry, a few percent
+above the measured totals, so they are estimates of each structure’s share.
+The live-heap probe measures each change against the totals, not the rows.
 The arena’s capacity was 524,288 slots for 301,105 entries.
 A detached index of the same tree is about 295 B/entry.
 [The performance frontier research](../../research/research-2026-08-10-performance-frontier.md)
@@ -251,8 +259,8 @@ are unchanged. It lands in three phases:
 | Pinned pages | `fdu-v19o` | The serving orders join the pin, so every projection runs off the guard |
 | Shallow copies and other holders | `fdu-rztb` | Directory payloads copy shallowly; `IndexHandle::snapshot` comes from a pin where the index is shared; pins are offered to other `IndexHandle` callers if one needs them |
 
-Phase 1’s work is on `claude/wip-wt-fdu-lock` and is based on `main`, not on the stack;
-it reaches the stack by merging forward, never by rebasing.
+Phase 1’s work is on `claude/wip-wt-fdu-lock`, based on `main`, which now holds stack
+#228’s lower layers; it takes later work by merging, never by rebasing.
 
 Three consequences for this plan:
 
@@ -288,8 +296,8 @@ sized in advance. Public accessors are unchanged.
 Gains every surface that classifies a row: opened rows, report views, and Python.
 
 **A7, selected report walks.** No API change.
-Each cost in the table above has its own fix; #227 carries the first three, and the rest
-are open:
+Each cost in the table above has its own fix; #227, merged, carries the first three, and
+the rest are open:
 
 - `RootRead::new` reuses the path it already holds (the portable key in an opened root,
   an incrementally built native path in a detached one) instead of rebuilding and
@@ -325,15 +333,20 @@ the walk’s result. `Work.rows_visited` is the rows examined.
 A report refused on its prediction reports zero rows visited; one that its shaping takes
 over its allowance is refused with the rows it read, as a page past its budget is.
 Python’s `Work` carries the same values; the command line reports no opened work.
-#224 carries this item; its review fixes (each section’s charge checked before the
-section is built, a walked tree’s shaping charged by the rows it reads, and an uncharged
-measurement pass in a files-only tree over a partial index) are in progress
-(`fdu-izps`).
+#224 carried this item and merged into `main` on 2026-12-01 with its review fixes
+(`fdu-izps`): each section’s charge checked before the section is built, a walked tree’s
+shaping charged by the rows it reads, and an uncharged measurement pass in a files-only
+tree over a partial index.
+One follow-up from its last review is open: a `volumes` view’s capacity pass is counted
+at the read’s version rather than the one it ran at (`fdu-5ao5`).
 
 **Why any caller gains:** the ceiling refuses only a read that would exceed its
-allowance, raising the largest root a filtered report answers at `MAX_PAGE_WORK` by 1.5
+allowance, raising the largest root a filtered report answers at `MAX_PAGE_WORK` by up
 to 2 times, and `Work` becomes a measurement a caller can compare across providers and
 versions.
+A walk that measures subtrees is still charged two passes (`opened/read.rs:434`
+at the stack top `43c0ae32`), so for a single filtered tree view the ceiling does not
+rise.
 
 **Retained:** nothing.
 
@@ -384,11 +397,17 @@ to `maintained_index_work`.
 - `recent` descends best-first over the newest-file times every directory already
   maintains, on both clocks and in both partitions: it visits directories in order of
   their newest file and stops once its `limit`-th row is newer than every unvisited
-  directory. It reproduces the view’s order today, time descending then path, whatever an
-  entry’s ignored state.
-  If the companion plan’s recency decision (G9, Q2) adopts ignored-last selection, the
-  descent visits unignored bounds first, which the maintained partitions make free; that
-  change ships with the decision’s golden review, not with this item.
+  directory. It reproduces the view’s order: before #235, time descending then path,
+  whatever an entry’s ignored state; after it, the decided ranking (G9, Q2), in which
+  files no rule ignores fill the bound first.
+  Under that ranking the descent visits unignored bounds first, which the maintained
+  partitions make free, but stating the demotion is not free.
+  #235’s `ignored_demoted` counts every ignored file that orders ahead of the page’s
+  last row, and the per-directory roll-ups hold newest times and partition counts, not
+  counts above a time, so the descent also visits every ignored file newer than the last
+  row. After a dependency install that is most of the installed tree; at worst it is one
+  pass over the ignored partition, never more than today’s walk.
+  The opened-root ledger jobs (`fdu-u9mr`) measure it, and Q13 weighs it.
   The descent needs no global order, serves change time and modification time alike (the
   [time basis](../../architecture/fdu-engine-architecture.md#core-models) promises that
   either clock reads the same fast paths), and works over every index, detached ones
@@ -447,8 +466,8 @@ The command line’s watch drives a session, not the journal, and is unaffected.
 An impact poll loses nothing a reread cannot recover: a path whose kind changed is in
 its commit’s impact, and its `Lookup` answers the new kind.
 Exact changed paths separate from ancestors, and a removal named by its root, change
-what a dirty path means; they are the companion plan’s G2, awaiting jlevy/fdu#215’s
-decision 9 (Q4), and extend the impact detail once decided.
+what a dirty path means; they are the companion plan’s G2, decided on 2026-11-30 (Q4,
+jlevy/fdu#215’s decision 9), and extend the impact detail.
 
 **Why any caller gains:** a follower that rereads by impact, which is what the journal
 is for, stops decoding thousands of change records it discards, and a poll’s GIL hold is
@@ -457,11 +476,12 @@ bounded by the caller rather than by journal occupancy.
 **Retained:** nothing; the journal is unchanged.
 
 **Compatibility:** `ChangeRequest` is an exhaustive struct with public fields that
-callers build as struct literals, so the two fields are a breaking Rust change
-(`cargo-semver-checks` reports `constructible_struct_adds_field`) in the minor release
-that carries them.
-Q3 decides whether that release also makes it `#[non_exhaustive]` with
-a constructor, so later fields are additive.
+callers build as struct literals, so adding a field is a breaking Rust change
+(`cargo-semver-checks` reports `constructible_struct_adds_field`). Q3 decided
+(2026-11-30) to take that break once: the public-types step in the
+[recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
+makes `ChangeRequest` `#[non_exhaustive]` with a constructor before this item, so its
+two fields, and later ones, are additive.
 In Python the two keyword arguments with defaults are additive.
 
 **Verified:** concatenated bounded polls equal one unbounded poll; an impact poll’s
@@ -524,24 +544,26 @@ before packed buffers.
 
 ## Item States
 
-States as of this plan.
-No item has merged, and the measured figures above are evidence of cause, not promised
-results. Wall-time effects of the stack’s layers are unrecorded (see
+A snapshot as of 2026-12-01: `main` at `f7e82cf1`, where stack #228’s lower six layers
+merged that day. Each bead carries the live state.
+The measured figures above are evidence of cause, not promised results.
+Wall-time effects of the merged layers are unrecorded (see
 [Testing Strategy](#testing-strategy)).
 
 | Item | Bead | Branch or PR | State |
 | --- | --- | --- | --- |
 | 1. Pinned reads | `fdu-dmcv`; phases `fdu-p7q1`, `fdu-v19o`, `fdu-rztb` | Plan on `claude/fdu-read-guard`; phase 1 work on `claude/wip-wt-fdu-lock`, based on `main` | Its own plan: phase 1 in progress, phases 2 and 3 proposed |
-| 2. A1, select before materializing | `fdu-pcgd` | jlevy/fdu#222 | Open draft pull request |
-| 3. Work accounting | `fdu-me3z`; review fixes `fdu-izps` | jlevy/fdu#224 | Open draft pull request; review fixes in progress |
-| 2. A2, classification without allocation | `fdu-qt5b` | jlevy/fdu#225 | Open draft pull request |
-| 4. Rows as tuples | `fdu-6cmy` | jlevy/fdu#226 | Open draft pull request |
-| 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Partial: #227 carries three of six fixes |
+| 2. A1, select before materializing | `fdu-pcgd` | jlevy/fdu#222 | Merged into `main` |
+| 3. Work accounting | `fdu-me3z`; review fixes `fdu-izps` | jlevy/fdu#224 | Merged into `main`, review fixes included |
+| 3. Volumes capacity pass counted at its own version | `fdu-5ao5` | None | Proposed; from #224’s last review |
+| 2. A2, classification without allocation | `fdu-qt5b` | jlevy/fdu#225 | Merged into `main` |
+| 4. Rows as tuples | `fdu-6cmy` | jlevy/fdu#226 | Merged into `main` |
+| 2. A7, selected report walks | `fdu-q5e0` | jlevy/fdu#227 | Partial: #227, merged into `main`, carries three of six fixes |
 | 2. A7, glob matching and ignored passes | `fdu-uat2` | None | Proposed |
 | 2. A7, rows only for `recent` survivors | `fdu-gz6f` | None | Proposed |
 | Ledger jobs for opened roots | `fdu-u9mr` | None | Proposed; lands before or with A3 |
 | 5. A3, serve or retire maintained state | `fdu-6wo3` | None | Proposed |
-| 6. Bounded change polls | `fdu-bxrr` | None | Proposed; waits for Q3 |
+| 6. Bounded change polls | `fdu-bxrr` | None | Proposed; after the public-types step (Q3, `fdu-o7xt`) |
 | 5. A6, fit the arena | `fdu-5d6e` | `claude/fdu-memory-1-arena-fit` (`8ef2db2d`) | In progress; opened roots also covered by `fdu-p7q1` |
 | 5. A5, a smaller slot | `fdu-xp09` | `claude/fdu-memory-2-slot-diet` (`a20034c3`) | In progress |
 | 5. A4, shared strings | `fdu-moka` | `claude/wip-wt-fdu-mem` (`39b5d892`, unreviewed snapshot) | In progress |
@@ -550,10 +572,16 @@ results. Wall-time effects of the stack’s layers are unrecorded (see
 | Columnar page accessor | `fdu-g20s` | None | Awaiting a second caller |
 | B1–B3 | None | None | Deferred |
 
-Those five pull requests are layers of stack #228, in this order above #218: #222, #224,
-#225, #226, #227. Python packaging gaps found beside this work, an sdist that failed on
-new Rust and no free-threaded wheel, belong to the release-packaging plan (`fdu-q81h`,
-`fdu-8fu0`).
+Those five pull requests were layers of stack #228 above #218, and merged with it.
+Work found beside them belongs to other plans:
+
+- The release-packaging plan owns the Python packaging gaps (`fdu-q81h`, `fdu-8fu0`).
+  The sdist that failed on new Rust is fixed in #236, an open draft (`fdu-470s`), which
+  also makes the pinned Rust 1.100 the toolchain floor; a free-threaded wheel is
+  `fdu-8fu0`.
+- Once that floor lands, `fdu-hs34` adopts let chains under the Rust engineering quality
+  plan, and `fdu-ytra` moves the watch layer to notify 9 after it clears the cool-off on
+  2026-12-05, keeping what #219 and #220 still need.
 
 ## Implementation Plan
 
@@ -568,20 +596,22 @@ places these items among the other plan’s.
 
 ### Phase 1: Reads Cost What They Admit
 
-- [ ] A1: admit flat and aggregate candidates before building rows (`fdu-pcgd`, #222).
-- [ ] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`, #224),
+- [x] A1: admit flat and aggregate candidates before building rows (`fdu-pcgd`, #222).
+- [x] Work accounting: charge a filtered report the rows it reads (`fdu-me3z`, #224),
   with its review fixes (`fdu-izps`).
-- [ ] A2: rows share registry strings and size their paths once (`fdu-qt5b`, #225).
-- [ ] Rows cross the binding as tuples (`fdu-6cmy`, #226).
-- [ ] A7, first part: paths in place, per-directory control lookups, bounded `recent`
+- [ ] Count a `volumes` capacity pass at the version it ran (`fdu-5ao5`).
+- [x] A2: rows share registry strings and size their paths once (`fdu-qt5b`, #225).
+- [x] Rows cross the binding as tuples (`fdu-6cmy`, #226).
+- [x] A7, first part: paths in place, per-directory control lookups, bounded `recent`
   selection (`fdu-q5e0`, #227).
 - [ ] Ledger jobs that read an opened root through fdu’s surfaces (`fdu-u9mr`), before
   or with A3.
 - [ ] A7, rest: glob matching without allocation and ignored pruning (`fdu-uat2`); rows
   only for `recent` survivors (`fdu-gz6f`).
-- [ ] A3: serve `types`, `families`, and `recent` from retained state, in today’s order;
-  retire `recent_files` and `exact_name_by_directory` unless measurement keeps them.
-- [ ] Bounded and impact-only change polls, once Q3 is decided.
+- [ ] A3: serve `types`, `families`, and `recent` from retained state, in the view’s
+  order, counting the demotion Q2 states; retire `recent_files` and
+  `exact_name_by_directory` unless measurement keeps them.
+- [ ] Bounded and impact-only change polls, after the public-types step (Q3).
 
 ### Phase 2: Smaller Retained State
 
@@ -627,16 +657,16 @@ a faster route must give the cold answer.
   `Index.report`, an opened root’s paged listing, a change follower that rereads each
   commit’s impact, and opened discovery (`fdu-u9mr`). No stack layer has recorded such a
   job yet: their timings came from synthetic trees on a loaded four-core VM, so the
-  stack’s pull requests are being changed to claim only the figures their tests guard
-  (allocation and instruction counts), and recorded comparisons follow the jobs.
+  stack’s pull requests claim only the figures their tests guard (allocation and
+  instruction counts), and recorded comparisons follow the jobs.
 
 ## Rollout Plan
 
 No public API is removed.
-Item 6 adds two fields to `ChangeRequest`, an exhaustive public struct, so in Rust it is
-a breaking change, named in the changelog of the minor release that carries it, and Q3
-settles how such structs evolve before it starts; in Python its two keyword arguments
-with defaults are additive.
+Item 6 adds two fields to `ChangeRequest`. Per Q3, the public-types step makes it
+`#[non_exhaustive]` with a constructor first, in the minor release that carries #235,
+whose changelog names that break once; the two fields are then additive in Rust, and in
+Python its two keyword arguments with defaults are additive.
 `Work` values change meaning to match their documentation, which the changelog states.
 Retiring `recent_files` and `exact_name_by_directory` changes no public type.
 The command line’s output is unchanged throughout.
@@ -647,8 +677,10 @@ The decisions both plans depend on are numbered in one list, in the companion pl
 [Open Questions (Both Plans)](plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans).
 This plan’s items depend on these:
 
-- **Q2, recency ranking:** which order A3’s descent serves.
-- **Q3, how public structs evolve:** before item 6.
+- **Q2, recency ranking (decided 2026-11-30):** A3’s descent serves the ranked order and
+  counts the demotion it states.
+- **Q3, how public types evolve (decided 2026-11-30):** the public-types step lands
+  before item 6.
 - **Q10, the report work maximum once reads walk a pin.**
 - **Q13, one recency order or none:** A3’s fallback.
 - **Q14, U11:** whether a measurement brings it back.

@@ -7,11 +7,15 @@
 **Status:** Draft, for the maintainer’s review.
 Phase 1 is strict improvements: what a read can select, what its rows and aggregates
 say, and how a follower rereads a change.
-Phase 2 is proposals that each need the maintainer’s decision before work starts.
-Stack #228 already carries the three correctness and observation fixes below as open
-draft pull requests, with their review fixes in progress.
-[Item States](#item-states) records where each item stands.
-This plan also holds the [recommended order](#recommended-order-both-plans) and the
+Phase 2 holds the designs that change a stated rule.
+The maintainer decided six of them on 2026-11-30, each as proposed: G9 (Q2), G2 (Q4), U9
+(Q5), G19 and G20 (Q6), G13 and G14 (Q7), and G12 (Q9). The rest each need a decision
+before work starts. Q1, the selection model, and Q3, how public types evolve, were
+decided the same day, and Q11, symlinks in the tree, on 2026-12-01. Of stack #228’s
+three correctness and observation fixes below, #218 merged into `main` on 2026-12-01,
+and #219 and #220 are in a third review round.
+[Item States](#item-states) records where each item stood on 2026-12-01. This plan also
+holds the [recommended order](#recommended-order-both-plans) and the
 [open questions](#open-questions-both-plans) for itself and the companion plan,
 [core efficiency and concurrency](plan-2026-11-30-fdu-core-efficiency-and-concurrency.md),
 which owns the changes that keep answers identical and make them cheaper.
@@ -55,10 +59,11 @@ answer. The gaps are general:
 Phase 1 closes what needs no stated rule changed: one selection model, classification
 predicates, subtree scope, honest trees and totals, batched and cancellable change
 following, relisting, and exported bounds.
-Phase 2 proposes designs for the rest, from ranking and dirty-path semantics to paging,
+Phase 2 holds designs for the rest, from ranking and dirty-path semantics to paging,
 escaping, ignore rules at a repository boundary, and watch registrations derived from
-listings; each changes a stated rule or adds a maintained structure, so each waits for a
-decision.
+listings. Each changes a stated rule or adds a maintained structure, so each needs a
+recorded decision: ranking, dirty paths, paging, observation, escaping, and the ignore
+rule have one, and the rest wait for theirs.
 
 ## Use Case
 
@@ -95,7 +100,7 @@ Changes that would serve only that host are [out of scope](#non-goals), with the
 - Nanosecond instants are typed values on every surface.
 - A directory made readable is listed again on every backend.
 - Every bound a caller must respect is exported.
-- For each Phase 2 proposal, a decision recorded in this plan before implementation.
+- For each Phase 2 design, a decision recorded in this plan before implementation.
 
 ## Non-Goals
 
@@ -125,9 +130,10 @@ Changes that would serve only that host are [out of scope](#non-goals), with the
 
 ### What stack #228 already fixes
 
-Three draft pull requests in stack #228, verified against `main` at `9d6dba3`. #218 is
-the stack’s bottom layer; #219 and #220 are its top two, above the companion plan’s
-performance layers:
+Three pull requests in stack #228, verified against `main` at `9d6dba3`. #218, the
+stack’s bottom layer, merged into `main` with the companion plan’s five performance
+layers at `f7e82cf1` on 2026-12-01; #219 and #220, its top two, are open in a third
+review round:
 
 - **#218** reads File Rollup registry schema 5, whose presentation field `chroma_ratio`
   stays outside the registry’s fingerprint (`fdu-qz8h`), and makes a refused watch name
@@ -138,15 +144,15 @@ performance layers:
   The rework narrows it to inotify, to scopes that follow no link, and to fdu
   registering every arriving directory itself, which also stops a link to a directory
   from sharing its target’s watch.
-  Fixes from its latest review are in progress (`fdu-u7q6`): a directory that vanishes
-  before its registration (`fdu-cj9i`), arrivals in a shallow directory, and duplicate
+  Its earlier reviews’ fixes are in (`fdu-u7q6`): a directory that vanishes before its
+  registration (`fdu-cj9i`), arrivals in a shallow directory, and duplicate
   registration.
 - **#220** retires an observation gap once its scope is read again (`fdu-vcr1`), so
   reconciled gaps stop crowding real issues out of the 64-issue bound and `fdu --watch`
   repaints stop reporting a gap that no longer exists.
-  A directory that arrives after the watch limit is exhausted is then relisted once and
-  never watched while the root reports `fresh` (ledger G21); that is being fixed inside
-  #219 and #220 (`fdu-30of`).
+  Retiring gaps had let a directory that arrives after the watch limit is exhausted be
+  relisted once and never watched while the root reports `fresh` (ledger G21); #220
+  keeps a failed registration reported until it is watched (`c676f62d`, `fdu-30of`).
 
 ### What the audit found
 
@@ -214,7 +220,7 @@ forbids.
 
 **Core:** one admission-only filter value, designed from fdu’s own predicates, taken by
 `Flat`, `Aggregate`, and `Report` inside an opened read and by `Lookup` with a selection
-(G5). What it keeps is Q1; the recommendation:
+(G5). What it keeps was decided on 2026-11-30 (Q1), as recommended:
 
 - **One ignored axis:** `ignored: IgnoredEntries` (`include`, `exclude`, `only`), with
   no second flag.
@@ -233,6 +239,8 @@ forbids.
   empty window, name or classification predicates under `kinds` that exclude files, and
   a spelling no portable component can have.
   Each message is stated once, in fdu.
+  The portable grammar it validates against is the one G12 (Q9) fixes, so U1 ships with
+  or after G12 and refuses a literal backslash from its first release.
 - **Presentation off the filter:** depth, breadth, limit, sort, and share bounds belong
   to the view or page that presents rows.
 
@@ -247,9 +255,11 @@ rows carry their `NameClassification` when the requested `RowShape` asks for it,
 `Selection.since` and `before` also accept an `int` of nanoseconds since the epoch,
 beside `datetime` and the `@seconds.nanoseconds` string.
 
-**Command line:** per Q1, whether the one-shot query adopts the filter in the same
-release. When it does, the command line gains flags only for the predicates it lacks,
-each a presentation of the engine value, and one-shot reports keep native names.
+**Command line:** per Q1, the one-shot query adopts the same filter in the same minor
+release if its command-line flags are ready, and otherwise in the next, so one
+vocabulary remains.
+The command line gains flags only for the predicates it lacks, each a
+presentation of the engine value, and one-shot reports keep native names.
 
 **Why any caller gains:** one root has one filter vocabulary; a path from any row passes
 into `Lookup` or a filter unchanged; a filter that cannot match is an error, not an
@@ -257,10 +267,15 @@ empty answer; a nanosecond window needs no string formatting.
 
 **Retained:** nothing; reports are pure readers.
 
-**Verified:** every `EntrySelection` the tests build maps to one filter that admits the
-same set; a report under a filter agrees with `Flat` and `Aggregate` over it on every
-row both return; each row’s `portable_path` resolves through `Lookup` to the same entry;
-every refused filter is refused on every surface; window edges at 0 and ±1 ns around an
+**Verified:** every `EntrySelection` the tests build that uses at most one kind of name
+predicate (logical extensions, terminal suffixes, or exact names) maps to one filter
+that admits the same set.
+One that combines terminal suffixes with logical extensions or exact names admits their
+intersection, which Q1’s one-list rule cannot state: the migration maps it to the union,
+a test pins that mapping, and the changelog and the Python migration note say so.
+A report under a filter agrees with `Flat` and `Aggregate` over it on every row both
+return; each row’s `portable_path` resolves through `Lookup` to the same entry; every
+refused filter is refused on every surface; window edges at 0 and ±1 ns around an
 instant that is not a whole microsecond select the same entries from Rust and Python.
 
 #### U2: Selection by Classification
@@ -364,7 +379,11 @@ both. With no kinds named, the tree lists directories and files, so default outp
 unchanged. With U8, every node carries its symlink and other-leaf counts in machine
 output.
 
-**Core, versioned (Q11):** list every admitted leaf when no kinds are named.
+**Core, versioned, decided 2026-12-01 (Q11):** the tree lists a symlink as a leaf entry
+when no kinds are named, with the link’s own size, never its target’s. Nothing follows a
+symlink out of the scanned tree: whether a link to a directory is followed stays
+governed by the scope’s existing `follow_symlinks` setting, which this build refuses to
+turn on (`ScanConfig::unsupported_axis`), and following never reaches past the root.
 This changes the default tree wherever a symlink exists, so it ships only with a
 report-schema bump and re-read goldens, and `--kind file,dir` reproduces today’s listing
 exactly.
@@ -378,9 +397,10 @@ links answers nothing.
 
 **Retained:** nothing beyond U8.
 
-**Verified:** goldens for `--kind symlink` and a link-only folder; node totals still
-partition their rows; the default corpus is unchanged unless the versioned change is
-agreed.
+**Verified:** goldens for `--kind symlink`, a link-only folder, and a link whose target
+lies outside the root, listed as a leaf with its own size; node totals still partition
+their rows; the default corpus changes only where a symlink exists, and each changed
+line is read.
 
 #### A Directory Made Readable Is Listed Again, on Every Backend
 
@@ -456,7 +476,9 @@ refresh commits as today; opened-session goldens change, and each changed line i
 **Python:** `fdu.opened` exports each bound `fdu-core` defines (projections per read,
 page rows, page work, dirty paths, issues, continuations, and priority paths), with each
 value taken from Rust.
-Today only `MAX_WATCH_INTERVAL_SECONDS` is exported (ledger P11).
+Today `fdu.opened` exports no bound at all (ledger P11); the native module exports only
+the one-shot watch interval’s, `MIN_WATCH_INTERVAL_SECONDS` and
+`MAX_WATCH_INTERVAL_SECONDS`.
 
 **Why any caller gains:** a caller sizes its requests from fdu’s values instead of
 copying them.
@@ -480,11 +502,13 @@ version.
 **Verified:** `admitted` equals membership in a `Flat` page under the same filter at the
 same version.
 
-### Phase 2 Proposals
+### Phase 2: Decided Designs
 
 Each changes a stated rule, adds a maintained structure, or crosses a module boundary,
-so each needs the maintainer’s decision, recorded under
-[Open Questions](#open-questions-both-plans), before work begins.
+so each needs a recorded decision before work begins.
+The maintainer decided these six on 2026-11-30, each as proposed, and recorded the
+decisions under [Open Questions](#open-questions-both-plans); each states what it chose
+and, in a sentence, why not the alternative.
 
 #### G9: One Recency Ranking on Every Route
 
@@ -497,23 +521,26 @@ merges them, paying two walks.
 jlevy/fdu#215’s decision 4 preferred the contract’s ranking as a property of the
 existing view.
 
-**Proposal (a):** the view adopts the contract on every route: selection by ignored
-state, time descending, and path; presentation by time descending and path.
+**Decided 2026-11-30 (Q2):** the view adopts the contract on every route: selection by
+ignored state, time descending, and path; presentation by time descending and path.
 A page that left out a newer ignored row says so in machine output, and the text
 report’s epilogue names the demotion, as every bound states itself.
 Pure recency over every entry stays reachable by not observing ignore rules
 (`--no-gitignore`, `read_controls=False`), which is a scope; over an opened root, which
 always observes them, it takes two reads.
+Keeping pure recency and dropping the demotion from the architecture was rejected: the
+architecture’s reason, that a dependency install should not answer “what changed
+recently”, holds for every caller.
 
-**Alternative (b):** the view keeps pure recency on every route and the architecture
-drops the demotion; a caller states `ignored=exclude` to see its own work and merges two
-reports to see both.
+**Cost:** the command line’s `--view recent` output changes wherever an ignored file is
+newer than the unignored files it would have shown; goldens are re-read and the
+changelog says so. A3’s descent (companion plan) serves the same order, and stating the
+demotion as an exact count adds the cost item 5 there states.
 
-**Cost of (a):** the command line’s `--view recent` output changes wherever an ignored
-file is newer than the unignored files it would have shown; goldens are re-read and the
-changelog says so. A3’s descent (companion plan) serves either order at no extra cost.
-
-**Decision:** Q2.
+**State:** #235 implements it (`fdu-lzxo`): a `recent` section counts what the ranking
+passed over in `ignored_demoted`, the text report notes it, and the report schema moves
+to `fdu.report/13`. #235 also states the rule in the engine architecture, beside the
+ranked-recency contract.
 
 #### G2: Exact Changed Paths Beside Ancestor Impact
 
@@ -522,17 +549,18 @@ and a removal names every removed entry, so removing or renaming about 250 entri
 `.gitignore` edit that reclassifies them, is one all-dirty commit (ledger P3), and every
 follower rebuilds from a snapshot.
 
-**Proposal**, jlevy/fdu#215’s decision 9: a commit’s impact carries exact changed paths
-and ancestor paths as separate bounded lists, and a removed or renamed subtree is named
-once by its root in a third bounded field, so merged impacts are a plain union and a
-directory removed and re-created stays expressible; anything else past a bound is
-all-dirty. A path whose kind changed needs no field of its own: it is an exact changed
-path, and its `Lookup` answers the new kind (ledger G4). The companion plan’s impact
-poll (item 6) carries these lists once decided.
+**Decided 2026-11-30 (Q4)**, jlevy/fdu#215’s decision 9: a commit’s impact carries exact
+changed paths and ancestor paths as separate bounded lists, and a removed or renamed
+subtree is named once by its root in a third bounded field, so merged impacts are a
+plain union and a directory removed and re-created stays expressible; anything else past
+a bound is all-dirty.
+A path whose kind changed needs no field of its own: it is an exact changed path, and
+its `Lookup` answers the new kind (ledger G4). The companion plan’s impact poll (item 6)
+carries these lists.
 
-**Case against:** it changes what a dirty path means for every journal follower.
-
-**Decision:** Q4.
+**Accepted cost:** it changes what a dirty path means for every journal follower, which
+the changelog names; the alternative, counting ancestors toward one bound, keeps every
+large removal all-dirty.
 
 #### G19 and G20: Observation Degrades Instead of Failing
 
@@ -542,10 +570,10 @@ observed `open` fails on every watch error #219 does not observe around: an inot
 watch limit (`ENOSPC`), `EMFILE`, an unreadable root, or a refusal under kqueue or a
 scope that follows links.
 
-**Proposal**, jlevy/fdu#215’s decision 7: after discovery, an observer loss leaves the
-root `ready` with stale freshness and a typed issue naming the cause; an `open` whose
-observation cannot start discovers and reports observation unavailable the same way;
-`failed` stays for engine failure.
+**Decided 2026-11-30 (Q6)**, jlevy/fdu#215’s decision 7: after discovery, an observer
+loss leaves the root `ready` with stale freshness and a typed issue naming the cause; an
+`open` whose observation cannot start discovers and reports observation unavailable the
+same way; `failed` stays for engine failure.
 A caller that requires observation reads the state and closes the root.
 
 **Why any caller gains:** valid data stays readable, and the loss of observation is
@@ -553,10 +581,8 @@ stated in the open rather than taking the root with it, as
 [Fastest Answer the Data Allows, Never Silently Stale](../../architecture/fdu-design-principles.md#fastest-answer-the-data-allows-never-silently-stale)
 asks of every route.
 
-**Case against:** a caller that treated `failed` as “stop serving” must now read
-freshness and issues.
-
-**Decision:** Q6.
+**Accepted cost:** a caller that treated `failed` as “stop serving” must now read
+freshness and issues; keeping `failed` would keep taking valid data with the observer.
 
 #### G12: A Portable Path Never Holds a Backslash
 
@@ -565,14 +591,18 @@ POSIX name `a\b.txt` keeps its backslash (ledger P5). A portable path then holds
 that is a separator on Windows, and fdu’s own ancestor-name validation refuses any value
 holding `\`, so a directory named `a\b` cannot be named in a filter.
 
-**Proposal**, jlevy/fdu#215’s decision 6: escape `\` as `%5C` on every platform (it can
-occur only on POSIX), updating ordering keys, goldens, Python parity, and the engine
-architecture’s escaping paragraph, in one breaking minor release.
+**Decided 2026-11-30 (Q9)**, jlevy/fdu#215’s decision 6: escape a backslash as `%5C` on
+every platform (it can occur only on POSIX), updating ordering keys, goldens, Python
+parity, and the engine architecture’s escaping paragraph, in one breaking minor release.
+It lands before or with U1, whose validation, literal prefix (U6), and literal ancestor
+components use the portable grammar.
+After G12 a literal holding a backslash is refused and `a%5Cb` names the directory, so
+U1’s validation is final from its first release.
 
-**Case against:** every stored portable identity that holds a backslash changes, and
-such names sort differently.
-
-**Decision:** Q9.
+**Accepted cost:** every stored portable identity that holds a backslash changes, and
+such names sort differently, which is why it lands before an embedder stores portable
+identities; leaving a backslash unescaped would keep a separator byte in portable paths
+and a directory no filter can name.
 
 #### U9: Continuations That Resume by Position
 
@@ -582,7 +612,7 @@ caller “must restart after version invalidation rather than combine pages from
 versions”. That rule makes one-version assembly safe, and it makes a large listing
 impossible while discovery or observation commits.
 
-**Proposal:** keep the rule as the default and add one opt-in.
+**Decided 2026-11-30 (Q5):** keep the rule as the default and add one opt-in.
 `Continue` gains `on_moved: Fail | Resume`, default `Fail`. Under `Resume`, the record’s
 structural position, which tree and flat continuations already store, resumes against
 the current version; the page reports the version it read, and the record keeps the
@@ -595,21 +625,19 @@ most once; and `changes` from the first version to the last names every path tha
 differ, so a caller that needs one version’s answer rereads those paths.
 No historical image is retained, and the record bound is unchanged.
 
-**Resolution of the rule:** amend the paging rules in the opened-root plan and the
-engine architecture together, to say a continuation is pinned to its version by default
-and resumable by position on request.
+**Resolution of the rule:** when U9 is implemented, amend the paging rules in the
+opened-root plan and the engine architecture together, to say a continuation is pinned
+to its version by default and resumable by position on request.
 
-**Alternative:** the pinned-reads plan (`fdu-dmcv`, phase 3) records that a continuation
-could hold a pin and resume at its own version, which keeps one version per chain but
-holds copied state for as long as a client takes to page.
-Resuming by position retains nothing, so it is the proposal here.
+**Why not a pinned continuation:** the pinned-reads plan (`fdu-dmcv`, phase 3) records
+that a continuation could hold a pin and resume at its own version, which keeps one
+version per chain but holds copied state for as long as a client takes to page; resuming
+by position retains nothing.
 
 **Why any caller gains:** any complete listing of a live root, from Rust or Python,
 finishes without retained versions, which jlevy/fdu#215’s decision 1 preferred over
 retaining them. **Verified:** the guarantee above as a generated-sequence property with
 commits interleaved between pages; the default’s stale-version behavior unchanged.
-
-**Decision:** Q5.
 
 #### G13 and G14: Ignore Rules at the Repository Boundary
 
@@ -618,18 +646,26 @@ it, with no repository detection, and an opened root always reads them.
 Two cases differ from git: outside any repository git applies none (ledger P7), and when
 the root is a repository subdirectory git also applies the rules above it (P8).
 
-**Proposal:** keep fdu’s rule outside a repository and state it as a contract in the
-user-facing documentation: it never guesses a repository boundary, as
+**Decided 2026-11-30 (Q7):** keep fdu’s rule outside a repository and state it as a
+contract in the user-facing documentation: it never guesses a repository boundary, as
 [Ignore Rules Are Observed by Default, and Never Guessed](../../architecture/fdu-design-principles.md#ignore-rules-are-observed-by-default-and-never-guessed)
 requires, and it keeps an answer independent of where the root sits.
-For rules above the root (jlevy/fdu#215’s F21 and decision 8), add an explicit input:
-the caller names a base, such as a repository root, whose `.gitignore` files between it
-and the root apply, with `.git/info/exclude`, global excludes, and `core.ignorecase`
-decided together. The named base joins scope identity, so answers stay path-independent
-and nothing is guessed.
+Following git outside a repository was rejected because it needs exactly that guess.
+#230 states the rule (G13). For rules above the root (jlevy/fdu#215’s F21 and decision
+8), add an explicit input, designed now and implemented later: the caller names a base,
+such as a repository root, whose `.gitignore` files between it and the root apply, with
+`.git/info/exclude`, global excludes, and `core.ignorecase` decided together.
+The named base joins scope identity, so answers stay path-independent and nothing is
+guessed.
+This departs from decision 8’s preferred form, in which the caller supplies each
+ancestor file’s text and watches it: fdu reads the files itself, so their content joins
+scope identity and stays current without the caller running a second watcher.
 The command-line spelling is chosen with the design.
 
-**Decision:** Q7.
+### Phase 2: Proposals Awaiting a Decision
+
+Each starts once its question under [Can Be Decided Later](#can-be-decided-later)
+records a decision.
 
 #### G11: A Row Says Which Ancestor Makes It Ignored
 
@@ -749,7 +785,9 @@ The root already fails closed after a panic, so every later call raises
 **Case against:** PyO3 makes a panic a `BaseException` so that broad handlers do not
 swallow a bug.
 
-**Decision:** Q21.
+**Decision:** Q21, not yet confirmed by the maintainer.
+Open pull request #234 implements this proposal (`OpenedIndexPanicError`) and waits for
+that confirmation before it merges.
 
 #### G37: `prioritize` States Its Replacement Rule and Takes a Depth
 
@@ -757,7 +795,8 @@ swallow a bug.
 a long list keeps only its last chunk, and add an optional depth per path, so a hint for
 one folder’s first levels does not pull its whole subtree ahead (jlevy/fdu#215 F4).
 
-**Decision:** Q22.
+**Decision:** Q22. The documentation half states behavior that already holds, so #230
+carries it now; the depth waits for Q22.
 
 #### G38: A Registry Classification Profile
 
@@ -782,44 +821,49 @@ needs it (Q18).
 
 ## Item States
 
-States as of this plan.
-Nothing listed has merged.
+A snapshot as of 2026-12-01: `main` at `f7e82cf1`, where stack #228’s lower six layers
+merged that day, and #220, the stack’s top, at `9e1b553b`. Each bead carries the live
+state.
+The six small layers above #220 (#230 to #235) are open drafts that land when they
+are ready, ahead of larger items earlier in the
+[recommended order](#recommended-order-both-plans).
 
 | Item | Ledger | Bead | Branch or PR | State |
 | --- | --- | --- | --- | --- |
-| Schema 5 registries | P6 | `fdu-qz8h` | jlevy/fdu#218 | Open draft pull request |
-| Refused watch keeps path and errno | — | `fdu-b827` | jlevy/fdu#218 | Open draft pull request |
-| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6` | jlevy/fdu#219 | Open draft pull request; review fixes in progress |
-| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open draft pull request, after #219 |
-| A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#219, #220 | In progress |
-| U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Proposed; waits for Q1, which reworks that snapshot |
-| U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet |
-| U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Proposed |
-| U8 | G18 | `fdu-faqv` | None | Proposed; waits for Q3 |
-| G16, subtree completeness | G16 | `fdu-0gyj` | None | Proposed; waits for Q3 |
-| U3 | G18 | `fdu-15ie` | None | Proposed; the default listing waits for Q11 |
+| Schema 5 registries | P6 | `fdu-qz8h` | jlevy/fdu#218 | Merged into `main` |
+| Refused watch keeps path and errno | — | `fdu-b827` | jlevy/fdu#218 | Merged into `main` |
+| Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open draft pull request, third review round; earlier review fixes in |
+| Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open draft pull request, after #219, third review round |
+| A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#220 (`c676f62d`) | Fixed on #220 |
+| How public types evolve, per Q3 | — | `fdu-o7xt` | None | Decided; not started; lands in the minor release that carries #235 |
+| U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Decided (Q1); not started on the decided design, which reworks that snapshot |
+| U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet; moves to U1’s filter |
+| U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Proposed; with U1 |
+| U8 | G18 | `fdu-faqv` | None | Proposed; after the public-types step (Q3) |
+| G16, subtree completeness | G16 | `fdu-0gyj` | None | Proposed; after the public-types step (Q3) |
+| U3 | G18 | `fdu-15ie` | None | Proposed; the default listing decided (Q11) |
 | Relist a directory made readable | G24 | `fdu-e5z2` | None | Proposed |
-| G1, batched lookups | G1 | `fdu-x510` | None | Proposed |
-| G7, cancellable wait | G7 | `fdu-ete1` | None | Proposed |
-| G8, no-op refresh | G8 | `fdu-37a3` | None | Proposed |
-| G35, exported bounds | G35 | `fdu-bosc` | None | Proposed |
+| G1, batched lookups | G1 | `fdu-x510` | None | Proposed; after the public-types step (Q3) |
+| G7, cancellable wait | G7 | `fdu-ete1` | jlevy/fdu#232 | Open draft pull request: a `changes_cancellable` method and a `ChangeCancel` handle, leaving `ChangeRequest` unchanged |
+| G8, no-op refresh | G8 | `fdu-37a3` | jlevy/fdu#233 | Open draft pull request |
+| G35, exported bounds | G35 | `fdu-bosc` | jlevy/fdu#231 | Open draft pull request, `MAX_REFRESH_PATHS` included |
 | G5, lookups that evaluate a selection | G5 | `fdu-1hva` | None | Proposed, after G1 and U1 |
-| G9, recency ranking | G9 | `fdu-lzxo` | None | Proposal; Q2 |
-| G2, exact changed paths | G2, G4 | `fdu-toux` | None | Proposal; Q4 |
-| G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Proposal; Q6 |
-| G12, backslash escaping | G12 | `fdu-q4qg` | None | Proposal; Q9 |
-| U9 | G6 | `fdu-ciw9` | None | Proposal; Q5 |
-| G13 and G14, ignore rules at a repository boundary | G13, G14 | `fdu-qxjo` | None | Proposal; Q7 |
+| G9, recency ranking | G9 | `fdu-lzxo` | jlevy/fdu#235 | Decided (Q2); open draft pull request, report schema 13 |
+| G2, exact changed paths | G2, G4 | `fdu-toux` | None | Decided (Q4); not started |
+| G19 and G20, observation degrades | G19, G20 | `fdu-61o0` | None | Decided (Q6); not started |
+| G12, backslash escaping | G12 | `fdu-q4qg` | None | Decided (Q9); not started; before or with U1 |
+| U9 | G6 | `fdu-ciw9` | None | Decided (Q5); not started |
+| G13 and G14, ignore rules at a repository boundary | G13, G14 | `fdu-qxjo` | jlevy/fdu#230 (G13) | Decided (Q7); #230, an open draft, states the rule; G14 not started |
+| G17, the work-budget edge | G17 | None | jlevy/fdu#230 | Decided (Q8); #230 states the rule |
 | G11, ignored-from field | G11 | `fdu-u5x5` | None | Proposal; Q12 |
 | G15, groups tally | G15 | `fdu-xgkg` | None | Proposal; Q19 |
 | U4 | G29 | `fdu-dkrn` | None | Proposal; Q15 |
 | Tree node budget | G29 | `fdu-g27f` | None | Proposal; Q16 |
 | Listed-directory registrations | — | `fdu-eru0` | None | Proposal; Q17 |
 | G25, remote filesystems | G25 | `fdu-njx8` | None | Proposal; Q20 |
-| G26, panic mapping | G26 | `fdu-e0dm` | None | Proposal; Q21 |
-| G37, `prioritize` | G37 | `fdu-4oti` | None | Proposal; Q22 |
+| G26, panic mapping | G26 | `fdu-e0dm` | jlevy/fdu#234 | Proposal; Q21 not yet confirmed; #234, an open draft, implements it pending that confirmation |
+| G37, `prioritize` | G37 | `fdu-4oti` | jlevy/fdu#230 (documentation) | #230 states the replacement rule; the depth is a proposal, Q22 |
 | G38, registry profile | G38 | `fdu-3j0w` | None | Proposal; Q23 |
-| How public structs evolve | — | `fdu-o7xt` | None | Decision; Q3 |
 | U10 | — | `fdu-v6cq` | None | Awaiting a second caller; Q18 |
 
 ## Implementation Plan
@@ -830,39 +874,46 @@ phases, each one stack of reviewable pull requests above stack #228, in the orde
 
 ### Phase 1: One Selection Model, Honest Aggregates, and Change Following
 
+- [ ] The public-types step (Q3, `fdu-o7xt`): every exhaustive public type the plans
+  extend becomes `#[non_exhaustive]`, with constructors where callers build it, once,
+  before any item below extends one.
 - [ ] U1: one admission-only filter for every opened projection; report rows carry
-  `portable_path` and classification; nanosecond instants in Python (after Q1).
+  `portable_path` and classification; nanosecond instants in Python (per Q1, with or
+  after G12).
 - [ ] U2: selection by kind, family, and group, on U1’s filter.
 - [ ] U6: subtree and literal prefix scope.
-- [ ] U8 and G16: leaf counts and subtree completeness in the roll-up (after Q3).
-- [ ] U3: the tree lists the leaf kinds a selection names; the default listing only if
-  Q11 agrees.
+- [ ] U8 and G16: leaf counts and subtree completeness in the roll-up.
+- [ ] U3: the tree lists the leaf kinds a selection names, and per Q11 lists a symlink
+  as a leaf by default, never following one out of the scanned tree.
 - [ ] Relist a directory made readable, on every backend.
 - [ ] G1: batched lookups.
-- [ ] G7: a cancellable change wait.
-- [ ] G8: a no-op refresh commits at most once.
-- [ ] G35: exported bounds.
+- [ ] G7: a cancellable change wait (#232).
+- [ ] G8: a no-op refresh commits at most once (#233).
+- [ ] G35: exported bounds (#231).
 - [ ] G5: lookups that evaluate a selection (after G1 and U1).
 
-### Phase 2: Decided Proposals
+### Phase 2: Decided Designs, Then Proposals
 
-Each starts only once its open question records a decision.
+Decided on 2026-11-30, and ready to start:
 
-- [ ] G9: one recency ranking on every route.
-- [ ] G2: exact changed paths and removals named by their root.
-- [ ] G19 and G20: observation degrades instead of failing.
-- [ ] G12: backslash escaping.
-- [ ] U9: continuations that resume by position, with the paging rules amended.
-- [ ] G13 and G14: fdu’s ignore rule documented; caller-named ancestor rules.
-- [ ] G11: the ignored-from row field.
-- [ ] G15: a groups tally.
-- [ ] U4: the `extensions` view’s level; maintained keys by measurement.
-- [ ] A tree under a node budget.
-- [ ] Watch registrations derived from listings (`fdu-eru0`).
-- [ ] G25: remote filesystems report observation degraded.
-- [ ] G26: panic mapping in Python.
-- [ ] G37: `prioritize` depth and replacement rule.
-- [ ] G38: a registry classification profile.
+- [ ] G9: one recency ranking on every route (Q2, #235).
+- [ ] G2: exact changed paths and removals named by their root (Q4).
+- [ ] G19 and G20: observation degrades instead of failing (Q6).
+- [ ] G12: backslash escaping (Q9), before or with U1.
+- [ ] U9: continuations that resume by position, with the paging rules amended (Q5).
+- [ ] G13 and G14: fdu’s ignore rule documented (Q7, #230); caller-named ancestor rules.
+
+Each of these starts only once its open question records a decision:
+
+- [ ] G11: the ignored-from row field (Q12).
+- [ ] G15: a groups tally (Q19).
+- [ ] U4: the `extensions` view’s level; maintained keys by measurement (Q15).
+- [ ] A tree under a node budget (Q16).
+- [ ] Watch registrations derived from listings (`fdu-eru0`, Q17).
+- [ ] G25: remote filesystems report observation degraded (Q20).
+- [ ] G26: panic mapping in Python (Q21; #234 waits for it).
+- [ ] G37: `prioritize` depth (Q22); #230 documents the replacement rule.
+- [ ] G38: a registry classification profile (Q23).
 
 ## Testing Strategy
 
@@ -885,23 +936,37 @@ Each starts only once its open question records a decision.
 
 ## Rollout Plan
 
-The report schema moves once per release, so Phase 1’s new fields share one bump.
-Public type changes, each named in the changelog of the minor release that carries it:
+The report schema moves once per release, so Phase 1’s new fields share one bump; #235
+already moves it to `fdu.report/13` for G9.
 
-- U1 replaces `EntrySelection` and changes `ReportRequest`, in Rust and as Python’s
-  `ReportProjection`.
-- U8 and G16 add fields to `RollUpSummary`, an exhaustive public struct, and to Python’s
+Public types break once, per Q3: the public-types step marks every exhaustive public
+type the plans extend `#[non_exhaustive]`, with constructors for request structs and
+caller-built variants, in the minor release that carries #235, and that release’s
+changelog names the break once.
+After it, adding a field is additive in Rust, and each change below is named in the
+changelog of the minor release that carries it:
+
+- U1 replaces `EntrySelection` with its filter and changes what `ReportRequest` takes,
+  in Rust and as Python’s `ReportProjection`; per Q1 the one-shot `Selection` follows in
+  the same minor release or the next.
+  Replacing a type stays a breaking change.
+- U8 and G16 add fields to `RollUpSummary` and `TreeNode`, and to Python’s
   `RollUpSummary` dataclass.
-- G1 changes the `Lookup` projection.
+- G1 and G5 extend the `Lookup` projection, U9 extends `Continue`, G2 extends `Impact`,
+  and G11, once decided, extends `RowShape` and the rows.
 
-Each is a breaking Rust change under the `0.x` minor rule, so Q3 decides, before the
-first of them starts, whether that release also makes such structs `#[non_exhaustive]`
-with constructors so later fields are additive.
 In Python, new dataclass fields are appended with defaults; the positional row tuple
 between the binding and `fdu.opened` is internal to the wheel.
-The command line’s default output is unchanged unless Q2 (recency ranking), Q9
-(escaping), or Q11 (U3’s default) is adopted; each such change re-reads its goldens.
-Phase 2 items each amend this plan with their decision first.
+
+Three decisions change what the command line prints, and each re-reads its goldens and
+is named in its changelog:
+
+- Q2: `--view recent` ranks ignored files last and states the demotion (#235).
+- Q9: every portable path that holds a backslash changes spelling, wherever a surface
+  shows one.
+- Q11: the default tree lists symlinks as leaf entries.
+
+A Phase 2 proposal still awaiting a decision amends this plan with it first.
 
 ## Recommended Order (Both Plans)
 
@@ -909,68 +974,91 @@ The order serves one test: when an embedder integration is rebuilt on fdu, nothi
 needs should reappear as host code (a translation, a merge, a retry, a remap, or a
 hardcoded bound) or as a host contract that differs from fdu’s.
 
+The numbered list is the order of need, not a merge order.
+Small independent items land when they are ready, so #230 to #233 (Q7’s and Q8’s
+statements, G35, G7, and G8) are landing ahead of steps 3 to 6. #234 (G26) waits for
+Q21, and #235 (G9) lands with step 3, which its change to `Section` needs.
+
 ### Must Land Before an Embedder Integration Is Rebuilt
 
-1. **Stack #228, as revised:** #218, #222, #224, #225, #226, #227, #219, #220, with the
-   fixes in progress: #224’s work charge (`fdu-izps`), #219’s walk around a directory
-   that vanishes before registration (`fdu-cj9i`), and the watch-limit loss inside #219
-   and #220 (G21, `fdu-30of`). The stack’s claims are the figures its tests guard.
+1. **Stack #228.** Its lower six layers (#218, #222, #224, #225, #226, #227) merged into
+   `main` at `f7e82cf1` on 2026-12-01, with #224’s charge fixes (`fdu-izps`). #219 and
+   #220 are in a third review round, with #219’s walk around a directory that vanishes
+   before registration (`fdu-cj9i`) and the watch-limit loss (G21, `fdu-30of`, fixed on
+   #220) in. The stack’s claims are the figures its tests guard.
 2. **Q1 to Q9 decided** (done 2026-11-30, each as recommended).
    Most need little or no code; deciding them first means a rebuilt host adopts fdu’s
    rules instead of translating them.
-3. **Pinned reports** (`fdu-p7q1`), merged forward from `claude/wip-wt-fdu-lock` onto
-   the stack. Without them every walking read stalls commits.
-4. **One selection model:** U1 per Q1, with U2 and U6 in the same layer.
-5. **Recency ranking** (G9) per Q2, on the walked view.
-6. **Change following:** batched lookups (G1), bounded and impact-only polls (companion
-   item 6, after Q3), exact changed paths per Q4 (G2), a cancellable wait (G7), and a
-   refresh that commits at most once (G8).
-7. **Observation degrades instead of failing** (G19, G20) per Q6.
-8. **Honest aggregates:** subtree completeness (G16) and leaf counts (U8), which share
-   one ancestor merge and one report-schema bump.
-9. **Exported bounds** (G35).
-10. **Backslash escaping** (G12), if Q9 adopts it, because it changes every portable
-    identity a host stores.
+   #230 states Q7’s and Q8’s rules.
+3. **Public types evolve per Q3** (`fdu-o7xt`), once, in the minor release that carries
+   #235: a layer under #235, or #235 itself for `Section`. Every type Q3 lists becomes
+   `#[non_exhaustive]`, with constructors for request structs and caller-built variants,
+   before item 6, U1, U8, G16, G1, or any other item extends one.
+4. **Pinned reports** (`fdu-p7q1`), brought from `claude/wip-wt-fdu-lock` up to `main`
+   by merging. Without them every walking read stalls commits.
+5. **Backslash escaping** (G12) per Q9, before U1 or in the same minor release: U1’s
+   validation, U6’s literal prefix, and literal ancestor components use the portable
+   grammar G12 fixes, and G12 changes every portable identity a host stores.
+6. **One selection model:** U1 per Q1, with U2 and U6 in the same layer.
+7. **Recency ranking** (G9) per Q2: #235.
+8. **Change following:** batched lookups (G1), bounded and impact-only polls (companion
+   item 6), exact changed paths per Q4 (G2), a cancellable wait (G7, #232), and a
+   refresh that commits at most once (G8, #233).
+9. **Observation degrades instead of failing** (G19, G20) per Q6.
+10. **Honest aggregates:** subtree completeness (G16) and leaf counts (U8), which share
+    one ancestor merge and one report-schema bump.
+11. **Exported bounds** (G35, #231).
 
 ### Can Follow
 
 Cost items add no host code: a slower answer or a typed limit is an expected difference,
 not a workaround.
 
-- **Measurement first:** opened-root ledger jobs (`fdu-u9mr`), before A3.
-- **Cost:** A3 (`fdu-6wo3`); the rest of A7 (`fdu-uat2`, `fdu-gz6f`); memory A6, A5, and
-  A4; pinned pages and shallow copies; the report maximum (Q10); macOS opened discovery
-  (`fdu-5ymf`); U11 if Q14 brings it back.
-- **Semantics:** U3’s default (Q11), U4 (Q15), the node budget (Q16), the groups tally
-  (G15, Q19), the ignored-from field (G11, Q12), lookups that evaluate a selection (G5),
-  caller-named ancestor ignore rules (G14, Q7), and U9’s implementation (Q5), whose
-  default is unchanged.
+- **Measurement first:** opened-root ledger jobs (`fdu-u9mr`), before A3; they also
+  measure the demotion count Q2 adds to A3’s descent (Q13).
+- **Cost:** A3 (`fdu-6wo3`); the rest of A7 (`fdu-uat2`, `fdu-gz6f`); the volumes
+  capacity count (`fdu-5ao5`); memory A6, A5, and A4; pinned pages and shallow copies;
+  the report maximum (Q10); macOS opened discovery (`fdu-5ymf`); U11 if Q14 brings it
+  back.
+- **Semantics:** U3’s default listing per Q11, U4 (Q15), the node budget (Q16), the
+  groups tally (G15, Q19), the ignored-from field (G11, Q12), lookups that evaluate a
+  selection (G5), caller-named ancestor ignore rules (G14) per Q7, and U9’s
+  implementation per Q5, whose default is unchanged.
 - **Observation and platform:** relisting a directory made readable (`fdu-e5z2`),
-  remote-filesystem detection (G25, Q20), listing-derived registrations (Q17),
-  `prioritize` (G37, Q22), and panic mapping (G26, Q21).
-- **Packaging:** the sdist fix (`fdu-q81h`), free-threaded wheels (`fdu-8fu0`), and the
-  registry profile (G38, Q23).
+  remote-filesystem detection (G25, Q20), listing-derived registrations (Q17), the
+  `prioritize` depth (G37, Q22), panic mapping (G26: #234, pending Q21), and notify 9
+  once it clears the cool-off on 2026-12-05 (`fdu-ytra`), which re-examines the
+  watch-around code in #219 and #220.
+- **Packaging and toolchain:** the sdist fix and the toolchain floor at the pinned Rust
+  1.100 (#236, `fdu-470s` under `fdu-q81h`), let chains once that floor allows them
+  (`fdu-hs34`), free-threaded wheels (`fdu-8fu0`), and the registry profile (G38, Q23).
 - **Awaiting a second caller:** U10 and the columnar accessor (Q18).
 
 ### Why This Order
 
-- U1 is a filter designed from fdu’s predicates, not `EntrySelection` promoted, so it
-  waits for Q1 (review A2 on #223).
-- G9 is decided before any code, and A3 alone changes no order (review A1).
+- The public-types step comes before every item that extends a public type, so callers
+  break once, in the release that carries #235, whose `Section::Files` is the first
+  extension (review A3, then review B3 on #223).
+- G12 lands before or with U1, so U1’s validation of a literal is final from its first
+  release and a stored filter never changes what it admits (review B9).
+- U1 is a filter designed from fdu’s predicates, not `EntrySelection` promoted (review
+  A2), as Q1 decided.
+- G9 was decided (Q2) before any code, and #235 implements it; A3 alone changes no order
+  (review A1).
 - G16 and U8 land before the rebuild: a lower bound that does not say so is an answer
   fdu’s principles forbid, and the only host-side workaround is walking descendants.
 - G4 and G10 have no items of their own: G4 folds into G2, and G10 into U6.
 - U11, U10, and the columnar accessor wait for a measurement or a second caller (review
   A6).
-- Item 6, U1, U8, and G16 wait for Q3, which settles how public structs evolve (review
-  A3).
 
 ## Open Questions (Both Plans)
 
 One numbered list for both plans.
 Q1 to Q9 were needed before an embedder integration is rebuilt, and the maintainer
-decided all nine on 2026-11-30, each as recommended; the rest can be decided as their
-items come up.
+decided all nine on 2026-11-30, each as recommended.
+Q11 was decided on 2026-12-01, when its item came up.
+The rest are not yet decided; each keeps its recommendation until the maintainer
+confirms or changes it.
 
 The maintainer’s rule for every decision here: choose the best design, wherever it comes
 from, and adapt the other side to it.
@@ -1000,16 +1088,37 @@ one, fdu changes (Q9).
    newer, and its goldens are re-read.
    **Decided 2026-11-30:** as recommended.
 
-3. **How public structs evolve.** `ChangeRequest`, `ReportRequest`, and `RollUpSummary`
-   are exhaustive structs with public fields, so every planned field breaks callers.
-   Recommendation: in the minor release that first extends them (companion item 6, U1,
-   U8), mark caller-built request structs and returned value structs
-   `#[non_exhaustive]`, give request structs constructors for their required fields, and
-   name the change once in the changelog; later fields are then additive, which
-   `make semver-check` confirms.
+3. **How public types evolve.** The plans extend these exhaustive public types, so every
+   planned field or variant breaks callers (locations under `crates/fdu-core/src/` at
+   the stack top `43c0ae32`):
+   - request structs callers build: `ChangeRequest` (`engine_contract.rs:1197`, item 6),
+     `ReportRequest` (`engine_contract.rs:1065`, U1 and G11), and the one-shot
+     `Selection` (`query/query_selection.rs:309`, U1’s one-shot adoption under Q1);
+   - caller-built enum variants: `ReadProjection::Lookup` (`engine_contract.rs:943`, G1
+     and G5) and `ReadProjection::Continue` (`engine_contract.rs:991`, U9);
+   - enums that gain variants or options: `RowShape` (`engine_contract.rs:1033`, G11)
+     and `Section` (`query/query_report.rs:1417`), whose `Files` variant #235 extends
+     with `ignored_demoted`;
+   - returned values: `RollUpSummary` (`index.rs:216`, U8 and G16), `EntryValue`
+     (`engine_contract.rs:903`, G16 and G11), `FileRow` (`query/query_report.rs:1344`,
+     U1 and G11), `TreeNode` (`query/query_report.rs:761`, U1, U8, and G16), and
+     `Impact` (`engine_contract.rs:1709`, G2).
+
+   Recommendation: take the break once, in one step of the recommended order that lands
+   in the minor release carrying #235, before any item extends one of these types.
+   Request structs become `#[non_exhaustive]` with constructors for their required
+   fields; callers build them with a constructor or `Default` and then set public
+   fields. A caller-built variant gets a constructor function and becomes
+   `#[non_exhaustive]`, which forbids building it outside the crate, so callers build it
+   only through the constructor.
+   Returned values and their variants, and the enums that gain variants, become
+   `#[non_exhaustive]`. The changelog names the change once; later fields are then
+   additive, which `make semver-check` confirms.
    Documenting `Default` plus `..` as the way to build them would leave every addition a
    reported breaking change.
    **Decided 2026-11-30:** as recommended.
+   The decision named `ChangeRequest`, `ReportRequest`, and `RollUpSummary`; review B on
+   #223 found the other types above, and the same rule covers them.
 
 4. **Dirty-path semantics (G2; #215 decision 9).** Recommendation: jlevy/fdu#215’s
    preferred form, as G2 proposes, with kind changes recovered by reread rather than a
@@ -1044,6 +1153,16 @@ one, fdu changes (Q9).
    a separator and every entry can be named in a filter.
    **Decided 2026-11-30:** as recommended.
 
+### Decided Since
+
+11. **U3’s default and symlinks in the tree.** List every admitted leaf in the default
+    tree, under a schema bump?
+    Recommendation: yes, with `--kind file,dir` as the composition that restores today’s
+    output. **Decided 2026-12-01:** the tree view lists a symlink as a leaf entry, with
+    its own size, never its target’s, and nothing follows a symlink out of the scanned
+    tree. Following stays governed by the scope’s existing `follow_symlinks` setting,
+    which this build refuses to turn on, and never reaches past the root.
+
 ### Can Be Decided Later
 
 10. **The report work maximum once reads walk a pin (ledger G28).** `MAX_PAGE_WORK`
@@ -1053,14 +1172,18 @@ one, fdu changes (Q9).
     Recommendation: keep the page bound, and give reports their own documented maximum,
     re-derived from what it then protects (a latency the caller chooses); A3 charges
     unfiltered views their maintained reads.
-11. **U3’s default.** List every admitted leaf in the default tree, under a schema bump?
-    Recommendation: yes, with `--kind file,dir` as the composition that restores today’s
-    output.
+
+Q11 is decided; see [Decided Since](#decided-since).
+
 12. **The ignored-from field (G11).** Recommendation: adopt it as an opt-in row-shape
     field; one bounded integer removes a second read and its journal check.
 13. **One recency order or none (companion A3).** Recommendation: the best-first
     descent, retiring `recent_files`, unless its measured worst case exceeds the bound;
     the alternative is one order per clock sharing A4’s paths.
+    The descent has two worst cases: one wide directory of equally recent files, and,
+    for the demotion count Q2 requires, every ignored file newer than the page’s last
+    row, which after a dependency install is most of the installed tree.
+    The opened-root ledger jobs measure both.
 14. **U11 after the rebuild.** Recommendation: keep it waiting, and start it only if the
     opened-root ledger jobs show repeated walks dominating a read of several filtered
     reports after pinned reports, A3, U6, and G15 land.
@@ -1085,6 +1208,8 @@ one, fdu changes (Q9).
 21. **Panic mapping in Python (G26).** Recommendation: map it.
     The root fails closed after a panic, so the departure from PyO3’s convention hides
     no inconsistent state, and per-root error handling stops needing `BaseException`.
+    Not yet confirmed: open pull request #234 implements the recommendation and waits
+    for that confirmation before it merges.
 22. **`prioritize` (G37).** Recommendation: document the replacement rule now and add an
     optional depth.
 23. **A registry classification profile (G38; #215 decision 5).** Recommendation: adopt

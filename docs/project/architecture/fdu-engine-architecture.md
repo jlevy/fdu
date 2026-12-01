@@ -802,11 +802,6 @@ thousands of files at once, and pure recency would answer “what changed recent
 page of vendored output.
 The demotion must apply in every branch: applying it only when a page overflows gives
 one query name two ranking contracts.
-The `recent` report view, which answers ranked recency on every surface today, does not
-apply it on any route: it selects by time descending, then path, whatever an entry’s
-ignored state. The view and this contract differ until
-[Q2 of the query semantics plan](../specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md#open-questions-both-plans)
-decides which one every route follows.
 
 Excluding ignored entries prunes the excluded directory’s whole subtree, not merely its
 row.
