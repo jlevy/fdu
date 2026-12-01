@@ -750,8 +750,13 @@ It registers each directory moved in, which finds a refusal below it, and each d
 created in a one-level directory.
 A directory created anywhere else notify registers as it reads the create, before
 anything is made inside it, so the plan only checks that the process can read it and
-records it as refused if not; a directory made unreadable inside a new one before notify
-reads the create is left unchecked.
+records it as refused if not.
+It registers such a directory itself when an attribute change named it in the same
+batch, since that change may have made readable a directory notify met unreadable.
+Two refusals notify keeps to itself are left unchecked: a directory made unreadable
+inside a new one before notify reads the create, a window the plan’s own registrations
+widen because they run on notify’s thread; and a directory created unreadable and made
+readable after the batch naming its create was cut but before the consumer checks it.
 The plan tries a refused directory again when an event names it (becoming readable is
 such an event), and after an escalation registers what a one-level directory gained,
 leaving watches in place.
