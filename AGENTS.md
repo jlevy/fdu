@@ -314,6 +314,30 @@ runbook’s refusal pass, and checks on real filesystems) is the
 [Linux host gate](docs/project/guides/linux-host-gate.md), which a pull request that
 changes what a walk records or which system calls a report makes passes before merge.
 
+### CI Runs and Caches
+
+A new push to a pull request cancels that pull request’s older CI run; a run on `main`
+is never cancelled or replaced, and `release.yml` never cancels a run in progress.
+Every push still starts the whole matrix, macOS and Windows included, so push a branch,
+and each layer of a stack, when its commits are ready rather than one commit at a time.
+The jobs that compile restore third-party dependency builds that only a push to `main`
+saves; a pull request reads that cache and never writes it.
+It holds no installed tools and none of the workspace crates, but it does hold compiled
+third-party build scripts and proc macros that later builds run, so it is safe only
+because a push to `main` is its one writer, as
+[SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md) explains.
+Given that, a hit, a miss, or an eviction changes how long a job takes and never what it
+checks.
+The supply-chain gate refuses a cache step in any other shape, and any cache in a
+workflow without a `pull_request` trigger, which must also set `cache-mode: none` so
+that GitHub refuses one too.
+Each job’s timeout comes from measured run times, as `ci.yml` and `release.yml` record
+beside each; raise one only with a new measurement.
+The supply-chain gate refuses a job in any workflow without one, and any workflow whose
+jobs it cannot read at two-space indentation.
+A job that calls a reusable workflow, where GitHub allows no timeout, must call one of
+this repository’s, whose own jobs carry them.
+
 ## Performance Work
 
 To run one more iteration, start at
