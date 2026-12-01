@@ -3604,7 +3604,8 @@ mod tests {
         assert_eq!(
             analyzed.selected,
             ViewSpec::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|view| view.is_summary_view() && *view != ViewSpec::Languages)
                 .collect::<Vec<_>>(),
             "every summary view, in table order"

@@ -216,6 +216,7 @@ fn measure_opened(root: &Path, expected_entries: u64) -> Counts {
             ChangeOutcome::Changes { .. } => {}
             ChangeOutcome::Idle => panic!("opened discovery did not settle"),
             ChangeOutcome::Reset { .. } => panic!("opened discovery outran the test journal"),
+            _ => panic!("a commits poll returned another outcome"),
         }
         if matches!(
             poll.state.phase,

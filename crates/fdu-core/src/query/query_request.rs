@@ -2818,7 +2818,7 @@ mod tests {
             AnalysisSet::WORDS_ONLY,
             AnalysisSet::ALL,
         ] {
-            for view in ViewSpec::ALL {
+            for &view in ViewSpec::ALL {
                 let refused = check_views(&[view], content, BasisHolder::Index).is_err();
                 assert_eq!(
                     refused,

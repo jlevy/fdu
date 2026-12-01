@@ -1064,6 +1064,14 @@ fn projection_result_dict<'py>(
             }
             out.set_item("value", value)?;
         }
+        // A later result answers only a later projection, which `parse_projection` must
+        // learn to build before Python can ask for it, so no read reaches this arm until
+        // then. If one does, it raises rather than returning a result Python cannot type.
+        _ => {
+            return Err(OpenedIndexError::new_err(
+                "the engine returned a projection result this binding does not decode",
+            ));
+        }
     }
     Ok(out)
 }
@@ -1092,7 +1100,7 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
     out.set_item("state", state_dict(py, poll.state)?)?;
     let outcome = PyDict::new(py);
     match &poll.outcome {
-        ChangeOutcome::Changes { commits, impact } => {
+        ChangeOutcome::Changes { commits, impact, .. } => {
             outcome.set_item("kind", "changes")?;
             let items = PyList::empty(py);
             for commit in commits {
@@ -1104,9 +1112,18 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
         ChangeOutcome::Idle => {
             outcome.set_item("kind", "idle")?;
         }
-        ChangeOutcome::Reset { impact } => {
+        ChangeOutcome::Reset { impact, .. } => {
             outcome.set_item("kind", "reset")?;
             outcome.set_item("impact", impact_dict(py, impact)?)?;
+        }
+        // A later outcome answers only a poll that asks for it, such as an impact-only
+        // poll, which `changes` must learn to request first, so no poll reaches this arm
+        // until then. If one does, it raises rather than returning an outcome Python
+        // cannot type.
+        _ => {
+            return Err(OpenedIndexError::new_err(
+                "the engine returned a change outcome this binding does not decode",
+            ));
         }
     }
     out.set_item("outcome", outcome)?;

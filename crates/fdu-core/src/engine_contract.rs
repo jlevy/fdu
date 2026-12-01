@@ -609,6 +609,20 @@ pub enum IssueKind {
 }
 
 impl IssueKind {
+    /// Every cause, in declaration order: the labels the Python package's `IssueKind` is
+    /// held to (`contract()["issue_kinds"]`), so a cause added here fails that check until
+    /// Python decodes it, rather than failing a caller's read of a root that reports it.
+    ///
+    /// A slice, so a later cause changes its length and not its type.
+    pub const ALL: &'static [Self] = &[
+        Self::Permission,
+        Self::Disappeared,
+        Self::InvalidMetadata,
+        Self::ResourceBudget,
+        Self::ObservationGap,
+        Self::ProviderFailure,
+    ];
+
     /// Stable label for wire adapters.
     ///
     /// Here rather than in each adapter, so a cause added later has its label where it is
@@ -985,10 +999,13 @@ pub enum Knowledge<T> {
 
 /// One fdu-native projection requested under a coherent read boundary.
 ///
-/// [`Self::Lookup`] and [`Self::Continue`] are non-exhaustive, so a field either gains
-/// later is an additive change: code outside the engine builds them with [`Self::lookup`]
-/// and [`Self::continue_from`], and matches them with `..`.
+/// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
+/// change: a match outside this crate carries a wildcard arm, and every variant is still
+/// built as written. [`Self::Lookup`] and [`Self::Continue`] are non-exhaustive too, so a
+/// field either gains later is an additive change: code outside the engine builds them
+/// with [`Self::lookup`] and [`Self::continue_from`], and matches them with `..`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ReadProjection {
     /// Look up one relative path with three-valued, portable-safe absence.
     ///
@@ -1243,10 +1260,15 @@ pub enum ProjectionRefusal {
 }
 
 /// One projection result, in the same position as its request.
+///
+/// Non-exhaustive, so the result of a later projection is an additive change: a match
+/// outside this crate carries a wildcard arm. A new result answers only a new
+/// [`ReadProjection`], so a caller meets it only after asking for that projection.
 // One result per projection, built once and matched once; boxing the report would change
 // the payload of a public variant every caller matches on.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ProjectionResult {
     /// Three-valued retained-entry lookup.
     Lookup(Knowledge<EntryValue>),
@@ -1308,9 +1330,16 @@ impl ChangeRequest {
 }
 
 /// Journal outcome at one coherent terminal version and state.
+///
+/// Non-exhaustive, and so is each variant with named fields, so a later outcome or field,
+/// such as a bounded or impact-only poll's, is an additive change: a match outside this
+/// crate carries a wildcard arm and reads a variant's fields with `..`; only the engine
+/// builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum ChangeOutcome {
     /// Every retained exact commit after the requested version, oldest first.
+    #[non_exhaustive]
     Changes {
         /// Exact engine commits; consumers invalidate and coherently reread projections.
         commits: Vec<Commit>,
@@ -1321,6 +1350,7 @@ pub enum ChangeOutcome {
     /// [`crate::ChangeCancel`] was cancelled.
     Idle,
     /// The requested version predates retained history and the consumer must reread.
+    #[non_exhaustive]
     Reset {
         /// Complete invalidation guidance; lost paths are never presented as enumerable.
         impact: Impact,
@@ -1328,7 +1358,12 @@ pub enum ChangeOutcome {
 }
 
 /// Result of one opened-root journal poll.
+///
+/// Non-exhaustive, so a later field, such as the start of an impact poll's version range,
+/// is an additive change: code outside the engine reads its fields; only the engine builds
+/// one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ChangePoll {
     /// Cursor to use for the next poll; unchanged for [`ChangeOutcome::Idle`].
     pub cursor: EngineVersion,
@@ -1814,7 +1849,7 @@ pub const MAX_DIRTY_PATHS: usize = 256;
 /// Bounded invalidation guidance derived from exact effective changes.
 ///
 /// Non-exhaustive, so a later field is an additive change: code outside the engine reads
-/// its fields; only the engine builds one.
+/// its fields, and builds one only from [`Default`], then by field, as a test oracle does.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub struct Impact {
@@ -1976,7 +2011,12 @@ impl Commit {
 }
 
 /// Errors the engine can report.
+///
+/// Non-exhaustive, so a later error, such as a new request bound's refusal, is an additive
+/// change: a match outside this crate names the errors it acts on and handles the rest as
+/// a group, as the Python binding does.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A filesystem operation failed at a specific path.
     #[error("I/O error at {path}: {source}")]
@@ -2379,6 +2419,37 @@ mod tests {
         }
         assert_eq!(TimeBasis::ALL.map(TimeBasis::label), ["changed", "modified"]);
         assert_eq!(TimeBasis::ALL[0], TimeBasis::default());
+    }
+
+    /// Every issue cause is listed once, in declaration order, under a distinct label: the
+    /// list is what the Python package's `IssueKind` is held to, so a cause missing from it
+    /// would leave Python raising `ValueError` on a root that reports it (review A5 on #242).
+    #[test]
+    fn every_issue_kind_is_listed_once_in_declaration_order() {
+        for (position, &kind) in IssueKind::ALL.iter().enumerate() {
+            assert_eq!(kind as usize, position, "{kind:?} is out of declaration order");
+            match kind {
+                // An arm per cause: a new one fails to compile here until it is listed.
+                IssueKind::Permission
+                | IssueKind::Disappeared
+                | IssueKind::InvalidMetadata
+                | IssueKind::ResourceBudget
+                | IssueKind::ObservationGap
+                | IssueKind::ProviderFailure => {}
+            }
+        }
+        let labels: Vec<&str> = IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "permission",
+                "disappeared",
+                "invalid_metadata",
+                "resource_budget",
+                "observation_gap",
+                "provider_failure",
+            ]
+        );
     }
 
     #[test]

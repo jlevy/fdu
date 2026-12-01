@@ -1540,6 +1540,12 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let time_bases: Vec<&str> =
         fdu_core::TimeBasis::ALL.iter().map(|basis| basis.label()).collect();
     contract.set_item("time_bases", time_bases)?;
+    // Derived like the views: `fdu.opened.IssueKind` decodes each label by value and
+    // raises on one it lacks, so a cause the engine adds fails public_smoke until Python
+    // lists it, not a caller's read of a root that reports it (review A5 on #242).
+    let issue_kinds: Vec<&str> =
+        fdu_core::IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    contract.set_item("issue_kinds", issue_kinds)?;
     let sort_keys: Vec<_> = ["size", "count", "time", "name"]
         .into_iter()
         .chain(fdu_core::content::METRICS.iter().map(|metric| metric.name))

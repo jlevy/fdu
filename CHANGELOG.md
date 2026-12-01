@@ -152,20 +152,32 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
   exhaustive match over it needs the new arm.
 
-- **Breaking (Rust):** the public types the next releases extend are now
-  `#[non_exhaustive]`, taking the break once so that each later field, variant, or issue
-  cause is an additive change.
+- **Breaking (Rust):** the public types that planned opened-root and query work extends
+  are now `#[non_exhaustive]`, taking that break once, so a field or variant added later
+  to one of the types named here is an additive change.
+  A change to any other public type, or one that replaces a type, is still a break that
+  the release making it names.
   Code outside the engine crate builds the request types with a constructor or `Default`
   and then sets public fields: `ChangeRequest::new(after, timeout)`,
-  `ReportRequest::new(query, now, max_work)`, and `query::Selection::default()`. It
-  builds the `Lookup` and `Continue` projections with `ReadProjection::lookup(path)` and
-  `ReadProjection::continue_from(continuation, page)` and matches them with `..`. An
-  exhaustive match over `RowShape`, `query::ViewSpec`, `IssueKind`, or `query::Section`
-  needs a wildcard arm, and `Section`’s `Tree`, `Extensions`, `Metrics`, and `Files`
-  variants are matched with `..`. `RollUpSummary`, `EntryValue`, `query::FileRow`,
-  `query::TreeNode`, `query::TreeDisplayLimits`, and `Impact` are read outside the
-  engine and no longer built there.
-  `IssueKind::as_str` is each cause’s stable label, the one every surface prints.
+  `ReportRequest::new(query, now, max_work)`, and `query::Selection::default()`. An
+  exhaustive match over `Error`, `ReadProjection`, `ProjectionResult`, `ChangeOutcome`,
+  `RowShape`, `IssueKind`, `query::ViewSpec`, `query::Section`, `query::MetricGroup`, or
+  `query::TreeOmissionReason` needs a wildcard arm.
+  Every `ReadProjection` is still built as written except `Lookup` and `Continue`, which
+  are built with `ReadProjection::lookup(path)` and
+  `ReadProjection::continue_from(continuation, page)`; those two, `ChangeOutcome`’s
+  `Changes` and `Reset`, and `Section`’s `Tree`, `Extensions`, `Metrics`, and `Files`
+  are matched with `..`. `EntryValue`, `ChangePoll`, `query::FileRow`,
+  `query::TreeNode`, `query::TreeTotal`, `query::TreeOmission`, and
+  `query::TreeDisplayLimits` are read outside the engine and built only by it, and
+  `query::TreeRemainder` only by it or `TreeRemainder::from_tree`. `Impact`, `RollUp`,
+  `RollUpSummary`, `query::SummaryRow`, `query::IgnoredTally`, and `query::EntryTotals`
+  derive `Default`, and outside the engine are built only from it, then by field.
+  `query::ViewSpec::ALL` is now a `&'static [ViewSpec]` rather than a 14-element array,
+  so a later view changes its length and not its type, a break `cargo-semver-checks`
+  does not report; iterate it by reference, or with `.iter().copied()` for values.
+  `IssueKind::as_str` is each cause’s stable label, the one every surface prints, and
+  `IssueKind::ALL` lists every cause.
   Python is unchanged.
 
 - **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the

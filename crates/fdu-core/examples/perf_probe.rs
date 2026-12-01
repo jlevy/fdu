@@ -1525,6 +1525,12 @@ fn settle_opened(
                 close_after_error(opened);
                 return Err(ProbeError(reset.into()));
             }
+            // A commits poll answers with commits, idle, or a reset; any later outcome
+            // answers a poll that asked for it, which this one does not.
+            _ => {
+                close_after_error(opened);
+                return Err(ProbeError("a commits poll returned another outcome".into()));
+            }
         }
         if matches!(
             poll.state.phase,

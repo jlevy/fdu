@@ -180,10 +180,15 @@ pub struct ExtTally {
 ///
 /// A tree row's age asks the other question, the newest activity of any kind beneath a
 /// directory, directories' own times included. The index maintains that beside this
-/// roll-up for the tree to read per row, and keeps it out of this public type, whose
-/// fields every caller constructs and matches: its one reader is the report, which
-/// already carries it as each tree row's `time`.
+/// roll-up for the tree to read per row, and keeps it out of this public type, which every
+/// caller reads: its one reader is the report, which already carries it as each tree row's
+/// `time`.
+///
+/// Non-exhaustive, so a later count from the same ancestor merge, such as a leaf or
+/// incomplete-directory count, is an additive change: code outside the engine reads its
+/// fields, and builds one only from [`Default`], then by field, as a test oracle does.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct RollUp {
     /// Descendant files.
     pub files: u64,
@@ -214,7 +219,7 @@ pub struct PartitionRollUp {
 /// Constant-size directory totals suitable for bounded interactive rows.
 ///
 /// Non-exhaustive, so a later field is an additive change: code outside the engine reads
-/// its fields; only the engine builds one.
+/// its fields, and builds one only from [`Default`], then by field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub struct RollUpSummary {

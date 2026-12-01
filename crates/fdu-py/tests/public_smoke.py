@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import fdu
-from fdu import _native
+from fdu import _native, opened
 
 
 def _stable(text: str) -> str:
@@ -937,6 +937,7 @@ def main() -> None:
     assert contract["entry_kinds"] == [value.value for value in fdu.EntryKind]
     assert contract["size_metrics"] == [value.value for value in fdu.SizeMetric]
     assert contract["time_bases"] == [value.value for value in fdu.TimeBasis]
+    assert contract["issue_kinds"] == [value.value for value in opened.IssueKind]
     assert contract["sort_keys"] == [value.value for value in fdu.SortKey]
     assert contract["cache_scopes"] == [value.value for value in fdu.CacheScope]
     assert contract["cache_states"] == [value.value for value in fdu.CacheState]
