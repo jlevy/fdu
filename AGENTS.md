@@ -330,9 +330,9 @@ Given that, a hit, a miss, or an eviction changes how long a job takes and never
 checks.
 The supply-chain gate refuses a cache step in any other shape, and any cache in a
 workflow without a `pull_request` trigger.
-Each job’s timeout comes from measured run times, as `ci.yml` records, and the
-supply-chain gate refuses a pull-request workflow job without one; raise one only with a
-new measurement.
+Each job’s timeout comes from measured run times, as `ci.yml` and `release.yml` record
+beside each, and the supply-chain gate refuses a job in any workflow without one; raise
+one only with a new measurement.
 
 ## Performance Work
 

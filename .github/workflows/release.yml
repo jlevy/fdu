@@ -40,10 +40,19 @@ concurrency:
 # choosing the interpreter exactly as `make release-test` and `make release-rehearse` do,
 # never on whatever `python3` the runner image ships. `--no-project` installs nothing, so
 # each script runs on the standard library alone.
+#
+# Each job's timeout follows ci.yml's rule: about three times its slowest leg's
+# 95th-percentile duration, here over the 22 successful runs from 2026-09-16 to
+# 2026-11-12, rounded up to five minutes and never under ten. The comment beside each
+# gives that p95. `publish` keeps 60 minutes because its waits are bounded on their own
+# and add up to 35: publish_gate.py waits up to ten minutes each for crates.io to serve
+# fdu-core and fdu and for PyPI to serve the files, and the final registry audit rereads
+# for up to five. `announce` keeps its 15.
 jobs:
   plan:
     name: Resolve and audit release plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.0 min
     outputs:
       artifact_tag: ${{ steps.plan.outputs.artifact_tag }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -95,6 +104,7 @@ jobs:
     name: Prepare and validate release notes
     needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.3 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -127,6 +137,7 @@ jobs:
     name: Package crates.io preview
     needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.6 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -175,6 +186,7 @@ jobs:
     name: Check the Rust API against the last compatible release
     needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # p95 5.7 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -195,6 +207,7 @@ jobs:
     name: Build and install source distribution
     needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.8 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -228,6 +241,7 @@ jobs:
     name: Wheel ${{ matrix.target }}
     needs: plan
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # p95 6.3 min (x86_64-apple-darwin)
     strategy:
       fail-fast: false
       matrix:
@@ -303,6 +317,7 @@ jobs:
     name: Inspect immutable artifact set
     needs: [plan, crate, sdist, wheels]
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.2 min
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -347,6 +362,7 @@ jobs:
     needs: plan
     if: inputs.publish && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.2 min
     permissions:
       actions: read
       contents: read

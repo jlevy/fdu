@@ -24,7 +24,7 @@ env:
   RUSTFLAGS: "-D warnings"
 
 # Each job's timeout is about three times its slowest leg's 95th-percentile duration over
-# the 104 successful runs from 2026-11-08 to 2026-12-01, all built without a cache, rounded
+# the 130 successful runs from 2026-11-08 to 2026-12-01, all built without a cache, rounded
 # up to five minutes and never under ten. The comment beside each gives that p95. A hang
 # then fails within minutes instead of holding a runner for GitHub's six-hour default, as
 # a supply-chain job hung on 2026-11-30 did until GitHub cancelled it.

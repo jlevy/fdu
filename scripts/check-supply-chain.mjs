@@ -546,11 +546,55 @@ function validateNoCache(workflowPath, text) {
   }
 }
 
+/**
+ * The jobs of a workflow, each with its name and the text of its body.
+ *
+ * A job this reader cannot name would escape every per-job rule, so a line at job
+ * indentation that is not an unquoted name alone on its line is refused, as is a
+ * workflow whose `jobs:` is not on a line of its own.
+ */
+function workflowJobs(workflow) {
+  const start = workflow.text.indexOf("\njobs:\n");
+  if (start < 0) {
+    fail(`${workflow.path}: write \`jobs:\` on a line of its own`);
+  }
+  const jobs = [];
+  let currentJob;
+  for (const line of workflow.text.slice(start + "\njobs:\n".length).split("\n")) {
+    const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
+    if (header) {
+      currentJob = { name: header[1], body: "" };
+      jobs.push(currentJob);
+    } else if (/^ {2}[^\s#]/.test(line)) {
+      fail(`${workflow.path}: write each job's name unquoted on a line of its own, not \`${line.trim()}\``);
+    } else if (currentJob) {
+      currentJob.body += `${line}\n`;
+    }
+  }
+  return jobs;
+}
+
+/**
+ * Require a job-level `timeout-minutes` on every job of every workflow, a release's
+ * included. Without one, a hung job holds its runner for GitHub's six-hour default, as a
+ * supply-chain job did on 2026-11-30. The value comes from measured durations, which
+ * each workflow records beside it; this checks only that one is set. A step's timeout is
+ * not the job's.
+ */
+function validateJobTimeouts(workflowPath, jobs) {
+  for (const job of jobs) {
+    if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
+      fail(`${workflowPath}: job ${job.name} must set a timeout-minutes measured from its run times`);
+    }
+  }
+}
+
 export function validateWorkflowSecurity(workflows) {
   for (const workflow of workflows) {
     const { text } = workflow;
     if (!/^\s{2}pull_request:\s*$/m.test(text)) {
       validateNoCache(workflow.path, text);
+      validateJobTimeouts(workflow.path, workflowJobs(workflow));
       continue;
     }
     const permissionBlock = text.match(/^permissions:\s*\n((?: {2}[^\n]+\n)+)/m)?.[1];
@@ -591,21 +635,7 @@ export function validateWorkflowSecurity(workflows) {
       }
     }
 
-    const jobsText = text.slice(text.indexOf("\njobs:\n") + "\njobs:\n".length);
-    const jobs = [];
-    let currentJob;
-    for (const line of jobsText.split("\n")) {
-      const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
-      if (header) {
-        currentJob = { name: header[1], body: "" };
-        jobs.push(currentJob);
-      } else if (/^ {2}[^\s#]/.test(line)) {
-        // A job this reader cannot name would escape every per-job rule below.
-        fail(`${workflow.path}: write each job's name unquoted on a line of its own, not \`${line.trim()}\``);
-      } else if (currentJob) {
-        currentJob.body += `${line}\n`;
-      }
-    }
+    const jobs = workflowJobs(workflow);
     const supplyChain = jobs.find((job) => job.name === "supply-chain")?.body;
     if (
       !supplyChain?.includes("node --test scripts/check-supply-chain.test.mjs") ||
@@ -624,13 +654,8 @@ export function validateWorkflowSecurity(workflows) {
       if (job.name !== "supply-chain" && !/^ {4}needs:\s*supply-chain\s*$/m.test(job.body)) {
         fail(`${workflow.path}: job ${job.name} must wait for the supply-chain gate`);
       }
-      // Without one, a hung job holds its runner for GitHub's six-hour default, as a
-      // supply-chain job did on 2026-11-30. The value comes from measured durations, as
-      // ci.yml records beside each; this checks only that one is set.
-      if (!/^ {4}timeout-minutes: +[1-9]\d*[ \t]*(?:#.*)?$/m.test(job.body)) {
-        fail(`${workflow.path}: job ${job.name} must set a timeout-minutes measured from its run times`);
-      }
     }
+    validateJobTimeouts(workflow.path, jobs);
   }
 }
 

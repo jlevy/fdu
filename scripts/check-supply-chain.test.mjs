@@ -593,6 +593,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@${revision}
         with:
@@ -620,6 +621,43 @@ ${step}
   ]) {
     assert.throws(check(step), refused, step);
   }
+});
+
+// A hung release job would hold its runner for GitHub's six-hour default as surely as a
+// pull-request job, so the timeout rule reads every workflow, not only pull-request ones.
+test("every job of a workflow without a pull_request trigger sets a timeout", () => {
+  const release = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.0 min
+    steps:
+      - run: echo plan
+  # A comment at job indentation is not a job.
+  publish:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: echo publish
+`;
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text }]);
+  assert.doesNotThrow(check(release));
+  assert.throws(
+    check(release.replace("    timeout-minutes: 60\n", "")),
+    /release\.yml: job publish must set a timeout-minutes/,
+  );
+  // A step's timeout is not the job's.
+  const stepTimed = release
+    .replace("    timeout-minutes: 60\n", "")
+    .replace("      - run: echo publish", "      - run: echo publish\n        timeout-minutes: 5");
+  assert.throws(check(stepTimed), /job publish must set a timeout-minutes/);
+  assert.throws(check(release.replace("\n  publish:\n", '\n  "publish":\n')), /write each job's name unquoted/);
+  assert.throws(check(release.replace("\njobs:\n", "\njobs: # every job\n")), /write `jobs:` on a line of its own/);
 });
 
 test("every provenance job runs the supply-chain tests make supply-chain runs", () => {
