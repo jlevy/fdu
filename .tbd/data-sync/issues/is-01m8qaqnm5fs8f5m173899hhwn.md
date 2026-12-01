@@ -5,16 +5,34 @@ title: "Public types evolve per Q3: mark every extended exhaustive public type #
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 12
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01m8q1wcgh39kq8wsnd9c821sk
+  - type: blocks
+    target: is-01m8q21catxk6sbceg9wr1hetq
+  - type: blocks
+    target: is-01m8q21f1rnvdh5n0f8d32gq5a
+  - type: blocks
+    target: is-01m8qaqhvdnsdy3s3jpp1mw1t1
+  - type: blocks
+    target: is-01m8qaqd90a6gza2c6tb22j3n1
+  - type: blocks
+    target: is-01m8qaqe1xz4h52p7b74bf5fq8
+  - type: blocks
+    target: is-01m8q21t39tfrsxmbpmwprpfr6
+  - type: blocks
+    target: is-01m8qaqfs1cr6j3t4k0c3ysbba
+  - type: blocks
+    target: is-01m8qaqdmxyy08rsvxgw9vjqx7
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T02:02:56.384Z
+updated_at: 2026-12-01T02:03:32.216Z
 started_at: 2026-12-01T02:02:31.221Z
 ---
 Implement Q3 of the query-semantics plan (decided 2026-11-30, as recommended; type list completed after review B on jlevy/fdu#223): take the break for every exhaustive public type the two plans extend once, in one step of the recommended order, in the minor release that carries #235 (a layer under #235, or #235 itself for Section), before item 6, U1, U8, G16, G1, G2, G11, or U9 extends any of them.
