@@ -91,7 +91,7 @@ If the release commit changes, start again with a new directory.
    Allow fifteen minutes or so.
    Alongside the builds, the run’s `semver` job compiles `cargo-semver-checks` from
    source, with no cache, before checking both crates with and without build features.
-   It took four to six minutes in each of its 15 successful runs from 2026-09-29 to
+   It took four to six minutes in each of its 14 successful runs from 2026-09-29 to
    2026-11-12, and it can be the last job to finish.
    Each job stops at its `timeout-minutes`, which `release.yml` sets beside the measured
    duration it comes from.
