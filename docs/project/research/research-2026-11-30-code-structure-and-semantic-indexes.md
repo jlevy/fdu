@@ -7,7 +7,9 @@
 **Status:** Complete research; implementation proposed.
 No engine behavior changes with this document.
 Revised the same day after an independent design review (review A on PR #229), which
-corrected the size figures, the cache and placement claims, and the recommended order.
+corrected the size figures, the cache and placement claims, and the recommended order,
+and again for the decision to move fdu’s minimum Rust to 1.100, which settles where the
+native front ends can live.
 
 ## Overview
 
@@ -52,12 +54,15 @@ The short answers:
   [SCIP spike](#next-steps) measures it.
   Offline indexes in SCIP are the batch route.
   LSP fits a live, opened root later.
-- **Where structure extraction lives is not settled, and every placement has a cost.**
-  oxc, the ruff parser, and rust-analyzer’s syntax crate require Rust 1.98 against fdu’s
-  1.85. tree-sitter fits the minimum but compiles C, which breaks the cross-target
-  checks `make msrv` and `make cross-lint` run.
-  A sibling tool built on `fdu-core` avoids both and gives up the shared goldens and
-  parity harness. A spike with the gates as an exit criterion decides.
+- **With fdu moving to Rust 1.100, the native front ends can live in `fdu-core`.** oxc,
+  the ruff parser, and rust-analyzer’s syntax crate need Rust 1.98, so the move removes
+  the minimum-version obstacle, and they are pure Rust, so they pass the cross-target
+  checks that a C build would break.
+  Their cost is weight and churn: 129 crates fdu does not use today, and weekly breaking
+  releases. tree-sitter still compiles C, so it is the extension path for other
+  languages, not the core of the required four.
+  A sibling tool on `fdu-core` remains the alternative if that weight should stay out of
+  fdu. A spike with the gates as an exit criterion decides.
 - **Lean is the outlier.** fdu does not recognize `.lean` files at all, no Rust parser
   exists, and the tree-sitter grammar is unproven; but Lean’s own `.ilean` files hold a
   declaration-level reference graph and ship in Mathlib’s cache, so Lean’s semantic tier
@@ -349,12 +354,12 @@ analyzer’s `ra_ap_hir` with Cargo metadata, and
 7.1’s checker published as prerelease crates requiring Rust 1.100. stc is archived, and
 ezno cannot yet check existing projects.
 
-**The minimum Rust version and the build gates decide where this code can live.**
-Cargo’s `rust-version` applies to a whole package.
-Every front end above except `syn` needs a newer compiler than fdu’s 1.85, so a build
-feature on `fdu-core` would either raise the core’s minimum or leave the feature
-unbuildable at the declared minimum.
-The gates matter as much: `make msrv` and CI’s minimum-Rust job run
+**The build gates and the dependency weight decide where this code lives.** fdu’s
+minimum Rust is 1.85 today and is moving to 1.100 (`fdu-otdl`), a maintainer decision of
+2026-11-30 made for reasons beyond this brief.
+At 1.100 every front end above fits, including tree-sitter 0.27 (Rust 1.90),
+`oxc_resolver` (1.95), and tsrs (1.100), so the minimum version no longer constrains
+placement. The gates still do: `make msrv` and CI’s minimum-Rust job run
 `cargo check --all-features --target x86_64-pc-windows-msvc` from a non-Windows host,
 and `make cross-lint` checks five targets, on the stated property that checking needs no
 toolchain for the other platforms.
@@ -362,29 +367,32 @@ Review A probed a scratch crate whose build script compiles one C file with `cc`
 `cargo check` passed for the macOS targets and failed for `x86_64-pc-windows-msvc` (no
 `lib.exe`) and `i686-unknown-linux-gnu` (no cross `gcc`). No C is compiled anywhere in
 the workspace today.
-There are four placements:
+The native front ends do not have this problem.
+Resolving `oxc_parser`, `oxc_semantic`, and `oxc_allocator` 0.161.0,
+`ruff_python_parser` 0.0.23, and `ra_ap_syntax` 0.0.369 together gives 142 crates with
+no `cc`, `cmake`, `bindgen`, or `-sys` crate among them, so they are pure Rust.
+129 of those 142 are not in fdu’s lock file, which holds 80 crates today; 15 are oxc’s
+and 11 ruff’s or rust-analyzer’s. Their minimums also keep climbing (ruff’s parser went
+from 1.97 to 1.98 at 0.0.23), so fdu either raises its own minimum in step or holds a
+front end at an older release.
+There are three placements:
 
-- **A fourth crate** with its own `rust-version`, depending on `fdu-core`. The design
-  principles allow a new crate only for an external consumer or
-  [a boundary the compiler must enforce](../architecture/fdu-design-principles.md#three-crates-not-more);
-  a minimum-Rust split is such a boundary, but each crate also costs a version, a
-  publish, and a semver promise.
-  The command line and the Python package must depend on it to present the capability,
-  so either their minimum rises to 1.98 or minimum-Rust builds lack the capability,
-  which is the “depends on the build” failure the principles record for `.gitignore`.
-  The repository’s pinned toolchain, 1.97.1, is also below 1.98.
-- **Raise fdu’s minimum to 1.98**, which puts the burden on every library consumer for
-  the sake of an optional capability, and moves again whenever fdu moves its front-end
-  pin (ruff’s parser went from 1.97 to 1.98 at 0.0.23).
-- **Stay inside `fdu-core`** with tree-sitter 0.26.x (library Rust 1.77), `syn` (1.71),
-  and fdu’s own Lean scanner behind a deletable build feature, as `watch` is.
-  This keeps three crates and the current minimum, and gives up oxc’s scoped references
-  and the ruff parser.
-  It brings the first C into the workspace, so the Windows minimum-Rust leg and
-  cross-lint need cross C toolchains or must drop the feature.
+- **Inside `fdu-core`, behind a deletable build feature**, as `watch` is: oxc for
+  TypeScript and JavaScript, the ruff parser for Python, `ra_ap_syntax` for Rust, and
+  fdu’s own Lean scanner.
+  Pure Rust, so every gate still passes.
+  This keeps three crates and gives the command line and Python the capability at the
+  declared minimum. tree-sitter, for languages beyond the required four, would sit behind
+  a second build feature that the cross-target checks cannot cover without cross C
+  toolchains, or in the sibling tool.
+- **A fourth crate**, depending on `fdu-core`. The design principles allow a new crate
+  only for an external consumer or
+  [a boundary the compiler must enforce](../architecture/fdu-design-principles.md#three-crates-not-more).
+  At one minimum Rust there is no such boundary, and dependency weight alone does not
+  qualify, so a build feature does the same job with less surface.
 - **A sibling tool on `fdu-core`**, outside the fdu workspace: it takes the walk,
-  classification, and file identity from `fdu-core` and owns its parsers, minimum Rust,
-  C toolchain, and release cadence.
+  classification, and file identity from `fdu-core` and owns its parsers, any C
+  toolchain, and its release cadence.
   It is weighed as [Option E](#option-e-a-sibling-structure-tool-on-fdu-core).
 
 ### Language Servers
@@ -683,7 +691,7 @@ Recommended source for each language and tier:
 | --- | --- | --- | --- | --- |
 | Python | ✅ | `ruff_python_parser` pinned exactly, with a small fdu binder; tree-sitter-python as a fallback | Pyrefly `--report-scip` | ty over LSP |
 | TypeScript | ✅ | `oxc_parser` + `oxc_semantic`; `oxc_resolver` for import edges | scip-typescript now; a TypeScript 7 or tsrs indexer when one exists | TypeScript 7 over LSP |
-| Rust | ✅ | `ra_ap_syntax` (error-tolerant), or `syn` at a lower minimum Rust | `rust-analyzer scip` | rust-analyzer over LSP |
+| Rust | ✅ | `ra_ap_syntax` (error-tolerant; `syn` fails a whole file on one error) | `rust-analyzer scip` | rust-analyzer over LSP |
 | Lean 4 | ❌ not recognized | fdu lexical declaration scanner | `.ilean` v6, joined by module name and declaration range to the lexical declarations, which supply kinds | `lake serve`, from `.ilean` |
 | Others | 11 more languages | tree-sitter with fdu-owned queries | any SCIP indexer | that language’s server |
 
@@ -743,14 +751,18 @@ boundary, so interactive clients get tables through bounded reads, not a whole e
 
 **Description:** per-file extraction of symbols, docstrings, and syntactic edges as a
 new analyzer inside the fdu workspace, cached by file identity and front-end version
-once the content cache can hold more than one analyzer set (`fdu-mla0`). Two variants:
+once the content cache can hold more than one analyzer set (`fdu-mla0`). At Rust 1.100
+(`fdu-otdl`) both variants fit `fdu-core` behind a deletable build feature:
 
-- **Hybrid:** native front ends for the required languages (oxc, the ruff parser,
-  `ra_ap_syntax`), an fdu lexical scanner for Lean, and tree-sitter with fdu-owned
-  queries as the extension mechanism, in a fourth crate with its own minimum Rust.
-- **Inside the core:** tree-sitter 0.26.x with fdu-owned queries for Python, TypeScript,
-  and Rust (or `syn` for Rust), and the fdu Lean scanner, behind a deletable build
-  feature in `fdu-core`.
+- **Native:** native front ends for the required languages (oxc, the ruff parser,
+  `ra_ap_syntax`) and an fdu lexical scanner for Lean.
+  Pure Rust.
+- **tree-sitter:** tree-sitter 0.27 with fdu-owned queries for Python, TypeScript, and
+  Rust, and the fdu Lean scanner.
+  Compiles C.
+
+A combination is likely: native front ends for the required four, and tree-sitter behind
+its own build feature, or in the sibling tool, for the languages after them.
 
 **Pros:**
 
@@ -760,15 +772,16 @@ once the content cache can hold more than one analyzer set (`fdu-mla0`). Two var
 
 **Cons:**
 
-- The hybrid brings three weekly-breaking dependency families (oxc, ruff, rust-analyzer)
-  plus a C toolchain for tree-sitter, each pinned exactly, each upgrade a coordinated
-  minimum-Rust bump, and a fourth crate that raises the command line’s and Python
-  package’s minimum to 1.98 or leaves minimum-Rust builds without the capability.
-- The core variant brings the first C into the workspace, which `make msrv` and
-  `make cross-lint` cannot check without cross C toolchains, and pins a tree-sitter line
-  with no release since 2026-08-23.
+- The native variant brings three weekly-breaking dependency families (oxc, ruff,
+  rust-analyzer), 129 crates new to fdu, each pinned exactly.
+  Their minimum Rust keeps rising, so every upgrade may also move fdu’s minimum.
+  It also adds to binary size, unmeasured.
+- The tree-sitter variant brings the first C into the workspace, which `make msrv` and
+  `make cross-lint` cannot check without cross C toolchains, and C scanners run over
+  untrusted files.
 - The 14-day cool-off keeps them about two weeks behind upstream at all times.
-- Syntactic edges are name-matched, so call graphs are approximate in both variants.
+- Syntactic edges are name-matched, so call graphs are approximate in both variants,
+  though `oxc_semantic` resolves references within a file.
 - **Memory model.** Today’s content pass reads 64 KiB chunks over a bounded window and
   never skips a file by size.
   Every candidate parser needs the whole file and a tree several times its size, so the
@@ -779,13 +792,13 @@ once the content cache can hold more than one analyzer set (`fdu-mla0`). Two var
 - **The link pass needs a bound.** Resolving imports and joining per-file facts is work
   over the whole tree, and every fdu answer is bounded.
 
-**The core variant against the hybrid:** the core variant has one dependency family, one
-query language, uniform output, no new crate, and no minimum-Rust change, and every new
-language costs a grammar and a query file.
+**Native against tree-sitter:** tree-sitter has one dependency family, one query
+language, uniform output, and every new language costs a grammar and a query file.
 It gives up oxc’s scoped references and accuracy, Python docstrings without custom
 queries, and possibly speed: tree-sitter’s throughput is unpublished.
-Both variants fail a gate this repository runs, so neither is a default; the spike wires
-each into a branch and records which gates pass.
+With the minimum at 1.100, the native variant is the only one that passes every gate
+this repository runs, so it is the default for the required languages, subject to the
+spike’s speed, memory, and recall figures.
 
 ### Option C: Delegate Structure to Language Servers
 
@@ -836,12 +849,13 @@ depending on `fdu-core` as any library consumer does.
 fdu supplies the spine: the walk, classification, file identity, the file table with
 stable IDs, and bounded reads.
 The sibling owns the parsers, queries, link pass, index importers, and adapters, with
-its own minimum Rust, C toolchain, and release cadence.
+its own dependency list, any C toolchain, and its own release cadence.
 
 **Pros:**
 
-- fdu’s gates, minimum Rust, and dependency list are untouched, which answers both costs
-  Option B carries.
+- fdu’s gates and dependency list are untouched.
+  With the minimum at 1.100 this is mainly about keeping 129 fast-moving crates, and
+  tree-sitter’s C, out of fdu.
 - Matches the stated preference against putting everything in fdu, and the principle
   that a new crate needs an external consumer.
 - Parser upgrades ship on the sibling’s cadence, not fdu’s.
@@ -897,18 +911,23 @@ In order, each with the case against it:
    sample, structure-record bytes per source megabyte against the sidecar caps, build
    time, and binary size, with each placement wired into a branch where `make check`,
    `make msrv`, and `make cross-lint` must pass.
-   *Against:* a five-parser benchmark is the most expensive item here, and the gates may
-   rule out two placements before it runs; wiring the gates first is cheaper.
-6. **Choose placement in a plan** (`fdu-zhcm`), among Option B’s two variants and Option
-   E. On the evidence so far I lean toward Option E for parser-based symbol tables, with
-   fdu supplying the file table, identity, and bounded reads, and fdu keeping the
-   additive counts and Lean’s lexical scanner, which need no parser.
-   *Against:* Option E gives up the shared goldens and parity harness that make fdu’s
-   surfaces trustworthy, needs a second cache or a public extension API, and asks users
-   to install two tools where they asked for one command line.
-   A build feature is less surface than an extension API. Whatever the placement,
-   extraction runs only on request, is bounded per file, and must not add cost to
-   `--analyze=code`, whose cold path is already six times scc’s CPU (`fdu-xpwv`).
+   It runs at the 1.100 minimum (`fdu-otdl`). *Against:* a five-parser benchmark is the
+   most expensive item here; with tree-sitter failing the cross-target checks, it can
+   narrow to the native front ends plus one tree-sitter grammar for comparison.
+6. **Choose placement in a plan** (`fdu-zhcm`). With the minimum at 1.100, the default
+   is Option B’s native variant inside `fdu-core`, behind a deletable build feature:
+   oxc, the ruff parser, and `ra_ap_syntax` are pure Rust and fit the minimum, so the
+   capability keeps fdu’s single install, goldens, parity harness, and cache, with the
+   Lean scanner and the additive counts beside it.
+   tree-sitter, for later languages, goes behind its own build feature or into a sibling
+   tool, since it compiles C. *Against:* 129 new crates and three weekly-breaking
+   dependency families in the engine’s build, upgrades that may move fdu’s minimum each
+   time, and a larger binary; Option E keeps all of that out of fdu at the cost of a
+   second install, cache, and test harness.
+   If the spike shows the weight or churn is too high, Option E is the fallback.
+   Whatever the placement, extraction runs only on request, is bounded per file, and
+   must not add cost to `--analyze=code`, whose cold path is already six times scc’s CPU
+   (`fdu-xpwv`).
 7. **Add the compact columnar format after symbol and edge tables are measured**
    (`fdu-1blp`). Its case is stable row IDs, not size.
    *Against:* compact output was asked for by name, and a compact JSON writer for
@@ -1007,6 +1026,7 @@ carry the work, in the order of the [recommendations](#recommendations):
   kind (`fdu-kxnb`).
 - [ ] Decide how the content cache holds more than one analyzer (`fdu-mla0`).
 - [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`).
+- [ ] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), which the native front ends need.
 - [ ] Spike: measure the structure front ends, gates included (`fdu-mxr2`).
 - [ ] Plan: placement, schema, keys, edges, bounds, and memory model (`fdu-zhcm`), after
   the cache decision and the three spikes.
