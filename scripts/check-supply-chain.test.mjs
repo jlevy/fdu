@@ -12,6 +12,7 @@ import {
   parseActionUses,
   parseCargoLock,
   parseUvLock,
+  RUST_CACHE_REVISION,
   RUST_CACHE_SAVE_IF,
   selectGithubToken,
   validateBootstrapPin,
@@ -297,9 +298,8 @@ jobs:
   );
 });
 
-test("a Rust cache in a pull-request workflow restores only what a push to main saved", () => {
-  const revision = "d1527c8f67ef9af357290475d4af4b0fab8f12e0";
-  const workflow = (step) => `name: CI
+// A pull-request workflow whose test job runs `step` before its build.
+const rustCacheWorkflow = (step) => `name: CI
 on:
   push:
     branches: [main]
@@ -321,13 +321,20 @@ jobs:
 ${step}
       - run: cargo test --locked
 `;
-  const check = (step) => () =>
-    validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: workflow(step) }]);
-  const cache = (inputs) =>
-    [`      - uses: Swatinem/rust-cache@${revision} # v2.9.3`, "        with:"]
-      .concat(inputs.map((line) => `          ${line}`))
-      .join("\n");
-  const saveIf = `save-if: ${RUST_CACHE_SAVE_IF}`;
+const checkRustCache = (step) => () =>
+  validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: rustCacheWorkflow(step) }]);
+// A Rust cache step at the reviewed revision with these `with:` lines.
+const rustCacheStep = (inputs) =>
+  [`      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION} # v2.9.3`, "        with:"]
+    .concat(inputs.map((line) => `          ${line}`))
+    .join("\n");
+const SAVE_IF_LINE = `save-if: ${RUST_CACHE_SAVE_IF}`;
+
+test("a Rust cache in a pull-request workflow restores only what a push to main saved", () => {
+  const revision = RUST_CACHE_REVISION;
+  const check = checkRustCache;
+  const cache = rustCacheStep;
+  const saveIf = SAVE_IF_LINE;
 
   assert.doesNotThrow(check(cache([saveIf, 'cache-bin: "false"'])));
   // A key that separates matrix legs, and the step written with its name first.
@@ -361,8 +368,8 @@ ${step}
     ),
     /must save only on a push to main/,
   );
-  assert.throws(check(cache([saveIf])), /must not cache executables/);
-  assert.throws(check(cache([saveIf, "cache-bin: true"])), /must not cache executables/);
+  assert.throws(check(cache([saveIf])), /must not cache installed tools/);
+  assert.throws(check(cache([saveIf, "cache-bin: true"])), /must not cache installed tools/);
   // Every input outside the reviewed shape is refused, not judged: an expression hides a
   // true value from a literal test, and the others change what is stored or where.
   for (const input of [
@@ -396,6 +403,178 @@ ${step}
     check(`      - { uses: Swatinem/rust-cache@${revision}, with: { ${saveIf}, cache-bin: "false" } }`),
     /block style/,
   );
+});
+
+test("the Rust cache step reader refuses every line it cannot read", () => {
+  const good = ['cache-bin: "false"', SAVE_IF_LINE];
+  const unreadable = /is not a plain, unquoted key: value line/;
+  const notScalar = /must be a one-line plain or quoted value/;
+
+  // The shape as ci.yml writes it, and the forms a reader must not trip over: a trailing
+  // comment, a quoted save-if, a comment and a blank line inside the step.
+  assert.doesNotThrow(checkRustCache(rustCacheStep(['cache-bin: "false" # off', SAVE_IF_LINE])));
+  assert.doesNotThrow(checkRustCache(rustCacheStep([`save-if: "${RUST_CACHE_SAVE_IF}"`, "cache-bin: 'false'"])));
+  assert.doesNotThrow(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        "        # Only main saves.",
+        "",
+        "        with:",
+        `          ${SAVE_IF_LINE}`,
+        "# A comment at the margin is still a comment.",
+        '          cache-bin: "false"',
+      ].join("\n"),
+    ),
+  );
+
+  // Review A1's five inputs. Each is valid YAML that a parser reads as a step outside the
+  // reviewed shape, and each passed while the reader skipped lines it did not recognise.
+  // A quoted input key: the parsed `with` turns cache-workspace-crates on.
+  assert.throws(checkRustCache(rustCacheStep([...good, '"cache-workspace-crates": "true"'])), unreadable);
+  // The reviewed inputs inside a block scalar, and no `with:` at all, so the action's
+  // defaults (save-if: true, cache-bin: true) apply.
+  assert.throws(
+    checkRustCache(
+      [
+        "      - name: |",
+        `          ${SAVE_IF_LINE}`,
+        '          cache-bin: "false"',
+        `        uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+      ].join("\n"),
+    ),
+    notScalar,
+  );
+  // A space before the colon: the parsed `with` carries cache-directories.
+  assert.throws(checkRustCache(rustCacheStep([...good, "cache-directories : ~/.cargo/bin"])), unreadable);
+  // A quoted step-level key holding a flow mapping: the parsed step carries `env`.
+  assert.throws(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        '        "env": { CARGO_HOME: /tmp/elsewhere }',
+        "        with:",
+        ...good.map((line) => `          ${line}`),
+      ].join("\n"),
+    ),
+    unreadable,
+  );
+  // A single-quoted input key and value.
+  assert.throws(checkRustCache(rustCacheStep([...good, "'cache-all-crates': 'true'"])), unreadable);
+
+  // The same holes by other spellings.
+  const values = [">", "|-", "{ a: b }", "[a, b]", "&anchor python", "*anchor", "!!str python"];
+  for (const value of [...values, '"unclosed', '"esc\\x61ped"']) {
+    assert.throws(checkRustCache(rustCacheStep([...good, `key: ${value}`])), notScalar, value);
+  }
+  // A merge key reads another mapping's entries into this one.
+  assert.throws(checkRustCache(rustCacheStep([...good, "<<: *defaults"])), unreadable);
+  // A tab in the indentation is not YAML indentation, and `key:value` is a scalar.
+  assert.throws(checkRustCache(rustCacheStep([...good, "\tkey: python"])), unreadable);
+  assert.throws(checkRustCache(rustCacheStep([...good, "key:python"])), unreadable);
+  // `with:` must open a block mapping: a flow mapping there is read by nothing else.
+  assert.throws(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        `        with: { ${SAVE_IF_LINE}, cache-bin: "false", cache-all-crates: "true" }`,
+      ].join("\n"),
+    ),
+    /with: must open a block mapping/,
+  );
+  // An input on its own deeper line, and a step key between step and input indentation.
+  assert.throws(
+    checkRustCache(rustCacheStep([...good, "  cache-all-crates: true"])),
+    /neither a step key nor a with: input/,
+  );
+  assert.throws(
+    checkRustCache(`${rustCacheStep(good)}\n         env: x`),
+    /neither a step key nor a with: input/,
+  );
+  // A key given twice: YAML parsers disagree on which one wins.
+  assert.throws(checkRustCache(rustCacheStep([...good, "save-if: true"])), /repeats save-if/);
+  assert.throws(checkRustCache(`${rustCacheStep(good)}\n        with:\n          key: x`), /repeats with/);
+  // No `with:` leaves the action's defaults, which save on every run and cache ~/.cargo/bin.
+  assert.throws(
+    checkRustCache(`      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION} # v2.9.3`),
+    /has no with: mapping/,
+  );
+  // A comment at the margin no longer ends the step early and hides the lines after it.
+  assert.throws(
+    checkRustCache(`${rustCacheStep(good)}\n# margin\n          cache-workspace-crates: "true"`),
+    /outside the reviewed shape/,
+  );
+  // A step whose `- ` stands alone, and a mention outside a block-style `uses:` line.
+  assert.throws(
+    checkRustCache(
+      ["      -", `        uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`, "        with:"]
+        .concat(good.map((line) => `          ${line}`))
+        .join("\n"),
+    ),
+    /block style/,
+  );
+  for (const line of [
+    `      - "uses": Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+    `      - uses : Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+    `      - name: x\n        'uses': Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+  ]) {
+    assert.throws(checkRustCache(line), /block style/, line);
+  }
+});
+
+test("a Rust cache step must pin the revision whose defaults were reviewed", () => {
+  // The shape leaves inputs out and so relies on this revision's defaults for them.
+  assert.match(RUST_CACHE_REVISION, /^[0-9a-f]{40}$/);
+  const step = (uses) =>
+    [`      - uses: ${uses}`, "        with:", `          ${SAVE_IF_LINE}`, '          cache-bin: "false"'].join("\n");
+  assert.doesNotThrow(checkRustCache(step(`Swatinem/rust-cache@${RUST_CACHE_REVISION}`)));
+  for (const uses of [
+    "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
+    "Swatinem/rust-cache@v2",
+    `Swatinem/rust-cache/sub@${RUST_CACHE_REVISION}`,
+    `someone/rust-cache@${RUST_CACHE_REVISION}`,
+  ]) {
+    assert.throws(checkRustCache(step(uses)), /must pin the reviewed revision/, uses);
+  }
+});
+
+test("a workflow without a pull_request trigger uses no cache at all", () => {
+  const revision = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  const release = (step) => `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+${step}
+      - run: cargo build --locked
+`;
+  const check = (step) => () =>
+    validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text: release(step) }]);
+  const refused = /without a pull_request trigger.*may not restore or save a cache/;
+
+  assert.doesNotThrow(
+    check(`      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: false`),
+  );
+  // The shape a pull-request workflow may use is still refused here: a run on main or a
+  // tag restores what the default branch saved, and a release would then ship code
+  // compiled by CI rather than built from its locked sources.
+  assert.throws(check(rustCacheStep(["cache-bin: \"false\"", SAVE_IF_LINE])), refused);
+  for (const step of [
+    `      - uses: actions/cache@${revision}`,
+    `      - uses: actions/cache/restore@${revision}`,
+    `      - uses: actions/setup-node@${revision}\n        with:\n          cache: npm`,
+    `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: true`,
+    `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: auto`,
+  ]) {
+    assert.throws(check(step), refused, step);
+  }
 });
 
 test("every provenance job runs the supply-chain tests make supply-chain runs", () => {
