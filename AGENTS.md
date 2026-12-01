@@ -238,8 +238,8 @@ Every toolchain CI installs must clear the cool-off, as the pin must, so the sta
 is the pin, built without this checkout’s configuration.
 A newer stable still inside the cool-off, which users may already have, is covered only
 by `make python-sdist-smoke`, which `make check` runs, and only on a machine whose
-default toolchain is that stable: the source distribution ships no
-`rust-toolchain.toml`, so that build uses your default rather than the pin.
+default toolchain is that stable, as the source distribution’s
+[exception to the floor](#toolchain-versions) explains.
 The release inspector refuses an artifact whose manifests or Rust sources deny or forbid
 any compiler lint other than `missing_docs` and `unsafe_code`: `warnings`, every lint
 group, and `deprecated` all grow with each Rust release.

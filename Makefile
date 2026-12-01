@@ -44,8 +44,8 @@ CARGO_UNITS = $(eval CARGO_UNITS := $(or $(shell $(CARGO) metadata --format-vers
 # (fdu-u8r9). It also looked only in the target directory, so a build directory set apart
 # from it kept every unit. `make target-owner-check` builds a crate with the pinned cargo,
 # in both layouts and under each kind of build directory, and fails if the guard leaves it
-# fresh or rebuilds its dependency, so the next layout change fails `make check` instead
-# of quietly disabling the guard.
+# fresh or removes its dependency's units, so the next layout change fails `make check`
+# instead of quietly disabling the guard.
 TARGET_OWNER_STAMP = $(CARGO_UNITS)/.fdu-checkout
 
 target-owner:
