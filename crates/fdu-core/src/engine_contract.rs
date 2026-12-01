@@ -1360,8 +1360,17 @@ pub enum InvalidateReason {
     /// the new side (kqueue), reconciles the whole root.
     UnpairedRename,
     /// A directory was created and its watch registered a moment later; anything created
-    /// inside that window produced no event at all.
+    /// inside that window produced no event at all. The observer also reports a directory
+    /// it watches at last this way, which ends a [`Self::WatchRegistrationFailed`] gap at or
+    /// below it.
     WatchSetupRace,
+    /// The observer could not register a watch for a directory: the system's watch limit,
+    /// or another backend failure. Nothing inside it produces an event, so reading it again
+    /// verifies what it holds now and does not keep it current. Its observation gap
+    /// therefore outlasts the reconciliation it requests, and its subtree stays `Stale`,
+    /// until the observer reports it watched ([`Self::WatchSetupRace`] at or above it) or
+    /// it is removed.
+    WatchRegistrationFailed,
     /// A periodic reconciliation sweep, for backends that cannot signal drops at all
     /// (kqueue).
     PeriodicSweep,
