@@ -5,7 +5,7 @@ title: "Public types evolve per Q3: mark every extended exhaustive public type #
 kind: task
 status: open
 priority: 1
-version: 21
+version: 22
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: null
 labels: []
@@ -42,7 +42,7 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T02:11:37.938Z
+updated_at: 2026-12-01T03:03:42.759Z
 started_at: 2026-12-01T02:02:31.221Z
 ---
 Implement Q3 of the query-semantics plan (decided 2026-11-30, as recommended; type list completed after review B on jlevy/fdu#223): take the break for every exhaustive public type the two plans extend once, in one step of the recommended order, in the minor release that carries #235 (a layer under #235, or #235 itself for Section), before item 6, U1, U8, G16, G1, G2, G11, U9, G15, U4, the node budget, G19, G20, or G25 extends any of them. The items decided on 2026-12-01 (Q10-Q23) added ViewSpec, IssueKind, and TreeDisplayLimits to the list.
@@ -56,3 +56,7 @@ Types (crates/fdu-core/src/ at the stack top 43c0ae32):
 Rule: request structs become #[non_exhaustive] with constructors for their required fields (callers build with a constructor or Default, then set public fields); a caller-built variant gets a constructor function and becomes #[non_exhaustive]; returned values, their variants, and enums that gain variants become #[non_exhaustive]. The changelog names the change once; make semver-check confirms later fields are additive. Python: dataclass fields appended with defaults, unchanged by this step.
 
 Done when every listed type follows the rule, the changelog entry is written, and make semver-check shows a trial field addition to each request struct as non-breaking.
+
+## Notes
+
+G7 and changes_cancellable at this step (PR #232 review A6, recorded 2026-12-01): #232 adds OpenedIndex::changes_cancellable(request, &ChangeCancel) beside changes(request) and leaves ChangeRequest alone. Once this bead makes ChangeRequest #[non_exhaustive], a cancel field would look additive and would give two ways to make one call. Recommendation: keep changes_cancellable as the single way and add no field. A ChangeCancel is shared state (an Arc'd flag and waiter list, Clone but not Copy or Eq), so a field would cost ChangeRequest its Copy and Eq derives, a break #[non_exhaustive] does not make additive. Whoever takes the Q3 step confirms or reverses this; the Python changes(..., cancel=) keyword is unaffected either way.
