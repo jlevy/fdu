@@ -13,6 +13,8 @@ import {
   parseActionUses,
   parseCargoLock,
   parseUvLock,
+  RUST_CACHE_REVISION,
+  RUST_CACHE_SAVE_IF,
   rustManifestUrl,
   selectGithubToken,
   validateBootstrapPin,
@@ -220,6 +222,7 @@ permissions:
 jobs:
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 0.7 min
     steps:
       - uses: actions/checkout@${revision}
         with:
@@ -231,6 +234,7 @@ jobs:
   test:
     needs: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@${revision}
         with:
@@ -274,6 +278,559 @@ jobs:
       ]),
     /must authenticate with the least-privilege workflow token/,
   );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: valid.replace("      - run: npm ci", `      - uses: actions/cache@${revision}\n      - run: npm ci`),
+        },
+      ]),
+    /cache writes are forbidden/,
+  );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: valid.replace(
+            "      - run: npm ci",
+            `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: true\n      - run: npm ci`,
+          ),
+        },
+      ]),
+    /cache writes are forbidden/,
+  );
+  // Every job carries a timeout, so a hang fails in minutes rather than holding a runner
+  // for GitHub's six-hour default. A step's timeout is not the job's.
+  const untimed = valid.replace("    timeout-minutes: 35\n", "");
+  assert.throws(
+    () => validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: untimed }]),
+    /job test must set a timeout-minutes/,
+  );
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        {
+          path: ".github/workflows/ci.yml",
+          text: untimed.replace(
+            "      - run: npm ci --ignore-scripts",
+            "      - run: npm ci --ignore-scripts\n        timeout-minutes: 5",
+          ),
+        },
+      ]),
+    /job test must set a timeout-minutes/,
+  );
+  for (const value of ["0", "${{ inputs.minutes }}", "ten"]) {
+    assert.throws(
+      () =>
+        validateWorkflowSecurity([
+          { path: ".github/workflows/ci.yml", text: valid.replace("timeout-minutes: 35", `timeout-minutes: ${value}`) },
+        ]),
+      /job test must set a timeout-minutes/,
+      value,
+    );
+  }
+  // A job whose header the reader cannot name would escape every per-job rule.
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        { path: ".github/workflows/ci.yml", text: valid.replace("\n  test:\n", '\n  "test":\n') },
+      ]),
+    /write each job's name unquoted/,
+  );
+});
+
+// A pull-request workflow whose test job runs `step` before its build.
+const rustCacheWorkflow = (step) => `name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: node --test scripts/check-supply-chain.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+  test:
+    needs: supply-chain
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+${step}
+      - run: cargo test --locked
+`;
+const checkRustCache = (step) => () =>
+  validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: rustCacheWorkflow(step) }]);
+// A Rust cache step at the reviewed revision with these `with:` lines.
+const rustCacheStep = (inputs) =>
+  [`      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION} # v2.9.3`, "        with:"]
+    .concat(inputs.map((line) => `          ${line}`))
+    .join("\n");
+const SAVE_IF_LINE = `save-if: ${RUST_CACHE_SAVE_IF}`;
+
+test("a Rust cache in a pull-request workflow restores only what a push to main saved", () => {
+  const revision = RUST_CACHE_REVISION;
+  const check = checkRustCache;
+  const cache = rustCacheStep;
+  const saveIf = SAVE_IF_LINE;
+
+  assert.doesNotThrow(check(cache([saveIf, 'cache-bin: "false"'])));
+  // A key that separates matrix legs, and the step written with its name first.
+  assert.doesNotThrow(check(cache(["key: python-${{ matrix.python }}", saveIf, "cache-bin: false"])));
+  assert.doesNotThrow(
+    check(
+      [
+        "      - name: Restore dependency builds",
+        `        uses: Swatinem/rust-cache@${revision}`,
+        "        with:",
+        `          ${saveIf}`,
+        '          cache-bin: "false"',
+      ].join("\n"),
+    ),
+  );
+
+  // The action's default saves on every run, pull requests included.
+  assert.throws(check(cache(['cache-bin: "false"'])), /must save only on a push to main/);
+  assert.throws(check(cache(["save-if: true", 'cache-bin: "false"'])), /must save only on a push to main/);
+  // A ref test alone admits pull_request_target, whose ref is the base branch.
+  assert.throws(
+    check(cache(["save-if: ${{ github.ref == 'refs/heads/main' }}", 'cache-bin: "false"'])),
+    /must save only on a push to main/,
+  );
+  // Another step's input does not count for this one.
+  assert.throws(
+    check(
+      [`      - uses: actions/setup-node@${revision}`, "        with:", `          ${saveIf}`]
+        .concat(cache(['cache-bin: "false"']))
+        .join("\n"),
+    ),
+    /must save only on a push to main/,
+  );
+  assert.throws(check(cache([saveIf])), /must not cache installed tools/);
+  assert.throws(check(cache([saveIf, "cache-bin: true"])), /must not cache installed tools/);
+  // Every input outside the reviewed shape is refused, not judged: an expression hides a
+  // true value from a literal test, and the others change what is stored or where.
+  for (const input of [
+    'cache-workspace-crates: "true"',
+    "cache-workspace-crates: ${{ 'true' }}",
+    'cache-workspace-crates: "false"',
+    "cache-directories: ~/.cargo/bin",
+    "workspaces: . -> /tmp/elsewhere",
+    "cache-provider: warpbuild",
+    'cache-all-crates: "true"',
+    "shared-key: everything",
+  ]) {
+    assert.throws(check(cache([saveIf, 'cache-bin: "false"', input])), /outside the reviewed shape/, input);
+  }
+  // A step-level key counts as well as an input.
+  assert.throws(
+    check(
+      [`      - uses: Swatinem/rust-cache@${revision}`, "        env:", "          CARGO_HOME: /tmp/cargo"]
+        .concat(["        with:", `          ${saveIf}`, '          cache-bin: "false"'])
+        .join("\n"),
+    ),
+    /step key env is outside the reviewed shape/,
+  );
+  // GitHub owner names are case-insensitive, so spelling is no way around the check.
+  assert.throws(
+    check([`      - uses: swatinem/rust-cache@${revision}`, "        with:", '          cache-bin: "false"'].join("\n")),
+    /must save only on a push to main/,
+  );
+  // A flow-style step is valid YAML whose inputs the line reading cannot see.
+  assert.throws(
+    check(`      - { uses: Swatinem/rust-cache@${revision}, with: { ${saveIf}, cache-bin: "false" } }`),
+    /block style/,
+  );
+});
+
+test("the Rust cache step reader refuses every line it cannot read", () => {
+  const good = ['cache-bin: "false"', SAVE_IF_LINE];
+  const unreadable = /is not a plain, unquoted key: value line/;
+  const notScalar = /must be a one-line plain or quoted value/;
+
+  // The shape as ci.yml writes it, and the forms a reader must not trip over: a trailing
+  // comment, a quoted save-if, a comment and a blank line inside the step.
+  assert.doesNotThrow(checkRustCache(rustCacheStep(['cache-bin: "false" # off', SAVE_IF_LINE])));
+  assert.doesNotThrow(checkRustCache(rustCacheStep([`save-if: "${RUST_CACHE_SAVE_IF}"`, "cache-bin: 'false'"])));
+  assert.doesNotThrow(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        "        # Only main saves.",
+        "",
+        "        with:",
+        `          ${SAVE_IF_LINE}`,
+        "# A comment at the margin is still a comment.",
+        '          cache-bin: "false"',
+      ].join("\n"),
+    ),
+  );
+
+  // Review A1's five inputs. Each is valid YAML that a parser reads as a step outside the
+  // reviewed shape, and each passed while the reader skipped lines it did not recognise.
+  // A quoted input key: the parsed `with` turns cache-workspace-crates on.
+  assert.throws(checkRustCache(rustCacheStep([...good, '"cache-workspace-crates": "true"'])), unreadable);
+  // The reviewed inputs inside a block scalar, and no `with:` at all, so the action's
+  // defaults (save-if: true, cache-bin: true) apply.
+  assert.throws(
+    checkRustCache(
+      [
+        "      - name: |",
+        `          ${SAVE_IF_LINE}`,
+        '          cache-bin: "false"',
+        `        uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+      ].join("\n"),
+    ),
+    notScalar,
+  );
+  // A space before the colon: the parsed `with` carries cache-directories.
+  assert.throws(checkRustCache(rustCacheStep([...good, "cache-directories : ~/.cargo/bin"])), unreadable);
+  // A quoted step-level key holding a flow mapping: the parsed step carries `env`.
+  assert.throws(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        '        "env": { CARGO_HOME: /tmp/elsewhere }',
+        "        with:",
+        ...good.map((line) => `          ${line}`),
+      ].join("\n"),
+    ),
+    unreadable,
+  );
+  // A single-quoted input key and value.
+  assert.throws(checkRustCache(rustCacheStep([...good, "'cache-all-crates': 'true'"])), unreadable);
+
+  // The same holes by other spellings.
+  const values = [">", "|-", "{ a: b }", "[a, b]", "&anchor python", "*anchor", "!!str python"];
+  for (const value of [...values, '"unclosed', '"esc\\x61ped"']) {
+    assert.throws(checkRustCache(rustCacheStep([...good, `key: ${value}`])), notScalar, value);
+  }
+  // A merge key reads another mapping's entries into this one.
+  assert.throws(checkRustCache(rustCacheStep([...good, "<<: *defaults"])), unreadable);
+  // A tab in the indentation is not YAML indentation, and `key:value` is a scalar.
+  assert.throws(checkRustCache(rustCacheStep([...good, "\tkey: python"])), unreadable);
+  assert.throws(checkRustCache(rustCacheStep([...good, "key:python"])), unreadable);
+  // `with:` must open a block mapping: a flow mapping there is read by nothing else.
+  assert.throws(
+    checkRustCache(
+      [
+        `      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+        `        with: { ${SAVE_IF_LINE}, cache-bin: "false", cache-all-crates: "true" }`,
+      ].join("\n"),
+    ),
+    /with: must open a block mapping/,
+  );
+  // An input on its own deeper line, and a step key between step and input indentation.
+  assert.throws(
+    checkRustCache(rustCacheStep([...good, "  cache-all-crates: true"])),
+    /neither a step key nor a with: input/,
+  );
+  assert.throws(
+    checkRustCache(`${rustCacheStep(good)}\n         env: x`),
+    /neither a step key nor a with: input/,
+  );
+  // A key given twice: YAML parsers disagree on which one wins.
+  assert.throws(checkRustCache(rustCacheStep([...good, "save-if: true"])), /repeats save-if/);
+  assert.throws(checkRustCache(`${rustCacheStep(good)}\n        with:\n          key: x`), /repeats with/);
+  // No `with:` leaves the action's defaults, which save on every run and cache ~/.cargo/bin.
+  assert.throws(
+    checkRustCache(`      - uses: Swatinem/rust-cache@${RUST_CACHE_REVISION} # v2.9.3`),
+    /has no with: mapping/,
+  );
+  // A comment at the margin no longer ends the step early and hides the lines after it.
+  assert.throws(
+    checkRustCache(`${rustCacheStep(good)}\n# margin\n          cache-workspace-crates: "true"`),
+    /outside the reviewed shape/,
+  );
+  // A step whose `- ` stands alone, and a mention outside a block-style `uses:` line.
+  assert.throws(
+    checkRustCache(
+      ["      -", `        uses: Swatinem/rust-cache@${RUST_CACHE_REVISION}`, "        with:"]
+        .concat(good.map((line) => `          ${line}`))
+        .join("\n"),
+    ),
+    /block style/,
+  );
+  for (const line of [
+    `      - "uses": Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+    `      - uses : Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+    `      - name: x\n        'uses': Swatinem/rust-cache@${RUST_CACHE_REVISION}`,
+  ]) {
+    assert.throws(checkRustCache(line), /block style/, line);
+  }
+});
+
+test("a Rust cache step must pin the revision whose defaults were reviewed", () => {
+  // The shape leaves inputs out and so relies on this revision's defaults for them.
+  assert.match(RUST_CACHE_REVISION, /^[0-9a-f]{40}$/);
+  const step = (uses) =>
+    [`      - uses: ${uses}`, "        with:", `          ${SAVE_IF_LINE}`, '          cache-bin: "false"'].join("\n");
+  assert.doesNotThrow(checkRustCache(step(`Swatinem/rust-cache@${RUST_CACHE_REVISION}`)));
+  for (const uses of [
+    "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
+    "Swatinem/rust-cache@v2",
+    `Swatinem/rust-cache/sub@${RUST_CACHE_REVISION}`,
+    `someone/rust-cache@${RUST_CACHE_REVISION}`,
+  ]) {
+    assert.throws(checkRustCache(step(uses)), /must pin the reviewed revision/, uses);
+  }
+});
+
+test("a workflow without a pull_request trigger uses no cache at all", () => {
+  const revision = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  const release = (step) => `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+${step}
+      - run: cargo build --locked
+`;
+  const check = (step) => () =>
+    validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text: release(step) }]);
+  const refused = /without a pull_request trigger.*may not restore or save a cache/;
+
+  assert.doesNotThrow(
+    check(`      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: false`),
+  );
+  // The shape a pull-request workflow may use is still refused here: a run on main or a
+  // tag restores what the default branch saved, and a release would then ship code
+  // compiled by CI rather than built from its locked sources.
+  assert.throws(check(rustCacheStep(["cache-bin: \"false\"", SAVE_IF_LINE])), refused);
+  for (const step of [
+    `      - uses: actions/cache@${revision}`,
+    `      - uses: actions/cache/restore@${revision}`,
+    `      - uses: actions/setup-node@${revision}\n        with:\n          cache: npm`,
+    `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: true`,
+    `      - uses: astral-sh/setup-uv@${revision}\n        with:\n          enable-cache: auto`,
+  ]) {
+    assert.throws(check(step), refused, step);
+  }
+});
+
+// A hung release job would hold its runner for GitHub's six-hour default as surely as a
+// pull-request job, so the timeout rule reads every workflow, not only pull-request ones.
+test("every job of a workflow without a pull_request trigger sets a timeout", () => {
+  const release = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 1.0 min
+    steps:
+      - run: echo plan
+  # A comment at job indentation is not a job.
+  publish:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: echo publish
+`;
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text }]);
+  assert.doesNotThrow(check(release));
+  assert.throws(
+    check(release.replace("    timeout-minutes: 60\n", "")),
+    /release\.yml: job publish must set a timeout-minutes/,
+  );
+  // A step's timeout is not the job's.
+  const stepTimed = release
+    .replace("    timeout-minutes: 60\n", "")
+    .replace("      - run: echo publish", "      - run: echo publish\n        timeout-minutes: 5");
+  assert.throws(check(stepTimed), /job publish must set a timeout-minutes/);
+  assert.throws(check(release.replace("\n  publish:\n", '\n  "publish":\n')), /write each job's name unquoted/);
+  assert.throws(check(release.replace("\njobs:\n", "\njobs: # every job\n")), /write `jobs:` on a line of its own/);
+});
+
+// Every per-job rule reads a job's name at two spaces and its keys at four. A workflow in
+// another layout once yielded no jobs at all, and so passed every per-job rule.
+test("the job reader refuses a workflow whose jobs it cannot read", () => {
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/nightly.yml", text }]);
+  const layout = /indent each job's name two spaces under `jobs:` and its keys four/;
+  const nightly = `name: Nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: cargo test --locked --release -- --ignored
+`;
+  assert.doesNotThrow(check(nightly));
+  // Four-space YAML is valid and common; with no timeout, this job would hang for six hours.
+  const fourSpace = `name: Nightly
+on:
+    schedule:
+        - cron: "17 3 * * *"
+permissions:
+    contents: read
+cache-mode: none
+jobs:
+    soak:
+        runs-on: ubuntu-latest
+        steps:
+            - run: cargo test --locked --release -- --ignored
+`;
+  assert.throws(check(fourSpace), layout);
+  // A four-space job beside a two-space one is read as neither, not as the second alone.
+  assert.throws(check(nightly.replace("jobs:\n", "jobs:\n    hidden:\n        runs-on: ubuntu-latest\n")), layout);
+  // A name at two spaces with its keys at any other indentation.
+  for (const indent of ["   ", "      "]) {
+    assert.throws(check(nightly.replace(/^ {4}(?=\S)/gm, indent)), layout, JSON.stringify(indent));
+  }
+  // No job at all: nothing under `jobs:`, only a comment, or an empty flow mapping.
+  const header = nightly.slice(0, nightly.indexOf("jobs:\n") + "jobs:\n".length);
+  assert.throws(check(header), layout);
+  assert.throws(check(`${header}  # soak moved to ci.yml\n`), layout);
+  assert.throws(check(header.replace("jobs:\n", "jobs: {}\n")), /write `jobs:` on a line of its own/);
+  // A top-level key after `jobs:` ends the jobs; its lines are no job's keys.
+  const untimed = nightly.replace("    timeout-minutes: 30\n", "");
+  assert.throws(check(`${untimed}env:\n    timeout-minutes: 30\n`), /job soak must set a timeout-minutes/);
+  assert.throws(check(`${nightly}jobs:\n  other:\n    runs-on: ubuntu-latest\n`), /write `jobs:` once/);
+  // A pull-request workflow in four-space YAML is refused too, on whichever rule reads it first.
+  assert.throws(check(fourSpace.replace("    schedule:\n        - cron: \"17 3 * * *\"\n", "    pull_request:\n")));
+});
+
+// GitHub lists the keywords a job that calls a reusable workflow may use, and
+// `timeout-minutes` is not among them, so the called workflow's jobs carry the timeouts.
+test("a job that calls a reusable workflow sets no timeout and calls one this check reads", () => {
+  const revision = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  const caller = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo plan
+  build:
+    needs: plan
+    uses: ./.github/workflows/build.yml
+    with:
+      publish: false
+`;
+  const called = `name: Build
+on:
+  workflow_call:
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: cargo build --locked
+`;
+  const check = (callerText, calledText = called) => () =>
+    validateWorkflowSecurity([
+      { path: ".github/workflows/release.yml", text: callerText },
+      { path: ".github/workflows/build.yml", text: calledText },
+    ]);
+  assert.doesNotThrow(check(caller));
+  assert.throws(
+    check(caller.replace("    uses: ./.github/workflows/build.yml\n", "$&    timeout-minutes: 20\n")),
+    /job build calls a reusable workflow, where GitHub allows no timeout-minutes/,
+  );
+  // The called workflow's jobs are held to the rule in its own file.
+  assert.throws(check(caller, called.replace("    timeout-minutes: 20\n", "")), /build\.yml: job build must set a timeout-minutes/);
+  // A workflow this check does not read could hold untimed jobs, so a call names one it reads.
+  for (const target of [
+    `octo-org/shared/.github/workflows/build.yml@${revision}`,
+    "./.github/workflows/missing.yml",
+    '"./.github/workflows/build.yml"',
+  ]) {
+    assert.throws(
+      check(caller.replace("./.github/workflows/build.yml", target)),
+      /job build may call only a workflow in this repository's \.github\/workflows/,
+      target,
+    );
+  }
+  // A pull-request workflow's rules read only its own file, so it calls no other.
+  const pullRequest = `name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+      - run: node --test scripts/check-supply-chain.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+  build:
+    needs: supply-chain
+    uses: ./.github/workflows/build.yml
+`;
+  assert.throws(
+    () =>
+      validateWorkflowSecurity([
+        { path: ".github/workflows/ci.yml", text: pullRequest },
+        { path: ".github/workflows/build.yml", text: called },
+      ]),
+    /ci\.yml: job build calls a reusable workflow, which the pull-request rules would not read/,
+  );
+});
+
+// GitHub enforces `cache-mode` with scoped cache tokens, so `none` holds even where the
+// text rules above could be talked past.
+test("a workflow without a pull_request trigger has GitHub refuse every cache too", () => {
+  const release = `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+cache-mode: none # GitHub refuses every cache restore and save
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: cargo build --locked
+`;
+  const check = (text) => () => validateWorkflowSecurity([{ path: ".github/workflows/release.yml", text }]);
+  const refused = /must set `cache-mode: none` at its top level, and no job may set another/;
+  assert.doesNotThrow(check(release));
+  assert.throws(check(release.replace(/^cache-mode: .*\n/m, "")), refused);
+  for (const mode of ["read", "write", '"none"']) {
+    assert.throws(check(release.replace("cache-mode: none", `cache-mode: ${mode}`)), refused, mode);
+  }
+  assert.throws(check(release.replace("    timeout-minutes: 10\n", "$&    cache-mode: write\n")), refused);
 });
 
 test("every provenance job runs the supply-chain tests make supply-chain runs", () => {
