@@ -249,7 +249,7 @@ changes what a walk records or which system calls a report makes passes before m
 ### CI Runs and Caches
 
 A new push to a pull request cancels that pull request’s older CI run; a run on `main`
-is never cancelled or replaced.
+is never cancelled or replaced, and `release.yml` never cancels a run in progress.
 Every push still starts the whole matrix, macOS and Windows included, so push a branch,
 and each layer of a stack, when its commits are ready rather than one commit at a time.
 The jobs that compile restore third-party dependency builds that only a push to `main`

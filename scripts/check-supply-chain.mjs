@@ -282,6 +282,13 @@ export function parseActionUses(workflows) {
 export const RUST_CACHE_SAVE_IF = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
 
 /**
+ * Every key a Rust cache step may carry: the step's own, and the action inputs reviewed
+ * for it. The action's defaults for the inputs left out keep workspace crates out
+ * (`cache-workspace-crates: false`) and store in GitHub's cache (`cache-provider: github`).
+ */
+const RUST_CACHE_STEP_KEYS = new Set(["name", "id", "uses", "with", "key", "save-if", "cache-bin"]);
+
+/**
  * The lines of the workflow step that the `uses:` line at `index` belongs to.
  *
  * The step starts at the nearest `- ` left of that `uses:` (the same line when the step
@@ -324,6 +331,11 @@ function stepLines(lines, index) {
  * stand in for the checkout. What remains is third-party dependency builds keyed by the
  * lockfile and toolchain, which cargo rebuilds when they do not match: a hit, a miss, or
  * an eviction changes how long a job takes and never what it checks.
+ *
+ * Any key outside RUST_CACHE_STEP_KEYS is refused rather than judged. An expression can
+ * turn `cache-workspace-crates` on where no literal test sees it, and `cache-directories`,
+ * `workspaces`, and `cache-provider` change what is stored or where, so the reviewed
+ * shape is the whole shape.
  */
 function validateRustCacheSteps(workflowPath, text) {
   const lines = text.split("\n");
@@ -346,8 +358,13 @@ function validateRustCacheSteps(workflowPath, text) {
     if (!/^(?:false|"false"|'false')$/.test(inputs.get("cache-bin") ?? "")) {
       fail(`${workflowPath}: Swatinem/rust-cache must not cache executables (cache-bin: "false")`);
     }
-    if (/^["']?true["']?$/i.test(inputs.get("cache-workspace-crates") ?? "")) {
-      fail(`${workflowPath}: Swatinem/rust-cache must not cache the workspace crates`);
+    for (const key of inputs.keys()) {
+      if (!RUST_CACHE_STEP_KEYS.has(key)) {
+        fail(
+          `${workflowPath}: Swatinem/rust-cache step key ${key} is outside the reviewed shape ` +
+            `(${[...RUST_CACHE_STEP_KEYS].join(", ")})`,
+        );
+      }
     }
   }
   // A flow-style step (`- { uses: ..., with: { ... } }`) is valid YAML that the line

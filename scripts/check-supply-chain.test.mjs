@@ -363,9 +363,28 @@ ${step}
   );
   assert.throws(check(cache([saveIf])), /must not cache executables/);
   assert.throws(check(cache([saveIf, "cache-bin: true"])), /must not cache executables/);
+  // Every input outside the reviewed shape is refused, not judged: an expression hides a
+  // true value from a literal test, and the others change what is stored or where.
+  for (const input of [
+    'cache-workspace-crates: "true"',
+    "cache-workspace-crates: ${{ 'true' }}",
+    'cache-workspace-crates: "false"',
+    "cache-directories: ~/.cargo/bin",
+    "workspaces: . -> /tmp/elsewhere",
+    "cache-provider: warpbuild",
+    'cache-all-crates: "true"',
+    "shared-key: everything",
+  ]) {
+    assert.throws(check(cache([saveIf, 'cache-bin: "false"', input])), /outside the reviewed shape/, input);
+  }
+  // A step-level key counts as well as an input.
   assert.throws(
-    check(cache([saveIf, 'cache-bin: "false"', 'cache-workspace-crates: "true"'])),
-    /must not cache the workspace crates/,
+    check(
+      [`      - uses: Swatinem/rust-cache@${revision}`, "        env:", "          CARGO_HOME: /tmp/cargo"]
+        .concat(["        with:", `          ${saveIf}`, '          cache-bin: "false"'])
+        .join("\n"),
+    ),
+    /step key env is outside the reviewed shape/,
   );
   // GitHub owner names are case-insensitive, so spelling is no way around the check.
   assert.throws(
