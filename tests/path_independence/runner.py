@@ -29,7 +29,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -58,17 +58,27 @@ PY_FDU_ERROR, PY_REFUSED, PY_UNEXPECTED = 1, 2, 3
 INDEX_ROUTES = ("py-open", "py-scan")
 VerdictKind = Literal["same", "stale", "refused", "differs", "outcome_class"]
 ALLOWED: frozenset[str] = frozenset({"same", "stale", "refused"})
+# Under `FDU_COUNTERS=1`, fdu appends a counter report to stderr as it exits. The report
+# begins with this heading, and its `file opens` row counts the content files analyzers
+# opened.
+COUNTERS_HEADING = "[filesystem operations]"
+_FILE_OPENS = re.compile(r"^\s+file opens\s+(\d+)\s*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
 class Invocation:
-    """What one fdu run returned, on either surface."""
+    """What one fdu run returned, on either surface.
+
+    `file_opens` counts the content files the run opened, from its counter report, when
+    it was asked with counters on; it is None otherwise.
+    """
 
     route: str
     command: str
     exit: int
     stderr: str
     answer: dict[str, Any] | None
+    file_opens: int | None = None
 
     @property
     def outcome(self) -> Outcome:
@@ -577,6 +587,29 @@ def content_tier_source(invocation: Invocation) -> str | None:
     return ((provenance.get("tiers") or {}).get("content") or {}).get("source")
 
 
+def reuse_verdict(invocation: Invocation) -> Verdict:
+    """Whether a run asked with counters on reused every stored record and read no file.
+
+    `revalidated` says the content tier came from the sidecar, but not that no record was
+    read again, so the run's own count of content files opened decides that; a run with
+    no count proves nothing.
+    """
+    source = content_tier_source(invocation)
+    if source != "revalidated":
+        return Verdict(
+            "differs",
+            ("provenance.tiers.content.source",),
+            (f"expected revalidated, got {source}",),
+        )
+    if invocation.file_opens != 0:
+        return Verdict(
+            "differs",
+            ("<counters:file opens>",),
+            (f"expected no content file opened, got {invocation.file_opens}",),
+        )
+    return Verdict("same")
+
+
 def analyzed_units(invocation: Invocation) -> set[str]:
     """The analyzer units a run enabled, as its own `request.analyze` states them.
 
@@ -610,18 +643,39 @@ def _cache_env(xdg: Path) -> dict[str, str]:
     return dict(os.environ, XDG_CACHE_HOME=str(xdg), FDU_CACHE_DIR=str(xdg / "fdu"))
 
 
+def split_counters(stderr: str) -> tuple[str, int | None]:
+    """Stderr without the counter report, and the content files that report says were opened.
+
+    The report is the tail of stderr, so what precedes it is what the run itself printed,
+    and a failure is compared on that alone. None when no report says how many were opened.
+    """
+    head, heading, report = stderr.partition(COUNTERS_HEADING)
+    if not heading:
+        return stderr, None
+    opens = _FILE_OPENS.search(report)
+    return head, int(opens.group(1)) if opens else None
+
+
 def run_cli(
     surfaces: Surfaces,
     root: Path | list[Path],
     request: matrix.Spec,
     policy: str,
     xdg: Path,
+    *,
+    counters: bool = False,
 ) -> Invocation:
-    """Ask `request` on the command line, over one root or, given a list, several."""
+    """Ask `request` on the command line, over one root or, given a list, several.
+
+    With `counters`, the run's counter report is read for the content files it opened.
+    """
     roots = root if isinstance(root, list) else [root]
     argv = [str(surfaces.fdu_bin), *map(str, roots), "--format", "json"]
     argv += [*matrix.cache_args(policy), *matrix.cli_args(request)]
-    done = subprocess.run(argv, capture_output=True, text=True, env=_cache_env(xdg), check=False)
+    env = _cache_env(xdg)
+    if counters:
+        env["FDU_COUNTERS"] = "1"
+    done = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
     try:
         answer = json.loads(done.stdout)
     except json.JSONDecodeError:
@@ -632,7 +686,12 @@ def run_cli(
         else [ROOT_PLACEHOLDER]
     )
     command = " ".join([*argv[:1], *named, *argv[1 + len(roots) :]])
-    return Invocation(matrix.CLI_ROUTE, command, done.returncode, done.stderr.strip(), answer)
+    if counters:
+        command = "FDU_COUNTERS=1 " + command
+    stderr, file_opens = split_counters(done.stderr)
+    return Invocation(
+        matrix.CLI_ROUTE, command, done.returncode, stderr.strip(), answer, file_opens
+    )
 
 
 def watch_can_serve(request: matrix.Spec, policy: str) -> bool:
@@ -1186,11 +1245,13 @@ class MatrixRun:
         Each analyzer unit keeps its own content sidecar, so a run of one unit neither
         evicts nor replaces another's records. After the history, a reader every unit of
         which some step enabled must be served under `--stale-ok`, and under `auto` must
-        report its content tier `revalidated`, every record reused and no file read.
-        Every reader, covered or not, must equal its cold answer: an uncovered one joins
-        cached units to the ones it reads, and that join is what this holds to the cold
-        answer. Units are each run's own `request.analyze`, never its arguments, so a
-        unit a content view implied counts as one an analyzer named.
+        report its content tier `revalidated` and, by its own counter report, open no
+        content file: the tier names how the records were produced, and only the count
+        shows that none was read again. Every reader, covered or not, must equal its cold
+        answer: an uncovered one joins cached units to the ones it reads, and that join is
+        what this holds to the cold answer. Units are each run's own `request.analyze`,
+        never its arguments, so a unit a content view implied counts as one an analyzer
+        named.
         """
         cases = [
             (history_id, reader_id)
@@ -1225,17 +1286,14 @@ class MatrixRun:
                         verdict = Verdict("outcome_class", ("<history:not-complete>",))
                         results.append(CaseResult(key, verdict, oracle, unfinished, history))
                         continue
-                    measured = run_cli(self.surfaces, self.facts.root, reader, policy, xdg)
+                    reuses = policy == "auto" and covered
+                    measured = run_cli(
+                        self.surfaces, self.facts.root, reader, policy, xdg, counters=reuses
+                    )
                     must_serve = covered and policy == matrix.STALE_OK
                     verdict = compare(oracle, measured, policy=policy, must_serve=must_serve)
-                    source = content_tier_source(measured)
-                    reused = source == "revalidated"
-                    if policy == "auto" and covered and verdict.kind == "same" and not reused:
-                        verdict = Verdict(
-                            "differs",
-                            ("provenance.tiers.content.source",),
-                            (f"expected revalidated, got {source}",),
-                        )
+                    if reuses and verdict.kind == "same":
+                        verdict = reuse_verdict(measured)
                     results.append(CaseResult(key, verdict, oracle, measured, history))
                 return results
             finally:
@@ -1395,7 +1453,7 @@ def _rerooted(invocation: Invocation, actual: Path) -> Invocation:
     stderr = invocation.stderr
     for spelling in sorted(spellings, key=len, reverse=True):
         stderr = stderr.replace(spelling, ROOT_PLACEHOLDER)
-    return Invocation(invocation.route, invocation.command, invocation.exit, stderr, None)
+    return replace(invocation, stderr=stderr)
 
 
 def write_diffs(result: RunResult, keys: set[str], out: Path) -> None:

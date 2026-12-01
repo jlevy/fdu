@@ -29,6 +29,7 @@ from runner import (
     merged_facts,
     normalize,
     several_facts,
+    split_counters,
 )
 
 
@@ -53,8 +54,14 @@ def answer(**overrides: Any) -> dict[str, Any]:
     return base
 
 
-def cli(result: dict[str, Any] | None, *, exit: int = 0, stderr: str = "") -> Invocation:
-    return Invocation("cli-report", "fdu", exit, stderr, result)
+def cli(
+    result: dict[str, Any] | None,
+    *,
+    exit: int = 0,
+    stderr: str = "",
+    file_opens: int | None = None,
+) -> Invocation:
+    return Invocation("cli-report", "fdu", exit, stderr, result, file_opens)
 
 
 class WatchEligibilityTests(unittest.TestCase):
@@ -591,12 +598,19 @@ class CompareTests(unittest.TestCase):
             asked = {"scope": {"read_controls": True}, "analyze": units[request], "views": []}
             return answer(request=asked, provenance=provenance)
 
-        def cache(evicts: bool) -> Any:
+        counted: list[str] = []
+
+        def cache(evicts: bool, rereads: bool = False) -> Any:
             """A fake `run_cli` over one cache home per case: a unit set per analyzer
-            unit, or, with `evicts`, one set per request that the next run replaces."""
+            unit, or, with `evicts`, one set per request that the next run replaces.
+            With `rereads`, a served run still says `revalidated` but opens its files."""
             held: dict[Path, set[str]] = {}
 
-            def run(_s: Any, _root: Any, spec: Any, policy: str, xdg: Path) -> Invocation:
+            def run(
+                _s: Any, _root: Any, spec: Any, policy: str, xdg: Path, *, counters: bool = False
+            ) -> Invocation:
+                if counters:
+                    counted.append(policy)
                 request = named[id(spec)]
                 wanted = set(units[request])
                 stored = held.setdefault(xdg, set())
@@ -610,7 +624,8 @@ class CompareTests(unittest.TestCase):
                 held[xdg] = wanted if evicts else stored | wanted
                 tiers = {"content": {"source": "revalidated" if served else "scanned"}}
                 provenance = {"source": "warm_revalidate", "freshness": "fresh", "tiers": tiers}
-                return cli(body(request, provenance))
+                opens = 0 if served and not rereads else 2
+                return cli(body(request, provenance), file_opens=opens if counters else None)
 
             return run
 
@@ -627,6 +642,8 @@ class CompareTests(unittest.TestCase):
                 healthy = run.phase_units()
             with patch("runner.run_cli", side_effect=cache(evicts=True)):
                 evicting = run.phase_units()
+            with patch("runner.run_cli", side_effect=cache(evicts=False, rereads=True)):
+                rereading = run.phase_units()
 
         histories, readers = len(matrix.UNIT_HISTORIES), len(matrix.UNIT_READERS)
         # Each reader after each history, under --stale-ok and then auto.
@@ -658,6 +675,40 @@ class CompareTests(unittest.TestCase):
                 if not case.verdict.allowed
             )
         )
+        # Only a covered reader under auto is asked with counters on, and a cache that
+        # says `revalidated` yet opens content files fails every such reader, by its count.
+        self.assertIn("auto", counted)
+        self.assertNotIn(matrix.STALE_OK, counted)
+        covered = {
+            case.key
+            for case in healthy
+            if case.key.startswith("units/cli-report/stale-ok/") and case.verdict.kind == "same"
+        }
+        reread = {case.key for case in rereading if not case.verdict.allowed}
+        self.assertTrue(covered)
+        self.assertEqual(reread, {key.replace("/stale-ok/", "/auto/") for key in covered})
+        self.assertTrue(
+            all(
+                case.verdict.paths == ("<counters:file opens>",)
+                for case in rereading
+                if not case.verdict.allowed
+            )
+        )
+
+    def test_the_counter_report_is_split_from_what_the_run_printed(self) -> None:
+        report = (
+            "[filesystem operations]\n"
+            "  directory opens                                      1\n"
+            "  file opens                                           3\n"
+            "  file read calls                                      3\n\n"
+            "[memory]\n"
+            "  allocations                                       1318\n"
+        )
+        self.assertEqual(split_counters("fdu: refused\n" + report), ("fdu: refused\n", 3))
+        self.assertEqual(split_counters(report), ("", 3))
+        self.assertEqual(split_counters("fdu: refused"), ("fdu: refused", None))
+        headed = "[filesystem operations]\n  directory opens  1\n"
+        self.assertEqual(split_counters(headed), ("", None))
 
     def test_an_answer_where_cold_refused_is_an_outcome_difference(self) -> None:
         refused = cli(None, exit=2, stderr="fdu: requires content analysis")
