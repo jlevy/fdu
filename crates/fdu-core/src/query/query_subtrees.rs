@@ -52,6 +52,19 @@ pub(super) fn with_candidate<T>(
     let portable =
         (identity == NameIdentity::Portable).then(|| crate::opened::read::portable_path(path));
     let relative = portable.as_ref().map_or(path, |path| Path::new(path.as_str()));
+    with_spelled_candidate(relative, kind, attrs, times, ignored, evaluate)
+}
+
+/// [`with_candidate`] for a caller that already holds the path in the spelling the
+/// selection reads, so it is neither escaped again nor copied.
+pub(super) fn with_spelled_candidate<T>(
+    relative: &Path,
+    kind: EntryKind,
+    attrs: Attrs,
+    times: Times,
+    ignored: bool,
+    evaluate: impl FnOnce(Candidate<'_>) -> T,
+) -> T {
     let name = relative.file_name().unwrap_or_default().to_string_lossy();
     evaluate(Candidate {
         relative,

@@ -231,16 +231,26 @@ fn family_from_name(name: &str) -> Option<ContentFamily> {
 /// One rule's identity, after its keys have been indexed.
 ///
 /// Extensions and filenames are not retained: they exist to build the two indexes, and
-/// the cascade reads the indexes rather than the lists. `Cow` lets the compiled default
-/// borrow all rendered rule text while a caller-supplied registry owns its text.
+/// the cascade reads the indexes rather than the lists. The identities a classification
+/// reports are shared, so every name a rule classifies points at the rule's one copy
+/// rather than copying it; `Cow` lets the compiled default borrow its shebangs while a
+/// caller-supplied registry owns its own.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct TypeRule {
-    id: Cow<'static, str>,
+    id: Arc<str>,
     family: ContentFamily,
-    display_family: Option<Cow<'static, str>>,
-    display_group: Option<Cow<'static, str>>,
+    display_family: Option<Arc<str>>,
+    display_group: Option<Arc<str>>,
     shebangs: Vec<Cow<'static, str>>,
     priority: u16,
+}
+
+/// One declared extension: the rule it selects, and its dotted spelling, shared by every
+/// classification that reports it as a canonical or logical extension.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct DeclaredExtension {
+    rule: u32,
+    dotted: Arc<str>,
 }
 
 /// One ordered browsing group from a File Rollup registry.
@@ -306,13 +316,17 @@ impl TypeFamily {
 }
 
 /// Registry-derived portable identity for one basename.
+///
+/// Every identity it holds is the registry's own shared string, and so is a logical
+/// extension the registry declares: classifying a name copies only a logical extension no
+/// rule declares.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NameClassification {
-    logical_extension: Option<String>,
-    canonical_extension: Option<String>,
-    kind_id: Option<String>,
-    family_id: Option<String>,
-    group_id: Option<String>,
+    logical_extension: Option<Arc<str>>,
+    canonical_extension: Option<Arc<str>>,
+    kind_id: Option<Arc<str>>,
+    family_id: Option<Arc<str>>,
+    group_id: Option<Arc<str>>,
     content_family: ContentFamily,
 }
 
@@ -353,7 +367,7 @@ impl NameClassification {
 /// The registry is a *value*, not a compiled-in table, so a consumer whose taxonomy
 /// differs from this repository's can supply its own without rebuilding the crate or
 /// reclassifying in its own language. The compiled default stays the default and the fast
-/// path: no file to find, no startup parse, and all compiled rule text is borrowed.
+/// path: no file to find, no startup parse, and no rule text copied per classified name.
 ///
 /// Its `fingerprint` is what makes a rule change safe. A snapshot and a content sidecar
 /// both record the fingerprint of the registry that produced them, and both refuse a
@@ -364,8 +378,11 @@ pub struct TypeRegistry {
     rules: Vec<TypeRule>,
     /// Exact-basename lookup table storing indexes into `rules`.
     by_filename: HashMap<Cow<'static, str>, u32>,
-    /// Extension lookup table storing indexes into `rules`.
-    by_extension: HashMap<Cow<'static, str>, u32>,
+    /// Extension lookup table storing indexes into `rules` and each dotted spelling.
+    by_extension: HashMap<Cow<'static, str>, DeclaredExtension>,
+    /// The group a File Rollup registry reports for a name no rule claims: its `other`
+    /// group, when it has one.
+    fallback_group: Option<Arc<str>>,
     groups: Vec<TypeGroup>,
     families: Vec<TypeFamily>,
     registry_revision: Option<u32>,
@@ -448,15 +465,15 @@ impl TypeRegistry {
                 .kinds
                 .iter()
                 .map(|kind| TypeRule {
-                    id: Cow::Owned(kind.id.clone()),
+                    id: Arc::from(kind.id.as_str()),
                     family: family_from_name(&kind.content_family)
                         .expect("validated content family"),
                     display_family: (!kind.family.is_empty())
-                        .then(|| Cow::Owned(kind.family.clone())),
-                    display_group: Some(Cow::Owned(if kind.group.is_empty() {
-                        family_groups[&kind.family.as_str()].to_string()
+                        .then(|| Arc::from(kind.family.as_str())),
+                    display_group: Some(Arc::from(if kind.group.is_empty() {
+                        family_groups[&kind.family.as_str()]
                     } else {
-                        kind.group.clone()
+                        kind.group.as_str()
                     })),
                     shebangs: kind.shebangs.iter().cloned().map(Cow::Owned).collect(),
                     priority: kind.priority,
@@ -468,6 +485,10 @@ impl TypeRegistry {
                 parsed.kinds.iter().map(|kind| kind.extensions.iter().cloned().map(Cow::Owned)),
                 file_rollup_manifest::fingerprint(&parsed),
             );
+            registry.fallback_group = groups
+                .iter()
+                .find(|group| group.id == "other")
+                .map(|group| Arc::from(group.id.as_str()));
             registry.groups = groups;
             registry.families = families;
             registry.registry_revision = Some(parsed.revision);
@@ -479,7 +500,7 @@ impl TypeRegistry {
         let rules = parsed
             .iter()
             .map(|rule| TypeRule {
-                id: Cow::Owned(rule.id.clone()),
+                id: Arc::from(rule.id.as_str()),
                 family: family_from_name(&rule.family).expect("validated family"),
                 display_family: None,
                 display_group: None,
@@ -499,7 +520,7 @@ impl TypeRegistry {
         let rules = GENERATED_RULES
             .iter()
             .map(|rule| TypeRule {
-                id: Cow::Borrowed(rule.id),
+                id: Arc::from(rule.id),
                 family: rule.family,
                 display_family: None,
                 display_group: None,
@@ -523,11 +544,18 @@ impl TypeRegistry {
         fingerprint: u64,
     ) -> Self {
         let by_filename = index_keys(filenames);
-        let by_extension = index_keys(extensions);
+        let by_extension = index_keys(extensions)
+            .into_iter()
+            .map(|(key, rule)| {
+                let dotted = Arc::from(format!(".{key}"));
+                (key, DeclaredExtension { rule, dotted })
+            })
+            .collect();
         Self {
             rules,
             by_filename,
             by_extension,
+            fallback_group: None,
             groups: Vec::new(),
             families: Vec::new(),
             registry_revision: None,
@@ -610,14 +638,17 @@ impl TypeRegistry {
     /// Held inline rather than allocated, because every classified file asks and most
     /// files in a tree match nothing; see [`InlineExtension`].
     fn extension_match(&self, name: &OsStr) -> Option<(InlineExtension, &TypeRule)> {
-        let logical = InlineExtension::logical(name)?;
-        let key =
-            logical.as_str().strip_prefix('.').expect("a logical extension starts with a dot");
-        if let Some(rule) = self.by_extension(key) {
-            return Some((logical, rule));
-        }
-        let (_, suffix) = key.rsplit_once('.')?;
-        self.by_extension(suffix).map(|rule| (InlineExtension::dotted(suffix), rule))
+        let declared = self.declared_match(&InlineExtension::logical(name)?)?;
+        Some((InlineExtension::dotted(&declared.dotted[1..]), &self.rules[declared.rule as usize]))
+    }
+
+    /// The declaration a logical extension matches: the whole logical extension first,
+    /// then its final component.
+    fn declared_match(&self, logical: &InlineExtension) -> Option<&DeclaredExtension> {
+        let key = logical.key();
+        self.by_extension
+            .get(key)
+            .or_else(|| key.rsplit_once('.').and_then(|(_, suffix)| self.by_extension.get(suffix)))
     }
 
     /// Every stable type identifier it can produce, in manifest order.
@@ -626,50 +657,59 @@ impl TypeRegistry {
     }
 
     /// Classify one basename into portable File Rollup identity without opening a file.
+    ///
+    /// Every string it reports is shared with the registry, except a logical extension no
+    /// rule declares, which is the one copy classifying a name can make.
     pub fn classify_name(&self, name: &OsStr) -> NameClassification {
-        let logical_extension = logical_ext(name);
+        let logical = InlineExtension::logical(name);
         let filename_rule = name.to_str().and_then(|name| self.by_filename(name));
-        let extension_match = filename_rule.is_none().then(|| self.extension_match(name));
-        let (canonical_extension, rule) = match (filename_rule, extension_match.flatten()) {
-            (Some(rule), _) => (None, Some(rule)),
-            (None, Some((extension, rule))) => (Some(extension.as_str().to_string()), Some(rule)),
-            (None, None) => (None, None),
-        };
-        let fallback_group = self
-            .registry_revision
-            .is_some()
-            .then(|| self.groups.iter().find(|group| group.id == "other"))
-            .flatten()
-            .map(|group| group.id.clone());
+        let declared = filename_rule
+            .is_none()
+            .then(|| logical.as_ref().and_then(|logical| self.declared_match(logical)))
+            .flatten();
+        let rule =
+            filename_rule.or_else(|| declared.map(|declared| &self.rules[declared.rule as usize]));
+        let logical_extension = logical.map(|logical| {
+            self.by_extension
+                .get(logical.key())
+                .map_or_else(|| Arc::from(logical.as_str()), |exact| Arc::clone(&exact.dotted))
+        });
         NameClassification {
             logical_extension,
-            canonical_extension,
-            kind_id: rule.map(|rule| rule.id.to_string()),
-            family_id: rule.and_then(|rule| rule.display_family.as_ref().map(ToString::to_string)),
+            canonical_extension: declared.map(|declared| Arc::clone(&declared.dotted)),
+            kind_id: rule.map(|rule| Arc::clone(&rule.id)),
+            family_id: rule.and_then(|rule| rule.display_family.clone()),
             group_id: rule
-                .and_then(|rule| rule.display_group.as_ref().map(ToString::to_string))
-                .or(fallback_group),
+                .and_then(|rule| rule.display_group.clone())
+                .or_else(|| self.fallback_group.clone()),
             content_family: rule.map_or(ContentFamily::Unknown, |rule| rule.family),
         }
     }
 
     fn by_filename(&self, name: &str) -> Option<&TypeRule> {
-        self.by_filename
-            .get(name)
-            .or_else(|| {
-                self.case_insensitive_filenames
-                    .then(|| name.to_ascii_lowercase())
-                    .and_then(|name| self.by_filename.get(name.as_str()))
-            })
-            .map(|index| &self.rules[*index as usize])
-    }
-
-    fn by_extension(&self, key: &str) -> Option<&TypeRule> {
-        self.by_extension.get(key).map(|index| &self.rules[*index as usize])
+        let index = self.by_filename.get(name).or_else(|| {
+            // A File Rollup registry also matches the name folded to lowercase. Folding a
+            // name with no ASCII capital changes nothing, so that name has already missed.
+            // Any other is folded on the stack rather than in a copy allocated for every
+            // file a registry misses. The buffer holds any name of at most 255 bytes, which
+            // is every name on Linux; a longer one, which an NTFS name of 255 UTF-16 units
+            // can be, is folded in a copy.
+            if !self.case_insensitive_filenames || !name.bytes().any(|b| b.is_ascii_uppercase()) {
+                return None;
+            }
+            let mut buffer = [0_u8; 255];
+            let Some(folded) = buffer.get_mut(..name.len()) else {
+                return self.by_filename.get(name.to_ascii_lowercase().as_str());
+            };
+            folded.copy_from_slice(name.as_bytes());
+            folded.make_ascii_lowercase();
+            self.by_filename.get(std::str::from_utf8(folded).expect("ASCII folding keeps UTF-8"))
+        })?;
+        Some(&self.rules[*index as usize])
     }
 
     fn by_id(&self, id: &str) -> Option<&TypeRule> {
-        self.rules.iter().find(|rule| rule.id == id)
+        self.rules.iter().find(|rule| &*rule.id == id)
     }
 }
 
@@ -1203,6 +1243,11 @@ impl InlineExtension {
     fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).expect("an eligible extension is ASCII")
     }
+
+    /// The extension without its leading dot, as declarations are keyed.
+    fn key(&self) -> &str {
+        self.as_str().strip_prefix('.').expect("an extension starts with a dot")
+    }
 }
 
 #[cfg(test)]
@@ -1244,15 +1289,19 @@ mod tests {
         }
         /// One tier's key accessor, named so the array below stays readable.
         type KeysOf = fn(&ManifestRule) -> &Vec<String>;
-        let tiers: [(KeysOf, _); 2] =
-            [(filenames, &registry.by_filename), (extensions, &registry.by_extension)];
-        for (keys_of, table) in tiers {
+        /// One tier's lookup, from a key to the index of the rule it resolves to.
+        type RuleOf<'a> = &'a dyn Fn(&str) -> u32;
+        let filename_rule = |key: &str| registry.by_filename[key];
+        let extension_rule = |key: &str| registry.by_extension[key].rule;
+        let tiers: [(KeysOf, RuleOf<'_>); 2] =
+            [(filenames, &filename_rule), (extensions, &extension_rule)];
+        for (keys_of, rule_of) in tiers {
             let mut checked = 0;
             for expected in rules {
                 for key in keys_of(expected) {
-                    let indexed = &registry.rules[table[key.as_str()] as usize];
+                    let indexed = &registry.rules[rule_of(key) as usize];
                     assert_eq!(
-                        indexed.id, expected.id,
+                        &*indexed.id, expected.id,
                         "{label}: key {key:?} resolves to {:?}, expected {:?}",
                         indexed.id, expected.id
                     );
@@ -1426,6 +1475,9 @@ priority = 100
         assert_eq!(source_map.logical_extension(), Some(".js.map"));
         assert_eq!(source_map.canonical_extension(), Some(".js.map"));
 
+        for spelling in ["makefile", "MAKEFILE", "MakeFile"] {
+            assert_eq!(registry.classify_name(OsStr::new(spelling)).kind_id(), Some("make"));
+        }
         let makefile = registry.classify_name(OsStr::new("Makefile"));
         assert_eq!(makefile.kind_id(), Some("make"));
         assert_eq!(makefile.family_id(), None);
@@ -1489,11 +1541,12 @@ priority = 100
         assert_ne!(as_extension.fingerprint(), as_filename.fingerprint());
     }
 
-    /// One registry written as schema 3 and as schema 4 is one classification. Schema 4
-    /// adds icons, and the same revision repaints a family; neither changes what a file
-    /// is, so a snapshot recorded under either document is served under the other.
+    /// One registry written as schema 3, 4, or 5 is one classification. Schema 4 adds
+    /// icons, schema 5 a chroma ratio, and the same revision repaints a family; none of
+    /// that changes what a file is, so a snapshot recorded under any of the documents is
+    /// served under the others.
     #[test]
-    fn a_schema_three_registry_and_its_schema_four_repaint_share_one_identity() {
+    fn a_registry_written_in_each_schema_and_repainted_shares_one_identity() {
         let registry = |schema: u32, group_icon: &str, hue: &str, family_icon: &str| {
             TypeRegistry::from_manifest(&format!(
                 "schema_version = {schema}\nregistry_revision = 3\nmax_extension_components = 2\n\n\
@@ -1514,11 +1567,21 @@ priority = 100
             "deviation = \"\"\"Moved off svelte's hue.\"\"\"\nicon = \"fileText\"",
         );
 
+        let five = registry(
+            5,
+            "icon = \"alignLeft\"",
+            "52.3",
+            "deviation = \"\"\"Moved off svelte's hue.\"\"\"\nicon = \"fileText\"\nchroma_ratio = 0.4",
+        );
+
         assert_eq!(three.fingerprint(), four.fingerprint());
+        assert_eq!(three.fingerprint(), five.fingerprint());
         assert_eq!(three.registry_revision(), four.registry_revision());
+        assert_eq!(three.registry_revision(), five.registry_revision());
         let swift = OsStr::new("App.swift");
         assert_eq!(three.classify_name(swift).family_id(), Some("swift"));
         assert_eq!(four.classify_name(swift).family_id(), Some("swift"));
+        assert_eq!(five.classify_name(swift).family_id(), Some("swift"));
     }
 
     /// A name that is not valid UTF-8 must classify as unknown, as it did when the tier
