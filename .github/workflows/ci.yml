@@ -408,9 +408,11 @@ jobs:
     name: Source distribution on Rust ${{ matrix.toolchain }}
     needs: supply-chain
     runs-on: ubuntu-latest
-    # Each leg took about 1.5 minutes (run 46566081999). Three times the slowest leg,
-    # rounded up to five minutes with a floor of ten, as every job's limit is set.
-    timeout-minutes: 10
+    # The beta leg took 8m27s in run 46576439596 (414 s of it downloading the pinned
+    # beta's components; the build took 85 s); the 1.100.0 leg about 1.5 minutes.
+    # Three times the slowest leg, rounded up to five minutes with a floor of ten, as
+    # every job's limit is set.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
