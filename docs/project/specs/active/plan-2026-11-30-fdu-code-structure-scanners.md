@@ -582,13 +582,14 @@ and an end to re-reading the tree when the requested analysis changes.
 
 ### Phase 2: Structure scanners
 
-- [ ] Oracle harness and speed budget, outside the engine’s dependency graph, run by a
-  Make target and not by `make check` (`fdu-mxr2`): corpora, oracles, the accuracy
-  report per language, and the marginal cost of `structure` over `code` measured under
-  the performance loop.
+- [ ] The tier 3 oracle harness and tier 4 speed budget, outside the engine’s dependency
+  graph, run by `make structure-accuracy` and not by `make check` (`fdu-mxr2`): the
+  pinned corpus manifest, oracles, known limits, review sheets, and the accuracy report
+  per language and per kind.
 - [ ] Scanner framework, the entity model, the structure unit, its record set, and the
-  JavaScript, TypeScript, Python, and Rust scanners (`fdu-7osi`).
-- [ ] The Lean scanner (`fdu-labw`).
+  JavaScript, TypeScript, Python, and Rust scanners, each with its tier 1 fixtures and
+  `.entities` goldens written first, and the tier 2 self-check (`fdu-7osi`).
+- [ ] The Lean scanner, with its tier 1 fixtures (`fdu-labw`).
 - [ ] Entity tallies per kind on every file and directory row, with command-line columns
   and `--sort` keys, doc-comment lines among them (`fdu-kxnb`, `fdu-a51g`).
 - [ ] `GraphRequest`, the `symbols` view, and the `graph` view: directory, file, and
@@ -610,65 +611,182 @@ requestable unit (`fdu-twc0`).
 
 ## Testing Strategy
 
-- **An entity fixture per language**, written before the scanner: one set of small files
-  for each of JavaScript, TypeScript, Python, Rust, and Lean that declares every kind
-  the [entity model](#entity-model) maps for that language, every relation, every doc
-  form, and every hazard in the language table, with each construct also split across a
-  chunk boundary, as the line counter’s fixtures are.
-  The expected entity list is a golden, checked by hand once and diffed on every change.
+Testing runs in four tiers, from small hand-written files whose answers are known
+exactly to large external repositories where accuracy is measured statistically.
+The first two run in `make check`; the last two are Make targets outside it, as the
+performance loop is, because they need network access, gigabytes of source, and minutes.
 
-- **Oracle differentials on real corpora**, one per language, described under
-  [oracles and corpora](#oracles-and-corpora).
+| Tier | Runs on | Proves | Where |
+| --- | --- | --- | --- |
+| 1. Fixture goldens | Small committed files per language | Exact entities, edges, tallies, and graph output for every construct and hazard | `make check`, every surface |
+| 2. Self-check | This repository | Real-world sanity: internal imports resolve, invariants hold, warm equals cold | `make check` |
+| 3. External corpora | Pinned commits of public repositories, two or more per language | Accuracy per language and per kind against an oracle | `make structure-accuracy`, before each scanner release |
+| 4. Cache and speed | The tier 3 corpora, cold, warm, and after edits | Only changed files are rescanned; marginal cost within budget | `make perf-compare`, recorded in the ledger |
 
-- **Relationship edges against oracles that resolve names.** In-file `calls`,
-  `uses_type`, `extends`, and `implements` edges are compared with `oxc_semantic`’s
-  references for JavaScript and TypeScript, Python’s `symtable` and `ast` for Python,
-  and the `.ilean` reference graph for Lean; Rust, whose oracle does not resolve names,
-  is checked on a hand-labelled sample until the SCIP join (`fdu-q4hv`) gives a resolved
-  oracle. The report gives precision and recall per edge kind; the target is 95%
-  precision for edges marked `resolved`, with everything uncertain labelled `ambiguous`
-  or `unresolved` rather than guessed.
+### Tier 1: Fixture Goldens
 
-- **Line counts unchanged.** The line counter’s existing fixtures and goldens must not
-  move when it starts exposing token boundaries.
+Golden testing is the backbone: committed fixture files, committed expected output, and
+a diff on every change, through the same tryscript goldens and Python parity as every
+other fdu answer.
 
-- **Cache behavior.** Tests that a structure request after a code request reads no file
-  twice, that a structure version bump leaves code records hit, that cached and cold
-  answers are byte-identical, and that a set over its cap is skipped and reported.
+**Fixture layout.** A new tree, `tests/golden/fixtures/structure-project/`, has one
+directory per language.
+Each holds small files that each exercise one group of constructs, plus a multi-file
+project whose files only make sense together:
 
-- **Surfaces.** Goldens for the new views and rows, read before they are accepted; the
-  Python parity corpus over the same requests.
-  Every `graph` golden validates against the `fdu.graph/1` JSON Schema, and a test
-  checks the tree invariants: one root, every `parent` an earlier `id`, every edge
-  endpoint present or counted in `omitted`.
+```
+structure-project/
+  javascript/  classes.js  functions.js  modules.mjs  commonjs.cjs  component.jsx
+               hazards.js     regex against division, template nesting, ASI
+               shapes/        index.js  circle.js  draw.js
+  typescript/  types.ts  classes.ts  overloads.ts  namespaces.ts  decorators.ts
+               generics.ts  component.tsx  declarations.d.ts
+               hazards.ts     generic < against comparison, satisfies, abstract
+               app/           tsconfig.json  src/shapes.ts  src/draw.ts  src/util/index.ts
+  python/      classes.py  functions.py  docstrings.py  typing_695.py  models.py
+               hazards.py     PEP 701 f-strings, continuations, match, TYPE_CHECKING
+               pkg/           __init__.py  shapes.py  draw.py  sub/__init__.py  sub/rel.py
+  rust/        items.rs  traits.rs  impls.rs  docs.rs  macros.rs
+               hazards.rs     raw strings, r# identifiers, where clauses, nested comments
+               crate/         Cargo.toml  src/lib.rs  src/shapes.rs  src/draw/mod.rs
+  lean/        Basic.lean  Structures.lean  Instances.lean  Docs.lean
+               Hazards.lean   notation, attributes, h' identifiers, nested comments
+               lakefile.toml  Shapes/Circle.lean  Shapes/Area.lean
+```
 
-- **Performance.** The marginal cost of `structure` over `code`, cold and warm, on each
-  of the five corpora, recorded in the experiment ledger; `--analyze=code` alone must
-  not regress.
+The multi-file projects exercise what one file cannot: cross-file imports (with
+`tsconfig.json` paths, Python relative imports, the Rust `mod` tree, and Lake modules),
+and `extends`, `implements`, `uses_type`, and `calls` edges that cross files.
+Every file is valid source in its language, written for this fixture rather than copied
+from a third party, and says in a header comment what it exercises.
+Each kind in the [entity model](#entity-model) table, each edge kind in
+[relationships](#relationships), each doc form, and each hazard in the language table
+appears at least once; a coverage test fails if a mapped kind has no fixture.
 
-### Oracles and Corpora
+**Two kinds of golden.**
 
-The harness has its own lock file, so oracle crates never enter the engine’s dependency
-graph. Each language has its own corpus and oracle:
+- **Per-file entity goldens** in `fdu-core`. Beside each fixture file, a `.entities`
+  text file lists what the scanner must emit, one line per entity and edge, in a stable
+  form a reviewer can read:
 
-| Language | Corpora | Oracle |
-| --- | --- | --- |
-| JavaScript | Node.js `lib/` (CommonJS and ES modules) and one JSX application | oxc, JavaScript and JSX source types |
-| TypeScript | the TypeScript compiler’s `src/` and one TSX application | oxc, TypeScript and TSX source types |
-| Python | the CPython standard library and one typed application using dataclasses and PEP 695 syntax | Python’s `ast` |
-| Rust | this repository and the Rust standard library’s `library/` | `ra_ap_syntax` |
-| Lean 4 | Mathlib | the declarations in its `.ilean` files, with kinds checked against a hand sample since `.ilean` records none |
+  ```
+  class      Circle   parent=-        lines=8-20   doc=no  mods=export
+  method     area     parent=Circle   lines=15-17  doc=no
+  edge implements  Circle -> Shape       resolution=resolved
+  edge calls       totalArea -> s.area   resolution=pending
+  ```
 
-The harness walks each oracle’s tree with the entity model’s mapping and scope rule and
-compares entity sets by file, kind, name, parent, and start line.
-It reports recall and precision **per language and per kind**, so a scanner that finds
-every function but misses interfaces cannot pass on its total.
-Targets: 99% recall and precision for every type and callable kind (`class`,
-`interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`,
-`method`, `constructor`, `theorem`); 98% for members and values (`field`, `variant`,
-`constant`, `variable`), for doc attachment, for relations, and for imports.
-Every disagreement is either fixed or reduced to a minimal file and recorded as a known
-limit, as the line-count survey did for C.
+  A Rust test scans each fixture and diffs against its `.entities` file.
+  These are the scanners’ unit tests: one file, one construct group, and a failure that
+  points at a line. Regeneration writes a candidate that is read and accepted by hand,
+  never blindly.
+
+- **End-to-end tryscript goldens** in `tests/golden/cli-structure.tryscript.md`, over
+  the whole fixture tree: `--analyze=structure` tallies in the list, tree, and languages
+  views; `--view symbols`; `--view graph --format json` with and without each filter
+  (`--kinds`, `--edges`, `--entity-depth`, `--languages`, `--fields`); bounds and
+  `omitted` counts; resolved cross-file edges in each multi-file project; and coverage.
+  Python parity replays the same requests through the Python API, and every graph golden
+  is validated against the `fdu.graph/1` JSON Schema.
+
+**Streaming and determinism tests over the same fixtures**, so every new fixture
+strengthens them without new test code:
+
+- **Chunk boundaries.** A test seam sets the content pass’s chunk size; each fixture is
+  scanned at every chunk size from 1 byte up to its length and at the production 64 KiB,
+  and the entity output must be identical at every size.
+- **Order and cache independence.** One worker and many, cold and warm, give
+  byte-identical output; the path-independence harness covers structure requests.
+- **Line counts unchanged.** The line counter’s fixtures and goldens must not move when
+  it starts exposing token boundaries to the scanners.
+- **Invariants.** One root; every `parent` an earlier `id`; every edge endpoint present
+  or counted in `omitted`; a directory’s tallies equal the sum over its files; the count
+  of entity nodes of each kind equals the matching `entities.<kind>` tally.
+- **Cache units.** A structure version bump leaves code records hit, and a record set
+  over its cap is skipped and reported.
+
+### Tier 2: Self-Check on This Repository
+
+This repository holds four of the five languages: Rust crates, the Python package and
+test harnesses, TypeScript in `packages/cli-animate`, and JavaScript in `scripts/`. A
+self-check, like `content-selfcheck`, runs fdu on its own checkout and asserts what must
+be true of any healthy codebase, without a golden that every source edit would churn:
+
+- Every `.rs` file under a crate’s `src/` is reached from `lib.rs` or `main.rs` through
+  resolved `mod` edges.
+- Every relative import in `scripts/` and `packages/cli-animate/src/`, and every `fdu.`
+  import in the Python package, resolves to a file in the tree.
+- A sample of public items from the rustdoc JSON appears as entities, with their docs
+  attached.
+- The graph invariants hold, and a cold and a warm run are byte-identical.
+
+Lean has no source here; tiers 1 and 3 cover it.
+
+### Tier 3: External Corpora
+
+Each language is measured on at least two public repositories, pinned by commit and
+chosen for permissive licenses, size, and coverage of the language’s modern syntax:
+
+| Language | Corpora | Why these | Oracle |
+| --- | --- | --- | --- |
+| JavaScript | Node.js `lib/`; Preact | CommonJS and ES modules at scale; JSX | oxc, JavaScript and JSX source types |
+| TypeScript | TypeScript `src/compiler/`; Excalidraw | the language’s own compiler, with overloads and namespaces; a TSX application | oxc, TypeScript and TSX source types |
+| Python | CPython `Lib/`; Pydantic | the standard library, with every era of syntax; typed modern code | Python’s `ast`, with `symtable` for edges |
+| Rust | this repository; Rust `library/`; ripgrep | fdu’s own style; `core` and `std`, with heavy macros and traits; an application | `ra_ap_syntax` |
+| Lean 4 | Mathlib; Lean core `src/Init/` | the largest Lean corpus; the core library’s notation and attributes | `.ilean` declarations and references |
+
+**Corpora are fetched, never vendored.** A manifest,
+`tests/structure_accuracy/corpora.toml`, lists each repository’s URL, commit, license,
+language, and subpaths.
+`make structure-accuracy` fetches each at its commit into a cache directory outside the
+checkout (`FDU_CORPUS_DIR`), so no third-party source is committed and every result
+names exactly what it measured.
+
+**The oracle harness** (`fdu-mxr2`) lives in `tests/structure_accuracy/` with its own
+lock file, so oxc and `ra_ap_syntax` never enter the engine’s dependency graph.
+For each corpus it runs fdu and the oracle, maps the oracle’s tree through the entity
+model’s mapping and scope rule, and compares entity sets by file, kind, name, parent,
+and start line, and edge sets by kind and endpoints.
+
+**What it writes.** A JSON result per corpus and a generated Markdown accuracy report,
+committed as evidence the way the performance ledger is, with recall and precision per
+language and per kind, per edge kind, and the speed figures from tier 4. The target
+fails when a threshold is missed:
+
+- 99% recall and precision for every type and callable kind (`class`, `interface`,
+  `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`,
+  `constructor`, `theorem`).
+- 98% for members and values (`field`, `variant`, `constant`, `variable`), doc
+  attachment, relations, and imports.
+- 95% precision for edges marked `resolved`, compared with `oxc_semantic` for JavaScript
+  and TypeScript, `symtable` for Python, and the `.ilean` reference graph for Lean.
+  Rust edges, whose oracle does not resolve names, are checked on a hand-labelled sample
+  until the SCIP join (`fdu-q4hv`) gives a resolved oracle.
+
+**Every disagreement goes somewhere.** Either it is fixed and its minimized source
+becomes a new tier 1 fixture, so `make check` catches the regression from then on, or it
+is recorded in `tests/structure_accuracy/known-limits.toml` with the construct, the
+reason, and an example, as `known-violations.toml` does for path independence.
+The report lists known limits beside the figures, so a reader sees what the percentages
+exclude.
+
+**A human sanity sample.** For each corpus the harness also writes a review sheet: a
+fixed, seeded sample of 50 entities and 50 edges, each with its source lines beside the
+extracted record. A person reads it once per scanner version and records the verdicts.
+It catches errors the oracle shares with the scanner, such as a mapping rule that is
+wrong on both sides.
+Drawing a corpus’s graph in Metabrowser is the visual form of the same check.
+
+### Tier 4: Cache and Speed on Real Trees
+
+On the tier 3 corpora, with `FDU_COUNTERS=1`:
+
+- A warm `--analyze=structure` run reads no file; touching one file rescans exactly that
+  file, and the answer changes only in its nodes and the edges into and out of it.
+- Alternating `--analyze=code` and `--analyze=structure` rereads nothing after the first
+  run of each.
+- The marginal cost of `structure` over `code`, cold and warm, is recorded with
+  `make perf-record`; `--analyze=code` alone must not regress.
 
 ## Rollout Plan
 
