@@ -1,5 +1,15 @@
-//! Versioned content sidecar, independent of the metadata snapshot format.
+//! Versioned content sidecars, one per analyzer unit, independent of the metadata snapshot
+//! format.
+//!
+//! Each analyzer unit a request names keeps its own record set in its own file beside the
+//! snapshot ([`crate::cache::CachePaths::analysis`]), under that unit's own identity
+//! ([`ContentTierIdentity::unit`]). A request reads the sets of the units it names, joins
+//! their outcomes per file on path and fingerprint, reads a file only for the units whose
+//! sets do not describe it, and writes back only the sets it changed. So a run of one unit
+//! never evicts another unit's set, and a change to one unit's analyzers or options misses
+//! that unit's set alone.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -10,20 +20,26 @@ use crate::classify::{
     ClassificationFlags, ContentFamily, DetectionConfidence, DetectionSource, FileTypeId,
 };
 use crate::stored_state::{
-    AnalyzerProvenance, ContentTierIdentity, ENTRY_TIER_BYTES, EntryTierIdentity,
+    AnalyzerProvenance, ContentTierIdentity, ENTRY_TIER_BYTES, EntryTierIdentity, UnitAdmission,
 };
 use crate::{Error, Fingerprint, Index, Result};
 
 use super::{
     AnalysisApplyOutcome, AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome,
-    AnalyzerVersion, BasicMetrics, CodeMetrics, ContentDetection, CoverageReason, FileAnalysis,
-    LogicalWordStats, WordMetrics,
+    AnalyzerVersion, BasicMetrics, CodeMetrics, ContentDetection, ContentUnit, ContentUnits,
+    CoverageReason, FileAnalysis, LogicalWordStats, RestoreCandidate, WordMetrics,
 };
 
 const MAGIC: &[u8; 8] = b"FDUCTNT\0";
 const TRAILER: &[u8; 8] = b"FDUCTEND";
 /// On-disk format version. Bump on any layout change or any change to what a record means;
 /// a sidecar of another version is a clean miss.
+///
+/// 9: one record set per analyzer unit, each in its own sidecar named for its unit and
+/// written under that unit's identity; a lines record holds the bytes, the detection, and
+/// the lines outcome, a code or words record holds that unit's outcome alone, and no record
+/// carries an error, because a record of a failed read is never written. The single
+/// sidecar of format 8 and earlier is reported stale and removed by the first save.
 ///
 /// 7: coverage distinguishes recognized unsupported encodings from binary data.
 ///
@@ -34,32 +50,51 @@ const TRAILER: &[u8; 8] = b"FDUCTEND";
 /// snapshot's prologue gives it, and the content tier identity after the path encoding:
 /// the entry tier the records were analyzed over, which holds their type rules, then the
 /// analyzer set, the options fingerprint, and the analyzers.
-const FORMAT_VERSION: u32 = 8;
+const FORMAT_VERSION: u32 = 9;
 const CHECKSUM_BYTES: usize = 4;
+/// The largest sidecar of one unit that is written or read: each unit's set has its own.
 const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// The most records one unit's sidecar holds: each unit's set has its own.
 const MAX_RECORDS: u64 = 5_000_000;
 const MAX_PATH_BYTES: usize = 1024 * 1024;
 const MAX_TYPE_BYTES: usize = 256;
 const MAX_ANALYZERS: usize = 16;
 const MAX_ANALYZER_ID_BYTES: usize = 128;
-const MAX_ERROR_BYTES: usize = 512;
 
-/// Result of conditionally restoring one content sidecar.
+/// Result of conditionally restoring the content sidecars of one request's units.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ContentCacheLoad {
-    /// Whether the sidecar header and integrity checks matched this request.
+    /// Whether the sidecar of every unit the request names was present, intact, and of
+    /// that unit's identity.
     pub usable: bool,
-    /// Records accepted by the current metadata index.
+    /// Records restored whole, every unit the request names joined from the unit sets,
+    /// and accepted by the current metadata index.
     pub hits: u64,
     /// Apparent bytes represented by accepted records.
     pub bytes: u64,
     /// Accepted records with an expected non-analyzed coverage outcome.
     pub coverage_exclusions: u64,
-    /// Records that no longer matched a live candidate.
+    /// Records of the request's unit sets that no longer matched a live candidate, one per
+    /// set that held one.
     pub stale: u64,
     /// Candidates this restore walked. Cache-only completeness compares `hits` to this
     /// instead of walking `analysis_candidates` again.
     pub(crate) candidates: u64,
+    /// The units whose sets this load restored: present, intact, and of the unit's
+    /// identity.
+    pub(crate) restored: ContentUnits,
+    /// Restored units whose sets hold a record no live file matches, which a write of
+    /// the set drops.
+    pub(crate) stale_units: ContentUnits,
+}
+
+impl ContentCacheLoad {
+    /// The units of `set` whose sidecars a run that answers it must write even if its
+    /// analysis produced nothing: those this load did not restore, and those holding a
+    /// record no live file matches. A run adds the units it produced records for afresh.
+    pub(crate) fn rewrite(&self, set: AnalysisSet) -> ContentUnits {
+        ContentUnits::of(set).without(self.restored).union(self.stale_units)
+    }
 }
 
 #[derive(Default)]
@@ -95,19 +130,67 @@ fn duration_micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Derive the analysis sibling from a metadata snapshot path.
-pub fn content_cache_path(snapshot_path: &Path) -> PathBuf {
-    crate::cache::CachePaths::from_metadata(snapshot_path).analysis
+/// Run `body` under the parse timer, when counters are on.
+fn timed<T>(timings: &mut Option<RestoreTimings>, parse: bool, body: impl FnOnce() -> T) -> T {
+    let started = timings.as_ref().map(|_| Instant::now());
+    let value = body();
+    if let (Some(timings), Some(started)) = (timings.as_mut(), started) {
+        if parse { timings.add_parse(started) } else { timings.add_apply(started) }
+    }
+    value
 }
 
-/// Persist the content tier's sparse records as a separately invalidated sidecar, under the
-/// identity the tier holds.
+/// The content sidecar holding `unit`'s record set beside a metadata snapshot path.
+pub fn content_cache_path(snapshot_path: &Path, unit: ContentUnit) -> PathBuf {
+    crate::cache::CachePaths::from_metadata(snapshot_path).analysis(unit)
+}
+
+/// The most one unit's sidecar may hold, so a test can reach the bounds.
+#[derive(Clone, Copy, Debug)]
+struct SetLimits {
+    records: u64,
+    bytes: u64,
+}
+
+impl SetLimits {
+    const SHIPPED: Self = Self { records: MAX_RECORDS, bytes: MAX_CACHE_BYTES };
+}
+
+/// Persist every unit set of the content tier beside the snapshot at `snapshot_path`,
+/// under the identity the tier holds.
 ///
 /// The tier's own identity decides everything a request could have said: an index with no
 /// prepared tier writes nothing, and a prepared tier names an enabled analyzer set. A
 /// request argument could only disagree with it, and a sidecar labelled with the tier's set
 /// after a caller asked for another is worse than no argument at all.
-pub fn save_content_cache(index: &Index, path: &Path) -> Result<()> {
+pub fn save_content_cache(index: &Index, snapshot_path: &Path) -> Result<()> {
+    let units = index
+        .content()
+        .and_then(super::ContentIndex::profile)
+        .map_or(ContentUnits::NONE, ContentUnits::of);
+    save_content_units(index, snapshot_path, units)
+}
+
+/// Persist the sets of `units` the content tier holds, each in its own sidecar beside
+/// the snapshot at `snapshot_path`, and leave every other unit's sidecar as it is.
+///
+/// A set over its record or byte bound is not written, and the error names each such
+/// unit; every other set is still written. The single sidecar of format 8 and earlier is
+/// removed once a set of this format is written in its place.
+pub(crate) fn save_content_units(
+    index: &Index,
+    snapshot_path: &Path,
+    units: ContentUnits,
+) -> Result<()> {
+    save_units_within(index, snapshot_path, units, SetLimits::SHIPPED)
+}
+
+fn save_units_within(
+    index: &Index,
+    snapshot_path: &Path,
+    units: ContentUnits,
+    limits: SetLimits,
+) -> Result<()> {
     let Some(content) = index.content() else {
         return Ok(());
     };
@@ -124,18 +207,76 @@ pub fn save_content_cache(index: &Index, path: &Path) -> Result<()> {
         )
     })?;
     let identity = content.identity();
+    let units = ContentUnits::of(identity.analysis).iter().filter(|unit| units.contains(*unit));
+    let units = units.collect::<Vec<_>>();
+    if units.is_empty() {
+        return Ok(());
+    }
     // Every record the tier holds carries its identity, because the tier refuses any other,
     // so which records are written is decided per record: those this pass verified.
     let records = content
         .records()
         .filter(|(path, record)| crate::stored_state::content_record_writable(index, path, record))
         .collect::<Vec<_>>();
+    let paths = crate::cache::CachePaths::from_metadata(snapshot_path);
+    let mut first_failure = None;
+    let mut over_bound = Vec::new();
+    for unit in units {
+        match encode_unit(index, &identity.unit(unit), unit, &records, limits) {
+            Ok(Ok(image)) => {
+                if let Err(error) = crate::snapshot::write_atomically(&paths.analysis(unit), &image)
+                {
+                    first_failure.get_or_insert(error);
+                }
+            }
+            Ok(Err(bound)) => over_bound.push(format!("{} {bound}", unit.label())),
+            Err(error) => {
+                first_failure.get_or_insert(error);
+            }
+        }
+    }
+    // Format 8 kept every unit in one file this build never reads; it goes with the first
+    // write of this format, and only when fdu's magic says the file is fdu's.
+    let legacy = paths.legacy_analysis();
+    if first_failure.is_none() && content_sidecar_bytes(&legacy)?.is_some() {
+        match fs::remove_file(&legacy) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::io(&legacy, error)),
+        }
+    }
+    if let Some(error) = first_failure {
+        return Err(error);
+    }
+    if over_bound.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Snapshot(format!(
+            "content sidecar not written, so the next run reads those files again: {}",
+            over_bound.join("; ")
+        )))
+    }
+}
+
+/// Encode one unit's set of `records` under `identity`, that unit's identity, or say which
+/// of its bounds it exceeds.
+fn encode_unit(
+    index: &Index,
+    identity: &ContentTierIdentity,
+    unit: ContentUnit,
+    records: &[(&Path, &FileAnalysis)],
+    limits: SetLimits,
+) -> Result<std::result::Result<Vec<u8>, String>> {
     let record_count = u64::try_from(records.len())
         .map_err(|_| Error::Snapshot("content sidecar record count overflow".into()))?;
-    if record_count > MAX_RECORDS {
-        return Err(Error::Snapshot("content sidecar exceeds record limit".into()));
+    if record_count > limits.records {
+        return Ok(Err(format!(
+            "set holds {record_count} records, over its limit of {}",
+            limits.records
+        )));
     }
-
+    let footer = u64::try_from(CHECKSUM_BYTES + TRAILER.len()).expect("a small footer");
+    let over_bytes = || Ok(Err(format!("set exceeds its limit of {} bytes", limits.bytes)));
     let mut buffer = Vec::new();
     buffer.extend_from_slice(MAGIC);
     buffer.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -145,74 +286,74 @@ pub fn save_content_cache(index: &Index, path: &Path) -> Result<()> {
     crate::snapshot::put_os_str(&mut buffer, index.root_path().as_os_str())?;
     buffer.extend_from_slice(&record_count.to_le_bytes());
     for (relative_path, record) in records {
-        put_record(&mut buffer, relative_path, record)?;
+        put_unit_record(&mut buffer, unit, relative_path, record)?;
+        if u64::try_from(buffer.len()).unwrap_or(u64::MAX).saturating_add(footer) > limits.bytes {
+            return over_bytes();
+        }
+    }
+    if u64::try_from(buffer.len()).unwrap_or(u64::MAX).saturating_add(footer) > limits.bytes {
+        return over_bytes();
     }
     let checksum = crate::snapshot::crc32c(&buffer);
     buffer.extend_from_slice(&checksum.to_le_bytes());
     buffer.extend_from_slice(TRAILER);
-    crate::snapshot::write_atomically(path, &buffer)
+    Ok(Ok(buffer))
 }
 
-/// Restore the records of a sidecar whose identity equals `wanted`, returning a miss for an
-/// absent, corrupt, or foreign sidecar and for one of any other identity.
+/// Restore the records of `wanted` from the sidecars of its units beside the snapshot at
+/// `snapshot_path`, each admitted when its identity equals that unit's
+/// ([`ContentTierIdentity::unit`]); an absent, corrupt, or foreign sidecar, or one
+/// of any other identity, is a miss for its unit alone.
 ///
-/// Equality, not containment: a sidecar of a wider analyzer set holds metrics a narrower
-/// request did not ask for, and one produced under other analyzer versions, options, type
-/// rules, entries, or engine counts differently. An identity this index cannot hold,
-/// because it names another entry tier or type rules, restores nothing into it.
+/// A file every unit's set describes under its live fingerprint is restored as a record.
+/// A file only some sets describe, the lines set among them, is staged for the next
+/// analysis pass, which reads it for the units that missed alone. Equality per unit, not
+/// containment: a set produced under other analyzer versions, options, type rules,
+/// entries, or engine counts differently, and an identity this index cannot hold, because
+/// it names another entry tier or type rules, restores nothing into it.
 ///
-/// A header that fails to parse leaves `index` untouched. A failure later in the record
-/// stream calls [`Index::clear_content`]: every mutation after `prepare_content_analysis`
-/// is confined to the content tier, and a late miss must not leave a partial one. An
-/// outside caller that already holds content and then passes a corrupt sidecar therefore
-/// sees that tier wiped. In-crate loads start with `content: None`.
+/// No sidecar that fails to parse, early or late, changes `index`: every set is decoded
+/// before the tier is touched, and a set that fails anywhere is a miss for its unit. When
+/// no unit's set is usable, the tier is left as it was.
 pub fn load_content_cache(
     index: &mut Index,
     wanted: &ContentTierIdentity,
-    path: &Path,
+    snapshot_path: &Path,
 ) -> Result<ContentCacheLoad> {
     let current = index.content_identity(wanted.analysis);
     let Some(admission) = current.admit(wanted).filter(|_| wanted.analysis.is_enabled()) else {
         return Ok(ContentCacheLoad::default());
     };
     let wanted = admission.identity();
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ContentCacheLoad::default());
+    let paths = crate::cache::CachePaths::from_metadata(snapshot_path);
+    let read_started = crate::counters::enabled().then(Instant::now);
+    let mut images = Vec::new();
+    for unit in wanted.analysis.units() {
+        if let Some(image) = read_unit_image(&paths.analysis(unit))? {
+            images.push((unit, image));
         }
-        Err(error) => return Err(Error::io(path, error)),
-    };
-    if metadata.len() > MAX_CACHE_BYTES {
-        return Ok(ContentCacheLoad::default());
     }
-    let read_started = crate::counters::enabled().then(std::time::Instant::now);
-    let image = fs::read(path).map_err(|error| Error::io(path, error))?;
     crate::counters::add_elapsed(read_started, |counts, elapsed| {
         counts.content_sidecar_read_us = counts.content_sidecar_read_us.saturating_add(elapsed);
     });
     let mut timings = crate::counters::enabled().then(RestoreTimings::default);
-    let parse_started = timings.as_ref().map(|_| Instant::now());
-    let Some(mut stream) = parse_header(&image, index.root_path(), wanted) else {
-        if let (Some(timings), Some(started)) = (&mut timings, parse_started) {
-            timings.add_parse(started);
-        }
+    let root = index.root_path().to_path_buf();
+    let streams = timed(&mut timings, true, || {
+        images
+            .iter()
+            .filter_map(|(unit, image)| parse_header(image, &root, wanted, *unit))
+            .collect::<Vec<_>>()
+    });
+    if streams.is_empty() {
         if let Some(timings) = timings {
             timings.publish();
         }
         return Ok(ContentCacheLoad::default());
-    };
-    if let (Some(timings), Some(started)) = (&mut timings, parse_started) {
-        timings.add_parse(started);
     }
-    index.prepare_content_analysis(AnalysisRequest {
-        profile: wanted.analysis,
-        ..AnalysisRequest::default()
-    });
-    // Keyed by hash rather than by order. This map is only ever drained by lookup —
-    // nothing iterates it — so its ordering was never observable, and ordering a
-    // `PathBuf` costs more than it looks: `Ord` walks components, so building a tree
-    // pays about log2(n) comparisons per insert and each one walks the paths again.
+    // Keyed by hash rather than by order. This map is only ever drained or looked up --
+    // nothing iterates it in an order anyone observes -- and ordering a `PathBuf` costs
+    // more than it looks: `Ord` walks components, so building a tree pays about log2(n)
+    // comparisons per insert and each one walks the paths again.
     //
     // Worth about 3%, not more. A flat callgrind profile of a warm 14,542-file open
     // shows `compare_components` at 34% of instructions and it is tempting to read that
@@ -221,85 +362,214 @@ pub fn load_content_cache(
     // `classify::classify_path_with_prefix`. Cache-only restore now walks file
     // identities without classifying (`restore_analysis_candidates`); the sidecar
     // already stores the classification that would have replaced the live result.
-    let candidates_started = crate::counters::enabled().then(std::time::Instant::now);
-    let (mut candidates, visited) = index.restore_analysis_candidates(wanted.analysis);
+    let candidates_started = crate::counters::enabled().then(Instant::now);
+    let (mut slots, visited) = index.restore_analysis_candidates(wanted.analysis, Slot::new);
     crate::counters::add_elapsed(candidates_started, |counts, elapsed| {
         counts.content_sidecar_candidates_us =
             counts.content_sidecar_candidates_us.saturating_add(elapsed);
     });
     // Completeness is files visited, not unique `PathBuf` keys. Trailing-separator
     // aliases collapse in the map and would otherwise shrink the denominator.
-    let mut loaded =
-        ContentCacheLoad { usable: true, candidates: visited, ..ContentCacheLoad::default() };
-    for _ in 0..stream.remaining {
-        let decode_started = timings.as_ref().map(|_| Instant::now());
-        let Some((relative_path, analysis)) = read_record(&mut stream) else {
-            if let (Some(timings), Some(started)) = (&mut timings, decode_started) {
-                timings.add_parse(started);
+    let mut loaded = ContentCacheLoad { candidates: visited, ..ContentCacheLoad::default() };
+    let mut admitted = Vec::with_capacity(streams.len());
+    for mut stream in streams {
+        let unit = stream.admission.unit();
+        if let Some(stale) = restore_unit(&mut stream, &mut slots, &mut timings) {
+            loaded.restored = loaded.restored.with(unit);
+            if stale > 0 {
+                loaded.stale = loaded.stale.saturating_add(stale);
+                loaded.stale_units = loaded.stale_units.with(unit);
             }
-            index.clear_content();
-            if let Some(timings) = timings {
-                timings.publish();
+            admitted.push(stream.admission);
+        } else {
+            // A set that fails anywhere describes nothing, not the prefix before the
+            // failure.
+            for slot in slots.values_mut() {
+                slot.forget(unit);
             }
-            return Ok(ContentCacheLoad::default());
-        };
-        if let (Some(timings), Some(started)) = (&mut timings, decode_started) {
-            timings.add_parse(started);
-        }
-        // Apply includes the HashMap remove and fingerprint compare so the restore
-        // timers cover the whole load. Decode stays in parse. exp-109's apply 63.3%
-        // wrapped the whole loop; exp-120 used the narrower apply-only bucket that
-        // arrived with e667b739, which left the remove and fingerprint compare between
-        // decode and apply. "post-H112" named the wrong change: H112 is exp-109, the
-        // measurement with the wide bucket.
-        // Failed analysis is never a reusable cache hit; leave it pending for retry.
-        let apply_started = timings.as_ref().map(|_| Instant::now());
-        match candidates.remove(&relative_path) {
-            Some(candidate)
-                if candidate.attrs.fingerprint() == analysis.value().fingerprint
-                    && analysis.value().is_reusable() =>
-            {
-                let coverage_exclusion = analysis_outcomes(analysis.value()).any(|outcome| {
-                    !matches!(outcome, CoverageReason::Analyzed | CoverageReason::Binary)
-                });
-                let bytes = analysis.value().bytes;
-                match index.apply_restored_analysis(candidate, analysis) {
-                    AnalysisApplyOutcome::Applied => {
-                        loaded.hits = loaded.hits.saturating_add(1);
-                        loaded.bytes = loaded.bytes.saturating_add(bytes);
-                        loaded.coverage_exclusions = loaded
-                            .coverage_exclusions
-                            .saturating_add(u64::from(coverage_exclusion));
-                    }
-                    AnalysisApplyOutcome::Stale => {
-                        loaded.stale = loaded.stale.saturating_add(1);
-                    }
-                }
-            }
-            Some(_) | None => loaded.stale = loaded.stale.saturating_add(1),
-        }
-        if let (Some(timings), Some(started)) = (&mut timings, apply_started) {
-            timings.add_apply(started);
         }
     }
-    if !stream.reader.is_empty() {
-        index.clear_content();
+    loaded.usable = loaded.restored == ContentUnits::of(wanted.analysis);
+    if loaded.restored.is_empty() {
+        // Every set failed past its header: a miss, which leaves the tier as it was.
         if let Some(timings) = timings {
             timings.publish();
         }
         return Ok(ContentCacheLoad::default());
     }
-    let rebuild_started = timings.as_ref().map(|_| Instant::now());
-    index.rebuild_content_rollups();
-    if let (Some(timings), Some(started)) = (&mut timings, rebuild_started) {
-        timings.add_apply(started);
-    }
+    index.prepare_content_analysis(AnalysisRequest {
+        profile: wanted.analysis,
+        ..AnalysisRequest::default()
+    });
+    timed(&mut timings, false, || {
+        for (_, slot) in slots.drain() {
+            let Some((candidate, record)) = slot.into_record() else { continue };
+            if !record.matches_profile(wanted.analysis) {
+                // Some units' sets describe the file and some do not: the read joins the
+                // ones that do.
+                let _ = index.stage_restored_analysis(candidate, record);
+                continue;
+            }
+            let coverage_exclusion = analysis_outcomes(&record).any(|outcome| {
+                !matches!(outcome, CoverageReason::Analyzed | CoverageReason::Binary)
+            });
+            let bytes = record.bytes;
+            let Some(record) = UnitAdmission::compose(&admitted, record) else { continue };
+            match index.apply_restored_analysis(candidate, record) {
+                AnalysisApplyOutcome::Applied => {
+                    loaded.hits = loaded.hits.saturating_add(1);
+                    loaded.bytes = loaded.bytes.saturating_add(bytes);
+                    loaded.coverage_exclusions =
+                        loaded.coverage_exclusions.saturating_add(u64::from(coverage_exclusion));
+                }
+                AnalysisApplyOutcome::Stale => {
+                    loaded.stale = loaded.stale.saturating_add(1);
+                }
+            }
+        }
+        index.rebuild_content_rollups();
+    });
     if let Some(timings) = timings {
         timings.publish();
     }
     // The sidecar's mtime names the container write, not the content observation.
     index.set_content_tier_state(crate::Source::Cached, crate::Freshness::Stale, None);
     Ok(loaded)
+}
+
+/// The bytes of one unit's sidecar, or `None` when there is none or it exceeds the bound
+/// no writer crosses.
+fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::io(path, error)),
+    };
+    if metadata.len() > MAX_CACHE_BYTES {
+        return Ok(None);
+    }
+    match fs::read(path) {
+        Ok(image) => Ok(Some(image)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::io(path, error)),
+    }
+}
+
+/// Decode every record of one unit's set into the slots of the files it describes, and
+/// return how many records described no live file, or `None` when the set fails to
+/// decode anywhere.
+///
+/// A record whose path no candidate holds, whose fingerprint is not the file's, whose
+/// outcome is an operational failure, or that repeats a path is stale: it describes no
+/// file of this tree as it is.
+fn restore_unit(
+    stream: &mut UnitStream<'_, '_>,
+    slots: &mut HashMap<PathBuf, Slot>,
+    timings: &mut Option<RestoreTimings>,
+) -> Option<u64> {
+    let unit = stream.admission.unit();
+    let mut stale = 0_u64;
+    for _ in 0..stream.remaining {
+        let (relative_path, fingerprint, part) = timed(timings, true, || read_unit_record(stream))?;
+        // Apply includes the lookup and fingerprint compare so the restore timers cover
+        // the whole load. Decode stays in parse. exp-109's apply 63.3% wrapped the whole
+        // loop; exp-120 used the narrower apply-only bucket that arrived with e667b739,
+        // which left the remove and fingerprint compare between decode and apply.
+        // "post-H112" named the wrong change: H112 is exp-109, the measurement with the
+        // wide bucket.
+        // Failed analysis is never a reusable cache hit; leave it pending for retry.
+        let described = timed(timings, false, || match slots.get_mut(&relative_path) {
+            Some(slot)
+                if slot.candidate.attrs.fingerprint() == fingerprint
+                    && part.is_reusable()
+                    && !slot.holds(unit) =>
+            {
+                slot.fill(part);
+                true
+            }
+            Some(_) | None => false,
+        });
+        stale = stale.saturating_add(u64::from(!described));
+    }
+    stream.reader.is_empty().then_some(stale)
+}
+
+/// One unit's outcome for one file, as its set stores it.
+enum UnitPart {
+    /// The lines unit, with what every unit shares: the apparent bytes and the detection.
+    Lines {
+        bytes: u64,
+        detection: ContentDetection,
+        outcome: AnalyzerOutcome<BasicMetrics>,
+    },
+    Code(AnalyzerOutcome<CodeMetrics>),
+    Words(AnalyzerOutcome<WordMetrics>),
+}
+
+impl UnitPart {
+    const fn is_reusable(&self) -> bool {
+        match self {
+            Self::Lines { outcome, .. } => outcome.is_reusable(),
+            Self::Code(outcome) => outcome.is_reusable(),
+            Self::Words(outcome) => outcome.is_reusable(),
+        }
+    }
+}
+
+/// One live file, with the outcomes the unit sets restored for it so far.
+struct Slot {
+    candidate: RestoreCandidate,
+    lines: Option<(u64, ContentDetection, AnalyzerOutcome<BasicMetrics>)>,
+    code: Option<AnalyzerOutcome<CodeMetrics>>,
+    words: Option<AnalyzerOutcome<WordMetrics>>,
+}
+
+impl Slot {
+    const fn new(candidate: RestoreCandidate) -> Self {
+        Self { candidate, lines: None, code: None, words: None }
+    }
+
+    const fn holds(&self, unit: ContentUnit) -> bool {
+        match unit {
+            ContentUnit::Lines => self.lines.is_some(),
+            ContentUnit::Code => self.code.is_some(),
+            ContentUnit::Words => self.words.is_some(),
+        }
+    }
+
+    fn fill(&mut self, part: UnitPart) {
+        match part {
+            UnitPart::Lines { bytes, detection, outcome } => {
+                self.lines = Some((bytes, detection, outcome));
+            }
+            UnitPart::Code(outcome) => self.code = Some(outcome),
+            UnitPart::Words(outcome) => self.words = Some(outcome),
+        }
+    }
+
+    fn forget(&mut self, unit: ContentUnit) {
+        match unit {
+            ContentUnit::Lines => self.lines = None,
+            ContentUnit::Code => self.code = None,
+            ContentUnit::Words => self.words = None,
+        }
+    }
+
+    /// The record these outcomes make, or `None` without the lines unit, which holds what
+    /// every unit's outcome is read against.
+    fn into_record(self) -> Option<(RestoreCandidate, FileAnalysis)> {
+        let (bytes, detection, lines) = self.lines?;
+        let record = FileAnalysis {
+            fingerprint: self.candidate.attrs.fingerprint(),
+            bytes,
+            detection,
+            lines,
+            code: self.code,
+            words: self.words,
+            error: None,
+        };
+        Some((self.candidate, record))
+    }
 }
 
 /// The size of the content sidecar at `path`, when fdu wrote the file there.
@@ -329,8 +599,9 @@ pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
     }
 }
 
-/// Identify the content sidecar at `path` by its contents, or return `None` when no sidecar
-/// fdu wrote is there.
+/// Identify the content sidecar at `path`, which holds `unit`'s set or, for `None`, every
+/// unit's in the single sidecar of format 8 and earlier, by its contents; or return `None`
+/// when no sidecar fdu wrote is there.
 ///
 /// Mirrors [`crate::snapshot::identify`]. The magic alone decides whether the file is fdu's
 /// sidecar, as [`content_sidecar_bytes`] decides it for pairing and clearing; the rest of
@@ -340,7 +611,10 @@ pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
 /// foreign file. Only the bounded header and the trailer are read, never the records, and
 /// only a regular file is opened, so a symbolic link is never followed out of the cache
 /// directory.
-pub(crate) fn identify_sidecar(path: &Path) -> Result<Option<crate::cache::ContentStatus>> {
+pub(crate) fn identify_sidecar(
+    path: &Path,
+    unit: Option<ContentUnit>,
+) -> Result<Option<crate::cache::ContentStatus>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -355,7 +629,7 @@ pub(crate) fn identify_sidecar(path: &Path) -> Result<Option<crate::cache::Conte
         Err(error) => return Err(Error::io(path, error)),
     };
     let state = identify_sidecar_contents(&mut file).map_err(|error| Error::io(path, error))?;
-    Ok(state.map(|state| crate::cache::ContentStatus { bytes: metadata.len(), state }))
+    Ok(state.map(|state| crate::cache::ContentStatus { unit, bytes: metadata.len(), state }))
 }
 
 /// Classify a sidecar from its header and trailer, or `None` when it lacks the sidecar
@@ -470,19 +744,40 @@ fn sidecar_trailer_intact(file: &mut fs::File) -> io::Result<bool> {
     }
 }
 
-fn put_record(buffer: &mut Vec<u8>, path: &Path, record: &FileAnalysis) -> Result<()> {
+/// Write one record of `unit`'s set: the path and fingerprint every set keys a file by,
+/// then what the unit owns. The lines unit owns what every unit shares as well, the
+/// apparent bytes and the detection.
+fn put_unit_record(
+    buffer: &mut Vec<u8>,
+    unit: ContentUnit,
+    path: &Path,
+    record: &FileAnalysis,
+) -> Result<()> {
     crate::snapshot::put_os_str(buffer, path.as_os_str())?;
     put_fingerprint(buffer, record.fingerprint);
-    buffer.extend_from_slice(&record.bytes.to_le_bytes());
-    put_bounded_bytes(buffer, record.detection.file_type.as_str().as_bytes(), MAX_TYPE_BYTES)?;
-    buffer.push(family_code(record.detection.family));
-    buffer.push(source_code(record.detection.source));
-    buffer.push(confidence_code(record.detection.confidence));
-    buffer.push(flags_code(record.detection.flags));
-    put_outcome(buffer, record.lines, put_basic_metrics);
-    put_optional_outcome(buffer, record.code, put_code_metrics);
-    put_optional_outcome(buffer, record.words, put_word_metrics);
-    put_bounded_bytes(buffer, record.error.as_deref().unwrap_or("").as_bytes(), MAX_ERROR_BYTES)
+    let missing = || Error::Snapshot(format!("a content record lacks its {} unit", unit.label()));
+    match unit {
+        ContentUnit::Lines => {
+            buffer.extend_from_slice(&record.bytes.to_le_bytes());
+            put_bounded_bytes(
+                buffer,
+                record.detection.file_type.as_str().as_bytes(),
+                MAX_TYPE_BYTES,
+            )?;
+            buffer.push(family_code(record.detection.family));
+            buffer.push(source_code(record.detection.source));
+            buffer.push(confidence_code(record.detection.confidence));
+            buffer.push(flags_code(record.detection.flags));
+            put_outcome(buffer, record.lines, put_basic_metrics);
+        }
+        ContentUnit::Code => {
+            put_outcome(buffer, record.code.ok_or_else(missing)?, put_code_metrics);
+        }
+        ContentUnit::Words => {
+            put_outcome(buffer, record.words.ok_or_else(missing)?, put_word_metrics);
+        }
+    }
+    Ok(())
 }
 
 /// Write the content tier identity after the prologue and path encoding: the entry tier's
@@ -509,19 +804,22 @@ fn read_identity(reader: &mut Reader<'_>, engine: u64) -> Option<ContentTierIden
     })
 }
 
-/// Header-only sidecar parse. Records are decoded one at a time by [`read_record`].
-struct RecordStream<'a, 'identity> {
+/// Header-only parse of one unit's sidecar. Records are decoded one at a time by
+/// [`read_unit_record`].
+struct UnitStream<'a, 'identity> {
     reader: Reader<'a>,
     remaining: u64,
-    admission: crate::stored_state::ContentAdmission<'identity>,
+    admission: UnitAdmission<'identity>,
 }
 
-/// Parse a sidecar for `root` whose content tier identity equals `wanted`.
+/// Parse the sidecar of `unit` for `root`, whose identity must be that unit's identity of
+/// `wanted` ([`ContentTierIdentity::admit_unit`]).
 fn parse_header<'a, 'identity>(
     image: &'a [u8],
     root: &Path,
     wanted: &'identity ContentTierIdentity,
-) -> Option<RecordStream<'a, 'identity>> {
+    unit: ContentUnit,
+) -> Option<UnitStream<'a, 'identity>> {
     let payload = integrity_payload(image)?;
     let mut reader = Reader::new(payload.get(MAGIC.len()..)?);
     if reader.u32()? != FORMAT_VERSION {
@@ -531,11 +829,11 @@ fn parse_header<'a, 'identity>(
     if reader.u8()? != crate::snapshot::path_encoding() {
         return None;
     }
-    // Records of any other identity answer another request: a miss, whether they came
-    // from another engine or entry tier, which holds their type rules, or another analyzer
-    // set, version, or option.
+    // A set of any other identity answers another request: a miss, whether it came from
+    // another engine or entry tier, which holds its type rules, or another unit, analyzer
+    // version, or option.
     let identity = read_identity(&mut reader, engine)?;
-    let admission = wanted.admit(&identity)?;
+    let admission = wanted.admit_unit(unit, &identity)?;
     if reader.os_string()?.as_os_str() != root.as_os_str() {
         return None;
     }
@@ -543,46 +841,39 @@ fn parse_header<'a, 'identity>(
     if count > MAX_RECORDS {
         return None;
     }
-    Some(RecordStream { reader, remaining: count, admission })
+    Some(UnitStream { reader, remaining: count, admission })
 }
 
-fn read_record<'identity>(
-    stream: &mut RecordStream<'_, 'identity>,
-) -> Option<(PathBuf, crate::stored_state::AdmittedRecord<'identity>)> {
+/// Decode the next record of a unit's set: its path, its fingerprint, and the unit's
+/// outcome.
+fn read_unit_record(stream: &mut UnitStream<'_, '_>) -> Option<(PathBuf, Fingerprint, UnitPart)> {
     let relative_path = PathBuf::from(stream.reader.os_string()?);
     if !record_path_stays_inside_root(&relative_path) {
         return None;
     }
     let fingerprint = read_fingerprint(&mut stream.reader)?;
-    let bytes = stream.reader.u64()?;
-    let file_type = String::from_utf8(stream.reader.bytes(MAX_TYPE_BYTES)?).ok()?;
-    if file_type.is_empty() {
-        return None;
-    }
-    let detection = ContentDetection {
-        file_type: FileTypeId::from_cache(file_type),
-        family: read_family(stream.reader.u8()?)?,
-        source: read_source(stream.reader.u8()?)?,
-        confidence: read_confidence(stream.reader.u8()?)?,
-        flags: read_flags(stream.reader.u8()?)?,
+    let reader = &mut stream.reader;
+    let part = match stream.admission.unit() {
+        ContentUnit::Lines => {
+            let bytes = reader.u64()?;
+            let file_type = String::from_utf8(reader.bytes(MAX_TYPE_BYTES)?).ok()?;
+            if file_type.is_empty() {
+                return None;
+            }
+            let detection = ContentDetection {
+                file_type: FileTypeId::from_cache(file_type),
+                family: read_family(reader.u8()?)?,
+                source: read_source(reader.u8()?)?,
+                confidence: read_confidence(reader.u8()?)?,
+                flags: read_flags(reader.u8()?)?,
+            };
+            UnitPart::Lines { bytes, detection, outcome: read_outcome(reader, read_basic_metrics)? }
+        }
+        ContentUnit::Code => UnitPart::Code(read_outcome(reader, read_code_metrics)?),
+        ContentUnit::Words => UnitPart::Words(read_outcome(reader, read_word_metrics)?),
     };
-    let lines = read_outcome(&mut stream.reader, read_basic_metrics)?;
-    let code = read_optional_outcome(&mut stream.reader, read_code_metrics)?;
-    let words = read_optional_outcome(&mut stream.reader, read_word_metrics)?;
-    let error = String::from_utf8(stream.reader.bytes(MAX_ERROR_BYTES)?).ok()?;
     stream.remaining = stream.remaining.saturating_sub(1);
-    Some((
-        relative_path,
-        stream.admission.record(FileAnalysis {
-            fingerprint,
-            bytes,
-            detection,
-            lines,
-            code,
-            words,
-            error: (!error.is_empty()).then_some(error),
-        })?,
-    ))
+    Some((relative_path, fingerprint, part))
 }
 
 /// Whether a sidecar record's path is relative and never ascends, so it names an entry
@@ -716,32 +1007,6 @@ fn read_outcome<T>(
         None
     };
     AnalyzerOutcome::from_parts(coverage, value)
-}
-
-fn put_optional_outcome<T: Copy>(
-    buffer: &mut Vec<u8>,
-    outcome: Option<AnalyzerOutcome<T>>,
-    put_value: fn(&mut Vec<u8>, T),
-) {
-    buffer.push(u8::from(outcome.is_some()));
-    if let Some(outcome) = outcome {
-        put_outcome(buffer, outcome, put_value);
-    }
-}
-
-#[expect(
-    clippy::option_option,
-    reason = "Outer None rejects malformed bytes; inner None is an absent unit."
-)]
-fn read_optional_outcome<T>(
-    reader: &mut Reader<'_>,
-    read_value: fn(&mut Reader<'_>) -> Option<T>,
-) -> Option<Option<AnalyzerOutcome<T>>> {
-    match reader.u8()? {
-        0 => Some(None),
-        1 => Some(Some(read_outcome(reader, read_value)?)),
-        _ => None,
-    }
 }
 
 fn analysis_outcomes(analysis: &FileAnalysis) -> impl Iterator<Item = CoverageReason> + '_ {
@@ -992,8 +1257,13 @@ fn decode_os_string(bytes: &[u8]) -> Option<OsString> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::SystemTime;
 
     use crate::scan::ScanConfig;
+
+    const LINES: ContentUnit = ContentUnit::Lines;
+    const CODE: ContentUnit = ContentUnit::Code;
+    const WORDS: ContentUnit = ContentUnit::Words;
 
     fn analyzed_index() -> (tempfile::TempDir, Index, AnalysisRequest) {
         let root = tempfile::tempdir().expect("root");
@@ -1011,8 +1281,9 @@ mod tests {
     /// A prose file and a code file, so a `code`-only request is genuinely narrower than
     /// `all` rather than accidentally equivalent on this fixture.
     ///
-    /// The sidecar lives outside the scanned tree: writing it inside would make the cache
-    /// file itself an unanalyzed candidate and quietly defeat any "opened no file" claim.
+    /// The sidecars live outside the scanned tree: writing them inside would make the cache
+    /// files themselves unanalyzed candidates and quietly defeat any "opened no file"
+    /// claim.
     fn containment_fixture(profile: AnalysisSet) -> (tempfile::TempDir, tempfile::TempDir, Index) {
         let root = tempfile::tempdir().expect("root");
         let cache_dir = tempfile::tempdir().expect("cache dir");
@@ -1028,10 +1299,57 @@ mod tests {
         AnalysisRequest { profile, ..AnalysisRequest::default() }
     }
 
-    /// Load the sidecar at `cache` for `request`'s identity in `index`.
+    fn scanned(root: &Path) -> Index {
+        crate::scan::scan_into_index(root, &ScanConfig::default()).expect("scan").0
+    }
+
+    /// The sidecar of `unit` beside the snapshot path `cache`.
+    fn sidecar(cache: &Path, unit: ContentUnit) -> PathBuf {
+        content_cache_path(cache, unit)
+    }
+
+    /// Load the sidecars beside `cache` for `request`'s identity in `index`.
     fn load(index: &mut Index, request: AnalysisRequest, cache: &Path) -> ContentCacheLoad {
         let wanted = index.content_identity(request.profile);
         load_content_cache(index, &wanted, cache).expect("load")
+    }
+
+    /// Every record and roll-up a content tier answers with.
+    fn records(index: &Index) -> Vec<(PathBuf, FileAnalysis)> {
+        let content = index.content().expect("a content tier");
+        content.records().map(|(path, record)| (path.to_path_buf(), record.clone())).collect()
+    }
+
+    /// The records a cold run of `profile` over `root` gives.
+    fn cold(root: &Path, profile: AnalysisSet) -> Vec<(PathBuf, FileAnalysis)> {
+        let mut index = scanned(root);
+        super::super::analyze_index(&mut index, request_for(profile));
+        records(&index)
+    }
+
+    /// Write `unit`'s set of `index`'s tier with `edit` applied to each record first, as a
+    /// writer would have written records holding those outcomes.
+    fn write_edited_set(
+        index: &Index,
+        cache: &Path,
+        unit: ContentUnit,
+        edit: impl Fn(&Path, &mut FileAnalysis),
+    ) {
+        let content = index.content().expect("a content tier");
+        let identity = content.identity().expect("an identity").unit(unit);
+        let edited = content
+            .records()
+            .map(|(path, record)| {
+                let mut record = record.clone();
+                edit(path, &mut record);
+                (path, record)
+            })
+            .collect::<Vec<_>>();
+        let records = edited.iter().map(|(path, record)| (*path, record)).collect::<Vec<_>>();
+        let image = encode_unit(index, &identity, unit, &records, SetLimits::SHIPPED)
+            .expect("encode")
+            .expect("within its bounds");
+        fs::write(sidecar(cache, unit), image).expect("write the set");
     }
 
     #[test]
@@ -1051,8 +1369,7 @@ mod tests {
         let cache_dir = tempfile::tempdir().expect("cache dir");
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&analyzed, &cache).expect("save");
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
 
         let loaded = load(&mut restored, request, &cache);
 
@@ -1076,14 +1393,12 @@ mod tests {
         fs::write(root.path().join("a/keep.rs"), "fn keep() {}\n").expect("write");
         fs::write(root.path().join("a/b/nested.rs"), "fn nested() {}\n").expect("write");
         let request = request_for(AnalysisSet::NONE.with_lines());
-        let (mut analyzed, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut analyzed = scanned(root.path());
         super::super::analyze_index(&mut analyzed, request);
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&analyzed, &cache).expect("save");
 
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         let loaded = load(&mut restored, request, &cache);
         assert!(loaded.usable && loaded.hits == 3, "{loaded:?}");
         for dir in ["", "a", "a/b"] {
@@ -1100,34 +1415,15 @@ mod tests {
         let (root, analyzed, request) = analyzed_index();
         let store = tempfile::tempdir().expect("cache dir");
         let cache = store.path().join("content.cache");
-        let identity = analyzed.content().and_then(|content| content.identity()).expect("identity");
-        let mut record = analyzed
-            .content()
-            .and_then(|content| content.file(Path::new("notes.md")))
-            .cloned()
-            .expect("record");
-        record.lines = AnalyzerOutcome::unavailable(CoverageReason::IoError);
-        record.error = Some("injected failure".into());
 
         // Build a checksummed sidecar directly: the ordinary writer correctly excludes
         // this record, while the reader must still distrust an image another process can
         // create or modify.
-        let mut image = Vec::new();
-        image.extend_from_slice(MAGIC);
-        image.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-        image.extend_from_slice(&identity.entries.engine.to_le_bytes());
-        image.push(crate::snapshot::path_encoding());
-        put_identity(&mut image, identity).expect("identity");
-        crate::snapshot::put_os_str(&mut image, analyzed.root_path().as_os_str()).expect("root");
-        image.extend_from_slice(&1_u64.to_le_bytes());
-        put_record(&mut image, Path::new("notes.md"), &record).expect("record");
-        let checksum = crate::snapshot::crc32c(&image);
-        image.extend_from_slice(&checksum.to_le_bytes());
-        image.extend_from_slice(TRAILER);
-        fs::write(&cache, image).expect("write sidecar");
+        write_edited_set(&analyzed, &cache, LINES, |_, record| {
+            record.lines = AnalyzerOutcome::unavailable(CoverageReason::IoError);
+        });
 
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         let loaded = load(&mut restored, request, &cache);
         assert!(loaded.usable, "the sidecar identity itself remains usable");
         assert_eq!((loaded.hits, loaded.stale), (0, 1));
@@ -1139,6 +1435,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(restored.pending_analysis_candidates(request).len(), 1);
+        assert_eq!(loaded.rewrite(request.profile), ContentUnits::of(request.profile));
     }
 
     #[test]
@@ -1148,8 +1445,7 @@ mod tests {
         fs::write(root.path().join("wide.rs"), [0xff, 0xfe, b'f', 0, b'n', 0])
             .expect("UTF-16 fixture");
         let request = request_for(AnalysisSet::ALL);
-        let (mut analyzed, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut analyzed = scanned(root.path());
         super::super::analyze_index(&mut analyzed, request);
         let expected = analyzed
             .content()
@@ -1159,8 +1455,7 @@ mod tests {
         let cache = store.path().join("content.cache");
         save_content_cache(&analyzed, &cache).expect("save");
 
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         let loaded = load(&mut restored, request, &cache);
         assert!(loaded.usable && loaded.hits == 1, "{loaded:?}");
         let actual = restored
@@ -1179,35 +1474,29 @@ mod tests {
         );
     }
 
-    /// A sidecar serves exactly the analyzer set it was written for. A wider one holds
-    /// metrics the narrower request did not ask for and would report them, and the wider
-    /// set's label, as its answer; so it is a clean miss, and every file is read again
-    /// under the narrower set, as a cold run reads it.
+    /// A request is served by the sets of the units it names, whichever run wrote them: a
+    /// `code` request after an `all` run reads the lines and code sets and no file, and
+    /// answers what a cold `code` run answers in every displayed metric and per-unit
+    /// outcome, with no trace of the words set it did not read.
     #[test]
-    fn a_wider_sidecar_is_a_clean_miss_for_a_narrower_request() {
+    fn a_narrower_request_is_served_by_a_wider_runs_unit_sets() {
         let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
 
         let narrower = request_for(AnalysisSet::NONE.with_code());
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         let loaded = load(&mut restored, narrower, &cache);
 
-        assert_eq!(loaded, ContentCacheLoad::default(), "a wider sidecar must miss");
-        assert_eq!(
-            restored.pending_analysis_candidates(narrower).len(),
-            2,
-            "a missed request reads every file"
-        );
-        assert!(restored.content().is_none(), "a miss leaves no content tier behind");
+        assert!(loaded.usable && loaded.hits == 2, "{loaded:?}");
+        assert_eq!(loaded.restored, ContentUnits::of(narrower.profile));
+        assert!(restored.pending_analysis_candidates(narrower).is_empty(), "no file is read");
+        assert_eq!(loaded.rewrite(narrower.profile), ContentUnits::NONE, "and none is written");
 
-        // The load above missed, so both indexes now analyze cold; this checks only that
-        // the rejected wider sidecar left no residue. Counts alone would not show that, so
-        // compare every displayed metric and per-unit outcome in each row and the total
-        // with a fresh index that has never seen the wider sidecar.
-        let (mut cold, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("cold scan");
+        // Counts alone would not show a residue of the wider run, so compare every
+        // displayed metric and per-unit outcome in each row and the total with a fresh
+        // index that has never seen the cache.
+        let mut cold = scanned(root.path());
         super::super::analyze_index(&mut cold, narrower);
         super::super::analyze_index(&mut restored, narrower);
         let values = |index: &Index| {
@@ -1242,12 +1531,15 @@ mod tests {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         assert_eq!(values(&restored), values(&cold), "wider cache history changes no row value");
+        assert_eq!(records(&restored), records(&cold));
     }
 
-    /// Neither a narrower sidecar nor one of an incomparable set answers a request: each
-    /// lacks metrics the request needs or holds ones it did not ask for.
+    /// A request whose units only some sets hold restores no record, stages what the sets
+    /// it has hold, and reads every file once for the units it lacks alone: the pass
+    /// reports those units, and only those, as produced afresh. Its answer is a cold
+    /// run's.
     #[test]
-    fn another_analyzer_set_is_a_clean_miss() {
+    fn a_unit_no_set_holds_is_read_for_alone() {
         let code = AnalysisSet::NONE.with_code();
         let words = AnalysisSet::NONE.with_words();
         for (stored, wanted) in [(code, AnalysisSet::ALL), (code, words), (words, code)] {
@@ -1255,47 +1547,103 @@ mod tests {
             let cache = cache_dir.path().join("content.cache");
             save_content_cache(&index, &cache).expect("save");
 
-            let (mut restored, _) =
-                crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-            assert_eq!(
-                load(&mut restored, request_for(wanted), &cache),
-                ContentCacheLoad::default(),
-                "a {stored:?} sidecar must miss a {wanted:?} request"
-            );
-            let (mut same, _) =
-                crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+            let mut restored = scanned(root.path());
+            let loaded = load(&mut restored, request_for(wanted), &cache);
+            let held = ContentUnits::of(stored);
+            let shared = ContentUnits::of(wanted).iter().filter(|unit| held.contains(*unit));
+            let shared = shared.fold(ContentUnits::NONE, ContentUnits::with);
+            assert!(!loaded.usable && loaded.hits == 0, "{stored:?} for {wanted:?}: {loaded:?}");
+            assert_eq!(loaded.restored, shared, "{stored:?} for {wanted:?}");
+            assert_eq!(restored.pending_analysis_candidates(request_for(wanted)).len(), 2);
+
+            let (report, fresh) =
+                super::super::analyze_index_observed(&mut restored, request_for(wanted), None);
+            assert_eq!(report.applied, 2, "{stored:?} for {wanted:?}: every file is read once");
+            assert_eq!(fresh, ContentUnits::of(wanted).without(shared), "only the missed units");
+            assert_eq!(records(&restored), cold(root.path(), wanted), "{stored:?} for {wanted:?}");
+
+            let mut same = scanned(root.path());
             let hit = load(&mut same, request_for(stored), &cache);
-            assert!(hit.usable && hit.hits == 2, "its own set still restores: {hit:?}");
+            assert!(hit.usable && hit.hits == 2, "its own sets still restore: {hit:?}");
         }
     }
 
-    /// One sidecar per root holds one analyzer set, so answering another set replaces it.
-    /// That costs the wider set's next run a re-read, never its correctness.
+    /// The units a set holds are joined, not run again: a code set whose record says 999
+    /// code lines, which no read of the file gives, is what an `all` request reports after
+    /// reading the file for words alone.
     #[test]
-    fn a_different_analyzer_set_replaces_the_sidecar() {
+    fn a_staged_unit_is_joined_rather_than_run_again() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        write_edited_set(&index, &cache, CODE, |path, record| {
+            if path == Path::new("main.rs") {
+                record.code = Some(AnalyzerOutcome::analyzed(CodeMetrics {
+                    code_lines: 999,
+                    ..record.code.and_then(AnalyzerOutcome::value).expect("code metrics")
+                }));
+            }
+        });
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        load(&mut restored, all, &cache);
+        let (_, fresh) = super::super::analyze_index_observed(&mut restored, all, None);
+        assert_eq!(fresh, ContentUnits::NONE.with(WORDS));
+        let joined = restored
+            .content()
+            .and_then(|content| content.file(Path::new("main.rs")))
+            .and_then(|record| record.code)
+            .and_then(AnalyzerOutcome::value)
+            .expect("code metrics");
+        assert_eq!(joined.code_lines, 999, "the code unit was joined from its set, not re-run");
+    }
+
+    /// A lines record that does not describe the file's bytes, though its fingerprint
+    /// matches, is caught by the read every partial file gets: the file is read again for
+    /// every unit, and its record is a cold run's.
+    #[test]
+    fn a_lines_record_the_read_contradicts_is_read_again_for_every_unit() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        write_edited_set(&index, &cache, LINES, |path, record| {
+            if path == Path::new("main.rs") {
+                record.lines = AnalyzerOutcome::analyzed(BasicMetrics {
+                    physical_lines: 999,
+                    ..record.lines.value().expect("line metrics")
+                });
+            }
+        });
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        load(&mut restored, all, &cache);
+        let (_, fresh) = super::super::analyze_index_observed(&mut restored, all, None);
+        assert_eq!(fresh, ContentUnits::of(AnalysisSet::ALL), "main.rs was read for every unit");
+        assert_eq!(records(&restored), cold(root.path(), AnalysisSet::ALL));
+    }
+
+    /// Each unit's set is its own file, so answering another analyzer set evicts nothing:
+    /// a `code` run after an `all` run leaves the words set in place, and `all` still
+    /// restores whole.
+    #[test]
+    fn another_analyzer_set_evicts_no_unit_set() {
         let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
+        let words = fs::read(sidecar(&cache, WORDS)).expect("the words set");
 
         let narrower = request_for(AnalysisSet::NONE.with_code());
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         load(&mut restored, narrower, &cache);
-        let analysis = super::super::analyze_index(&mut restored, narrower);
-        assert_eq!(analysis.applied, 2, "the narrower run reads every file");
-        save_content_cache(&restored, &cache).expect("resave");
+        super::super::analyze_index(&mut restored, narrower);
+        save_content_cache(&restored, &cache).expect("resave every unit the code tier holds");
+        assert_eq!(fs::read(sidecar(&cache, WORDS)).expect("kept"), words, "words untouched");
 
-        let (mut wide, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-        assert_eq!(
-            load(&mut wide, request_for(AnalysisSet::ALL), &cache),
-            ContentCacheLoad::default(),
-            "the wider set was replaced"
-        );
-        let (mut narrow, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-        let hit = load(&mut narrow, narrower, &cache);
-        assert!(hit.usable && hit.hits == 2, "by the narrower one: {hit:?}");
+        let mut wide = scanned(root.path());
+        let hit = load(&mut wide, request_for(AnalysisSet::ALL), &cache);
+        assert!(hit.usable && hit.hits == 2, "all still restores whole: {hit:?}");
     }
 
     /// Byte offset of the engine fingerprint: after the magic and the format version, where
@@ -1305,6 +1653,10 @@ mod tests {
     /// Byte offset of the path encoding, which follows the engine fingerprint.
     const PATH_ENCODING_OFFSET: usize = ENGINE_OFFSET + 8;
 
+    /// Byte offset of the options fingerprint: after the path encoding, the entry tier,
+    /// which holds the type rules, and the analyzer set.
+    const OPTIONS_OFFSET: usize = PATH_ENCODING_OFFSET + 1 + ENTRY_TIER_BYTES + 1;
+
     /// Recompute a rewritten image's checksum, so the rewrite is the only thing wrong with it.
     fn reseal(image: &mut [u8]) {
         let payload_len = image.len() - CHECKSUM_BYTES - TRAILER.len();
@@ -1312,18 +1664,24 @@ mod tests {
         image[payload_len..payload_len + CHECKSUM_BYTES].copy_from_slice(&checksum.to_le_bytes());
     }
 
+    /// Where `analyzer`'s version is in a set's header: after its length-prefixed id.
+    fn version_offset(image: &[u8], analyzer: AnalyzerId) -> usize {
+        let id = analyzer.0.as_bytes();
+        let at = image.windows(id.len()).position(|window| window == id).expect("the analyzer");
+        at + id.len()
+    }
+
     #[test]
     fn corruption_is_a_clean_miss() {
         let (root, index, request) = analyzed_index();
         let cache = root.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
-        let mut bytes = fs::read(&cache).expect("read");
+        let mut bytes = fs::read(sidecar(&cache, LINES)).expect("read");
         assert_eq!(bytes[PATH_ENCODING_OFFSET], crate::snapshot::path_encoding());
         // A header byte flipped without resealing: the checksum no longer matches.
         bytes[PATH_ENCODING_OFFSET] ^= 0xff;
-        fs::write(&cache, bytes).expect("corrupt");
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        fs::write(sidecar(&cache, LINES), bytes).expect("corrupt");
+        let mut restored = scanned(root.path());
         assert_eq!(load(&mut restored, request, &cache), ContentCacheLoad::default());
     }
 
@@ -1338,7 +1696,8 @@ mod tests {
         let cache_dir = tempfile::tempdir().expect("cache dir");
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
-        let saved = fs::read(&cache).expect("read");
+        let lines = sidecar(&cache, LINES);
+        let saved = fs::read(&lines).expect("read");
         let load_into = |config: &ScanConfig| {
             let (mut restored, _) =
                 crate::scan::scan_into_index(root.path(), config).expect("scan");
@@ -1353,14 +1712,14 @@ mod tests {
         }
         reseal(&mut other_engine);
         let mut older_format = saved.clone();
-        older_format[MAGIC.len()..ENGINE_OFFSET].copy_from_slice(&4_u32.to_le_bytes());
+        older_format[MAGIC.len()..ENGINE_OFFSET].copy_from_slice(&8_u32.to_le_bytes());
         reseal(&mut older_format);
-        for (name, image) in [("another engine", other_engine), ("format 4", older_format)] {
-            fs::write(&cache, image).expect("rewrite");
+        for (name, image) in [("another engine", other_engine), ("format 8", older_format)] {
+            fs::write(&lines, image).expect("rewrite");
             assert_eq!(load_into(&ScanConfig::default()), ContentCacheLoad::default(), "{name}");
         }
 
-        fs::write(&cache, &saved).expect("restore");
+        fs::write(&lines, &saved).expect("restore");
         for config in [
             ScanConfig { max_depth: Some(4), ..ScanConfig::default() },
             ScanConfig { exclude_special: true, ..ScanConfig::default() },
@@ -1380,12 +1739,8 @@ mod tests {
         let cache_dir = tempfile::tempdir().expect("cache dir");
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
-        let saved = fs::read(&cache).expect("read");
-        let reload = || {
-            let (mut restored, _) =
-                crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-            load(&mut restored, request, &cache)
-        };
+        let saved = fs::read(sidecar(&cache, LINES)).expect("read");
+        let reload = || load(&mut scanned(root.path()), request, &cache);
         assert!(reload().usable, "the saved sidecar restores");
 
         // The entry tier follows the path encoding; its scope flags follow the depth bound.
@@ -1394,7 +1749,7 @@ mod tests {
         assert_eq!(unknown_flag[flags_at], 0, "the default scope sets no flag");
         unknown_flag[flags_at] |= 1 << 7;
         reseal(&mut unknown_flag);
-        fs::write(&cache, unknown_flag).expect("rewrite");
+        fs::write(sidecar(&cache, LINES), unknown_flag).expect("rewrite");
         assert_eq!(reload(), ContentCacheLoad::default());
     }
 
@@ -1407,21 +1762,16 @@ mod tests {
         let cache_dir = tempfile::tempdir().expect("cache dir");
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
-        let saved = fs::read(&cache).expect("read");
-        let reload = |cache: &Path| {
-            let (mut restored, _) =
-                crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-            load(&mut restored, request, cache)
-        };
-        let hit = reload(&cache);
+        let lines = sidecar(&cache, LINES);
+        let saved = fs::read(&lines).expect("read");
+        let reload = || load(&mut scanned(root.path()), request, &cache);
+        let hit = reload();
         assert!(hit.usable && hit.hits == 1, "the saved sidecar restores: {hit:?}");
 
-        // After the path encoding: the entry tier, which holds the type rules, the analyzer
-        // set, the options fingerprint, the analyzer count, then the one analyzer's
+        // After the options fingerprint: the analyzer count, then the one analyzer's
         // length-prefixed id and its version.
-        let options_at = PATH_ENCODING_OFFSET + 1 + ENTRY_TIER_BYTES + 1;
-        let count_at = options_at + 8;
-        let version_at = count_at + 1 + 4 + super::super::CONTENT_BASIC.0.len();
+        let count_at = OPTIONS_OFFSET + 8;
+        let version_at = version_offset(&saved, super::super::CONTENT_BASIC);
         assert_eq!(saved[count_at], 1, "a lines request runs one analyzer");
         assert_eq!(&saved[count_at + 5..version_at], super::super::CONTENT_BASIC.0.as_bytes());
         assert_eq!(saved[version_at..version_at + 2], 1_u16.to_le_bytes());
@@ -1430,15 +1780,62 @@ mod tests {
         other_version[version_at..version_at + 2].copy_from_slice(&2_u16.to_le_bytes());
         reseal(&mut other_version);
         let mut other_options = saved.clone();
-        other_options[options_at] ^= 1;
+        other_options[OPTIONS_OFFSET] ^= 1;
         reseal(&mut other_options);
         for (name, image) in [("another version", other_version), ("other options", other_options)]
         {
-            fs::write(&cache, image).expect("rewrite");
-            assert_eq!(reload(&cache), ContentCacheLoad::default(), "{name}");
+            fs::write(&lines, image).expect("rewrite");
+            assert_eq!(reload(), ContentCacheLoad::default(), "{name}");
         }
-        fs::write(&cache, &saved).expect("restore");
-        assert_eq!(reload(&cache), hit, "the unchanged image still restores");
+        fs::write(&lines, &saved).expect("restore");
+        assert_eq!(reload(), hit, "the unchanged image still restores");
+    }
+
+    /// A version or option change to one unit's analyzers misses that unit's set alone:
+    /// an `all` request restores the lines and words sets, stages every file, reads it for
+    /// code alone, and writes back the code set and no other.
+    #[test]
+    fn a_version_or_option_change_misses_only_its_units_set() {
+        let all = request_for(AnalysisSet::ALL);
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let code = sidecar(&cache, CODE);
+        let saved = fs::read(&code).expect("the code set");
+
+        let version_at = version_offset(&saved, super::super::CODE_SLOC);
+        let mut other_version = saved.clone();
+        other_version[version_at] ^= 0x40;
+        reseal(&mut other_version);
+        let mut other_options = saved.clone();
+        other_options[OPTIONS_OFFSET] ^= 1;
+        reseal(&mut other_options);
+        for (name, image) in [("another version", other_version), ("other options", other_options)]
+        {
+            fs::write(&code, image).expect("rewrite the code set");
+            let untouched = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+            for unit in [LINES, WORDS] {
+                let file = fs::File::options().write(true).open(sidecar(&cache, unit));
+                file.expect("open").set_modified(untouched).expect("age the set");
+            }
+
+            let mut restored = scanned(root.path());
+            let loaded = load(&mut restored, all, &cache);
+            let kept = ContentUnits::NONE.with(LINES).with(WORDS);
+            assert_eq!((loaded.usable, loaded.restored), (false, kept), "{name}: {loaded:?}");
+            let (report, fresh) = super::super::analyze_index_observed(&mut restored, all, None);
+            assert_eq!(report.applied, 2, "{name}: each file is read once");
+            assert_eq!(fresh, ContentUnits::NONE.with(CODE), "{name}: for code alone");
+            assert_eq!(records(&restored), cold(root.path(), AnalysisSet::ALL), "{name}");
+
+            save_content_units(&restored, &cache, loaded.rewrite(all.profile).union(fresh))
+                .expect("save the changed sets");
+            assert_eq!(fs::read(&code).expect("rewritten"), saved, "{name}: code rewritten");
+            for unit in [LINES, WORDS] {
+                let modified = fs::metadata(sidecar(&cache, unit)).and_then(|meta| meta.modified());
+                assert_eq!(modified.expect("mtime"), untouched, "{name}: {unit:?} not rewritten");
+            }
+        }
     }
 
     /// A save writes a record only for a file this pass verified. Records restored beside
@@ -1487,6 +1884,69 @@ mod tests {
         assert!(fresh_content.file(Path::new("sub/inner.md")).is_none());
     }
 
+    /// A set over its record or byte bound is not written, and the error names each such
+    /// unit and its bound; every other unit's set is still written.
+    #[test]
+    fn a_set_over_its_bound_is_not_written_and_its_unit_is_named() {
+        let (_root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        let every = ContentUnits::of(AnalysisSet::ALL);
+
+        let over_records = SetLimits { records: 1, ..SetLimits::SHIPPED };
+        let error = save_units_within(&index, &cache, every, over_records).expect_err("bounded");
+        for unit in ContentUnit::ALL {
+            assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
+            let named = format!("{} set holds 2 records, over its limit of 1", unit.label());
+            assert!(error.to_string().contains(&named), "{named} in {error}");
+        }
+
+        save_content_cache(&index, &cache).expect("within the shipped bounds");
+        let size = |unit| fs::metadata(sidecar(&cache, unit)).expect("written").len();
+        let smallest = ContentUnit::ALL.into_iter().min_by_key(|unit| size(*unit)).expect("one");
+        let bound = SetLimits { bytes: size(smallest), ..SetLimits::SHIPPED };
+        for unit in ContentUnit::ALL {
+            fs::remove_file(sidecar(&cache, unit)).expect("start over");
+        }
+        let error = save_units_within(&index, &cache, every, bound).expect_err("bounded");
+        assert!(sidecar(&cache, smallest).exists(), "the set within its bound is written");
+        for unit in ContentUnit::ALL.into_iter().filter(|unit| *unit != smallest) {
+            assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
+            let named = format!("{} set exceeds its limit of {} bytes", unit.label(), bound.bytes);
+            assert!(error.to_string().contains(&named), "{named} in {error}");
+        }
+        assert!(!error.to_string().contains(&format!("{} set", smallest.label())), "{error}");
+    }
+
+    /// The single sidecar of format 8 and earlier is never read, is reported stale with no
+    /// unit, and goes with the first save of this format, which writes every unit's set.
+    #[test]
+    fn a_format_8_sidecar_is_reported_stale_and_removed_by_the_first_save() {
+        let (_root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+        let snapshot = cache_dir.path().join("0123456789abcdef.metadata.bin");
+        let legacy = crate::cache::CachePaths::from_metadata(&snapshot).legacy_analysis();
+        let mut image = MAGIC.to_vec();
+        image.extend_from_slice(&8_u32.to_le_bytes());
+        fs::write(&legacy, &image).expect("a format 8 sidecar");
+        let status = identify_sidecar(&legacy, None).expect("identify").expect("fdu's sidecar");
+        assert_eq!(status.unit, None);
+        assert_eq!(
+            status.state,
+            crate::cache::ContentState::Stale(crate::cache::StaleReason::OlderFormat {
+                version: 8
+            })
+        );
+
+        save_content_cache(&index, &snapshot).expect("save");
+        assert!(!legacy.exists(), "the first save of this format removes it");
+        for unit in [LINES, CODE] {
+            let status = identify_sidecar(&content_cache_path(&snapshot, unit), Some(unit))
+                .expect("identify")
+                .expect("written");
+            assert_eq!(status.unit, Some(unit));
+            assert!(matches!(status.state, crate::cache::ContentState::Current(_)), "{status:?}");
+        }
+    }
+
     /// Re-address the sidecar's one record, leaving the image otherwise valid.
     ///
     /// The path is swapped in its stored encoding and the checksum recomputed, so the only
@@ -1518,8 +1978,7 @@ mod tests {
         fs::write(root.path().join("a.md"), "one\n").expect("write first");
         fs::write(root.path().join("z.md"), "two\n").expect("write second");
         let request = request_for(AnalysisSet::NONE.with_lines());
-        let (mut index, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut index = scanned(root.path());
         super::super::analyze_index(&mut index, request);
         let cache = cache_dir.path().join("content.cache");
         save_content_cache(&index, &cache).expect("save");
@@ -1531,8 +1990,7 @@ mod tests {
         request: AnalysisRequest,
         cache: &Path,
     ) {
-        let (mut restored, _) =
-            crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+        let mut restored = scanned(root.path());
         assert_eq!(load(&mut restored, request, cache), ContentCacheLoad::default());
         assert!(restored.content().is_none(), "a late miss exposes no accepted prefix");
         assert!(
@@ -1552,9 +2010,9 @@ mod tests {
     #[test]
     fn malformed_second_record_rolls_back_the_valid_prefix() {
         let (root, _cache_dir, request, cache) = two_record_sidecar();
-        let image = fs::read(&cache).expect("read");
+        let image = fs::read(sidecar(&cache, LINES)).expect("read");
         let malformed = readdress_record(&image, Path::new("z.md"), Path::new("../outside.md"));
-        fs::write(&cache, malformed).expect("rewrite");
+        fs::write(sidecar(&cache, LINES), malformed).expect("rewrite");
 
         assert_late_stream_miss_recovers(&root, request, &cache);
     }
@@ -1562,15 +2020,36 @@ mod tests {
     #[test]
     fn checksummed_trailing_bytes_roll_back_all_records() {
         let (root, _cache_dir, request, cache) = two_record_sidecar();
-        let image = fs::read(&cache).expect("read");
+        let image = fs::read(sidecar(&cache, LINES)).expect("read");
         let mut payload = integrity_payload(&image).expect("valid sidecar").to_vec();
         payload.extend_from_slice(b"trailing");
         let checksum = crate::snapshot::crc32c(&payload);
         payload.extend_from_slice(&checksum.to_le_bytes());
         payload.extend_from_slice(TRAILER);
-        fs::write(&cache, payload).expect("rewrite");
+        fs::write(sidecar(&cache, LINES), payload).expect("rewrite");
 
         assert_late_stream_miss_recovers(&root, request, &cache);
+    }
+
+    /// A unit set that fails late is a miss for its unit alone: the code set's malformed
+    /// second record costs a `code` request the code unit, and the lines set still stages
+    /// both files for a read of code alone.
+    #[test]
+    fn a_late_failure_misses_only_its_units_set() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let image = fs::read(sidecar(&cache, CODE)).expect("read");
+        let malformed = readdress_record(&image, Path::new("notes.md"), Path::new("../out.md"));
+        fs::write(sidecar(&cache, CODE), malformed).expect("rewrite");
+
+        let code = request_for(AnalysisSet::NONE.with_code());
+        let mut restored = scanned(root.path());
+        let loaded = load(&mut restored, code, &cache);
+        assert_eq!((loaded.restored, loaded.hits), (ContentUnits::NONE.with(LINES), 0));
+        let (_, fresh) = super::super::analyze_index_observed(&mut restored, code, None);
+        assert_eq!(fresh, ContentUnits::NONE.with(CODE));
+        assert_eq!(records(&restored), cold(root.path(), code.profile));
     }
 
     /// A sidecar is untrusted, and each record names a path under the root it claims.
@@ -1605,12 +2084,11 @@ mod tests {
             let (root, index, request) = analyzed_index();
             let cache = root.path().join("content.cache");
             save_content_cache(&index, &cache).expect("save");
-            let image = fs::read(&cache).expect("read");
+            let image = fs::read(sidecar(&cache, LINES)).expect("read");
             let rewritten = readdress_record(&image, Path::new("notes.md"), Path::new(record_path));
-            fs::write(&cache, rewritten).expect("re-address");
+            fs::write(sidecar(&cache, LINES), rewritten).expect("re-address");
 
-            let (mut restored, _) =
-                crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
+            let mut restored = scanned(root.path());
             let loaded = load(&mut restored, request, &cache);
             if restores {
                 assert!(loaded.usable, "{record_path:?} must restore: {loaded:?}");
@@ -1626,10 +2104,16 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_name_pairs_with_the_metadata_snapshot_name() {
-        assert_eq!(
-            content_cache_path(Path::new("0123456789abcdef.metadata.bin")),
-            PathBuf::from("0123456789abcdef.analysis.bin")
-        );
+    fn sidecar_names_pair_with_the_metadata_snapshot_name() {
+        for (unit, name) in [
+            (LINES, "0123456789abcdef.lines.analysis.bin"),
+            (CODE, "0123456789abcdef.code.analysis.bin"),
+            (WORDS, "0123456789abcdef.words.analysis.bin"),
+        ] {
+            assert_eq!(
+                content_cache_path(Path::new("0123456789abcdef.metadata.bin"), unit),
+                PathBuf::from(name)
+            );
+        }
     }
 }

@@ -293,6 +293,12 @@ pub struct ContentIndex {
     state: Option<ContentTierState>,
     files: BTreeMap<PathKey, FileAnalysis>,
     rollups: HashMap<PathBuf, ContentRollUp>,
+    /// Outcomes a sidecar restored for a file under its fingerprint from some but not all
+    /// of the unit sets the tier's identity needs, each holding the lines unit: not
+    /// records, and never read as an answer. The next analysis pass reads such a file
+    /// for the units that missed alone and joins the rest from here
+    /// ([`crate::content::AnalysisCandidate::cached`]), and empties this when it finishes.
+    staged: HashMap<PathBuf, FileAnalysis>,
 }
 
 /// Operational provenance of the content tier, separate from its semantic identity.
@@ -358,6 +364,24 @@ impl ContentIndex {
 
     pub(crate) fn records(&self) -> impl Iterator<Item = (&Path, &FileAnalysis)> {
         self.files.iter().map(|(key, analysis)| (key.0.as_path(), analysis))
+    }
+
+    /// Stage the outcomes some of the tier's unit sets hold for the file at `path`, for
+    /// the next analysis pass to complete. Only a partial record that holds the lines
+    /// unit is staged; a record of every unit is restored as a record instead.
+    pub(crate) fn stage(&mut self, path: PathBuf, partial: FileAnalysis) {
+        self.staged.insert(path, partial);
+    }
+
+    /// The partial outcomes staged for the file at `path`.
+    pub(crate) fn staged(&self, path: &Path) -> Option<&FileAnalysis> {
+        self.staged.get(path)
+    }
+
+    /// Forget every staged partial record: an analysis pass has used them, or the request
+    /// they were staged for is over.
+    pub(crate) fn clear_staged(&mut self) {
+        self.staged = HashMap::new();
     }
 
     /// Commit one record, or refuse it when it was produced under another identity than
@@ -461,6 +485,7 @@ impl ContentIndex {
         }
         self.files.clear();
         self.rollups.clear();
+        self.staged.clear();
         self.state = None;
         self.identity = Some(identity);
     }

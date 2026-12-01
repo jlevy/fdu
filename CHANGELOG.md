@@ -21,6 +21,39 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** Content analysis is cached in one sidecar per analyzer unit,
+  `<key>.lines.analysis.bin`, `<key>.code.analysis.bin`, and `<key>.words.analysis.bin`
+  (content format 9), where one sidecar held one analyzer set and any other set replaced
+  it. A request loads only the sets of the units it names, reads a file only for the
+  units whose set has no current record of it, and writes back only the sets it changed.
+  So alternating `--analyze=code` and `--analyze=words` reads each file once per unit
+  rather than once per run, and an analyzer version or option change misses only its own
+  unit’s set. Each set has its own bound of 512 MiB and 5,000,000 records; a set over it
+  is not written, and the warning names its unit.
+  No answer changed: cached and cold reports are identical for every combination of
+  units and history, which the path-independence harness now checks in its `units`
+  phase. The first analyzed run after upgrading reads every file once; it removes the
+  earlier format’s single `<key>.analysis.bin`, which cache status reports as stale
+  until then. Over this repository’s checkout (4,990 files and 72 MiB read per analyzed
+  run; release build on macOS, warm page cache, `FDU_COUNTERS=1`), `--analyze=code`,
+  `words`, `code`, `words` in turn made 4,818 file opens and read 76,228,287 bytes on
+  every run before; now the third and fourth runs open and read nothing and took 36 ms
+  each instead of 242 and 264 ms.
+  The three sets take 2.2 MiB where the one set of the last run took 1.1 MiB.
+
+- **Breaking:** Cache status is `fdu.cache/4`. A row’s `content` is a list with one
+  entry per sidecar, each naming its `unit` (`lines`, `code`, `words`, or `null` for the
+  earlier format’s single sidecar), and is empty where `fdu.cache/3` had `null`. Text
+  status totals the sidecars, as `2.2 MiB content`, `1.1 MiB stale content`, or both.
+  Python `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
+  (`Analysis | None`), where it was one `ContentStatus` or `None`. In Rust,
+  `CacheStatus::content` is a `Vec<ContentStatus>`, `ContentStatus` gains
+  `unit: Option<ContentUnit>`, and `ContentUnit` is public.
+  `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
+  take the metadata snapshot path where they took the sidecar path, and
+  `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as
+  its one public field.
+
 - A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
   `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
   an entry it does not return.

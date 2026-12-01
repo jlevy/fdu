@@ -1487,14 +1487,18 @@ class ContentTierIdentity:
 
 @dataclass(frozen=True, slots=True)
 class ContentStatus:
-    """The content sidecar fdu wrote beside a snapshot.
+    """One content sidecar fdu wrote beside a snapshot.
 
+    Each analyzer unit keeps its own sidecar, and `unit` names it: `Analysis.LINES`,
+    `Analysis.CODE`, or `Analysis.WORDS`. It is `None` for the single sidecar an earlier
+    format wrote for every unit at once, which this build reports `STALE` and replaces.
     `state` is one of the two values a sidecar takes, `ContentState.CURRENT` or
     `ContentState.STALE`. `records` and `identity` come from the header of a `CURRENT`
     sidecar and are `None` otherwise; `stale_reason` is set only for a `STALE` one, and
     `format_version` only when the version is the reason.
     """
 
+    unit: Analysis | None
     bytes: int
     state: ContentState
     stale_reason: StaleReason | None
@@ -1510,8 +1514,8 @@ class CacheStatus:
     `root`, `entries`, and `identity` come from the header of a `CURRENT` snapshot and are
     `None` otherwise; `stale_reason` is set only for a `STALE` one, `format_version` only
     when the version is the reason, and `leftover_kind` only for a `LEFTOVER` one.
-    `content` describes the sidecar beside a snapshot, current or stale, and is `None`
-    when there is none.
+    `content` describes each sidecar beside a snapshot, current or stale, one per unit in
+    unit order and then any earlier-format one, and is empty when there is none.
     """
 
     path: Path
@@ -1523,7 +1527,7 @@ class CacheStatus:
     root: Path | None
     entries: int | None
     identity: SnapshotIdentity | None
-    content: ContentStatus | None
+    content: tuple[ContentStatus, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1593,9 +1597,7 @@ def _snapshot_identity(value: Mapping[str, Any] | None) -> SnapshotIdentity | No
     return SnapshotIdentity(entries=_entry_tier_identity(value["entries"]), ignore_rules=controls)
 
 
-def _content_status(value: Mapping[str, Any] | None) -> ContentStatus | None:
-    if value is None:
-        return None
+def _content_status(value: Mapping[str, Any]) -> ContentStatus:
     raw_identity = value.get("identity")
     identity = None
     if raw_identity is not None:
@@ -1608,7 +1610,9 @@ def _content_status(value: Mapping[str, Any] | None) -> ContentStatus | None:
                 for item in raw_identity["analyzers"]
             ),
         )
+    raw_unit = value["unit"]
     return ContentStatus(
+        unit=None if raw_unit is None else Analysis(str(raw_unit)),
         bytes=int(value["bytes"]),
         state=ContentState(value["state"]),
         stale_reason=_stale_reason(value.get("stale_reason")),
@@ -1637,7 +1641,7 @@ def cache_status_from_dict(value: Mapping[str, Any]) -> CacheStatus:
         root=_wire_path(value, "root") if value.get("root") is not None else None,
         entries=_limit(value.get("entries")),
         identity=_snapshot_identity(value.get("identity")),
-        content=_content_status(value.get("content")),
+        content=tuple(_content_status(item) for item in value["content"]),
     )
 
 

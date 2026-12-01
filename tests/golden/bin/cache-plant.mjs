@@ -87,7 +87,7 @@ switch (action) {
     writeFileSync(abandoned, current);
     utimesSync(abandoned, BEYOND_THE_REAPER, BEYOND_THE_REAPER);
     writeFileSync(join(CACHE_DIR, `.${PLANTED_PREFIX}6.metadata.bin.tmp.1.0011223344556677.0`), current);
-    writeFileSync(join(CACHE_DIR, `${PLANTED_PREFIX}5.analysis.bin`), CONTENT_MAGIC);
+    writeFileSync(join(CACHE_DIR, `${PLANTED_PREFIX}5.code.analysis.bin`), CONTENT_MAGIC);
     console.log("planted: abandoned staging file, in-flight staging file, orphaned sidecar");
     break;
   }

@@ -310,6 +310,12 @@ impl AnalysisSet {
         Ok(set)
     }
 
+    /// The analyzer units this set requests, in canonical order: `lines` for every
+    /// non-empty set, then `code` and `words` when requested.
+    pub fn units(self) -> impl Iterator<Item = ContentUnit> {
+        ContentUnit::ALL.into_iter().filter(move |unit| self.0 & unit.bit() != 0)
+    }
+
     /// Requested analyzers in canonical order, as the CLI and reports spell them.
     pub fn labels(self) -> Vec<&'static str> {
         let mut labels = Vec::new();
@@ -323,6 +329,113 @@ impl AnalysisSet {
             labels.push("words");
         }
         labels
+    }
+}
+
+/// One analyzer unit: the outcomes a content record holds for one analyzer of an
+/// [`AnalysisSet`], and the unit a content sidecar keeps one record set for.
+///
+/// `lines` is the shared pass every other unit runs on top of, so its set also holds what
+/// every unit shares: a record's apparent bytes and its content detection. A record of a
+/// request is the composition of one record per unit it requests, joined on path and
+/// fingerprint.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum ContentUnit {
+    /// Physical, blank, and nonblank lines and raw words, with the shared detection.
+    Lines,
+    /// Common-language standard SLOC.
+    Code,
+    /// Logical and reader-visible words.
+    Words,
+}
+
+impl ContentUnit {
+    /// Every unit, in canonical order.
+    pub const ALL: [Self; 3] = [Self::Lines, Self::Code, Self::Words];
+
+    /// The label a request, a report, and a sidecar's name give this unit.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Code => "code",
+            Self::Words => "words",
+        }
+    }
+
+    /// The unit a label names, or `None` for a label this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|unit| unit.label() == label)
+    }
+
+    /// The analyzer set a run of this unit alone requests: the unit with the shared lines
+    /// pass every unit runs on, so `code` is `lines,code`.
+    pub const fn set(self) -> AnalysisSet {
+        match self {
+            Self::Lines => AnalysisSet::LINES_ONLY,
+            Self::Code => AnalysisSet::CODE_ONLY,
+            Self::Words => AnalysisSet::WORDS_ONLY,
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Lines => AnalysisSet::LINES,
+            Self::Code => AnalysisSet::CODE,
+            Self::Words => AnalysisSet::WORDS,
+        }
+    }
+}
+
+/// A set of analyzer units, as opposed to an [`AnalysisSet`]: `code` here is the code unit
+/// alone, never the lines pass it runs on. Which record sets a run restored, holds stale
+/// records in, or produced afresh, and so which it writes back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) struct ContentUnits(u8);
+
+impl ContentUnits {
+    /// No unit.
+    pub(crate) const NONE: Self = Self(0);
+
+    /// Every unit `set` requests.
+    pub(crate) fn of(set: AnalysisSet) -> Self {
+        set.units().fold(Self::NONE, Self::with)
+    }
+
+    /// This set and `unit`.
+    #[must_use]
+    pub(crate) const fn with(self, unit: ContentUnit) -> Self {
+        Self(self.0 | unit.bit())
+    }
+
+    /// Units in either set.
+    #[must_use]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Units in this set and not in `other`.
+    #[must_use]
+    pub(crate) const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) const fn contains(self, unit: ContentUnit) -> bool {
+        self.0 & unit.bit() != 0
+    }
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The units, in canonical order.
+    pub(crate) fn iter(self) -> impl Iterator<Item = ContentUnit> {
+        ContentUnit::ALL.into_iter().filter(move |unit| self.contains(*unit))
+    }
+
+    /// The analyzer set a run of these units requests: these units, with the shared lines
+    /// pass every unit runs on. Empty for no unit.
+    pub(crate) const fn run(self) -> AnalysisSet {
+        if self.0 == 0 { AnalysisSet::NONE } else { AnalysisSet(self.0 | AnalysisSet::LINES) }
     }
 }
 
@@ -666,6 +779,14 @@ impl FileAnalysis {
                 None => true,
             }
     }
+
+    /// The units this record holds an outcome for: `lines` always, and `code` and
+    /// `words` where their slots are filled.
+    pub(crate) const fn units(&self) -> ContentUnits {
+        let units = ContentUnits::NONE.with(ContentUnit::Lines);
+        let units = if self.code.is_some() { units.with(ContentUnit::Code) } else { units };
+        if self.words.is_some() { units.with(ContentUnit::Words) } else { units }
+    }
 }
 
 /// Owned immutable candidate captured before worker execution.
@@ -691,6 +812,10 @@ pub(crate) struct AnalysisCandidate {
     pub attrs: Attrs,
     /// Metadata-only classification.
     pub classification: Classification,
+    /// The outcomes the sidecar already holds for this file under its fingerprint, when
+    /// some but not all of the request's unit sets restored it, so the read runs only the
+    /// units that missed. Always holds the lines unit, which the read verifies.
+    pub cached: Option<FileAnalysis>,
 }
 
 /// Live file identity used to match a sidecar record on cache-only restore.

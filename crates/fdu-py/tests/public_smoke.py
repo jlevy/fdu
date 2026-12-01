@@ -776,7 +776,10 @@ def check_population_code_and_cache(entrypoint: Path) -> None:
             assert json.loads(cli.stdout)["reports"] == report.as_dict()["reports"]
         path = fdu.cache_path(root, cache_dir=cache)
         assert path is not None and path.name.endswith(".metadata.bin"), path
-        assert path.with_name(path.name.replace(".metadata.bin", ".analysis.bin")).exists()
+        # A code run keeps one sidecar per analyzer unit it ran: lines and code, no words.
+        for unit, written in (("lines", True), ("code", True), ("words", False)):
+            sidecar = path.with_name(path.name.replace(".metadata.bin", f".{unit}.analysis.bin"))
+            assert sidecar.exists() is written, sidecar
         assert len(fdu.list_caches(cache_dir=cache)) == 1
         held = fdu.open(
             root, ignored=fdu.IgnoredEntries.EXCLUDE, analysis=analysis, cache=fdu.CachePolicy.OFF
@@ -987,7 +990,7 @@ def main() -> None:
     assert status.identity is not None, status
     assert status.identity.ignore_rules is not None, status
     assert status.identity.entries.max_depth is None, status
-    assert status.content is None, status
+    assert status.content == (), status
     plain_cache = fdu.render_cache_status([status], scope=fdu.CacheScope.ROOT)
     colored_cache = fdu.render_cache_status([status], scope=fdu.CacheScope.ROOT, color=True)
     assert re.search(r"\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB|PiB) metadata", plain_cache)
@@ -1019,7 +1022,7 @@ def main() -> None:
     # A sidecar with no snapshot is fdu's own leftover, not a foreign file. Only the
     # classification is asserted here: this test shares the developer's real cache
     # directory, so it plants one file of its own and removes it, and never clears.
-    orphan = status.path.with_name(status.path.name.replace(".metadata.bin", ".analysis.bin"))
+    orphan = status.path.with_name(status.path.name.replace(".metadata.bin", ".lines.analysis.bin"))
     orphan.write_bytes(b"FDUCTNT\0planted")
     try:
         listed = {cache.path: cache for cache in fdu.list_caches(cache_dir=status.path.parent)}
@@ -1028,8 +1031,9 @@ def main() -> None:
     finally:
         orphan.unlink()
 
-    # An analyzed open leaves a content sidecar, and status reports it as the snapshot's
-    # own `content`: its records and the identity that decides which requests they serve.
+    # An analyzed open leaves a content sidecar per unit it ran, and status reports each as
+    # the snapshot's own `content`: its unit, its records, and the identity that decides
+    # which requests they serve.
     # The sidecar's entry tier is the snapshot's, because a record is only as valid as the
     # entry it was analyzed over.
     analyzed_root = Path(tempfile.mkdtemp(prefix="fdu-public-analyzed-"))
@@ -1041,8 +1045,8 @@ def main() -> None:
     )
     analyzed = fdu.cache_status(analyzed_root)
     assert analyzed is not None and analyzed.state is fdu.CacheState.CURRENT, analyzed
-    content = analyzed.content
-    assert content is not None, analyzed
+    assert [item.unit for item in analyzed.content] == [fdu.Analysis.LINES], analyzed
+    (content,) = analyzed.content
     assert content.state is fdu.ContentState.CURRENT, content
     assert content.stale_reason is None and content.format_version is None, content
     assert content.records == 1, content

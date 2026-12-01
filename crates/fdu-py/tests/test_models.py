@@ -1027,10 +1027,11 @@ def test_a_scope_this_build_cannot_honour_is_a_refused_request(tmp_path: Path) -
 
 def test_cache_models_read_wire_presence_without_native_padding() -> None:
     absent = cache_status_from_dict(
-        {"path": "missing", "bytes": 0, "state": "absent", "content": None}
+        {"path": "missing", "bytes": 0, "state": "absent", "content": []}
     )
     assert absent.root is None and absent.entries is None and absent.identity is None
     assert absent.stale_reason is None and absent.leftover_kind is None
+    assert absent.content == ()
     stale = cache_status_from_dict(
         {
             "path": "stale",
@@ -1038,17 +1039,30 @@ def test_cache_models_read_wire_presence_without_native_padding() -> None:
             "state": "stale",
             "stale_reason": "other_engine",
             "format_version": None,
-            "content": {
-                "bytes": 4,
-                "state": "stale",
-                "stale_reason": "older_format",
-                "format_version": 1,
-            },
+            "content": [
+                {
+                    "unit": "code",
+                    "bytes": 4,
+                    "state": "stale",
+                    "stale_reason": "older_format",
+                    "format_version": 1,
+                },
+                {
+                    "unit": None,
+                    "bytes": 6,
+                    "state": "stale",
+                    "stale_reason": "older_format",
+                    "format_version": 8,
+                },
+            ],
         }
     )
     assert stale.stale_reason is fdu.StaleReason.OTHER_ENGINE
-    assert stale.content is not None
-    assert stale.content.format_version == 1 and stale.content.identity is None
+    code, legacy = stale.content
+    assert code.unit is fdu.Analysis.CODE
+    assert code.format_version == 1 and code.identity is None
+    # The single sidecar an earlier format wrote for every unit names none.
+    assert legacy.unit is None and legacy.format_version == 8
 
 
 def test_directory_listing_withdrawal_transition_is_typed() -> None:
