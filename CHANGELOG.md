@@ -29,6 +29,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   opens no literal; and `«»` names, which may hold any text.
   An interpolated string such as `s!"…{…}…"` is read as a plain string.
   `lean-toolchain` is not Lean.
+  On Mathlib, fdu and tokei 14.0.0 agree on 8,846 of 9,356 files.
+  The [differential](docs/project/research/evidence/lean-sloc-mathlib-2026-12-01.md)
+  traces the other 510 to three constructs: tokei counts a line on which a comment
+  closes as a comment even with code after it, reads no Lean strings, and counts a blank
+  line inside a string as blank, where fdu, like Mathlib’s own line-count linter, counts
+  it as code.
 
 - Lake’s compiled modules, `.olean` and the `.olean.server` and `.olean.private` parts
   the module system splits off, are `bytecode`, and its `.ilean` reference indexes are
