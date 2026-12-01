@@ -509,15 +509,13 @@ fn analyze_open_file(
                         break;
                     }
                     if prefix.len() == CLASSIFICATION_PREFIX_BYTES {
-                        if let Some(deferred) = deferred_code.take() {
-                            if classification.family == ContentFamily::Code {
-                                if let Some(mut code) =
-                                    CodeAccumulator::for_type(classification.file_type.as_str())
-                                {
-                                    code.push(&deferred);
-                                    code_accumulator = Some(code);
-                                }
-                            }
+                        if let Some(deferred) = deferred_code.take()
+                            && classification.family == ContentFamily::Code
+                            && let Some(mut code) =
+                                CodeAccumulator::for_type(classification.file_type.as_str())
+                        {
+                            code.push(&deferred);
+                            code_accumulator = Some(code);
                         }
                         if classification.file_type.as_str() != "markdown" {
                             markdown_source = None;
@@ -630,15 +628,14 @@ fn analyze_open_file(
             //
             let mut code_supported = !request.profile.includes_code();
             if request.profile.includes_code() {
-                if code_accumulator.is_none() && classification.family == ContentFamily::Code {
-                    if let Some(deferred) = deferred_code {
-                        if let Some(mut code) =
-                            CodeAccumulator::for_type(classification.file_type.as_str())
-                        {
-                            code.push(&deferred);
-                            code_accumulator = Some(code);
-                        }
-                    }
+                if code_accumulator.is_none()
+                    && classification.family == ContentFamily::Code
+                    && let Some(deferred) = deferred_code
+                    && let Some(mut code) =
+                        CodeAccumulator::for_type(classification.file_type.as_str())
+                {
+                    code.push(&deferred);
+                    code_accumulator = Some(code);
                 }
                 code_supported = code_accumulator.is_some();
                 if let Some(code) = code_accumulator.take() {
@@ -649,15 +646,16 @@ fn analyze_open_file(
                     metrics.code_blank_lines = code_metrics.code_blank_lines;
                 }
             }
-            if request.profile.includes_words() && classification.file_type.as_str() == "markdown" {
-                if let Some(source) = markdown_source {
-                    let source = std::str::from_utf8(&source)
-                        .expect("basic admission already established valid UTF-8");
-                    let visible = analyze_markdown(source);
-                    metrics.visible_words = visible.visible_words;
-                    metrics.visible_logical_word_stats = visible.visible_logical_word_stats;
-                    metrics.paragraphs = visible.paragraphs;
-                }
+            if request.profile.includes_words()
+                && classification.file_type.as_str() == "markdown"
+                && let Some(source) = markdown_source
+            {
+                let source = std::str::from_utf8(&source)
+                    .expect("basic admission already established valid UTF-8");
+                let visible = analyze_markdown(source);
+                metrics.visible_words = visible.visible_words;
+                metrics.visible_logical_word_stats = visible.visible_logical_word_stats;
+                metrics.paragraphs = visible.paragraphs;
             }
             let lines = BasicMetrics {
                 physical_lines: metrics.physical_lines,

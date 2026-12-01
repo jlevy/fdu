@@ -2907,7 +2907,7 @@ struct Walked {
 impl Walked {
     /// One directory's filtered totals, with an ignored share exactly when observed.
     fn summary_of(&self, id: EntryId) -> SummaryRow {
-        let mut row = self.per_directory.get(&id).map(|tally| tally.summary).unwrap_or_default();
+        let mut row = self.per_directory.get(&id).map_or_default(|tally| tally.summary);
         row.ignored = (self.observed && !self.unknown_ignored.contains(&id))
             .then(|| row.ignored.unwrap_or_default());
         row
@@ -4090,12 +4090,11 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
             facts.apparent = facts.apparent.saturating_add(file.bytes);
             facts.allocated = facts.allocated.saturating_add(file.allocated);
             facts.newest_file = newer_times(facts.newest_file, Some(file.times));
-            if let (Some(name), Some(record)) = (sort_metric, record) {
-                if let Some(value) =
+            if let (Some(name), Some(record)) = (sort_metric, record)
+                && let Some(value) =
                     measured_file_metric(record, classification.file_type.as_str(), name)
-                {
-                    facts.metric.add(value);
-                }
+            {
+                facts.metric.add(value);
             }
             let row = grouped.entry(language.clone()).or_insert_with(|| CodeLanguageRow {
                 language,
@@ -5669,7 +5668,7 @@ mod tests {
         let forest = vec![(tree(), true), (row("x", 50, Vec::new()), true)];
         let kept = cap_tree_forest(forest, 5, &mut top);
         assert_eq!(capped(&kept), [some("."), some("a"), some("a1"), some("b"), some("x")]);
-        assert!(top.is_empty());
+        assert_eq!(top, Vec::<crate::query::TreeOmission>::new());
     }
 
     #[test]
@@ -5910,7 +5909,10 @@ mod tests {
             vec![("env".to_string(), Some(false), 100, None)],
             "a lower bound at or above the minimum proves the true size is too"
         );
-        assert!(directories(Selection { min_size: Some(101), ..Selection::default() }).is_empty());
+        assert_eq!(
+            directories(Selection { min_size: Some(101), ..Selection::default() }),
+            Vec::<(String, Option<bool>, u64, Option<i128>)>::new()
+        );
         // A regular file has no subtree to be incomplete, and its own age stands.
         let files = files_of(&run(
             &index,
@@ -6102,7 +6104,7 @@ mod tests {
         fs::write(root.path().join("fresh.txt"), "written now").expect("fresh");
         fs::write(root.path().join("copied.txt"), "kept an old time").expect("copied");
         // What `cp -p`, `tar -x`, and `touch -d` do: restore an old modification time.
-        let two_years = Duration::from_secs(2 * 365 * 86_400);
+        let two_years = Duration::from_hours(2 * 365 * 24);
         fs::File::options()
             .write(true)
             .open(root.path().join("copied.txt"))
@@ -6133,7 +6135,7 @@ mod tests {
         assert_eq!(names(now, before("365d", changed)), none);
 
         // Four hundred days on, both files are old by both clocks.
-        let later = now + Duration::from_secs(400 * 86_400);
+        let later = now + Duration::from_hours(400 * 24);
         for time in [changed, modified] {
             assert_eq!(names(later, since("365d", time)), none, "{time:?}");
             assert_eq!(names(later, before("365d", time)), both, "{time:?}");
@@ -7071,7 +7073,7 @@ mod tests {
         assert_eq!(omitted(AnalysisSet::LINES_ONLY), [ViewSpec::Code, ViewSpec::Documents]);
         assert_eq!(omitted(AnalysisSet::CODE_ONLY), [ViewSpec::Documents]);
         assert_eq!(omitted(AnalysisSet::WORDS_ONLY), [ViewSpec::Code]);
-        assert!(omitted(AnalysisSet::ALL).is_empty());
+        assert_eq!(omitted(AnalysisSet::ALL), Vec::<crate::query::ViewSpec>::new());
     }
 
     fn generated_at() -> std::time::SystemTime {
@@ -7465,10 +7467,9 @@ mod tests {
             .expect("full resolves with analyzers");
         assert!(omitted.is_empty(), "every view is answerable with analysis enabled");
         let query = Query { views: selected, omitted_views: omitted, ..Query::default() };
-        assert!(
-            display_notes(&query, AnalysisSet::ALL, &ControlCoverage::NotObserved, None)
-                .0
-                .is_empty()
+        assert_eq!(
+            display_notes(&query, AnalysisSet::ALL, &ControlCoverage::NotObserved, None).0,
+            Vec::<String>::new()
         );
     }
 
@@ -7804,7 +7805,7 @@ mod tests {
         let root = tree_of(&run(&index, &query(&[ViewSpec::Tree], selection)));
         assert_eq!(root.children.len(), 12, "eleven 2% directories plus the large file");
         assert!(root.children.iter().any(|child| child.name == "d10"));
-        assert!(root.omissions.is_empty());
+        assert_eq!(root.omissions, Vec::<crate::query::TreeOmission>::new());
 
         let selection = Selection {
             size: SizeMetric::Apparent,
@@ -8223,7 +8224,7 @@ mod tests {
             .collect()
         );
         assert_eq!((root.files, root.dirs, root.bytes, root.allocated), (7, 9, 10_000, 10_752));
-        assert!(omissions.is_empty());
+        assert_eq!(omissions.as_slice(), []);
         assert!(TreeRemainder::from_tree(Some(root), omissions).is_none());
         assert!(report.notes.is_empty() && report.tips.is_empty());
     }
@@ -9905,7 +9906,7 @@ mod tests {
         assert_eq!(report.root, None);
         assert_eq!(report.roots.as_deref(), Some(roots.as_slice()));
         let (trees, top) = root_trees_of(&report);
-        assert!(top.is_empty());
+        assert_eq!(top, []);
         let total = trees.total.expect("a total row");
         assert_eq!(
             (total.bytes, total.files, total.dirs),
@@ -10347,7 +10348,7 @@ mod tests {
 
         let report = tree(Selection::default());
         let (trees, top) = root_trees_of(&report);
-        assert!(top.is_empty());
+        assert_eq!(top, []);
         assert_eq!(names(trees), ["other", "big", "empty"], "by size, the empty root included");
         let big_tree = &trees.trees[1].tree;
         assert_eq!(trees.trees[1].root, 0);

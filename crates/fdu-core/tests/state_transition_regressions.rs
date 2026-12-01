@@ -135,7 +135,7 @@ fn cold_partial_can_become_complete_after_direct_and_shared_root_retries() {
         let request = Request::new(Basis::held_by(&index), Query::default(), SystemTime::now());
         let status = fdu_core::query::TreeStatus::of(&index, &request);
         assert_eq!(status.coverage, Coverage::Complete, "shared={shared}");
-        assert!(status.errors.is_empty());
+        assert_eq!(status.errors, Vec::<fdu_core::query::StatusIssue>::new());
     }
 }
 

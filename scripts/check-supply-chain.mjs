@@ -669,7 +669,7 @@ export function validateBootstrapPin(filePath, text, item, versionSourceText = n
  * Require each inventoried file to select exactly the Rust toolchains the policy lists
  * for it.
  *
- * A version string somewhere in the file is not a pin: the `# 1.97.1` comment beside a
+ * A version string somewhere in the file is not a pin: the `# 1.100.0` comment beside a
  * SHA-pinned toolchain action survives a change to the `toolchain:` input it describes.
  * So the pins are read from the keys that select a toolchain, `channel` in a
  * rust-toolchain.toml and a `toolchain:` input in a workflow, and every one found must
@@ -700,6 +700,103 @@ export function validateRustToolchainPins(rustToolchains, texts) {
         fail(`${file} does not pin Rust ${version}`);
       }
     }
+  }
+}
+
+const RUST_DIST = "https://static.rust-lang.org/dist";
+
+/**
+ * Name the channel manifest of exactly the Rust toolchain `version` pins.
+ *
+ * The digest and the cool-off are facts about the manifest they were read from, so that
+ * manifest has to be the pinned release's own. When the policy named it by a free-form
+ * URL, moving `version` and every pin to 1.100.1 while the URL and digest still named
+ * 1.100.0 passed: the check aged 1.100.0, and every build ran 1.100.1 inside its
+ * cool-off. So the URL is a function of the version, and only the two forms whose
+ * manifest never changes are accepted: a numbered release, and a beta named by its date.
+ * `stable`, `beta`, and a bare `1.100` are rewritten in place by the next release.
+ */
+export function rustManifestUrl(version) {
+  if (/^\d+\.\d+\.\d+$/.test(version)) {
+    return `${RUST_DIST}/channel-rust-${version}.toml`;
+  }
+  const beta = /^beta-(\d{4}-\d{2}-\d{2})$/.exec(version);
+  if (beta) {
+    return `${RUST_DIST}/${beta[1]}/channel-rust-beta.toml`;
+  }
+  return fail(`Rust ${version} is neither a numbered release nor a dated beta, so no fixed manifest describes it`);
+}
+
+/**
+ * Return a channel manifest's release date, once its own contents show it describes
+ * `version`: a numbered release's rustc is that release, and a dated beta's is a beta
+ * published that day. The digest proves the file is the one reviewed, not which release
+ * that was.
+ */
+function rustManifestReleaseDate(version, text) {
+  const date = /^date = "(\d{4}-\d{2}-\d{2})"$/m.exec(text)?.[1];
+  if (!date) {
+    fail(`the channel manifest for Rust ${version} has no release date`);
+  }
+  // The `version` under [pkg.rustc], not the first one in the file, which is cargo's.
+  const lines = text.split("\n");
+  const section = lines.indexOf("[pkg.rustc]");
+  const end = lines.findIndex((line, index) => index > section && line.startsWith("["));
+  const rustc =
+    section < 0
+      ? undefined
+      : lines
+          .slice(section + 1, end < 0 ? undefined : end)
+          .map((line) => /^version = "([^"]+)"$/.exec(line)?.[1])
+          .find(Boolean);
+  if (!rustc) {
+    fail(`the channel manifest for Rust ${version} names no rustc version`);
+  }
+  const release = rustc.split(" ")[0];
+  const beta = /^beta-(\d{4}-\d{2}-\d{2})$/.exec(version);
+  if (beta ? !/^\d+\.\d+\.\d+-beta(?:\.\d+)?$/.test(release) : release !== version) {
+    fail(`the channel manifest for Rust ${version} describes rustc ${rustc}`);
+  }
+  if (beta && date !== beta[1]) {
+    fail(`the channel manifest for Rust ${version} is dated ${date}`);
+  }
+  return date;
+}
+
+/**
+ * Verify each inventoried Rust toolchain against its own release's channel manifest.
+ *
+ * The policy entry's `manifest` must be the one its `version` names, so that a reader of
+ * the policy sees the URL that was checked; the manifest must match the reviewed digest
+ * and describe that release; and its release date must have cleared the cool-off.
+ * `fetchManifest` returns a manifest's bytes, and is a parameter so the tests can serve
+ * manifests without the network.
+ */
+export async function verifyRustToolchains(rustToolchains, context, fetchManifest = fetchBuffer) {
+  for (const item of rustToolchains) {
+    const url = rustManifestUrl(requiredString(item?.version, "Rust toolchain version"));
+    if (item.manifest !== url) {
+      fail(`Rust ${item.version} names the manifest ${item.manifest}, but that release's manifest is ${url}`);
+    }
+    const manifest = await fetchManifest(url);
+    assertEqualProvenance(
+      `Rust ${item.version} channel manifest digest`,
+      item.sha256,
+      createHash("sha256").update(manifest).digest("hex"),
+    );
+    const releaseDate = rustManifestReleaseDate(item.version, manifest.toString("utf8"));
+    assertAged(
+      {
+        ecosystem: "rust-toolchain",
+        name: "rust",
+        version: item.version,
+        publishedAt: `${releaseDate}T00:00:00Z`,
+      },
+      context.now,
+      context.minimumAgeDays,
+      context.exceptions,
+      context.firstParty,
+    );
   }
 }
 
@@ -882,27 +979,7 @@ async function verifyBootstrap(policy, root, context) {
     }
   }
 
-  for (const item of policy.bootstrap.rustToolchains) {
-    const manifest = await fetchBuffer(item.manifest);
-    assertEqualProvenance(
-      `Rust ${item.version} channel manifest digest`,
-      item.sha256,
-      createHash("sha256").update(manifest).digest("hex"),
-    );
-    const releaseDate = manifest.toString("utf8").match(/^date = "([^"]+)"$/m)?.[1];
-    assertAged(
-      {
-        ecosystem: "rust-toolchain",
-        name: "rust",
-        version: item.version,
-        publishedAt: releaseDate ? `${releaseDate}T00:00:00Z` : undefined,
-      },
-      context.now,
-      context.minimumAgeDays,
-      context.exceptions,
-      context.firstParty,
-    );
-  }
+  await verifyRustToolchains(policy.bootstrap.rustToolchains, context);
   const rustFiles = [...new Set(policy.bootstrap.rustToolchains.flatMap((item) => item.files))];
   validateRustToolchainPins(
     policy.bootstrap.rustToolchains,
