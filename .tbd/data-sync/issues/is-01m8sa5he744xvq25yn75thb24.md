@@ -5,11 +5,11 @@ title: "check-supply-chain trigger test misses `on: pull_request` and `on: [push
 kind: bug
 status: open
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 created_at: 2026-12-01T17:24:17.991Z
-updated_at: 2026-12-01T17:24:17.991Z
+updated_at: 2026-12-01T17:52:12.566Z
 ---
 Found by review C on jlevy/fdu#237 (https://github.com/jlevy/fdu/pull/237#issuecomment-7319032606), Outside this PR.
 
@@ -19,7 +19,7 @@ Found by review C on jlevy/fdu#237 (https://github.com/jlevy/fdu/pull/237#issuec
 - `on: [push, pull_request]` (any flow sequence)
 - `on:` with its children at another indentation, such as `    pull_request:` under `on:` while the jobs stay at two spaces (four-space jobs are refused by #237's job reader)
 
-Reproduced on main at 1161690d: a workflow with `on: pull_request`, `permissions: contents: write`, no supply-chain job, a checkout without `persist-credentials: false`, and `npm ci` without `--ignore-scripts` is accepted. The same holds for `on: [push, pull_request]` and for `on:` indented four spaces. At #237's head 533a96a2 those are refused only for lacking a job timeout, and accepted once a job has one.
+Reproduced on main at 1161690d: a workflow with `on: pull_request`, `permissions: contents: write`, no supply-chain job, a checkout without `persist-credentials: false`, and `npm ci` without `--ignore-scripts` is accepted. The same holds for `on: [push, pull_request]` and for `on:` indented four spaces. At #237's head 533a96a2 those are refused only for lacking a job timeout, and accepted once a job has one. At ea9c073d, which addresses review C, the non-pull-request path also requires top-level `cache-mode: none`, so such a workflow is refused unless it sets that and a job timeout; with both, it is still accepted (reproduced for `on: pull_request` and for `on:` indented four spaces).
 
 Caches stay refused on that path, so #237's cache claims hold; the pull-request rules (contents: read only, supply-chain gate first, npm ci without lifecycle scripts, checkout without persisted credentials) do not.
 
