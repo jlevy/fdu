@@ -3,21 +3,21 @@ type: is
 id: is-01m8q21catxk6sbceg9wr1hetq
 title: One admission-only selection filter for every opened projection; report rows carry portable_path and classification; nanosecond instants in Python
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 9
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
-delegate: null
+delegate: claude-code@vm
 labels: []
 dependencies: []
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:23:44.217Z
-updated_at: 2026-11-30T23:09:49.301Z
+updated_at: 2026-12-01T02:02:57.209Z
 started_at: 2026-11-30T23:08:56.902Z
 ---
-Plan B U1. Core: ReportRequest takes an EntrySelection where it took the query's Selection, so Flat, Aggregate, and reports share one selection type. Inside an opened read, report file rows and tree nodes carry portable_path, and file rows carry NameClassification when RowShape asks. Python: ReportProjection takes EntrySelection; Selection.since/before also accept int nanoseconds. CLI unchanged; one-shot reports keep native names. Verified: report vs Flat+Aggregate agreement, portable_path round trip through Lookup, +/-1 ns window edges from Rust and Python.
+Plan B U1, decided as Q1 (2026-11-30, as recommended). Core: one admission-only filter value designed from fdu's own predicates, replacing EntrySelection, taken by Flat, Aggregate, and Report inside an opened read and by Lookup with a selection (G5): one ignored axis (IgnoredEntries, no exclude_ignored flag); one inclusive size range; path predicates (include and exclude globs, a literal subtree or prefix per U6, literal ancestor components); name predicates in one list under one rule (logical extension, terminal suffix, or exact name; any match admits); classification ids (U2); kinds and a time window; validation in fdu that refuses every filter that admits nothing, against the portable grammar G12 fixes (so U1 ships with or after G12); presentation bounds off the filter. Report file rows and tree nodes inside an opened read carry portable_path, and file rows carry NameClassification when RowShape asks. Python: the same filter in fdu.opened, replacing EntrySelection; ReportProjection takes it; Selection.since/before also accept int nanoseconds. Command line: the one-shot query adopts the same filter in the same minor release if its flags are ready, otherwise the next; one-shot reports keep native names. Depends on the public-types step (fdu-o7xt). Verified: every EntrySelection using at most one kind of name predicate maps to a filter admitting the same set; one combining terminal suffixes with logical extensions or exact names (an intersection today) maps to the union, pinned by a test and named in the changelog and the Python migration note; report vs Flat and Aggregate agreement; portable_path round trip through Lookup; +/-1 ns window edges from Rust and Python.
 
 ## Notes
 

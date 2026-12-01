@@ -3,9 +3,9 @@ type: is
 id: is-01m8pvvqn2brb4dx6y0n62c0ee
 title: Selected Report walks cost 6,400-19,300 instructions per entry
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
 delegate: claude-code@vm
 labels:
@@ -15,8 +15,12 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T18:35:47.745Z
-updated_at: 2026-11-30T22:43:19.855Z
+updated_at: 2026-12-01T01:26:10.833Z
 started_at: 2026-11-30T19:19:41.216Z
+closed_at: 2026-12-01T01:26:10.833Z
+close_reason: "Merged in jlevy/fdu #227 (stack #228), main f7e82cf1, after two independent review rounds."
+resolution: null
+duplicate_of: null
 ---
 Report projections over an opened root (types, summary+since, recent, tree+include, ignored=exclude) cost 50-160x the ages floor per entry in callgrind. This bead covers the causes #227 changes: RootRead::new re-escapes paths, controls_known_in runs per entry, every entry builds a FileRow and path, every counted file allocates its extension bucket, and recent sorts every file. Two further causes, query_glob::match_tokens allocating per component and the extra passes of ignored=exclude, moved to fdu-uat2 (review A3 on #227). The walks also hold the index read guard for the whole walk (0.8 s at 51k, 6.8 s at 301k for a navigation read); the guard's structural fix is pinned reads (fdu-dmcv). Make the walks cheaper with identical answers and Work.
 
