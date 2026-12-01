@@ -205,7 +205,8 @@ control tier as `ignore_rules`: `null` when no `.gitignore` was read, otherwise 
 The entry `scope` exposes `population` and `control_fingerprint`; the latter is zero for
 `include` and binds a narrowed entry tier to its governing control limits.
 `content` is a list with one entry per sidecar with the sidecar magic beside the file,
-in unit order and then any earlier format’s, and is empty when there is none.
+in the order of the units this build knows, then any a later build added, by label, then
+any earlier format’s, and is empty when there is none.
 Each entry names its `unit` (the label of a unit a later build added, which this build
 reports `stale`, or `null` for the one sidecar format 8 and earlier wrote), its `bytes`,
 and its own `state`: `current`, with its `records` and an `identity` that adds to the

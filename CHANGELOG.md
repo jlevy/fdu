@@ -72,9 +72,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now the third and fourth runs open and read nothing and took 27 ms each instead of 180
   and 153 ms (medians of 7 runs).
   A warm `--analyze=all` run opens nothing either way, but now parses three sidecars
-  where it parsed one, and took 32.4 ms instead of 30.5 ms (medians of 21 interleaved
-  pairs; median paired difference 3.4 ms).
-  The three sets take 1.3 MiB where the one set of the last run took 0.7 MiB.
+  where it parsed one, which makes it about 10% slower in proportion to the number of
+  files, roughly 1 to 1.3 microseconds per file on this host: 0.6 ms more at 1,265
+  files, 3.4 ms more at 3,200 (32.4 ms instead of 30.5 ms, medians of 21 interleaved
+  pairs), and 6.7 ms more at 5,060. Recovering it is tracked as fdu-j5jh. The three sets
+  take 1.3 MiB where the one set of the last run took 0.7 MiB.
 
 - **Breaking:** Cache status is `fdu.cache/4`. A row’s `content` is a list with one
   entry per sidecar, each naming its `unit` (`lines`, `code`, `words`, or `null` for the
