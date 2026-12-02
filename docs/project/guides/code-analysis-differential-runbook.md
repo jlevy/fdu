@@ -108,7 +108,7 @@ python3 -I "$script" collect "$work/corpora/$c" "$work/out/$c" --fdu "$fdu" \
   --tool tokei14="$(command -v tokei)" --tool tokei15="$TOOLS/tokei" \
   --tool scc="$TOOLS/scc" --label "$c"
 
-# 2. For each file a tool counts differently, the first differing line and the window
+# 2. For each file a tool counts differently, a differing line and the window
 #    that reproduces it, attributed to a class. Once per tool; --language narrows it.
 python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool scc
 python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool tokei15
@@ -158,15 +158,18 @@ delta in percent; a `✗` marks a figure outside the margin of that tool.
 The second gives, per tool, the population differences by class, how many files both
 count, how many of those agree on all three counts, the lines apart, and the classes
 `firstdiff` assigned.
-A file’s whole difference is listed under the class of its first differing line; later
-lines in the same file are not each classified.
+The report groups a file’s whole difference under the class of the line `firstdiff`
+found. It assigns one class per file.
 
 tokei’s figures include the lines it attributes to embedded languages, as its own
 `(Total)` row does; its JSON moves them out of the file’s language.
 
 Where a figure is outside the margin, read the `firstdiff` TSV: each row has the line on
-which the tools part, each tool’s class for it, and the shortest window of lines ending
-there that still parts them, which starts at the construct that sent one counter astray.
+which the tools part, each tool’s class for it, and a reproducing window ending at that
+line. The search checks the nearest eight starts in order of window length, then bisects
+longer windows if needed.
+Differences that cancel can hide an earlier differing line or a shorter window from
+bisection.
 
 ## Divergence Classes
 
@@ -182,7 +185,7 @@ there that still parts them, which starts at the construct that sent one counter
 | `marker-in-string` | lines | the tool | A comment marker inside a string opens a comment in a tool that does not read the strings | Lean evidence |
 | `quote-in-regex` | lines | the tool | A quote inside a JavaScript or TypeScript regular expression literal opens a string | this runbook |
 | `blank-in-string` | lines | convention | A blank line inside a multi-line string: fdu counts code, the tool counts blank | Lean evidence |
-| `doc-comment-markdown` | lines | convention | tokei reads Rust doc comments as Markdown, so an empty `///` line is blank to it | this runbook |
+| `doc-comment-markdown` | lines | convention | tokei reads Rust doc comments as Markdown. It may count an empty marker as blank or omit it | this runbook |
 | `form-feed` | lines | scc | scc counts a line holding only a form feed as code | survey |
 
 The script’s `CLASSES` and `RULES` hold the same list; a rule names a class from the
