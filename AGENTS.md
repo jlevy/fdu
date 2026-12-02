@@ -264,6 +264,7 @@ rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc \
   i686-unknown-linux-gnu x86_64-unknown-linux-musl \
   aarch64-unknown-linux-gnu                                   # CROSS_TARGETS: make cross-lint
 cargo install cargo-deny --locked --version 0.20.2            # make audit
+npm install -g --ignore-scripts get-tbd@0.12.1               # tbd_version in .tbd/config.yml
 ```
 
 Run them inside the checkout, where `rust-toolchain.toml` selects the toolchain the
@@ -271,9 +272,17 @@ Run them inside the checkout, where `rust-toolchain.toml` selects the toolchain 
 needed. The uv version must match `UV_MIN_VERSION` in the Makefile, which is what CI
 pins; the command above spells it out for copy-paste, so re-read the Makefile rather
 than trusting the literal if the gate disagrees.
+The same holds for tbd and `tbd_version`. The session hook can run tbd through `npx`
+without putting it on `PATH`, and report it installed, so check `tbd --version` in your
+own shell. get-tbd is first-party, so the cool-off does not apply to it.
 `node_modules` needs no step: `$(NODE_INSTALL_STAMP)` runs `npm ci` on demand, and the
 supply-chain and module-name checks use only Node built-ins, so they pass on a clone
 that has never run npm.
+
+The [release stability pass](docs/project/guides/release-process.md#stability-pass)
+needs more: the reviewed cargo-semver-checks, GNU `time`, and four disk-usage peers.
+[Setup in the Linux host gate](docs/project/guides/linux-host-gate.md#setup) lists them
+with their install commands.
 
 Pin what you install here as deliberately as any dependency.
 cargo-deny is the one tool with no pin in the repository — CI gets it from a SHA-pinned
