@@ -16,8 +16,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
   raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
   comment marker inside can open or close; a prime in an identifier, as in `h'`, which
-  opens no literal; a dotted name such as `x.r`, whose `r` opens no raw string; and `«»`
-  names, which may hold any text.
+  opens no literal; Mathlib’s `''` image notation, one token whose second quote opens no
+  literal; a dotted name such as `x.r`, whose `r` opens no raw string; and `«»` names,
+  which may hold any text.
   The counter for every other language carries none of Lean’s rules.
   An interpolated string such as `s!"…{…}…"` is read as a plain string.
   `lean-toolchain` is not Lean.
