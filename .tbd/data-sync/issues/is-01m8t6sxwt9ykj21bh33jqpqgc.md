@@ -5,7 +5,7 @@ title: "Finish the code-analysis differential: record runs on fdu, Metabrowser, 
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 6
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: claude-code@spud10.local
 labels:
@@ -15,10 +15,13 @@ dependencies: []
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 child_order_hints:
   - is-01m8w2y9x9b6h7dvbnfhpte9av
+  - is-01m8wj73bmtkd2yfqs7hrbk0vr
+  - is-01m8wj73v6c38a0crx89nyvfma
+  - is-01m8wj749wdanrw9hwkeep9gab
 hold: null
 hold_until: null
 created_at: 2026-12-02T01:44:46.233Z
-updated_at: 2026-12-02T19:15:44.166Z
+updated_at: 2026-12-02T23:42:41.979Z
 started_at: 2026-12-02T01:54:48.651Z
 ---
 Continue branch claude/structure-e2e-differential (stacked on #241). The runbook (docs/project/guides/code-analysis-differential-runbook.md), script (explorations/code-analysis-differential/differential.py, --self-test passes, ruff clean), and a smoke run on tbd with a dirty dev build are committed; no recorded run exists. Remaining steps, in order:
