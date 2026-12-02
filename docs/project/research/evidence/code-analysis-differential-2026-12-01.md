@@ -1,0 +1,66 @@
+# Evidence: Code Analysis Differential, fdu Against tokei and scc, 2026-12-01
+
+**Status: incomplete.** This file holds a smoke run of the
+[code analysis differential runbook](../../guides/code-analysis-differential-runbook.md)
+on one corpus, made to exercise the script, and the list of runs still to do.
+No margin below is a recorded result for any fdu commit.
+
+## Smoke Run: tbd
+
+The script’s `collect`, `firstdiff` (TypeScript against scc), and `compare` ran on
+[tbd](https://github.com/jlevy/tbd) at `0006467f`, 788 tracked files, exported with
+`git archive`.
+
+The fdu binary was a release build reporting `0.6.0-dev+g3d744ce93.dirty`, taken from
+another worktree of this stack, not built from this branch; its counts are what the
+smoke run found, not evidence about any commit.
+tokei 14.0.0 (Homebrew), tokei 15.0.0, and scc 4.1.0 are the binaries the
+[Lean evidence](lean-sloc-mathlib-2026-12-01.md) used.
+
+| Language | Tool | Files | Code | Comment | Blank | Δ code | Δ comment | Δ blank |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JavaScript | fdu | 15 | 3,043 | 799 | 305 |  |  |  |
+|  | tokei 14, tokei 15, scc | 15 | 3,043 | 799 | 305 | 0.00% | 0.00% | 0.00% |
+| Shell | fdu | 8 | 1,689 | 483 | 227 |  |  |  |
+|  | tokei 14, tokei 15, scc | 8 | 1,689 | 483 | 227 | 0.00% | 0.00% | 0.00% |
+| TypeScript | fdu | 391 | 98,991 | 18,644 | 13,352 |  |  |  |
+|  | tokei 14, tokei 15, scc | 391 | 99,402 | 18,411 | 13,174 | −0.41% | +1.27% | +1.35% |
+
+Every figure is within the proposed margins.
+The three reference tools agree with each other on every tbd file; fdu differs from all
+three on 14 of the 391 TypeScript files, by 493 code, 275 comment, and 218 blank lines
+in all.
+
+`firstdiff` against scc found the first differing line in each of the 14:
+
+| Class | Files | Example |
+| --- | ---: | --- |
+| `quote-in-regex` | 12 | `packages/tbd/tests/gray-matter.test.ts:88`, `/from\s+['"]gray-matter['"]/`: scc opens a string at the `'` inside the regular expression and counts the blank line at 92 as code |
+| `blank-in-string` | 1 | `packages/tbd/tests/cli-policy.test.ts:614`, a blank line in a template literal that nests another template literal inside `${…}` |
+| Not yet attributed | 1 | `packages/tbd/tests/watch-beads-shortcut.test.ts:142`: fdu counts a blank line as blank where scc counts code, inside a template literal holding a shell script with `\${1:-}` |
+
+Three of the 12 `quote-in-regex` files were first reported unattributed, because the
+rule did not look inside bracket classes such as `['"]`; the rule was fixed and the
+self-test covers those three openers.
+The counts above are by the fixed rule, read off the windows, not from a second probe
+run.
+The last row is a lead, not a finding: fdu leaving a template literal early would be
+an fdu defect, and it is unconfirmed until reduced to a minimal file.
+
+## Still to Do
+
+- [ ] Build fdu in release from this branch and record its commit.
+- [ ] Run `collect`, `firstdiff` against tokei 15 and scc, and `compare` on all four
+  corpora: fdu at that commit, Metabrowser at `0047ed0a`, tbd at `0006467f`, and Mathlib
+  at `90d586a3`.
+- [ ] Reduce the `watch-beads-shortcut.test.ts:142` window to a minimal file and count
+  it with every tool; file a bead if fdu is wrong.
+- [ ] Confirm `doc-comment-markdown` on this repository’s Rust and
+  `docstring-as-comment` on its and Metabrowser’s Python, with examples.
+- [ ] Run `cache` on every corpus, both arms, and `python` on at least one.
+- [ ] Replace this file’s smoke run with the recorded tables, every class’s count and
+  example, and the margins met or missed; then fill in the runbook’s Last Recorded Run.
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->
