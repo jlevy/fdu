@@ -17,13 +17,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      CANDIDATE: 7d479b8347af7c14fd8cc2a2556dc23a22a6464d
+      CANDIDATE: 5f35bff4ed2548b60b415b7498222f7e704554cc
       CARGO_INCREMENTAL: 0
       PYTEST_ADDOPTS: -o tmp_path_retention_policy=failed -o tmp_path_retention_count=1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 7d479b8347af7c14fd8cc2a2556dc23a22a6464d
+          ref: 5f35bff4ed2548b60b415b7498222f7e704554cc
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
@@ -90,6 +90,16 @@ jobs:
           crates/fdu-py/.venv-parity/bin/python -IB "$script" python "$WORK/corpora/fdu" "$WORK/out/fdu" \
             | tee "$WORK/out/fdu/python-parity.txt" || failed=1
           exit "$failed"
+      - name: Retain cache and parity results first
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fdu-semantic-cache-and-parity-5f35bff4
+          path: |
+            ${{ runner.temp }}/fdu-semantic-qa/out/candidate.txt
+            ${{ runner.temp }}/fdu-semantic-qa/out/*/cache.*
+            ${{ runner.temp }}/fdu-semantic-qa/out/fdu/python-parity.txt
+          if-no-files-found: error
       - name: Install the pinned reference tools
         id: peers
         if: ${{ !cancelled() && steps.export.outcome == 'success' }}
@@ -130,6 +140,6 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fdu-semantic-corpus-7d479b83
+          name: fdu-semantic-corpus-5f35bff4
           path: ${{ runner.temp }}/fdu-semantic-qa/out/
           if-no-files-found: error
