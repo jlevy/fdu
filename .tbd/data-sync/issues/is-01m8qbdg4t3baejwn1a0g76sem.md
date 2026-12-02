@@ -5,7 +5,7 @@ title: "Plan: code structure from fdu-owned scanners (design review)"
 kind: task
 status: in_progress
 priority: 2
-version: 13
+version: 14
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -17,7 +17,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:38.507Z
-updated_at: 2026-12-02T20:14:24.728Z
+updated_at: 2026-12-02T21:44:52.664Z
 started_at: 2026-12-02T07:37:17.923Z
 ---
 The plan is docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, landed as a Draft by PR #229 (the base of stack 240). Close this bead when the external design review approves the plan, after its open questions are answered or deferred in the plan itself, in a small change of its own that marks the plan approved; #229 does not close it. Until then, layer 4 and above (from fdu-7osi) do not start; phase 1 work that needs nothing from the review (fdu-e1nf, fdu-l3eo, fdu-mla0, fdu-ew7q) may. The review waits on nothing else: the harness (fdu-mxr2) grades scanners that come after it, the cache work (fdu-mla0) is a prerequisite of fdu-7osi rather than of the review, and the semantic-join spikes (fdu-q4hv, fdu-3nno) no longer gate the schema, since the plan fixes the key, positions, and edge granularity from the scanners' own output (research recommendation 4 is superseded).
@@ -45,3 +45,5 @@ The independent design readiness review found no new blocker within the plan onc
 Final hosted rerun 46950524722 on #244 at 5f35bff4 published its evidence. All 40 cache actions passed and the built wheel matched the CLI on all 16 fdu languages. fdu, tbd and Mathlib passed the harness comparisons after attribution. Metabrowser retains six comparison failures across comment/blank results and three peer binaries, all tied to four pinned Mermaid files. 75 of 84 language measures meet at least one peer's proposed margin. Regular CI is green for all five foundations, including #244 at 5f35bff4 and #247 at f4832b90. The prototype lexer change is isolated and still has a reviewed slash-after-block correctness issue (fdu-x189). Main merge authorization and the explicit scanner design disposition remain pending.
 
 Expanded the published guided reviews for all five PRs in stack 240. The top PR #247 carries the separate 12-step whole-stack guide, and the five PR guides explain design rationale, the implementation boundaries, validation and open questions. The guides cover the exact PR comparisons and the full-corpus rerun at 46950524722. Metabrowser verified all 46 steps and their references. The design approval and scanner phase remain open.
+
+PR #229 at 68ee6b33 adds the Decision Register. Tentative scope: fixed versioned scanner caps, four direct relationship kinds, explicit structure opt-in, and a shared graph for one-shot reports and retained Python indexes. Open decisions have evidence gates and tracking beads for contract approval, CPython/Mathlib caps and sidecar granularity, accuracy and CPU budget, Q16 and graph admission, link work and configuration support, and live opened-root serving. The row-metric questions remain in #247. Node 24 with oxc-parser 0.95.0 passed the reproducible TSX fixture, including the UTF-16 to UTF-8 span conversion, and rejected four deliberate mutations. This prepares the oracle side of the prototype gate. Keep this review bead open for explicit disposition and scanner comparison.
