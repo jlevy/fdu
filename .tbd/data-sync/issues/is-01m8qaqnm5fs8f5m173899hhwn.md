@@ -5,7 +5,7 @@ title: "Public types evolve per Q3: mark every extended exhaustive public type #
 kind: task
 status: closed
 priority: 1
-version: 25
+version: 26
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
@@ -42,7 +42,7 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-02T00:23:54.793Z
+updated_at: 2026-12-02T02:11:16.786Z
 started_at: 2026-12-01T02:02:31.221Z
 closed_at: 2026-12-01T21:03:51.178Z
 close_reason: "Done in jlevy/fdu#242 (draft, base #235; head 19db3736, CI run 46742918771 green). Every Q3 type is #[non_exhaustive]: ChangeRequest::new, ReportRequest::new, Selection via Default; ReadProjection::lookup and ::continue_from for the Lookup and Continue variants; RowShape, ViewSpec, IssueKind, Section (and its named-field variants); RollUpSummary, EntryValue, FileRow, TreeNode, TreeDisplayLimits, Impact. IssueKind::as_str replaces three exhaustive label copies. Changelog entry written. make semver-check on a trial field in each request struct reports no new finding, check-release against the change's commit passes 196/196, and the same trial on #235's head fails constructible_struct_adds_field. The A6 note is confirmed: no cancel field on ChangeRequest. Open for a decision: ViewSpec::ALL is [Self; 14], so a new view still changes a public constant's type. Adding #242 to stack 228 failed (REST 422: missing key pull_requests)."
@@ -74,3 +74,9 @@ U4 (A4): its level goes on query::Selection, reported on Section::Extensions, no
 A7, for whoever merges stack 228: land #235 only in the same stack merge as #242 (target #242), so no release carries Section::Files's change without the rest of Q3.
 
 CI at 3c100e9b: run 46776621350 success (21 check runs passed, 2 skipped by condition). Dispositions: https://github.com/jlevy/fdu/pull/242#issuecomment-7330497628
+
+Review B on jlevy/fdu#242 (round 2, recorded 2026-12-02), addressed in 72c18c31, ee43bf70, 0e3be1bb, 84b42ac8, and 4a75b3d5 (pushed head 4a75b3d5). Newly #[non_exhaustive]: ReadProjection::Tree, built outside the engine with ReadProjection::tree(path, depth, include_ignored, page), so G11's row shape on tree pages is additive (B1); and TreePage and FlatPage, built only by the engine, so U9's version is additive however the plan words it (B6). Both pages leave the round-A left-exhaustive list. Error::is_request_bound classifies every error in a match with no wildcard, and the Python binding's opened_py_err maps by it first. A later request bound, such as G1's path bound, does not compile until it is classified, and then raises OpenedIndexLimitError with no binding change (B2). IssueKind and TimeBasis are declared through enum_with_declared_variants!, and each ALL is the declared list, so neither can miss a variant (B3). A test in the engine matches ProjectionResult and ChangeOutcome with no wildcard and names projection_result_dict and change_poll_dict (B4). The surface-architecture rule now says the break covered every type a planned item names a new field or variant for, and points to the plan's Q3 for the breaks left out (B5). It also says a later field on a non-exhaustive variant is set through a new constructor, since outside the crate such a field is reached only through a pattern (B7).
+
+Semver at 4a75b3d5: a field on ReadProjection::Tree and on TreePage, and a new Error bound classified as one, pass cargo semver-checks against 4a75b3d5 on both build-feature sets (196 of 196). The control field on PageRequest fails constructible_struct_adds_field. End to end, the trial bound raised fdu.opened.OpenedIndexLimitError from a Python read. make semver-check against 0.6.0 now reports 19 structs, 10 enums, and 9 variants marked non-exhaustive, plus the stack's InvalidateReason findings.
+
+Gates at 4a75b3d5: make check (all of it, through path-independence) and make cross-lint passed. CI run 46790093494 success (21 check runs passed, 2 skipped by condition). Dispositions: https://github.com/jlevy/fdu/pull/242#issuecomment-7332535681
