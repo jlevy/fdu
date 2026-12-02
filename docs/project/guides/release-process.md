@@ -423,10 +423,13 @@ To re-record the demo, record the scenario
 [`scripts/demo/linux.yaml`](../../../scripts/demo/linux.yaml), whose header names what
 it needs: this repository’s release build and a shallow Linux clone, without its `.git`,
 under `$FDU_DEMO_TREES`, both on an internal disk.
-[vidtk](https://github.com/jlevy/vidtk), at the version `package.json` pins, records it,
-and `node_modules/.bin/vidtk doctor` checks the programs it drives (asciinema, ffmpeg,
-and Chrome). `make demo` builds the release binary and writes the recording outside the
-checkout, to `DEMO_OUT`:
+[vidtk](https://github.com/jlevy/vidtk) records it, and `node_modules/.bin/vidtk doctor`
+checks the programs it drives (asciinema, ffmpeg, and Chrome).
+Until vidtk’s first npm release it is built from the `vendor/vidtk` submodule, a
+transition step that [Demo Videos](demo-videos.md#the-vidtk-transition) describes with
+its working loop and its removal.
+`make demo` builds the release binary and writes the recording outside the checkout, to
+`DEMO_OUT`:
 
 ```shell
 make demo DEMO_OUT=~/fdu-demo
