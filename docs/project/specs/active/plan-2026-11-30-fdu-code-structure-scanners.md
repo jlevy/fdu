@@ -1494,7 +1494,7 @@ when each choice affects users.
 | 4. Scanner caps | Fix record and protective caps by scanner version. Report a per-file outcome when a cap is hit. | A cap can limit retained detail or stop recognition. The outcome lets consumers distinguish exact counts from lower bounds. User-adjustable limits would also change cache identity and retained-index behavior. |
 | 5. Relationships | Start with imports, inheritance, implementation and type edges. Defer call edges and Lean body references. | Those first edges come from declaration or import syntax. Calls and body references would need their own oracle, work and storage limits, and cache identity. |
 | 8. Metabrowser | Share a graph shape between one-shot reports and retained Python indexes. Use Q16 for metadata treemaps. | Both report paths have analyzed content available. An opened root needs a separate design for live retention and stays under `fdu-77wc`. |
-| 9. `--analyze=all` | Keep the preset at lines, code and words. Request `structure` explicitly and load entity detail only for views that need it. | Existing invocations keep their current analysis cost. Expanding the preset would require warm and cold measurements plus request-echo and diagnostic checks. |
+| 9. Metrics preset | Present lines, code and words as `--analyze=metrics`. Keep `--analyze=all` as a transition spelling for the current set. Request additional measures explicitly. | Existing requests keep their cost. Report rows can add requested measures such as function count or complexity as analyzers become available. See [Reports and Extraction](#reports-and-extraction). |
 
 ### Open Decisions
 
@@ -1506,6 +1506,60 @@ when each choice affects users.
 | Set shared graph admission, stable keys, ranking and returned text and edge budgets. | Settle shared admission under [Q16](plan-2026-11-30-fdu-query-semantics-paging-observation.md), then verify stable keys and truncation with the layer 9 graph fixtures. | `fdu-g27f`, `fdu-1a5s` |
 | Choose supported configuration, glob and re-export forms and cap link work. | Measure the link pass on Mathlib and the TypeScript compiler, and check that exhausting the bound is visible in the output. | `fdu-qkpq` |
 | Decide how to serve live content graphs from opened roots. | First land the graph shape and stable keys. Evaluate how the same inventory can serve live content, refreshes and paging. | `fdu-77wc` |
+| Finalize the graph export request and extractor registration contract. | Confirm the CLI spelling with path fixtures, then compare a report and an extraction from the same retained index. Test multiple producers, an incomplete extraction and a bounded graph projection. | `fdu-nfox`, `fdu-1a5s` |
+
+### Reports and Extraction
+
+The working choice is an explicit graph extraction operation alongside reports, with
+both built over one inventory in `fdu-core`. This proposal revisits the report graph
+surface described in [Requesting the Graph](#requesting-the-graph).
+The scanner records, selection rules, and report rollups are shared in either design.
+A dedicated artifact lets the graph’s node and edge contract evolve independently of
+ordinary reports.
+
+**Reports.** `--analyze=metrics` would name the current lines, code and words preset.
+Normalize both spellings to the same analyzer list during the transition, including in
+the request echo and the cache key.
+Keep the old spelling pinned to its current set.
+When entity tallies arrive, a report can request function counts and roll them up by
+file and directory. A later entity-metric unit can add cyclomatic complexity, with
+separately named totals and maxima over measured callables.
+A tally-only request can use retained counts without decoding the graph payload or
+resolving edges.
+Review the default cost and results before expanding the metrics preset.
+
+**Extraction.** The proposed `fdu extract` operation would emit a separately versioned
+graph artifact containing the selected file nodes, entities, containment and
+relationship records.
+The CLI spelling needs a path fixture because `extract` can also name a directory.
+Rust and Python would expose the same operation on an index.
+The artifact uses the inventory’s root-relative file keys and records the scope and
+revision that supplied its facts.
+A client can join a report and an extraction prepared from the same retained index.
+A bulk export emits the available graph within the chosen scope and records unsupported
+inputs, capped records and unresolved edges.
+A bounded report preview can project that same graph for an outline or treemap, with
+omissions visible. Test streamed output and protective work limits before settling the
+bulk format.
+
+**Extractor registration.** Register built-in Rust extractors by supported inputs,
+producer identity and version, and output kinds.
+A producer receives bounded file input and writes entities, references and outcomes
+through the core record sink.
+Core owns file keys, record limits, merging, serialization and linking against the
+current inventory. Producers can emit distinct relationships for the same file, with
+their provenance preserved.
+Cache identity includes the producer version and declared inputs.
+Use the first language scanner to exercise the registration contract and keep runtime
+plugin loading for a later design.
+
+Before freezing the interface, test report/extract parity across Rust, Python and CLI,
+including a small project with two same-name functions in different files, an ignored
+directory, and an import whose target changes after a configuration edit.
+Verify that the report’s function total matches the extracted graph where coverage is
+complete and both requests select the same population.
+Changing an extractor version should refresh its records and affected consumers while
+preserving unrelated metric caches.
 
 ### TypeScript Oracle Fixture
 
