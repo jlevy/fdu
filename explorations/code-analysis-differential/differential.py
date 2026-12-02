@@ -13,9 +13,8 @@ handling off.
     compare OUT --corpus CORPUS [--json RESULT] [--markdown TABLE]
         Join the reports file by file, check the margins, and attribute every difference.
     firstdiff OUT --corpus CORPUS --tool NAME [--language ID ...]
-        For each file the two tools count differently, find the first line on which they
-        part and the shortest run of lines before it that still parts them, and assign the
-        pair a divergence class. Writes OUT/firstdiff-NAME.tsv, which compare reads.
+        For each file the two tools count differently, find a differing line and a
+        reproducing window. Assign its class in OUT/firstdiff-NAME.tsv for compare.
     cache CORPUS --fdu BIN --cache-dir DIR [--json RESULT]
         Cached equals cold: the code view cold, cached twice, and under --analyze=all.
     python CORPUS OUT
@@ -186,7 +185,7 @@ CLASSES: dict[str, DivergenceClass] = {
             "lines",
             "convention",
             "tokei reads Rust doc comments as embedded Markdown and counts an empty `///` "
-            "or `//!` line as blank; fdu counts it as comment",
+            "or `//!` line as blank or omits a standalone marker; fdu counts it as comment",
         ),
         DivergenceClass(
             "form-feed",
@@ -763,7 +762,7 @@ def render(result: Mapping[str, object]) -> str:
 
 
 # ---------------------------------------------------------------------------------------
-# First differing line, and the shortest window that reproduces it
+# A differing line and a window that reproduces it
 
 
 def fdu_probe(fdu: str, directory: Path) -> Counts:
@@ -798,15 +797,12 @@ def first_diff(
     lines: Sequence[bytes],
     counts: Callable[[Sequence[bytes]], tuple[Counts, Counts]],
 ) -> FirstDiff | None:
-    """Bisect for a line on which two counters part, then for the window that parts them.
+    """Find a disagreeing prefix and a short window that reproduces its line classes.
 
-    Neither counter looks ahead, so the counts of a file's first k lines are its counts at
-    line k. The first bisection keeps the invariant "the first `low` lines agree, the
-    first `high` disagree", and ends on a line whose class differs. The second finds the
-    largest start such that lines start..k alone still give line k different classes:
-    the construct that sent one counter astray starts there. Neither search assumes more
-    than that the endpoints hold; when differences cancel, they still return a line that
-    differs and a window that reproduces it.
+    Prefix bisection brackets agreement and disagreement. If differences cancel, the
+    disagreeing line may come after an earlier one. Probe short windows in order of
+    length because dropping earlier syntax can make reproduction come and go. For a
+    longer window, bisect between a known reproducing start and a known failing start.
     """
 
     def classes(window: Sequence[bytes]) -> tuple[str, str]:
@@ -827,11 +823,13 @@ def first_diff(
     k = high
     fdu_class, tool_class = classes(lines[:k])
     target = (fdu_class, tool_class)
-    # Largest start s (1-based) such that lines s..k reproduce the pair of classes.
-    if classes(lines[k - 1 : k]) == target:
-        start = k
+    # Cap the linear search because each attempted window launches both counters.
+    nearby_start = max(1, k - 7)
+    for start in range(k, nearby_start - 1, -1):
+        if classes(lines[start - 1 : k]) == target:
+            break
     else:
-        good, bad = 1, k  # lines 1..k reproduce; lines k..k alone do not
+        good, bad = 1, nearby_start
         while bad - good > 1:
             middle = (good + bad) // 2
             if classes(lines[middle - 1 : k]) == target:
@@ -893,11 +891,11 @@ def _blank_in_string(diff: FirstDiff) -> bool:
     return diff.fdu_class == "code" and diff.tool_class == "blank" and not diff.text.strip()
 
 
-def _doc_comment_blank(diff: FirstDiff) -> bool:
+def _doc_comment_markdown(diff: FirstDiff) -> bool:
     stripped = diff.text.strip()
     return (
         diff.fdu_class == "comment"
-        and diff.tool_class == "blank"
+        and diff.tool_class in ("blank", "none")
         and stripped in ("///", "//!", "/**", "*", "*/")
     )
 
@@ -909,7 +907,7 @@ def _form_feed(diff: FirstDiff) -> bool:
 RULES: tuple[Rule, ...] = (
     ("form-feed", None, frozenset({"scc"}), _form_feed),
     ("docstring-as-comment", frozenset({"python"}), frozenset({"scc"}), _docstring),
-    ("doc-comment-markdown", frozenset({"rust"}), frozenset({"tokei"}), _doc_comment_blank),
+    ("doc-comment-markdown", frozenset({"rust"}), frozenset({"tokei"}), _doc_comment_markdown),
     ("quote-in-regex", frozenset({"javascript", "typescript"}), None, _regex_quote),
     ("code-after-close", None, frozenset({"tokei"}), _code_after_close),
     ("blank-in-string", None, None, _blank_in_string),
@@ -1164,31 +1162,45 @@ def self_test() -> int:
     assert within(10, 0, "code") and not within(11, 0, "code"), "the floor applies"
     assert within(105, 100, "comment") and within(110, 100, "comment")
 
-    # Two toy counters: "tool" counts a line holding `/re'/` and every later line until a
-    # closing `'` as code (a string), while "fdu" counts blank lines as blank.
+    # The peer reads backticks even in a regex. Fdu treats the empty line as blank.
     def toy(window: Sequence[bytes]) -> tuple[Counts, Counts]:
         fdu = [0, 0, 0]
         tool = [0, 0, 0]
         in_string = False
         for raw in window:
-            line = raw.decode()
-            fdu[2 if not line.strip() else 0] += 1
-            if in_string:
-                tool[0] += 1
-                in_string = "'" not in line
-            elif "/re'/" in line:
-                tool[0] += 1
-                in_string = True
-            else:
-                tool[2 if not line.strip() else 0] += 1
+            fdu[2 if not raw.strip() else 0] += 1
+            tool[0 if in_string or raw.strip() else 2] += 1
+            if raw.count(b"`") % 2:
+                in_string = not in_string
         return (fdu[0], fdu[1], fdu[2]), (tool[0], tool[1], tool[2])
 
-    lines = [b"a", b"x = /re'/.test(s)", b"b", b"", b"c'", b""]
+    lines = [b"a", b"x = /re`/.test(s)", b"b", b"", b"c`", b""]
     diff = first_diff(lines, toy)
     assert diff is not None and diff.line == 4, diff
     assert (diff.fdu_class, diff.tool_class, diff.window_start) == ("blank", "code", 2), diff
     assert attribute(diff, "typescript", "tokei") == "quote-in-regex"
     assert first_diff([b"a", b"", b"b"], toy) is None
+
+    # A window that starts inside the old template sees its closing backtick as an
+    # opener. The nearby window that starts at the regex still reproduces on its own.
+    lines = [
+        b"a",
+        b"const script = `",
+        b"b",
+        b"c",
+        b"`;",
+        b"x = /re`/.test(s)",
+        b"d",
+        b"",
+    ]
+    diff = first_diff(lines, toy)
+    assert diff is not None and (diff.line, diff.window_start) == (8, 6), diff
+    assert attribute(diff, "typescript", "scc") == "quote-in-regex"
+
+    # The bounded nearby search also falls back to a longer reproducer.
+    lines = [b"a", b"x = /re`/.test(s)", *([b"d"] * 10), b""]
+    diff = first_diff(lines, toy)
+    assert diff is not None and (diff.line, diff.window_start) == (13, 2), diff
 
     def rule(text: str, fdu_class: str, tool_class: str, window: str | None = None) -> FirstDiff:
         return FirstDiff(1, fdu_class, tool_class, 1, text, window or text)
@@ -1200,6 +1212,7 @@ def self_test() -> int:
     assert attribute(rule("x -/] def y", "code", "comment"), "lean", "tokei") == (
         "code-after-close"
     )
+    assert attribute(rule("//!", "comment", "none"), "rust", "tokei") == "doc-comment-markdown"
     assert attribute(rule("///", "comment", "blank"), "rust", "tokei") == "doc-comment-markdown"
     assert attribute(rule("", "code", "blank"), "typescript", "scc") == "blank-in-string"
     assert attribute(rule("\f", "blank", "code"), "c", "scc") == "form-feed"

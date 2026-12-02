@@ -31,7 +31,7 @@ The three reference tools agree with each other on every tbd file; fdu differs f
 three on 14 of the 391 TypeScript files, by 493 code, 275 comment, and 218 blank lines
 in all.
 
-`firstdiff` against scc found the first differing line in each of the 14:
+`firstdiff` against scc found a differing line in each of the 14:
 
 | Class | Files | Example |
 | --- | ---: | --- |
@@ -48,8 +48,22 @@ Line 142 is outside every template-literal range, and the literals on lines 139 
 are regular expressions.
 The Rust counter’s regex test now covers a reduced input with a blank line after both
 literals at every byte split.
-The published fdu 0.7.0 reported the blank line in the reduced input.
-The recorded peer run still needs the pinned scc and tokei binaries.
+Published fdu 0.7.0 measured three code lines and one blank in the reduced input.
+Both scc 4.1.0 and tokei 14.0.0 measured four code lines and no blanks.
+On the pinned file, the harness now finds the short reproducing window starting at line
+139 and classifies the discrepancy as `quote-in-regex` for both peers.
+
+The same spot check compared `crates/fdu-core/src/admission.rs` from fdu 0.7.0 with
+tokei 14.0.0. Tokei omits a standalone `//!` marker from its count.
+The harness classifies line 2 as `doc-comment-markdown`. With scc 4.1.0, it reports
+`docstring-as-comment` on line 1 of both `crates/fdu-py/tests/conftest.py` from fdu
+0.7.0 and `devtools/__init__.py` from Metabrowser at `0047ed0a`.
+
+On these four files, the published wheel returned the CLI’s totals for all three
+languages. The cache check held with ignore processing on and off, and `--analyze=all`
+kept the code totals.
+These were individual source files.
+The recorded four-corpus study still needs the branch build and tokei 15.0.0.
 
 ## Still to Do
 
@@ -59,8 +73,9 @@ The recorded peer run still needs the pinned scc and tokei binaries.
   at `90d586a3`.
 - [x] Resolve the TypeScript lead at `watch-beads-shortcut.test.ts:142` against a parser
   oracle and add a reduced counter test.
-- [ ] Confirm `doc-comment-markdown` on this repository’s Rust and
-  `docstring-as-comment` on its and Metabrowser’s Python, with examples.
+- [x] Confirm `doc-comment-markdown` on fdu’s Rust and `docstring-as-comment` on fdu and
+  Metabrowser Python files with spot checks.
+- [ ] Confirm those classes on the full exports with the pinned tool versions.
 - [ ] Run `cache` on every corpus, both arms, and `python` on at least one.
 - [ ] Replace this file’s smoke run with the recorded tables, every class’s count and
   example, and the margins met or missed; then fill in the runbook’s Last Recorded Run.
