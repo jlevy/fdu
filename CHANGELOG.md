@@ -36,7 +36,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   traces the other 510 to three constructs: tokei counts a line on which a comment
   closes as a comment even with code after it, reads no Lean strings, and counts a blank
   line inside a string as blank, where fdu, like Mathlib’s own line-count linter, counts
-  it as code.
+  it as code. tokei 15.0.0 counts as 14.0.0 does; scc 4.1.0 counts code after a close as
+  fdu does and agrees on 9,341 files.
 
 - Lake’s compiled modules, `.olean` and the `.olean.server` and `.olean.private` parts
   the module system splits off, are `bytecode`, and its `.ilean` reference indexes are

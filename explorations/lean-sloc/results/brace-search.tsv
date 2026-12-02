@@ -1,0 +1,13 @@
+path	line	text	reading
+Cache/IO.lean	132	let out ← IO.Process.output { cmd := "lean", args := #["--print-prefix"] }	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
+Cache/Query.lean	73	{cmd := "git", args := #["merge-base", "--is-ancestor", "HEAD", "master"],	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
+Cache/Requests.lean	131	{cmd := "git", args := #["rev-parse", "--abbrev-ref", "HEAD"], cwd := mathlibDepPath}	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
+Cache/Requests.lean	155	--       {cmd := "git", args := #["for-each-ref", "--contains", commit, prRefPattern, "--format=%(refname)"], cwd := mathlibDepPath}	commented out: the whole line is a comment to Lean, fdu, and tokei
+Cache/Requests.lean	160	--       {cmd := "git", args := #["for-each-ref", "--contains", commit, prRefPattern, "--format=\"%(refname)\""], cwd := mathlibDepPath}	commented out: the whole line is a comment to Lean, fdu, and tokei
+Cache/Requests.lean	171	--             {cmd := "gh", args := #["pr", "view", toString prNumber, "--json", "headRefName,headRepositoryOwner,number"], cwd := mathlibDepPath}	commented out: the whole line is a comment to Lean, fdu, and tokei
+Cache/Requests.lean	185	{cmd := "git", args := #["config", "--get", s!"branch.{currentBranch.stdout.trimAscii}.remote"], cwd := mathlibDepPath}	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
+Mathlib/Tactic/Linter/Header.lean	124	output := output.push (toSyntax copyright "-/", s!"{stdText "-/"}")	interpolation nesting "-/": code to both tools whether read as a string or not; no count changes
+Mathlib/Tactic/Linter/Header.lean	133	output := output.push (toSyntax copyright closeComment, s!"{stdText "-/"}")	interpolation nesting "-/": code to both tools whether read as a string or not; no count changes
+scripts/mk_all.lean	98	run `lake exe mk_all{if git then " --git" else ""}` to update it"	interpolation nesting " --git" on a line already code; fdu's misread ends at the line's end, as Lean's string does; no count changes
+scripts/nightly-testing-checklist.lean	322	let _ ← IO.Process.output { cmd := "git", args := #["checkout", "--", err.file], cwd := dir }	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
+scripts/nightly-testing-checklist.lean	518	let diffCheck ← IO.Process.output { cmd := "git", args := #["diff", "--quiet"], cwd := dir }	structure instance, not an interpolation: a plain string, which fdu reads as Lean does
