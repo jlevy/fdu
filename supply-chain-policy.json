@@ -50,9 +50,9 @@
     "npm": [
       {
         "name": "get-tbd",
-        "version": "0.10.0",
-        "integrity": "sha512-idKCRbJAuNF6A1wS8n8j9DUOWCS87U6Wt2PWc2yps43thKcWkZa/a4tGWOaSVWlQHKw4gqZntHnAALeGV3zzxA==",
-        "tarball": "https://registry.npmjs.org/get-tbd/-/get-tbd-0.10.0.tgz",
+        "version": "0.11.0",
+        "integrity": "sha512-NMWUqe0EYL+a+EXvDwOHBoaiPmJIHQ3fHoyI7YX1ZItNNEJbnr8MVSyCPJx/3LlZky8QMTc5tjWLYcuicGFrVQ==",
+        "tarball": "https://registry.npmjs.org/get-tbd/-/get-tbd-0.11.0.tgz",
         "files": [
           ".claude/hooks/tbd-closing-reminder.sh",
           ".claude/scripts/tbd-session.sh",
