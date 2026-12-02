@@ -3,16 +3,20 @@ type: is
 id: is-01m8w2y9x9b6h7dvbnfhpte9av
 title: Count raw text inside nested JavaScript template literals correctly
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
+delegate: claude-code@spud10
 labels:
   - structure
 dependencies: []
 parent_id: is-01m8t6sxwt9ykj21bh33jqpqgc
+hold: null
+hold_until: null
 created_at: 2026-12-02T19:15:44.166Z
-updated_at: 2026-12-02T19:15:44.166Z
+updated_at: 2026-12-02T19:23:08.960Z
+started_at: 2026-12-02T19:23:08.954Z
 ---
 The full differential at fdu 7d479b834 exposed a wrong JavaScript count on a nested template in Metabrowser's pinned Mermaid source. At Metabrowser 0047ed0abd7037421d2295b3165a7b24de5b912f, src/metabrowser/static/vendor/mermaid/chunks/mermaid.esm.min/chunk-SVHOGJPR.mjs line 39 is inside the inner template's raw text. Oxc 0.95.0 parses it with zero errors and reports no JavaScript comment there.
 
