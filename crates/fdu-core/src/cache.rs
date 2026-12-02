@@ -260,8 +260,9 @@ pub struct CacheStatus {
     /// Size on disk, in bytes.
     pub bytes: u64,
     /// The content sidecars fdu wrote beside this snapshot, current or stale: one per
-    /// analyzer unit that has a record set, in unit order, then a format-8 sidecar if one
-    /// is still there. Empty when there is none.
+    /// analyzer unit that has a record set, in the order of the units this build knows, then
+    /// any a later build added, by label, then a format-8 sidecar if one is still there.
+    /// Empty when there is none.
     pub content: Vec<ContentStatus>,
     /// What the file is, as far as this build can tell.
     pub state: CacheState,

@@ -1528,8 +1528,9 @@ class CacheStatus:
     `root`, `entries`, and `identity` come from the header of a `CURRENT` snapshot and are
     `None` otherwise; `stale_reason` is set only for a `STALE` one, `format_version` only
     when the version is the reason, and `leftover_kind` only for a `LEFTOVER` one.
-    `content` describes each sidecar beside a snapshot, current or stale, one per unit in
-    unit order and then any earlier-format one, and is empty when there is none.
+    `content` describes each sidecar beside a snapshot, current or stale: one per unit, in
+    the order of the units this build knows, then any a later build added, by label, then
+    any earlier format's, and is empty when there is none.
     """
 
     path: Path
