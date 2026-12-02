@@ -105,8 +105,9 @@ or working-tree copy is a proposal, and `tbd policy show` reports the effective 
 - `subagents`: granted
 - `pr-review-requirements`: standard
 - `linear`: not-granted
+- `pr-delivery`: autonomous
 
-Recorded 2026-10-05.
+Recorded 2026-12-02.
 <!-- END TBD POLICY GRANTS -->
 <!-- END TBD INTEGRATION -->
 
