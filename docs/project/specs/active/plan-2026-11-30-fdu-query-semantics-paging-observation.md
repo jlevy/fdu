@@ -14,8 +14,8 @@ recommended, Q11 with the rule for symlinks it states.
 The same day the maintainer chose, among options, which requests Q2’s ranking governs,
 and, on an embedder’s review, moved U9, U4, G11, and U3’s strict fix before the rebuild,
 as that review recommended (Q24), chose among options to keep symlinks out of type
-groups (Q25), and kept U10 parked (Q18). This plan reads Q24’s U4 as its view level,
-with maintained keys left to follow, and asks the maintainer to confirm that reading.
+groups (Q25), and kept U10 parked (Q18). On 2026-12-02 the maintainer confirmed that
+Q24’s U4 is its view level, with maintained keys left to follow.
 Of stack #228’s three correctness and observation fixes below, #218 merged into `main`
 on 2026-12-01, and #219 and #220 are approved in review and marked ready for review.
 [Item States](#item-states) records where each item stood on 2026-12-01, and the
@@ -793,12 +793,12 @@ answers stay what they were; the opened-root plan admits a new maintained key on
 measurement and an amendment.
 
 **When, decided 2026-12-01 (Q24):** U4 lands before the rebuild.
-This plan reads that as the view level, answered by the walk, with maintained keys a
-cost item that can follow, and asks the maintainer to confirm the reading (Q24).
-Metabrowser’s navigation tallies extensions at the logical and canonical levels, and its
-shell reads that navigation at startup through the root `/api/tree?depth=0`
-(`fetchRootSummary`, `app.js:1963` at `f5cc74682`); `/api/index/meta` and
-`/api/capabilities` also read it, for `metab --api` and the smoke probes.
+That is the view level, answered by the walk, with maintained keys a cost item that can
+follow, as the maintainer confirmed on 2026-12-02 (Q24). Metabrowser’s navigation
+tallies extensions at the logical and canonical levels, and its shell reads that
+navigation at startup through the root `/api/tree?depth=0` (`fetchRootSummary`,
+`app.js:1963` at `f5cc74682`); `/api/index/meta` and `/api/capabilities` also read it,
+for `metab --api` and the smoke probes.
 Raw rows would disagree with its filter, which matches logical extensions.
 
 #### A Tree Under a Node Budget
@@ -954,7 +954,7 @@ earlier in the [recommended order](#recommended-order-both-plans); #235 lands wi
 | G17, the work-budget edge | G17 | None | jlevy/fdu#230 | Decided (Q8); #230 states the rule |
 | G11, ignored-from field | G11 | `fdu-u5x5` | None | Decided (Q12); not started; lands before the rebuild (Q24) |
 | G15, groups tally | G15 | `fdu-xgkg` | None | Decided (Q19); not started; a cost item that can follow (Q24) |
-| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started; Q24 moves U4 before the rebuild, which this plan reads as the view level, with maintained keys to follow (for the maintainer to confirm) |
+| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started; Q24 moves U4 before the rebuild, the view level, with maintained keys to follow (confirmed 2026-12-02) |
 | Tree node budget | G29 | `fdu-g27f` | None | Decided (Q16); not started |
 | Listed-directory registrations | — | `fdu-eru0` | None | Decided (Q17); not started; after #219 and #220 |
 | G25, remote filesystems | G25 | `fdu-njx8` | None | Decided (Q20); not started; polling a separate decision |
@@ -1154,8 +1154,8 @@ request yet.
 12. **Paging that finishes on a live tree:** continuations that resume by position (U9)
     per Q5, implemented before the rebuild per Q24.
 13. **Tallies at the registry’s levels:** the `extensions` view’s level (U4) per Q15 and
-    Q24, answered by the walk; this plan reads Q24 as moving the view level, with
-    maintained keys to follow, for the maintainer to confirm.
+    Q24, answered by the walk; Q24 moves the view level, with maintained keys to follow,
+    as the maintainer confirmed on 2026-12-02.
 14. **Rows that say why they are ignored:** the ignored-from field (G11) per Q12 and
     Q24.
 
@@ -1520,9 +1520,9 @@ maintainer decided what it raised on 2026-12-01, choosing among options put to t
     U9, U4, G11, and U3’s strict fix (a selection that names symlinks lists them) join
     [Must Land](#must-land-before-an-embedder-integration-is-rebuilt), and G15 stays a
     cost item. U3’s default listing (Q11) can follow, as before, because the provider
-    names kinds explicitly (review A). **This plan’s reading, for the maintainer to
-    confirm:** the decision moved U4 whole, and this plan reads U4 in it as Q15’s view
-    level, which the walk answers.
+    names kinds explicitly (review A). **Confirmed by the maintainer on 2026-12-02:**
+    the decision moved U4 whole, and this plan read U4 in it as Q15’s view level, which
+    the walk answers; the maintainer confirmed that reading.
     Maintaining its keys changes only cost, so by this order’s rule it stays under
     [Can Follow](#can-follow).
     Review E on #223 found the reading sound: Q15 leaves maintenance to measurement, the
