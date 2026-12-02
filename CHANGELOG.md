@@ -26,7 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
   raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
   comment marker inside can open or close; a prime in an identifier, as in `h'`, which
-  opens no literal; and `«»` names, which may hold any text.
+  opens no literal; a dotted name such as `x.r`, whose `r` opens no raw string; and
+  `«»` names, which may hold any text.
+  The counter for every other language carries none of Lean’s rules.
   An interpolated string such as `s!"…{…}…"` is read as a plain string.
   `lean-toolchain` is not Lean.
   On Mathlib, fdu and tokei 14.0.0 agree on 8,846 of 9,356 files.
@@ -45,7 +47,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint,
-  so a content record cached by an earlier build is counted again once.
+  so a content record cached by an earlier build is counted again once: the first
+  `--analyze code` scan of a cached tree after upgrading recounts the code of every
+  language, not only Lean’s, and later scans read the new records.
   That includes a supplied registry that already named `.lean`, whose fingerprint did
   not move and whose version-3 records call Lean unsupported.
   Machine output names version 4 in `analysis.analyzers`.

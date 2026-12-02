@@ -353,8 +353,8 @@ CONTRACTS: Dict[str, ToolContract] = {
         work_class="code-by-language",
         description=(
             "complete scan that opens every regular file, counts lines in all text, and "
-            "counts code, comment, and blank lines in its 15 languages; ignore rules and "
-            "the persisted cache off; per-language text table"
+            "counts code, comment, and blank lines in each language it supports; ignore "
+            "rules and the persisted cache off; per-language text table"
         ),
         argv=(
             "{binary}",
