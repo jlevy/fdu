@@ -3,9 +3,9 @@ type: is
 id: is-01m8szmkz0q619tg1gvhwdgkv5
 title: "Address PR #229 review B: code structure plan"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 23
+version: 24
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10.local
 labels:
@@ -36,7 +36,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-01T23:39:32.191Z
-updated_at: 2026-12-01T23:40:01.871Z
+updated_at: 2026-12-02T00:09:15.362Z
 started_at: 2026-12-01T23:40:01.870Z
+closed_at: 2026-12-02T00:09:15.361Z
+close_reason: All 21 review B findings fixed or recorded as plan open questions in 1f0b7c0d; dispositions at https://github.com/jlevy/fdu/pull/229#issuecomment-7330202370
+resolution: null
+duplicate_of: null
 ---
 Review B (follow-up, round 2) on PR #229 at cd11d3b8: 3 High, 12 Medium, 5 Low, 1 suggestion. Each finding is fixed in the plan, research, evidence, TODO.md, or beads, or recorded in the plan as an Open Question with options and a recommendation. One child bead per finding; dispositions posted as a PR comment.
