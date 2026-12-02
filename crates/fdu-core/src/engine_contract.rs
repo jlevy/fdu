@@ -78,39 +78,70 @@ impl EntryKind {
     }
 }
 
-/// Which clock a report reads an entry's time from.
+/// Declares a public fieldless enum, and a private `DECLARED` array of its variants in
+/// declaration order, from one list of variants.
 ///
-/// One report reads one clock everywhere: its time windows, its time sort, the tree's age
-/// column, `recent`, `ages`, and every row's age.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum TimeBasis {
-    /// When the entry last changed in any way, its content or its metadata, arriving by
-    /// copy or extraction included: the newer of its modification and status-change times
-    /// ([`Attrs::times`]).
+/// An enum whose `ALL` a binding or test is held to builds `ALL` from `DECLARED`, so a
+/// variant added to the enum is in `ALL` by construction. A test can check a list's order
+/// and labels but not that nothing is missing from it, and an exhaustive match that names
+/// a new variant does not put it in the list (review B3 on #242).
+macro_rules! enum_with_declared_variants {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident,)+
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order: the one list the enum is declared from.
+            const DECLARED: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+        }
+    };
+}
+
+enum_with_declared_variants! {
+    /// Which clock a report reads an entry's time from.
     ///
-    /// The default, because its errors point the safe way for both questions a time
-    /// answers: asked what is new, it over-includes (a `chmod` looks new) rather than
-    /// omits a copy that kept old times; asked what is old, it holds back a just-restored
-    /// backup rather than calling it stale.
-    ///
-    /// A link count is the file's own metadata, so making or removing a hard link to a
-    /// file anywhere moves the status change of every other name it has: a package store
-    /// that installs by linking (`uv`, `pnpm`), `cp -l`, and `git clone --local` move it
-    /// in every tree sharing the files. A watch or an observing opened root reads a name
-    /// again only where an event names it, so another name keeps its old status change
-    /// until it is next read (review G3 on #209).
-    #[default]
-    Changed,
-    /// When the entry's content was last written, as `ls -l` shows: for content age, or
-    /// when a bulk `chmod`, `chown`, or relabel moved every status-change time at once, or
-    /// in a tree whose files are hard-linked from elsewhere, which no link moves.
-    Modified,
+    /// One report reads one clock everywhere: its time windows, its time sort, the tree's age
+    /// column, `recent`, `ages`, and every row's age.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+    pub enum TimeBasis {
+        /// When the entry last changed in any way, its content or its metadata, arriving by
+        /// copy or extraction included: the newer of its modification and status-change times
+        /// ([`Attrs::times`]).
+        ///
+        /// The default, because its errors point the safe way for both questions a time
+        /// answers: asked what is new, it over-includes (a `chmod` looks new) rather than
+        /// omits a copy that kept old times; asked what is old, it holds back a just-restored
+        /// backup rather than calling it stale.
+        ///
+        /// A link count is the file's own metadata, so making or removing a hard link to a
+        /// file anywhere moves the status change of every other name it has: a package store
+        /// that installs by linking (`uv`, `pnpm`), `cp -l`, and `git clone --local` move it
+        /// in every tree sharing the files. A watch or an observing opened root reads a name
+        /// again only where an event names it, so another name keeps its old status change
+        /// until it is next read (review G3 on #209).
+        #[default]
+        Changed,
+        /// When the entry's content was last written, as `ls -l` shows: for content age, or
+        /// when a bulk `chmod`, `chown`, or relabel moved every status-change time at once, or
+        /// in a tree whose files are hard-linked from elsewhere, which no link moves.
+        Modified,
+    }
 }
 
 impl TimeBasis {
     /// Every basis, in declaration order: the vocabulary each surface states, and the one
     /// the Python package is held to (`contract()["time_bases"]`).
-    pub const ALL: [Self; 2] = [Self::Changed, Self::Modified];
+    ///
+    /// Built from the enum's own declaration, so a basis added there is listed here, and
+    /// this array's length fails to compile until it is updated.
+    pub const ALL: [Self; 2] = Self::DECLARED;
 
     /// Parse the library's spelling: `changed` or `modified`.
     ///
@@ -586,26 +617,28 @@ pub const MAX_ISSUE_MESSAGE_BYTES: usize = 512;
 /// Maximum native encoded bytes retained for one issue path.
 pub const MAX_ISSUE_PATH_BYTES: usize = 4_096;
 
-/// Stable category for one non-fatal condition or terminal provider failure.
-///
-/// Non-exhaustive, so a later cause is an additive change: a match outside this crate
-/// names the causes it acts on and handles the rest as a group, and labels any with
-/// [`Self::as_str`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[non_exhaustive]
-pub enum IssueKind {
-    /// The operating system refused access to a path.
-    Permission,
-    /// A path disappeared during verification.
-    Disappeared,
-    /// Filesystem metadata could not be interpreted.
-    InvalidMetadata,
-    /// A configured discovery resource bound refused work.
-    ResourceBudget,
-    /// The filesystem observer lost precision and required verified recovery.
-    ObservationGap,
-    /// The provider failed for another reason.
-    ProviderFailure,
+enum_with_declared_variants! {
+    /// Stable category for one non-fatal condition or terminal provider failure.
+    ///
+    /// Non-exhaustive, so a later cause is an additive change: a match outside this crate
+    /// names the causes it acts on and handles the rest as a group, and labels any with
+    /// [`Self::as_str`].
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+    #[non_exhaustive]
+    pub enum IssueKind {
+        /// The operating system refused access to a path.
+        Permission,
+        /// A path disappeared during verification.
+        Disappeared,
+        /// Filesystem metadata could not be interpreted.
+        InvalidMetadata,
+        /// A configured discovery resource bound refused work.
+        ResourceBudget,
+        /// The filesystem observer lost precision and required verified recovery.
+        ObservationGap,
+        /// The provider failed for another reason.
+        ProviderFailure,
+    }
 }
 
 impl IssueKind {
@@ -613,15 +646,9 @@ impl IssueKind {
     /// held to (`contract()["issue_kinds"]`), so a cause added here fails that check until
     /// Python decodes it, rather than failing a caller's read of a root that reports it.
     ///
-    /// A slice, so a later cause changes its length and not its type.
-    pub const ALL: &'static [Self] = &[
-        Self::Permission,
-        Self::Disappeared,
-        Self::InvalidMetadata,
-        Self::ResourceBudget,
-        Self::ObservationGap,
-        Self::ProviderFailure,
-    ];
+    /// Built from the enum's own declaration, so a cause added there is listed here. A
+    /// slice, so a later cause changes its length and not its type.
+    pub const ALL: &'static [Self] = &Self::DECLARED;
 
     /// Stable label for wire adapters.
     ///
@@ -2493,39 +2520,28 @@ pub type Result<T> = std::result::Result<T, Error>;
 mod tests {
     use super::*;
 
-    /// Every basis is listed once, and its label parses back to it: the list is what the
-    /// Python package's `TimeBasis` is held to, so a basis missing from it would leave
-    /// Python behind with every test green (review F6 on #209).
+    /// Every basis's label parses back to it, and the labels are the ones each surface
+    /// states. `ALL` is what the Python package's `TimeBasis` is held to, and it lists every
+    /// basis by construction, since it is the list the enum is declared from: a basis added
+    /// there is listed, and `ALL`'s length fails to compile until it is updated (review F6
+    /// on #209, review B3 on #242).
     #[test]
-    fn every_time_basis_is_listed_and_round_trips_through_its_label() {
+    fn every_time_basis_round_trips_through_its_label() {
         for basis in TimeBasis::ALL {
             assert_eq!(TimeBasis::parse(basis.label()), Ok(basis));
-            match basis {
-                // An arm per basis: a new one fails to compile here until it is listed.
-                TimeBasis::Changed | TimeBasis::Modified => {}
-            }
         }
         assert_eq!(TimeBasis::ALL.map(TimeBasis::label), ["changed", "modified"]);
         assert_eq!(TimeBasis::ALL[0], TimeBasis::default());
     }
 
-    /// Every issue cause is listed once, in declaration order, under a distinct label: the
-    /// list is what the Python package's `IssueKind` is held to, so a cause missing from it
-    /// would leave Python raising `ValueError` on a root that reports it (review A5 on #242).
+    /// Every issue cause has a distinct label, and the labels are the ones every surface
+    /// prints. `ALL` is what the Python package's `IssueKind` is held to, so a cause missing
+    /// from it would leave Python raising `ValueError` on a root that reports it (review A5
+    /// on #242); it lists every cause by construction, since it is the list the enum is
+    /// declared from, so a cause added there is in it and fails Python's check until Python
+    /// decodes it (review B3 on #242).
     #[test]
-    fn every_issue_kind_is_listed_once_in_declaration_order() {
-        for (position, &kind) in IssueKind::ALL.iter().enumerate() {
-            assert_eq!(kind as usize, position, "{kind:?} is out of declaration order");
-            match kind {
-                // An arm per cause: a new one fails to compile here until it is listed.
-                IssueKind::Permission
-                | IssueKind::Disappeared
-                | IssueKind::InvalidMetadata
-                | IssueKind::ResourceBudget
-                | IssueKind::ObservationGap
-                | IssueKind::ProviderFailure => {}
-            }
-        }
+    fn every_issue_kind_has_a_distinct_stable_label() {
         let labels: Vec<&str> = IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
         assert_eq!(
             labels,
@@ -2538,6 +2554,40 @@ mod tests {
                 "provider_failure",
             ]
         );
+    }
+
+    /// Every projection result and change outcome, matched without a wildcard, as only this
+    /// crate can match them. The Python binding must match both with one, and its wildcard
+    /// arms raise `OpenedIndexError`, so a variant added here would compile there and fail
+    /// a caller's read or poll at run time. It fails to compile here instead, until its
+    /// author adds its arm below and teaches `projection_result_dict` and `change_poll_dict`
+    /// (`crates/fdu-py/src/opened_binding.rs`) to decode it (review B4 on #242).
+    #[test]
+    fn every_result_and_outcome_is_one_the_python_binding_decodes() {
+        fn projection_result(result: &ProjectionResult) {
+            match result {
+                // Each is decoded by the binding's `projection_result_dict`.
+                ProjectionResult::Lookup(_)
+                | ProjectionResult::RollUp(_)
+                | ProjectionResult::Tree(_)
+                | ProjectionResult::Flat(_)
+                | ProjectionResult::Aggregate(_)
+                | ProjectionResult::Report(_)
+                | ProjectionResult::Diagnostics(_)
+                | ProjectionResult::Limit(_)
+                | ProjectionResult::Refused(_) => {}
+            }
+        }
+        fn change_outcome(outcome: &ChangeOutcome) {
+            match outcome {
+                // Each is decoded by the binding's `change_poll_dict`.
+                ChangeOutcome::Changes { .. }
+                | ChangeOutcome::Idle
+                | ChangeOutcome::Reset { .. } => {}
+            }
+        }
+        projection_result(&ProjectionResult::Refused(ProjectionRefusal::ContinuationUnavailable));
+        change_outcome(&ChangeOutcome::Idle);
     }
 
     #[test]
