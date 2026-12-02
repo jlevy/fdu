@@ -12,11 +12,7 @@
 //! use fdu_core::{open, CachePolicy};
 //!
 //! fn main() -> fdu_core::Result<()> {
-//!     let basis = Basis {
-//!         root: ".".into(),
-//!         scope: Scope::default(),
-//!         content: AnalysisSet::NONE,
-//!     };
+//!     let basis = Basis::new(".".into(), Scope::default(), AnalysisSet::NONE);
 //!     let delivery = Delivery::new(CachePolicy::Auto, None);
 //!     let (index, _) = open(&basis, &delivery)?;
 //!     let total = index.total();

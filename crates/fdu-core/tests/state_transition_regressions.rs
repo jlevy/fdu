@@ -85,11 +85,7 @@ fn warm_partial_report_retains_reconciliation_error() {
     }
 
     let opened = fdu_core::open(
-        &Basis {
-            root: root.path().to_path_buf(),
-            scope: config.into(),
-            content: AnalysisSet::NONE,
-        },
+        &Basis::new(root.path().to_path_buf(), config.into(), AnalysisSet::NONE),
         &fdu_core::query::Delivery::new(CachePolicy::Auto, Some(snapshot)),
     );
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).expect("restore");
@@ -146,7 +142,7 @@ fn content_coverage_tracks_mutation_addition_and_pure_removal() {
     fs::write(&path, b"one\n").expect("file");
     let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
     let (mut index, _) = scan_into_index(root.path(), &config).expect("baseline");
-    let analysis = AnalysisRequest { profile: AnalysisSet::LINES_ONLY, workers: 1 };
+    let analysis = AnalysisRequest::new(AnalysisSet::LINES_ONLY, 1);
     assert!(analyze_index(&mut index, analysis).is_complete());
 
     fs::write(&path, b"two\nlines\n").expect("change");

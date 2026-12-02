@@ -15,6 +15,7 @@ use super::content_model::{
 
 /// Additive metrics and coverage for one analyzer unit.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct AnalyzerTally<T> {
     /// Files for which this analyzer produced a value.
     pub analyzed_files: u64,
@@ -26,6 +27,7 @@ pub struct AnalyzerTally<T> {
 
 /// Additive tally across records of one content-tier identity.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct MetricTally {
     /// Files represented, including unavailable outcomes.
     pub files: u64,
@@ -194,6 +196,7 @@ fn sub_word_stats(tally: &mut super::LogicalWordStats, value: super::LogicalWord
 
 /// Content totals for one directory subtree.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct ContentRollUp {
     /// All sparse file records beneath this directory.
     pub total: MetricTally,

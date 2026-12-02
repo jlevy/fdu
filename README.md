@@ -444,11 +444,7 @@ use fdu::{CachePolicy, open};
 use std::path::Path;
 
 fn main() -> Result<(), fdu::Error> {
-    let basis = Basis {
-        root: Path::new(".").into(),
-        scope: Scope::default(),
-        content: AnalysisSet::ALL,
-    };
+    let basis = Basis::new(Path::new(".").into(), Scope::default(), AnalysisSet::ALL);
     let delivery = Delivery::new(CachePolicy::Auto, None);
     let (index, _report) = open(&basis, &delivery)?;
     let total = index.total();

@@ -538,6 +538,7 @@ impl From<ContentDetection> for Classification {
 
 /// Settings for one analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct AnalysisRequest {
     /// Analyzer bundle to run.
     pub profile: AnalysisSet,
@@ -552,6 +553,11 @@ impl Default for AnalysisRequest {
 }
 
 impl AnalysisRequest {
+    /// Set the analyzer bundle and worker limit. Zero workers selects automatic parallelism.
+    pub const fn new(profile: AnalysisSet, workers: usize) -> Self {
+        Self { profile, workers }
+    }
+
     /// Fingerprint only settings that can change a stored answer.
     pub fn options_fingerprint(self) -> OptionsFingerprint {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -565,6 +571,7 @@ impl AnalysisRequest {
 
 /// Analyzer/rule/options identity attached to cached and reported content.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ContentProvenance {
     /// Compiled file-type rule identity.
     pub type_rules_fingerprint: u64,
@@ -766,6 +773,7 @@ pub struct MetricValues {
 
 /// Why a requested file did or did not produce metrics.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[non_exhaustive]
 pub enum CoverageReason {
     /// Requested analyzers completed.
     Analyzed,
@@ -789,6 +797,7 @@ pub enum CoverageReason {
 
 /// Sparse analysis record for one regular file.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct FileAnalysis {
     /// Metadata fingerprint this result describes.
     pub fingerprint: Fingerprint,

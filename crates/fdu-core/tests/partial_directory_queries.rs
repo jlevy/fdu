@@ -37,8 +37,7 @@ fn partial_cold_list_keeps_healthy_age_and_refuses_unknown_modification_times() 
         permission_probe.expect_err("denied listing").kind(),
         std::io::ErrorKind::PermissionDenied
     );
-    let basis =
-        Basis { root: root.path().into(), scope: Scope::default(), content: AnalysisSet::NONE };
+    let basis = Basis::new(root.path().into(), Scope::default(), AnalysisSet::NONE);
     let opened = fdu_core::open(&basis, &Delivery::new(CachePolicy::Off, None));
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).expect("restore permissions");
     let (index, open_report) = opened.expect("partial answer");
@@ -93,11 +92,7 @@ fn cached_partial_directory_rows_match_cold_and_pruned_subtrees_remain_complete(
     fs::write(blocked.join("unknown.txt"), b"unread\n").expect("unknown descendant");
     fs::create_dir(root.path().join("healthy")).expect("healthy directory");
     fs::write(root.path().join("healthy/known.txt"), b"known\n").expect("known descendant");
-    let basis = Basis {
-        root: root.path().into(),
-        scope: Scope::default(),
-        content: AnalysisSet::LINES_ONLY,
-    };
+    let basis = Basis::new(root.path().into(), Scope::default(), AnalysisSet::LINES_ONLY);
     let cache_path = cache.path().join("state.fdu");
     let (_, baseline) =
         fdu_core::open(&basis, &Delivery::new(CachePolicy::Auto, Some(cache_path.clone())))

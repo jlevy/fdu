@@ -215,6 +215,7 @@ pub struct ContentTierIdentity {
 /// A record's [`ContentProvenance`] without its type-rules fingerprint, which the content
 /// tier's [`EntryTierIdentity`] holds.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct AnalyzerProvenance {
     /// Identity of the semantic analyzer options.
     pub options_fingerprint: OptionsFingerprint,

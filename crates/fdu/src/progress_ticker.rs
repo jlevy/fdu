@@ -378,11 +378,7 @@ pub(crate) fn scanned(root: &std::path::Path) -> Progress {
 
     let progress = Progress::new();
     let request = Request::new(
-        Basis {
-            root: root.to_path_buf(),
-            scope: ScanConfig::default().into(),
-            content: AnalysisSet::NONE,
-        },
+        Basis::new(root.to_path_buf(), ScanConfig::default().into(), AnalysisSet::NONE),
         Query::default(),
         SystemTime::now(),
     );

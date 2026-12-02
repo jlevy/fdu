@@ -134,6 +134,7 @@ pub struct Workers {
 /// Everything here shapes the stored state itself, so a read can only be answered by a
 /// holder of the same basis: see [`Request::validate_read`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Basis {
     /// The directory the answer is about.
     pub root: PathBuf,
@@ -146,6 +147,11 @@ pub struct Basis {
 }
 
 impl Basis {
+    /// Set the root, scope, and analyzers retained by a holder.
+    pub const fn new(root: PathBuf, scope: Scope, content: AnalysisSet) -> Self {
+        Self { root, scope, content }
+    }
+
     /// The basis a retained index holds, as the index itself can still state it.
     ///
     /// Scope comes back from [`ScanScope`](crate::ScanScope) and the control tier rather
@@ -926,6 +932,7 @@ impl BasisHolder {
 /// `None` and an empty list mean the caller named nothing, and [`Request::DEFAULTS`]
 /// decides; the switches whose only default is off are plain booleans.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RequestSpec<'a> {
     /// The directory the answer is about.
     pub root: &'a Path,
@@ -953,6 +960,7 @@ pub struct RequestSpec<'a> {
 /// both halves is a field one of them could silently drop, which is why this is the one
 /// declaration and [`RequestSpec`] contains it.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ReadSpec<'a> {
     /// Views: a comma list, or `full`.
     pub views: Option<&'a str>,
