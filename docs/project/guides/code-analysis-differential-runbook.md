@@ -29,8 +29,10 @@ Divergence classes keep the names those documents gave them.
   [code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#tier-3-external-corpora)
   measures symbol and import extraction on these same corpora.
 
-It is not in `make check`: it needs other repositories, hand-installed reference tools,
-and minutes. The script’s self-test is cheap and needs neither.
+Run the four-corpus comparison separately.
+It needs the pinned repositories and peer tools.
+The regular `make check` runs the harness self-test through `python-check`. Run just the
+self-test with `make test-code-analysis-differential`.
 
 ## Prerequisites
 
