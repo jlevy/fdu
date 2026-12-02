@@ -4,12 +4,11 @@
 
 **Author:** fdu project, with Claude Opus 5.5
 
-**Status:** Draft. The implementation gates below incorporate review D. The maintainer
-choices in [Open Questions](#open-questions) remain pending.
-Layers 1 to 3 implement its first phase, which needs nothing from that review; layer 4
-and above start only after the review approves the plan (`fdu-zhcm`), which then closes
-in a small change of its own.
-It turns the
+**Status:** Draft, with the staged scope recorded below.
+Layer 4 starts after the design follow-up review closes `fdu-zhcm`. Layers 1 to 3
+implement its first phase, which needs nothing from that review; layer 4 and above start
+only after the review approves the plan (`fdu-zhcm`), which then closes in a small
+change of its own. It turns the
 [code structure research](../../research/research-2026-11-30-code-structure-and-semantic-indexes.md)
 into one focused approach, chosen by the maintainer after that research and its review.
 
@@ -18,8 +17,8 @@ into one focused approach, chosen by the maintainer after that research and its 
 fdu should show what is inside a codebase, not only how big it is: the modules, types,
 classes, functions, and docstrings in each file, how files import one another, and
 totals of all of that rolled up by directory, so a treemap can be sized by definitions
-as easily as by bytes and a separate tool can draw an outline, a file dependency graph,
-or an approximate call graph.
+as easily as by bytes and a separate tool can draw an outline or a file dependency
+graph. Call graphs follow the initial structure rollout.
 
 The approach is to grow fdu’s own streaming line counter into **small, fdu-owned
 structure scanners**, one per language, rather than to embed full parsers.
@@ -38,11 +37,11 @@ on real corpora in a harness outside the engine, and never ship.
 What the scanners find is assembled into **one graph**, reported as a view of fdu’s
 ordinary report: directories, files, and every entity (types, classes, functions,
 methods, fields, and the rest) as nodes, containment from folders down to members, and
-direct dependencies (imports, inheritance, type uses, calls) as edges, within and across
-files.
-Rows gain entity tallies, the number of classes, functions, and so on per file and
-per directory, beside code lines, and entities have a metrics slot for later measures
-such as complexity. Every part costs nothing unless it is requested.
+direct dependencies such as imports, inheritance and type uses as edges, within and
+across files. Rows gain entity tallies, the number of classes, functions, and so on per
+file and per directory, beside code lines, and entities have a metrics slot for later
+measures such as complexity.
+Every part costs nothing unless it is requested.
 
 The cache already lets structure be added without cost to what is cached today: layer 2
 (#241) gives each analyzer unit its own cached records, so asking for structure never
@@ -93,7 +92,7 @@ analyzer its unit depends on does.
   carries, identical through the Rust and Python APIs and fdu’s JSON output.
   A report consumer draws a graph of every entity across every file, nested in its files
   and folders, without parsing source or knowing a language.
-  Metabrowser’s route to it is [open](#python-and-metabrowser).
+  Metabrowser’s route to it is [deferred](#python-and-metabrowser).
 - **One answer on every surface.** The engine owns the capability; the command line and
   the Python package present it through the `Query`, `Selection`, and `ViewSpec` values
   every report uses, and the golden corpus and Python parity cover it.
@@ -107,8 +106,9 @@ analyzer its unit depends on does.
   tree-sitter are not runtime dependencies.
   They may be test oracles.
 - **Language servers.** No LSP client.
-- **Exact call graphs.** Calls are recorded as written and matched by name, labelled as
-  such; they are good enough to draw, not to prove.
+- **Call graphs and Lean body references.** These have a later analyzer unit, a
+  reference budget and a separate oracle.
+  See the [staged scope](#staged-scope).
 - **Opened-root serving.** Content analysis at an opened root, and paged reads of the
   graph there, are separate engine work (`fdu-77wc`); this plan serves one-shot reports,
   retained indexes, the command line, and Python.
@@ -175,7 +175,7 @@ languages accurately with room to add more, fast and compatible with what fdu al
 does. This plan reads “native” as fdu-native: code fdu owns, in Rust, inside the engine,
 presented through the command line and the Python package like every other capability.
 If “native Python” was meant literally (scanners written in Python), the
-[open questions](#open-questions) say what would change.
+[staged scope](#staged-scope) say what would change.
 
 ## Design
 
@@ -261,8 +261,8 @@ and its oracle count the same things.
 #### Relationships
 
 Entities are related by **direct dependencies**: a function on the types in its
-signature and the functions it calls, a class on what it extends, a field on its type.
-Six edge kinds cover them, the same in every language:
+signature, a class on what it extends, and a field on its type.
+Four edge kinds cover the initial structure unit across languages:
 
 | Edge | From → to | JavaScript, TypeScript | Python | Rust | Lean 4 |
 | --- | --- | --- | --- | --- | --- |
@@ -270,8 +270,6 @@ Six edge kinds cover them, the same in every language:
 | `extends` | type → type | `class … extends`, interface `extends` | class bases | trait supertraits | structure and class `extends` |
 | `implements` | type or `impl` → interface, trait, or class | `implements` | (none; bases are `extends`) | `impl Trait for Type`, `#[derive(…)]` | the class an `instance` provides |
 | `uses_type` | entity → type | type names in annotations, generics, return types, field types, and type alias bodies | names in parameter, return, and field annotations | names in parameter, return, field, `impl` target, and alias types | names in a declaration’s signature |
-| `calls` | callable → callable | `name(`, `new Name(`, `this.name(`, `Name.name(` in a body | `name(`, `self.name(`, `Name.name(` in a body | `name(`, `Type::name(`, `self.name(` in a body | (see `references`) |
-| `references` | entity → entity |  |  |  | a known declaration’s name in a body, since Lean application has no call syntax |
 
 Lean’s `open` is not an edge: it brings a namespace’s names into scope, so the scanner
 records it as scope for resolving names, as it records the names a Python or TypeScript
@@ -284,17 +282,13 @@ cached per-file record and cost nothing on a warm run.
 An edge whose target is in the same file is `resolved` with both endpoints known; one
 whose name came from an import is `pending`, left for the link pass; one with no binding
 is `unresolved` and keeps its text.
-`pending` exists only in the per-file record: the link pass turns every pending edge
-into one of the four values an answer carries.
-The scanner holds no list of a language’s globals or built-ins, so a call such as
-`console.log` or `print` has no binding and is `unresolved`; `external` means only that
-the name came from an import whose target lies outside the tree.
+`pending` exists only in the per-file record.
+The link pass assigns a wire resolution after consulting the imported module within its
+work budget. `external` identifies an import whose target lies outside the root.
 
-**Across files, the link pass finishes them** (below): it resolves the import, finds the
-named entity in the target file, and sets the edge’s target.
-Method calls on values whose type the scanner cannot know (`x.area()` with `x` a
-parameter) resolve only when exactly one candidate in the importing closure has that
-name, and are otherwise `ambiguous`, with the number of candidates recorded.
+**Across files, the link pass finishes them** (below).
+It resolves the import, finds the named entity in the target file, and sets the edge’s
+target. Multiple matching targets are `ambiguous` and carry a candidate count.
 
 Edges are aggregated per source, target, and kind with an occurrence `count`. Every edge
 carries `via: syntax` until semantic joins (`fdu-q4hv`, `fdu-3nno`) can upgrade it.
@@ -362,11 +356,10 @@ counter, with this contract:
   Where no such boundary is established, stop structure recognition for that file.
   The lexer and its code and line answers continue normally.
 
-- **Cap options.** Layer 2’s option fingerprint does not admit an analyzer option.
-  A request-selectable record limit needs a Content-axis value on all three surfaces, a
-  request echo, unit identity, and retained-index refusal.
-  Record that outcome and scope separately when open question 4 is decided.
-  Protective bounds remain explicit exceptions in the principles.
+- **Caps at launch.** Record and protective caps are fixed for the scanner version.
+  Record the cap outcomes with each file and the deliberate limits in the design
+  principles. The deferred Content-axis control will need a request echo, unit identity,
+  retained-index refusal, and equivalent Rust, Python and CLI behavior.
 
 - **Output.** Entity records as the [entity model](#entity-model) defines them;
   relations and edges as written; and the additive counts.
@@ -386,9 +379,9 @@ counter, with this contract:
 
 | Language | Declarations | Docs | Edges as written | Known hazards |
 | --- | --- | --- | --- | --- |
-| Python | `def`, `async def`, `class` at statement start; nesting by indentation; decorators attached; class-body and module-level assignments (open question 6) | Docstring: the first statement of a module, class, or function body when it is a string literal | `import`, `from … import` (with relative level); calls `name(` inside a body | f-string nesting (PEP 701), line continuations, `match` as a soft keyword, definitions under `if TYPE_CHECKING` |
-| TypeScript, JavaScript, TSX, JSX | `function`, `class`, `interface`, `type … =`, `enum`, `namespace`, `module`; class members; `const`/`let` bound to an arrow function or function expression; `export` and `export default` forms | The `/** … */` block immediately before a declaration | `import … from`, `export … from`, `import()`, `require()`; calls | JSX text and attributes, generic `<` against comparison, template literal nesting, overload signatures, decorators; dialect by extension |
-| Rust | `fn`, `struct`, `enum`, `union`, `trait`, `impl` (with trait and self type), `mod`, `type`, `const`, `static`, `macro_rules!`; nesting by braces | `///`, `//!`, `/** */`, and `#[doc = …]` | `use` trees, `mod name;`, `extern crate`; calls | Items generated by macros, `r#` identifiers, `where` clauses, closures |
+| Python | `def`, `async def`, `class` at statement start; nesting by indentation; decorators attached; class-body and module-level assignments | Docstring: the first statement of a module, class, or function body when it is a string literal | `import`, `from … import` (with relative level) | f-string nesting (PEP 701), line continuations, `match` as a soft keyword, definitions under `if TYPE_CHECKING` |
+| TypeScript, JavaScript, TSX, JSX | `function`, `class`, `interface`, `type … =`, `enum`, `namespace`, `module`; class members; `const`/`let` bound to an arrow function or function expression; `export` and `export default` forms | The `/** … */` block immediately before a declaration | `import … from`, `export … from`, `import()`, `require()` | JSX text and attributes, generic `<` against comparison, template literal nesting, overload signatures, decorators; dialect by extension |
+| Rust | `fn`, `struct`, `enum`, `union`, `trait`, `impl` (with trait and self type), `mod`, `type`, `const`, `static`, `macro_rules!`; nesting by braces | `///`, `//!`, `/** */`, and `#[doc = …]` | `use` trees, `mod name;`, `extern crate` | Items generated by macros, `r#` identifiers, `where` clauses, closures |
 | Lean 4 | `def`, `theorem`, `lemma`, `abbrev`, `instance`, `structure`, `class`, `inductive`, `axiom`, `opaque`, `example` after attributes and modifiers; `namespace`, `section`, `end` | `/--` and `/-!` | `import`, `public import`; `open` as scope, not an edge | Notation, macros, and attributes that generate declarations; `h'` identifiers |
 
 JavaScript and TypeScript share one scanner, with the dialect taken from the extension:
@@ -601,8 +594,7 @@ requested keys.
             "enum", "union", "type_alias", "impl", "function", "method",
             "constructor", "field", "variant", "constant", "variable", "theorem",
             "axiom", "macro"],
-  "edge_kinds": ["imports", "extends", "implements", "uses_type", "calls",
-                 "references"],
+  "edge_kinds": ["imports", "extends", "implements", "uses_type"],
   "nodes": [
     {"id": 0, "parent": null, "kind": "dir", "name": ".", "path": "",
      "bytes": 2652, "complete": true,
@@ -642,18 +634,12 @@ requested keys.
     {"from": 7, "to": 2, "kind": "imports", "text": "./shapes",
      "resolution": "resolved", "via": "syntax", "count": 1},
     {"from": 8, "to": 5, "kind": "uses_type", "text": "Shape",
-     "resolution": "resolved", "via": "syntax", "count": 1},
-    {"from": 8, "kind": "calls", "text": "console.log",
-     "resolution": "unresolved", "via": "syntax", "count": 1},
-    {"from": 8, "kind": "calls", "text": "s.area",
-     "resolution": "ambiguous", "candidates": 2, "via": "syntax", "count": 1}
+     "resolution": "resolved", "via": "syntax", "count": 1}
   ],
   "omitted": {"nodes": 0, "edges": 0}
 }
 ```
 
-`s.area` is `ambiguous` because two methods named `area` are in the importing closure:
-`Circle`’s and the `Shape` interface’s signature.
 Each row also carries its content coverage, with a `structure` entry beside `lines` and
 `code` ([coverage and accuracy](#coverage-and-accuracy)), elided here.
 
@@ -806,21 +792,15 @@ There are no graph pages: page continuations belong to an opened root
 and an opened root runs no analyzers, so paged graph reads belong to `fdu-77wc`, with
 content analysis at an opened root.
 
-**Metabrowser** consumes fdu through an opened root, and its
+**Metabrowser** consumes fdu through an opened root.
+Its
 [provider plan](https://github.com/jlevy/metabrowser/blob/main/docs/project/specs/active/plan-2026-08-23-inventory-provider-refactor-and-fdu-adoption.md)
-rules out both routes above: it lists parsing fdu reports as a non-goal and forbids a
-second inventory beside the opened root.
-So the graph reaches Metabrowser only through one of two changes: content analysis and
-graph reads at an opened root (`fdu-77wc`), or a change to Metabrowser’s provider plan
-(its bead `mb-hej8`) that lets code views hold an `Index` opened with structure analysis
-beside the opened root.
-[Open question 8](#open-questions) asks which.
-Since the graph implies no analysis, its metadata form is the heaviest-first,
-node-budgeted tree `fdu-77wc` describes, so the treemap half of `fdu-77wc` needs the
-node bound at an opened root, not content analysis there; only code-sized maps and
-entities need the content tier.
-Until it is settled, the graph serves report consumers, and Metabrowser is the client it
-is designed for rather than its first.
+sets the inventory ownership boundary.
+The initial structure release serves the command line and Python through their existing
+report paths. A follow-on design for `fdu-77wc` can evaluate live content retention,
+re-analysis and paging once the common graph section and stable keys have shipped.
+The metadata treemap can use the shared Q16 node budget without waiting for content
+serving.
 
 #### Requesting the Graph
 
@@ -841,7 +821,7 @@ Each control has a home on an existing
 | Metrics | Content | `--analyze` | the units the request names | `graph` implies nothing, since it has a metadata meaning; entities and edges need `--analyze=structure`. `symbols` and `imports` imply `structure`, as `code` implies the code analyzer |
 | Subtrees | Selection | `--include`, `--exclude` | everything | Which subtrees’ nodes are returned. A selection over the scanned root, never a scope: files outside it are still scanned, so an edge leaving the selection resolves and is marked `target_omitted` |
 | Node kinds | Selection | `--entity-kind class,function` | every kind | Entity admission filters content tallies and graph nodes. Entry admission remains `--kind file,dir,symlink,other`. Keep rejected ancestors needed for containment as `admitted: false`. |
-| Edge kinds | Selection, new | `--edges imports,calls`, or `--edges none` | every kind | Which relationships are returned |
+| Edge kinds | Selection, new | `--edges imports,uses_type`, or `--edges none` | every kind | Which relationships are returned |
 | Resolutions | Selection, new | `--resolution resolved,ambiguous` | all labels | Which resolutions a returned edge may have |
 | Entity depth | Selection, new | `--entity-depth 1` | unbounded | Nesting below the file: 0 is no entities, 1 top-level entities, 2 adds their members |
 | Bounds | Selection | shared node budget, edge budget, `--depth`, `--min-share`, `--breadth` | 4,000 nodes and 4,000 edges | [Bounds and defaults](#bounds-and-defaults) |
@@ -881,8 +861,9 @@ other analyses do:
 unbounded enumerations such as `files`. `graph`, `symbols`, and `imports` enumerate
 entities and edges, so `full` leaves them out too, and they are asked for by name.
 The `full` diagnostics recommend the specific units their views use.
-The set named by `--analyze=all` awaits the decision below.
-The request echo remains a list of normalized unit labels.
+`--analyze=all` retains its initial set of lines, code and words.
+Structure is selected explicitly or through a view that implies it.
+The request echo wire format is a list of normalized unit labels.
 
 #### Entity Tallies and Entity Metrics
 
@@ -1052,7 +1033,7 @@ and an end to re-reading the tree when the requested analysis changes.
 - [ ] Classify Lean sources and Lake artifacts (`fdu-e1nf`).
 - [ ] Count Lean code, comment, and blank lines, with a differential against tokei and
   scc on Mathlib (`fdu-l3eo`). #239 ran tokei 14.0.0, tokei 15.0.0, and scc 4.1.0
-  ([open question 12](#open-questions)).
+  ([Lean differential](#recorded-lean-differential)).
 
 ### Phase 2: Structure Scanners
 
@@ -1171,7 +1152,7 @@ structure-project/
 The multi-file projects exercise what one file cannot: cross-file imports (with
 `tsconfig.json` paths through an `extends` chain, Python relative imports and a stub
 with no source, the Rust `mod` tree, and Lake modules from both lakefile forms), and
-`extends`, `implements`, `uses_type`, and `calls` edges that cross files.
+`extends`, `implements`, and `uses_type` edges that cross files.
 Every file is valid source in its language, written for this fixture rather than copied
 from a third party, and says in a header comment what it exercises.
 Each kind in the [entity model](#entity-model) table, each edge kind in
@@ -1188,7 +1169,7 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
   class      Circle   parent=-        lines=8-20   doc=no  mods=export
   method     area     parent=Circle   lines=15-17  doc=no
   edge implements  Circle -> Shape       resolution=resolved
-  edge calls       totalArea -> s.area   resolution=pending
+  edge uses_type   totalArea -> Shape    resolution=pending
   ```
 
   This is the per-file record before the link pass, so its resolutions include
@@ -1314,8 +1295,8 @@ fails when a threshold is missed:
   - **Imports:** against `oxc_resolver` for JavaScript and TypeScript, a Python
     filesystem finder that never imports corpus modules, and `.ilean` direct imports for
     Lean; Rust’s `mod` and crate edges on a hand-labelled sample.
-  - **Cross-file relationship edges** (calls, type uses, and inheritance across files):
-    against `.ilean` references for Lean.
+  - **Cross-file relationship edges** (type uses and inheritance across files): against
+    `.ilean` references for Lean.
     The other languages’ oracles resolve names within one file only, so their precision
     is reported as unmeasured until the SCIP join (`fdu-q4hv`) gives a resolved oracle.
 
@@ -1408,45 +1389,21 @@ when requested. Release notes call out:
 - **Phase 2:** the accuracy report per language, and each language’s facets labelled
   `at_target`, `below_target`, or `unmeasured` in the analyzer’s `accuracy`; the report
   schema version for the graph section; that `--view graph` reads no file unless the
-  request names structure; and whatever [open question 9](#open-questions) decides for
-  `--analyze=all`.
+  request names structure.
+  `--analyze=all` continues to select lines, code and words.
 - **Every structure analyzer change** re-analyzes the structure set once, and every
   `code-sloc-v1` change re-analyzes the code and structure sets.
 
-## Open Questions
+## Staged Scope
 
-The plan awaits four scope decisions.
-The staged choices below are proposals for maintainer review.
-Layer 4 implementation waits for the disposition.
+This initial scope keeps the four reviewed choices explicit.
 
-- **4. Scanner caps.** Record the deliberate caps and their outcomes in layer 4. Add a
-  separately designed Content-axis control later so lifting record caps has defined
-  behavior across CLI, Rust, Python, cache identity, and opened indexes.
-  The alternative adds those controls alongside the scanner.
-  Protective caps apply in either case.
-- **5. Calls.** Ship imports, inheritance, implementation and type edges first.
-  Move calls and Lean references to a later unit with an oracle, a measured bound, and
-  its own cache identity.
-  The alternative includes them in the first link pass.
-- **8. Metabrowser serving.** Defer the live route until the graph shape and stable keys
-  ship. A separate design should decide how opened roots retain content, cache it,
-  re-analyze verified changes, and page graph answers under one authority.
-  The alternative designs opened-root structure now.
-  Both preserve the common `fdu.report` section and keep its nodes joinable across
-  requests.
-- **9. `--analyze=all`.** Keep the initial `all` workload at lines, code, and words and
-  make structure explicit.
-  The alternative expands `all` with the registry.
-  Before widening it, record the measured cost for fresh and warm runs, test the request
-  echo and diagnostic labels, and announce the change in the release notes.
-  A warm tally-only request must still avoid reading the entity payload.
-
-The engine’s Rust implementation keeps all three surfaces on one path.
-Attached `doc_lines` belong to structure and can overlap code or comment lines.
-Code analysis leaves structure unrequested.
-Module-level simple names and nested named definitions follow the scope rule.
-U2 supplies file-type selection for every view.
-The design PR can land as a draft independently of approving the scanner framework.
+| Review question | Initial release | Follow-on |
+| --- | --- | --- |
+| 4. Scanner caps | Fixed record and protective caps. Every affected file carries an outcome. | A Content-axis control can lift record caps after request identity and retained-index behavior are designed on all three surfaces. |
+| 5. Calls | Imports, inheritance, implementation and type edges. | A separate unit for call edges and Lean body references. Require an oracle, bounded storage and traversal, and versioned cache identity. |
+| 8. Metabrowser | One-shot reports and retained Python indexes use the common graph shape. Metadata treemaps share Q16. | Decide live content serving under `fdu-77wc` after the graph shape and stable keys ship. Keep one inventory authority. |
+| 9. `--analyze=all` | Lines, code and words. A request for structure loads tallies and entity payload only as needed by its views. | If the preset is extended, measure and publish its warm and cold cost and verify the request echo and diagnostic labels. |
 
 ### Recorded Lean Differential
 
