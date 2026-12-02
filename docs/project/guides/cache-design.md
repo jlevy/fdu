@@ -259,6 +259,11 @@ carries the file’s bytes and classification, which every unit shares, and a `c
 A request loads the sets of the units it names and composes each file’s record from
 them; a file current in the `lines` set but missing from another needed set is read once
 for the units that missed, and write-back replaces only the sets that changed.
+One save lists every set’s records in one order, so load carries each path from the
+first set it reads to the later ones by position, and decodes, checks, and looks up a
+path again only where a later set lists different bytes there.
+Each named set is still read and checksummed whole, so a request pays for the units it
+names and for no other.
 [The engine architecture](../architecture/fdu-engine-architecture.md#content-index-and-sidecar)
 gives the rule that joins a cached part to a fresh read, and the design this replaced.
 In memory the content tier holds records of exactly one content tier identity, the
