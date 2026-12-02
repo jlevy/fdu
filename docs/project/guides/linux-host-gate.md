@@ -60,9 +60,11 @@ its final head is recorded on it.
 
 - GNU `time` at `/usr/bin/time`, and for peer agreement GNU `du`, `dust`, `pdu`, `dua`,
   and `diskus` on `PATH`. The self-test needs every peer, so one missing peer skips both
-  peer-agreement steps, and a skip blocks the tag as a failure does.
-  The QA playbook’s last record used the releases below, installed into the ordinary
-  user’s `~/.cargo/bin`:
+  peer-agreement steps.
+  A skip fails this gate, whose selected steps must all pass, and blocks a release tag
+  as a failure does. The 0.6.0 stability pass used the releases below, installed into the
+  ordinary user’s `~/.cargo/bin`; `time` is the Debian and Ubuntu package
+  (`dnf install time` on RHEL):
 
   ```shell
   sudo apt-get install -y time
