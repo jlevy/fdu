@@ -1,9 +1,9 @@
 # Evidence: Code Analysis Differential, fdu Against tokei and scc, 2026-12-01
 
-**Status: incomplete.** This file holds a smoke run of the
-[code analysis differential runbook](../../guides/code-analysis-differential-runbook.md)
-on one corpus, made to exercise the script, and the list of runs still to do.
-No margin below is a recorded result for any fdu commit.
+**Status: incomplete.** This record includes the initial smoke run and the first pinned
+four-corpus execution of the
+[code analysis differential runbook](../../guides/code-analysis-differential-runbook.md).
+The recorded run has findings that still need follow-up.
 
 ## Smoke Run: tbd
 

@@ -109,8 +109,9 @@ python3 -I "$script" collect "$work/corpora/$c" "$work/out/$c" --fdu "$fdu" \
 
 # 2. For each file a tool counts differently, a differing line and the window
 #    that reproduces it, attributed to a class. Once per tool; --language narrows it.
-python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool scc
-python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool tokei15
+for tool in scc tokei14 tokei15; do
+  python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool "$tool"
+done
 
 # 3. The tables, the margins, and every unattributed difference. Exits 1 on a failure.
 python3 -I "$script" compare "$work/out/$c" --corpus "$work/corpora/$c" \
