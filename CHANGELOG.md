@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
+fdu 0.7.0 improves live inventory recovery, filtered report performance, and recent-file
+ranking. See the [release notes](docs/project/release-notes/0.7.0.md) for upgrade
+details.
+
 ### Added
 
 - A blocked change wait over an opened root can be ended without closing the root: Rust
