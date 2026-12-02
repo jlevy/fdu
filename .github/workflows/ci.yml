@@ -139,10 +139,11 @@ jobs:
         run: node scripts/check-golden-invocations.mjs
       - name: Check golden sessions expose complete product behavior
         run: npm run check:golden-observability
-      # cli-animate assumes a POSIX shell and asciinema, so it is checked where both exist.
-      - name: Typecheck and unit-test cli-animate
+      # The demo scenarios, validated by the vidtk that package.json pins, and the helper
+      # that dates a demo tree. Both assume a POSIX shell, so they are checked where one is.
+      - name: Check the demo scenarios and their helper
         if: runner.os != 'Windows'
-        run: npm run test --workspace cli-animate
+        run: make demo-check
       - name: Check committed test data names no machine
         run: node scripts/check-portability.mjs
       # The Makefile's target-directory guard against the pinned cargo's build layout
