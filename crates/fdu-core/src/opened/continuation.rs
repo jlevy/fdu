@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
-use crate::{ContinuationId, EngineVersion, Error, ProjectionRefusal, Result, SessionId};
+use crate::{
+    ContinuationId, EngineVersion, Error, MAX_CONTINUATIONS, ProjectionRefusal, Result, SessionId,
+};
 
-/// Maximum resumable page positions retained by one opened root.
-pub(super) const MAX_CONTINUATIONS: usize = 128;
 /// First nonzero handle-local continuation ordinal.
 const FIRST_CONTINUATION_ORDINAL: u64 = 1;
 

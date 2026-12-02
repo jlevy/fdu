@@ -18,6 +18,17 @@
 //! bytes are retained against the table bound. Matching is case-sensitive regardless of
 //! `core.ignorecase`.
 //!
+//! **Where the rules stop: at the root, never at a repository.** The rules that apply are
+//! the `.gitignore` files at or below the scanned root, and none above it. That is a
+//! contract, not an approximation of git: fdu never looks for a repository, so no `.git`
+//! decides whether rules apply or where they start. A root outside any repository applies
+//! its `.gitignore` files, where git would apply none; a root inside a repository does not
+//! apply the `.gitignore` files above it, where git would; and a repository nested below
+//! the root, such as a submodule or a vendored checkout, still gets the rules above it,
+//! where git in that repository applies none of them. Guessing any of these boundaries
+//! would make the ignored set depend on where the root sits rather than on the tree under
+//! it; this way a tree has one ignored set wherever it is copied or mounted.
+//!
 //! **Which file is a directory's control.** Whatever a lookup of `<dir>/.gitignore`
 //! resolves to, because that is the path git opens. On a case-sensitive directory that is
 //! only an entry named exactly `.gitignore`; on a case-insensitive one (APFS and NTFS by

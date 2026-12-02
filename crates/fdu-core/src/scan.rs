@@ -37,8 +37,8 @@ use crate::engine_contract::{
 };
 use crate::execution::TreeRetention;
 use crate::index::{
-    DetachedIndexBuilder, Index, IndexHandle, ReconcileErrors, ReconcileFinish,
-    collect_child_expectations,
+    DetachedIndexBuilder, Index, IndexHandle, ReconcileAnnouncement, ReconcileClose,
+    ReconcileErrors, ReconcileFinish, collect_child_expectations,
 };
 use crate::query::ScopeAxis;
 use crate::stored_state::{ControlTierIdentity, EntryScope, EntryTierIdentity, SnapshotIdentity};
@@ -206,7 +206,9 @@ pub struct ScanConfig {
     /// the exact control state it exposes and a watch maintains -- which entries are
     /// ignored, and the ignored and unignored partitions of every roll-up -- and a one-shot
     /// report from [`crate::prepare_report`] shows the ignored share of every row
-    /// (fdu-elnn). It costs a read of every `.gitignore` in the tree. A file past the
+    /// (fdu-elnn). It costs a read of every `.gitignore` in the tree: those at or below the
+    /// root and none above it, with no repository detection, as the [`crate::control`]
+    /// module documentation states. A file past the
     /// [`Self::control_limits`] is refused and named in [`Index::control_coverage`] rather
     /// than ending the scan; a file that cannot be read is an error at its path, which
     /// makes the result partial.
@@ -1272,6 +1274,43 @@ impl ReconcileTarget<'_> {
             Self::Controlled { handle, control } => {
                 control.check_active()?;
                 handle.begin_reconcile(path)
+            }
+        }
+    }
+
+    fn begin_reconciles(
+        &mut self,
+        paths: &[PathBuf],
+        announce: ReconcileAnnouncement,
+    ) -> Result<(Vec<u64>, Option<Commit>)> {
+        match self {
+            Self::Direct(index) => index.begin_reconciles(paths, announce),
+            Self::Shared(handle) => handle.begin_reconciles(paths, announce),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.begin_reconciles(paths, announce)
+            }
+        }
+    }
+
+    fn announce_reconcile(&mut self, started_at: u64) -> Result<Option<Commit>> {
+        match self {
+            Self::Direct(index) => index.announce_reconcile(started_at),
+            Self::Shared(handle) => handle.announce_reconcile(started_at),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.announce_reconcile(started_at)
+            }
+        }
+    }
+
+    fn finish_reconciles(&mut self, closes: &[ReconcileClose<'_>]) -> Result<ReconcileFinish> {
+        match self {
+            Self::Direct(index) => index.finish_reconciles(closes),
+            Self::Shared(handle) => handle.finish_reconciles(closes),
+            Self::Controlled { handle, control } => {
+                control.check_active()?;
+                handle.finish_reconciles(closes)
             }
         }
     }
@@ -5921,14 +5960,14 @@ fn reconcile_paths_target(
         return Ok(report);
     }
 
-    let mut opened = Vec::with_capacity(walked.len());
-    for subtree in walked {
-        let (started_at, commit) = target.begin_reconcile(&subtree)?;
-        if let Some(commit) = commit.as_ref() {
-            sink(commit);
-        }
-        opened.push((subtree, started_at));
+    // One commit announces every walk that re-verifies a retained directory, and none is
+    // spent on a path verified in one step (fdu-37a3).
+    let (epochs, commit) =
+        target.begin_reconciles(&walked, ReconcileAnnouncement::RetainedDirectories)?;
+    if let Some(commit) = commit.as_ref() {
+        sink(commit);
     }
+    let opened: Vec<(PathBuf, u64)> = walked.into_iter().zip(epochs).collect();
 
     // Each subtree closes on its own walk's outcome, so a subtree that could not be read
     // neither marks a verified sibling partial nor withholds the completeness its listing
@@ -5967,24 +6006,28 @@ fn reconcile_paths_target(
     let root = target.root_path()?;
     normalize_walk_errors(&root, &mut report.reconciliation.scan.errors);
     let failed_paths = failure_paths(target, &report.reconciliation.scan.errors)?;
-    for ((subtree, started_at), (complete, disproves_old)) in opened.into_iter().zip(outcomes) {
-        let commit = target.finish_reconcile(
-            &subtree,
-            started_at,
+    // Every pass closes in one commit, each on its own walk's outcome.
+    let closes: Vec<ReconcileClose<'_>> = opened
+        .iter()
+        .zip(outcomes)
+        .map(|((subtree, started_at), (complete, disproves_old))| ReconcileClose {
+            path: subtree,
+            started_at: *started_at,
             complete,
-            &listed_incomplete,
-            &failed_paths,
-            ReconcileErrors {
+            listed_incomplete: &listed_incomplete,
+            failed_paths: &failed_paths,
+            errors: ReconcileErrors {
                 errors: &report.reconciliation.scan.errors,
                 terminal: failure.as_ref(),
                 disproves_old,
             },
-        )?;
-        if let Some(commit) = commit.commit.as_ref() {
-            sink(commit);
-        }
-        report.reconciliation.retry_required |= commit.retry;
+        })
+        .collect();
+    let finished = target.finish_reconciles(&closes)?;
+    if let Some(commit) = finished.commit.as_ref() {
+        sink(commit);
     }
+    report.reconciliation.retry_required |= finished.retry;
 
     match failure {
         Some(error) => Err(error),
@@ -6279,6 +6322,15 @@ fn reconcile_target_inner(
             attrs
         };
         subtree_dev = listed_device(attrs, subtree_dev);
+        if kind.is_dir() {
+            // A refresh opens a pass over a path the index did not hold as a directory
+            // unannounced. Found to be one, it is walked like any directory, in several
+            // commits, so it is announced before the first (fdu-37a3); a pass already
+            // announced, superseded, or due for a retry commits nothing here.
+            if let Some(commit) = target.announce_reconcile(started_at)? {
+                sink(&commit);
+            }
+        }
         report.scan.observe(kind, attrs);
         push_reconcile_upsert(target, subtree, kind, attrs, baseline, &mut batch, &mut report);
         // A retained control file at the root of the walk reads its rules here, as the
@@ -10969,6 +11021,57 @@ mod tests {
             let partitions = index.partition_total().expect("control state observed");
             assert_eq!(partitions.all.files, 3);
             assert_eq!(partitions.unignored.files, 2);
+        }
+    }
+
+    /// The contract in the `crate::control` module documentation: the rules come from the
+    /// root down, and no repository decides where they start. A `.gitignore` above the
+    /// root applies to nothing, even beside a `.git` that makes it a repository's top-level
+    /// file git would apply, and the root's own rules apply either way, including inside
+    /// `vendor`, a repository nested below the root where git would apply none of them.
+    #[test]
+    fn ignore_rules_come_from_the_root_down_and_never_from_a_repository() {
+        for repository in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            if repository {
+                fs::create_dir_all(dir.path().join(".git")).expect("repository marker");
+            }
+            write_file(&dir.path().join(".gitignore"), b"*.log\n");
+            let root = dir.path().join("proj");
+            write_file(&root.join(".gitignore"), b"build/\n");
+            write_file(&root.join("trace.log"), b"above-the-root rule");
+            write_file(&root.join("build/out.o"), b"root rule");
+            fs::create_dir_all(root.join("vendor/.git")).expect("nested repository marker");
+            write_file(&root.join("vendor/build/out.o"), b"root rule, nested repository");
+
+            for threads in [1, 4] {
+                let config = ScanConfig {
+                    read_controls: true,
+                    threads: Some(threads),
+                    ..ScanConfig::default()
+                };
+                let (index, report) = scan_into_index(&root, &config).expect("scan");
+                let case = format!("repository {repository}, threads {threads}");
+
+                assert!(report.is_complete(), "{case}: {:?}", report.errors);
+                assert_eq!(
+                    index.is_ignored(Path::new("trace.log")).expect("control state observed"),
+                    Some(false),
+                    "{case}: a rule above the root applied"
+                );
+                assert_eq!(
+                    index.is_ignored(Path::new("build/out.o")).expect("control state observed"),
+                    Some(true),
+                    "{case}: the root's own rule did not apply"
+                );
+                assert_eq!(
+                    index
+                        .is_ignored(Path::new("vendor/build/out.o"))
+                        .expect("control state observed"),
+                    Some(true),
+                    "{case}: the root's rule stopped at a nested repository"
+                );
+            }
         }
     }
 
