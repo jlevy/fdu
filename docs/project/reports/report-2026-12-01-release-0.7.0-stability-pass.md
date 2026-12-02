@@ -104,8 +104,25 @@ peers. Applying the same counting corrections from the full comparison, all thre
 still fell outside the expected apparent-size range for both fdu versions.
 The largest absolute difference between paired endpoint readings was 12,654 bytes.
 Neither reported an interruption in this follow-up.
-The follow-up reused the earlier counting corrections on a live tree, so it leaves the
-cause unresolved.
+The follow-up reused the earlier counting corrections on a live tree.
+
+A new full-Library pass measured the counting corrections at both ends of the run and
+bracketed each apparent-size tool with the candidate.
+Dust and pdu agreed within the observed file-size movement.
+Dua fell within the nearby measured movement of 189.0 KiB. Both correction inventories
+gave the same verdicts.
+Fresh comparisons on `Caches`, `Mobile Documents`, and `Application Support` also agreed
+for pdu and GNU `du -l` when bracketed separately.
+These runs cleared the peer-size differences in the repeat measurements.
+The exact contributions to the earlier live-tree differences were not measured.
+
+The comparator still counted one interrupted fdu read in the full-Library repeat.
+In both runs that reported an interruption, the affected reading listed the same 64
+unreadable paths as every other fdu reading and omitted the same 451 details.
+The independent metadata walk also marked those 64 paths unreadable.
+The interruption changed one diagnostic reason while the visible refusal coverage stayed
+the same. The original failed comparison and the more specific repeat results are both
+retained.
 
 ## Full Tables
 
