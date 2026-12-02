@@ -5,7 +5,7 @@ title: Decide the metrics preset and graph extraction boundary
 kind: task
 status: in_progress
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: claude-code@spud10
 labels: []
@@ -14,7 +14,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-12-02T22:29:56.076Z
-updated_at: 2026-12-02T22:43:27.921Z
+updated_at: 2026-12-02T22:50:20.697Z
 started_at: 2026-12-02T22:30:40.339Z
 ---
 Review the draft split between numeric reports and explicit graph extraction in the scanner plan. Decide the metrics preset and transition from --analyze=all, CLI path disambiguation, extractor registration and output boundaries, graph provenance and identity, and the first parity and resource tests. Keep the report and extractor on one fdu-core inventory. Product changes follow design review.
@@ -28,3 +28,5 @@ Consider --analyze=graph as the user-facing graph-analysis preset. Normalize it 
 Maintainer direction: optional graph analysis should enable three levels over the same file inventory. Numeric reports expose requested graph-derived measures, such as function counts and cyclomatic complexity when available, without loading a full graph. Interactive visuals consume a bounded projection. Batch tooling needs an explicit whole-scope graph export with a separate schema, stable file and entity keys, and visible coverage. Treat --analyze=graph as the preferred preset spelling for review. Keep the bulk request spelling, record grammar, and exact guards open.
 
 Proposed batch acceptance: stream JSON Lines with a schema/scope/provenance header, file and entity node records, relationship records with stable endpoint keys, and a terminal summary containing completion status, coverage and counts. The visual node and edge budgets cannot silently limit this artifact. Protective extraction limits and unsupported files are reported. A missing terminal record identifies a cut-off dump. Check a streaming consumer on a large tree, match output from cold and retained runs apart from documented provenance, and verify stable joins with same-inventory report rows. Test an interrupted export and a fully emitted export with capped input separately. Measure exporter memory and throughput and avoid a second complete graph buffer. Verify that metrics and previews remain small when graph export is never requested.
+
+The updated specs at 7feaa84e recommend retiring --analyze=all in the feature release in favor of --analyze=metrics for exactly the existing workload. --analyze=graph opts into structure and supports graph metrics or bounded visuals; bulk export is a distinct request over the same index. docs/project/specs/active/schemas/graph-export.schema.yaml is the draft fdu.graph/1 contract for JSON and YAML documents and JSON Lines records. The bulk specification requires terminal coverage, stable joins, and record-order/reference/count checks. Softschema 0.9.1 validated the document and six stream records and rejected five malformed structural cases. Local stream checks rejected four framing or relationship errors. Exact bulk CLI spelling, complete producer integration and scale validation remain in this bead.
