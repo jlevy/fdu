@@ -25,7 +25,7 @@
 # recording measures the drive. The intro states the tree's size and file count for that
 # tag; update it if you clone another.
 # The README demo is made with no background around the window (video.margin below), by
-# vidtk at the version package.json pins:
+# vidtk as package.json installs it:
 #   make demo
 title: "fdu: the Linux kernel, real time"
 # 140 columns fit every result row, since grouped rows stack their measures; only the perf lines wrap.

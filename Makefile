@@ -236,7 +236,27 @@ golden-update: build $(NODE_INSTALL_STAMP)
 	$(NODE) scripts/golden-restore-patterns.mjs
 	$(NPM) run test:golden
 
-$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
+# vidtk, the demo-video tool, is vendored as the vendor/vidtk submodule until its first npm
+# release, and built here from source: its dependencies from its own package-lock.json,
+# which `make supply-chain` verifies, without lifecycle scripts. package.json installs it
+# with `file:` and .npmrc's install-links, so node_modules holds a copy of the build, as a
+# registry install would; the stamp below reinstalls it after each rebuild. An existing
+# checkout of the submodule is never reset, so a fix made inside it is what gets built.
+# docs/project/guides/demo-videos.md#the-vidtk-transition has the working loop and its end.
+VIDTK_DIR := vendor/vidtk
+VIDTK_BUILD := $(VIDTK_DIR)/dist/src/cli/main.js
+VIDTK_SOURCES = $(wildcard $(VIDTK_DIR)/package.json $(VIDTK_DIR)/tsconfig*.json $(VIDTK_DIR)/src/*.ts $(VIDTK_DIR)/src/*/*.ts $(VIDTK_DIR)/src/*/*/*.ts $(VIDTK_DIR)/stage/* $(VIDTK_DIR)/skills/*/*)
+
+$(VIDTK_DIR)/package-lock.json:
+	git submodule update --init $(VIDTK_DIR)
+
+$(VIDTK_DIR)/node_modules/.package-lock.json: $(VIDTK_DIR)/package-lock.json
+	cd $(VIDTK_DIR) && $(NPM) ci --ignore-scripts
+
+$(VIDTK_BUILD): $(VIDTK_DIR)/node_modules/.package-lock.json $(VIDTK_SOURCES)
+	cd $(VIDTK_DIR) && $(NPM) run build
+
+$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc $(VIDTK_BUILD)
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
@@ -333,8 +353,8 @@ golden-invocations:
 golden-observability: $(NODE_INSTALL_STAMP)
 	$(NPM) run check:golden-observability
 
-# The demo videos are made by vidtk (github.com/jlevy/vidtk), at the version package.json
-# pins; scripts/demo/ holds fdu's scenarios and the helper that dates a demo tree.
+# The demo videos are made by vidtk (github.com/jlevy/vidtk), as package.json installs it
+# (above); scripts/demo/ holds fdu's scenarios and the helper that dates a demo tree.
 # demo-check needs no external programs: it validates every scenario as `vidtk make` reads
 # it, without running anything, and tests the helper. FDU_DEMO_TREES is only expanded
 # there, never read, so a placeholder stands in when it is unset.
@@ -528,8 +548,13 @@ fix:
 audit:
 	$(CARGO) deny --locked check
 
+# The vendored vidtk's runtime dependencies are already in the root lock and audited with
+# it; its own lock is audited for what it ships. Its development tools (the TypeScript
+# compiler, linters, test runner) are installed only to build it, and their advisories
+# are vidtk's to fix in its own repository, whose CI reports them as a warning.
 npm-audit: $(NODE_INSTALL_STAMP)
 	$(NPM) audit --audit-level=moderate
+	cd $(VIDTK_DIR) && $(NPM) audit --omit=dev --audit-level=moderate
 
 python-concurrency:
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \
