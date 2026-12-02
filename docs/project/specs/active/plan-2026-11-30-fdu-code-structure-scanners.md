@@ -52,9 +52,12 @@ analyzer its unit depends on does.
 
 - **Accurate enough to trust a rollup.** Per language and per kind, type and callable
   entities found with at least 99% recall and precision against an oracle on a real
-  corpus; members, values, doc attachment, relations, and imports at least 98%. A
-  language whose scanner misses its target, or has not yet been measured, ships as
-  partial, and coverage says so.
+  corpus; members, values, doc attachment, relations, and imports at least 98%. Each
+  language’s accuracy is stated per facet (entities, in-file edges, imports, and
+  cross-file edges) in the analyzer’s entry in every report’s `analysis`: `complete`
+  only where the oracle harness measured that facet at its target, `partial` where it
+  measured it below, and `unmeasured` where no oracle has graded it yet
+  ([coverage and accuracy](#coverage-and-accuracy)).
 - **Every mappable entity, not only functions.** Each scanner extracts the declarations
   a visualizer draws as nodes: modules and namespaces, types of every form (classes,
   structs, enums, interfaces, traits, unions, type aliases, Lean structures and
@@ -71,9 +74,9 @@ analyzer its unit depends on does.
   cost over `--analyze=code` stays within a budget the first measurement sets.
 - **Idempotent and cached by file.** The same files give byte-identical output.
   A file is scanned again only when its metadata fingerprint changes, exactly as line
-  counts are today, and changing one analyzer’s version or options invalidates only the
-  record sets that depend on it: its own unit’s, and those of units that declare it as
-  an input.
+  counts are today, and changing one analyzer’s identity, version, or options
+  invalidates only the record sets that depend on it: its own unit’s, and those of units
+  that declare it as an input.
 - **Tallied and rolled up like every other metric.** Entity counts per kind (classes,
   functions, methods, interfaces, and the rest), documented entities, and doc-comment
   lines appear on every file and directory row beside code lines, on the command line as
@@ -132,7 +135,8 @@ On `main`, the sidecar holds **one analyzer set per root**: its identity is the 
 entry tier, analyzer set, options, and analyzer versions, and a request whose identity
 differs reads every file again and replaces it
 ([engine architecture](../../architecture/fdu-engine-architecture.md#content-index-and-sidecar)).
-On this repository, `--analyze=code`, then `words`, then `code` read all 39,370 files
+On a checkout of this repository holding its build output (39,370 files, as review A
+measured it at the time), `--analyze=code`, then `words`, then `code` read every file
 three times, about 7 s each, before a fourth `code` run served from the cache in 1.4 s.
 A structure analyzer added to that design would make structure and line counts evict
 each other, which is why layer 2 replaces it
@@ -241,9 +245,9 @@ variants, and only a `structure` or `class` has a `constructor`.
 declarations are emitted, with the enclosing function as parent; local variables,
 closures, lambdas, and anonymous expressions never are.
 Lean `example` and anonymous `instance` blocks without a synthesized name, and `section`
-blocks, are counted but are not entities.
-The oracle harness applies the same rule to each parser’s tree, so the scanner and its
-oracle count the same things.
+blocks, are not entities, and no entity tally counts them; their lines stay in the code
+counts. The oracle harness applies the same rule to each parser’s tree, so the scanner
+and its oracle count the same things.
 
 #### Relationships
 
@@ -290,7 +294,9 @@ carries `via: syntax` until semantic joins (`fdu-q4hv`, `fdu-3nno`) can upgrade 
 expansion, Lean attributes such as `@[simps]` and `@[to_additive]`, TypeScript and
 Python decorators that rewrite a class, `setattr` and other dynamic definitions, and
 members added to a JavaScript prototype at run time.
-Coverage lists these per language as source-declared limits.
+The accuracy report lists these per language as source-declared limits, and the
+analyzer’s `accuracy` is graded on source-declared entities only
+([coverage and accuracy](#coverage-and-accuracy)).
 
 #### Scanner Framework
 
@@ -305,9 +311,8 @@ counter, with this contract:
   the empty sink, which compiles to nothing, so `--analyze=code` alone does the work it
   does today. Exposing tokens changes no count, so it does not move `code-sloc-v1`’s
   version. But a structure record is a function of the file’s bytes, the scanner, *and*
-  the lexer, so the structure unit declares `code-sloc-v1` as an input, and its cache
-  identity carries that analyzer’s identity and version beside its own
-  ([cache](#cache-one-record-set-per-analyzer-unit)). A lexing fix that moves
+  the lexer, so the structure unit declares `code-sloc-v1` as an input
+  ([declared inputs](#cache-one-record-set-per-analyzer-unit)). A lexing fix that moves
   `code-sloc-v1` therefore misses the structure set as well as the code set.
   Such fixes are likely: the counter lexes TypeScript, TSX, and JSX as JavaScript today
   (`content_code_metrics.rs`), and correcting that changes line counts and entities
@@ -324,22 +329,25 @@ counter, with this contract:
   declaration open until the next one.
   Memory per file is bounded by the stack cap, the look-ahead cap, and the symbol cap,
   not by file size. A header longer than the look-ahead cap, nesting deeper than the
-  stack cap, or more entities than the symbol cap records what it saw and a coverage
-  reason, never a silent truncation.
+  stack cap, or more entities than the symbol cap records what it saw and counts the
+  file as `capped` in the row’s structure coverage
+  ([coverage and accuracy](#coverage-and-accuracy)), never a silent truncation.
 - **Tallies past the caps.** The tallies count every entity the scanner recognizes,
   including those past the symbol cap, since a count needs constant state; only the
   record stops growing.
+  A file capped this way therefore has more entities in its tallies than entity nodes in
+  a graph, and its `capped` outcome says so.
   An entity the scanner cannot recognize, under a header past the look-ahead cap or
-  nested below the stack cap, is not counted, and the file’s coverage reason marks its
+  nested below the stack cap, is not counted, so the same outcome marks the file’s
   tallies as lower bounds.
 - **Caps that can be lifted.** The caps on symbols per file, signature bytes, and doc
   bytes bound the record set, so they are options of the structure unit and part of its
   identity, which layer 2 already admits per unit; a request that lifts them re-analyzes
-  the structure set alone.
-  The stack and look-ahead caps protect a worker’s memory against adversarial input, as
-  the counter’s line window does, so they are not liftable, and layer 4 records them in
-  the principles as a deliberate exception beside the Markdown bound.
-  Their values come from the layer 4 measurement.
+  the structure set and the sets of units that declare structure as an input, such as
+  the entity metrics. The stack and look-ahead caps protect a worker’s memory against
+  adversarial input, as the counter’s line window does, so they are not liftable, and
+  layer 4 records them in the principles as a deliberate exception beside the Markdown
+  bound. Their values come from the layer 4 measurement.
   [Open question 4](#open-questions) asks whether every cap should be such an exception
   instead.
 - **Output.** Entity records as the [entity model](#entity-model) defines them;
@@ -389,21 +397,30 @@ The
 describes the composition and its trust boundary as layer 2 rewrites that section.
 
 Structure is a fourth unit with one addition: a **declared input**. Its records depend
-on `code-sloc-v1`’s lexer as well as on its own scanners, so its identity lists that
-analyzer’s identity and version beside `code-structure-v1`’s. Layer 4 states the rule in
-the engine architecture where it registers the unit: a unit’s identity covers every
-analyzer its records are computed from.
-The entity-metric unit ([below](#entity-tallies-and-entity-metrics)) declares structure
-the same way.
+on `code-sloc-v1`’s lexer as well as on its own scanners.
+The rule, stated once here and referred to everywhere else in this plan: **a unit’s
+identity covers every analyzer its records are computed from, so each declared input’s
+identity, version, and options join the dependent unit’s identity.** The structure
+unit’s identity therefore holds `code-sloc-v1`’s beside `code-structure-v1`’s, and the
+entity-metric unit ([below](#entity-tallies-and-entity-metrics)) declares structure and
+`code-sloc-v1` the same way, so lifting a structure cap misses the entity-metric set
+too. The rule qualifies a sentence in the principles, “The analyzers are independent”: a
+metric’s value for a file depends only on the file and its own analyzer *and that
+analyzer’s declared inputs*, still never on which other analyzers a request ran.
+The principles require the amendment before the change, so layer 4 amends that sentence
+in the
+[design principles](../../architecture/fdu-design-principles.md#one-scan-many-views)
+first and then states the rule in the engine architecture where it registers the unit.
 
 What this guarantees:
 
 - **No eviction across units.** A code run leaves the structure set intact and a
   structure run leaves the code set intact, so switching between them, or between code
   and words, reads each unit’s files once.
-  Layer 2 measured it on this repository: `--analyze=code`, then `words`, `code`, and
-  `words` opened 4,818, 4,818, 0, and 0 files: two full reads, one per unit, where the
-  one-set sidecar read the tree again on every switch.
+  Layer 2 measured it on its own checkout of this repository (4,990 files):
+  `--analyze=code`, then `words`, `code`, and `words` opened 4,818, 4,818, 0, and 0
+  files, two full reads, one per unit, where the one-set sidecar opened 4,818 on every
+  run.
 - **Version changes reach exactly the units they affect.** A `code-structure-v1` version
   bump misses the structure set alone; a `code-sloc-v1` bump misses the code and
   structure sets; a lines change, which every record is composed onto, misses every set.
@@ -458,10 +475,10 @@ reader of the named tables and keys, as `manifest_toml` reads the type-rules man
 without a TOML dependency.
 An `extends` chain is followed across records, at most eight levels and never round a
 cycle; one that leaves the tree, such as a shared configuration in a dependency outside
-the scan, is a coverage note.
+the scan, is named in a note on the graph section.
 A `lakefile.lean` is Lean code, which the extractor does not evaluate, so it contributes
-the package root as the source directory, and coverage notes that a library’s own
-`srcDir` was not read.
+the package root as the source directory, and a note on the section says that a
+library’s own `srcDir` was not read.
 
 Resolution, per language:
 
@@ -515,6 +532,20 @@ A graph built over an unreadable subtree therefore says so exactly as the tree d
 The graph adds `id` and `parent` to those rows, and entity nodes beneath the files.
 The same section is what the Rust API returns, what Python constructs its values from,
 and what `--format json` writes; nothing about it depends on which surface asked.
+
+**The graph implies no analysis.** Without structure, it still has something to show:
+the directory and file nodes, with containment and the
+[node bound](#bounds-and-defaults), which is the heaviest-first treemap a client such as
+Metabrowser’s asks for.
+So the graph has a metadata meaning, and by the principles’ rule
+([cost flows one way](../../architecture/fdu-design-principles.md#one-scan-many-views))
+naming it never turns a metadata report into a read of every file.
+Entity nodes and edges appear when the request’s analysis includes structure
+(`--analyze=structure`); without it the section has directory and file nodes only, no
+edges, and a note naming `--analyze=structure`, as a view `full` omitted for lack of
+analysis is named.
+The `symbols` and `imports` presets show nothing without structure, so
+they imply it, as `code` implies the code analyzer.
 
 For `fdu --analyze=code,structure --view graph --size apparent --format json` over a
 small TypeScript project, the section reads as below.
@@ -577,13 +608,14 @@ fields, and `metrics` takes whatever shape layer 3 gives every row.
     {"from": 8, "kind": "calls", "text": "s.area",
      "resolution": "ambiguous", "candidates": 2, "via": "syntax", "count": 1}
   ],
-  "omitted": {"nodes": 0, "edges": 0},
-  "coverage": {"typescript": {"status": "complete"}}
+  "omitted": {"nodes": 0, "edges": 0}
 }
 ```
 
 `s.area` is `ambiguous` because two methods named `area` are in the importing closure:
 `Circle`’s and the `Shape` interface’s signature.
+Each row also carries its content coverage, with a `structure` entry beside `lines` and
+`code` ([coverage and accuracy](#coverage-and-accuracy)), elided here.
 
 The rules that keep it parseable by anyone:
 
@@ -592,7 +624,11 @@ The rules that keep it parseable by anyone:
   Entity nodes carry `key`, `lines`, `bytes`, `doc`, `signature`, `visibility`,
   `modifiers`, `decorators`, and `metrics`, each omitted when empty rather than `null`,
   since most entities have no doc, decorators, or modifiers.
-  A client that knows only `id`, `parent`, `kind`, and `name` can draw the whole tree.
+  A node the selection rejected but the answer keeps as the container of nodes it
+  admits, such as a class under `--kind method`, carries `admitted: false`; the field is
+  absent on every admitted node, so a client can always tell what the request selected
+  from what holds it. A client that knows only `id`, `parent`, `kind`, and `name` can
+  draw the whole tree.
 - **Containment is `parent`, not edges.** It is a tree by construction, so a treemap, an
   outline, or a nested graph layout needs nothing else.
   The node-link adapter (`fdu-gjdc`) writes `contains` edges for tools that want
@@ -619,17 +655,50 @@ The rules that keep it parseable by anyone:
   field or a kind is compatible; renaming a field or changing its meaning bumps the
   report schema, which the goldens hold.
   [Machine output](../../../machine-output.md) documents the section, with a JSON Schema
-  for it that tier 1 checks every graph golden against with
-  `softschema validate --schema`, the first-party validator the gate already installs.
+  for it that tier 1 checks every graph golden against
+  ([tier 1](#tier-1-fixture-goldens) names the command).
   Graph clients therefore follow report schema versions; the compact export (`fdu-1blp`)
   is the answer for clients that want the graph smaller.
 - **Every format.** JSON and YAML serialize the same value, and JSON Lines writes the
   section as one line, as it writes every section.
-  Text renders the containment as an outline in the tree view’s layout, entity rows
-  indented under their files with kind and line range, and closes with a note counting
-  the edges by kind and resolution; the edges themselves are in the machine formats.
-  `--format paths` and `--format long` have no rendering for entities and refuse the
-  graph by name.
+  Text and `--format tree` render the containment as an outline in the tree view’s
+  layout, entity rows indented under their files with kind and line range, and close
+  with a note counting the edges by kind and resolution; the edges themselves are in the
+  machine formats. `--format paths` and `--format long` have no rendering for entities
+  and refuse the graph by name.
+
+#### Coverage and Accuracy
+
+Two different questions, answered in the two places fdu already answers them:
+
+- **What happened to each file** is content coverage, per row and per unit, in the shape
+  rows already carry for `lines` and `code` (outcome counts such as
+  `{"analyzed": 5, "binary": 2}`). Structure adds a `structure` entry with the outcomes
+  `analyzed`, `unsupported` (a file type with no scanner), and `capped` (a protective
+  cap stopped recognition, or the symbol cap stopped the record, so the file’s tallies
+  are lower bounds or exceed its entity nodes).
+  A directory’s entry sums its files’, as every coverage entry does.
+
+- **How far to trust a scanner** is a property of the scanner’s version, not of the
+  tree, so it belongs with the analyzer’s identity: `code-structure-v1`’s entry in the
+  envelope’s `analysis.analyzers` carries `accuracy`, per language and per facet
+  (`entities`, `in_file_edges`, `imports`, and `cross_file_edges`), each `complete`,
+  `partial`, or `unmeasured`, as the [goals](#goals) define them.
+  The values are a table compiled into the analyzer from the last accuracy report for
+  its version, so they never depend on the files scanned.
+  For TypeScript once its scanner is graded at target, the entry would read:
+
+  ```json
+  {"id": "code-structure-v1", "version": 1,
+   "inputs": [{"id": "code-sloc-v1", "version": 4}],
+   "accuracy": {"typescript": {"entities": "complete", "in_file_edges": "complete",
+                               "imports": "complete",
+                               "cross_file_edges": "unmeasured"}}}
+  ```
+
+  Cross-file relationship edges stay `unmeasured` for every language but Lean until a
+  resolved oracle exists (`fdu-q4hv`), and the label says exactly that rather than
+  marking the whole language partial.
 
 #### Bounds and Defaults
 
@@ -639,8 +708,14 @@ tree’s depth, breadth, share, and row bounds.
 
 - **Nodes are kept heaviest first, with containment kept.** The section keeps nodes by
   best-first expansion from the root: a node becomes eligible once its parent is kept,
-  and the heaviest eligible node by the sort metric is kept next, ties broken as `id`
-  order breaks them. A node that lacks the sort metric ranks last.
+  and the first eligible node in the sort key’s own direction is kept next, ties broken
+  as `id` order breaks them.
+  For size and every metric sort that direction is largest first, which is what
+  “heaviest” means here; for `--sort time` it is newest first; for `--sort name` it is
+  name order, which keeps a lexical prefix of each level and is rarely what a drawing
+  wants. A node that lacks the sort key ranks last.
+  `--reverse` reverses only the order siblings are listed in, and so their ids; it never
+  changes which nodes survive, so a reversed graph never keeps the lightest nodes.
   Entities rank by their byte span under either size metric, since a span has no
   allocation. This is how Metabrowser’s treemap expands folders.
   It is not the tree view’s row limit, which is a pre-order cut that can spend every row
@@ -668,7 +743,12 @@ tree’s depth, breadth, share, and row bounds.
   `target_omitted`.
 - **The link pass follows the answer.** It resolves only the edges whose source is kept,
   so its work is proportional to the answer, not to the tree, and it needs no budget of
-  its own.
+  its own. It runs whenever the answer holds edges, since every edge kind but `imports`
+  can cross files; `--edges none` is the one request that skips it.
+- **Before the link pass exists.** Layer 9 ships the graph before layer 10 adds the link
+  pass. Its answers leave every `pending` edge out, count them in `omitted` as
+  `pending_edges`, and say in a note that cross-file resolution is not yet available, so
+  no edge an answer carries changes meaning when layer 10 resolves the rest.
 
 #### Python and Metabrowser
 
@@ -692,6 +772,10 @@ graph reads at an opened root (`fdu-77wc`), or a change to Metabrowser’s provi
 (its bead `mb-hej8`) that lets code views hold an `Index` opened with structure analysis
 beside the opened root.
 [Open question 8](#open-questions) asks which.
+Since the graph implies no analysis, its metadata form is the heaviest-first,
+node-budgeted tree `fdu-77wc` describes, so the treemap half of `fdu-77wc` needs the
+node bound at an opened root, not content analysis there; only code-sized maps and
+entities need the content tier.
 Until it is settled, the graph serves report consumers, and Metabrowser is the client it
 is designed for rather than its first.
 
@@ -711,14 +795,14 @@ Each control has a home on an existing
 | Control | Axis | Command line | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | The view | View | `--view graph` |  | `ViewSpec::Graph`; `symbols` and `imports` are presets over it ([views](#views-and-export)) |
-| Metrics | Content | `--analyze` | the units the request names | `graph` implies `structure`, as `code` implies the code analyzer |
+| Metrics | Content | `--analyze` | the units the request names | `graph` implies nothing, since it has a metadata meaning; entities and edges need `--analyze=structure`. `symbols` and `imports` imply `structure`, as `code` implies the code analyzer |
 | Subtrees | Selection | `--include`, `--exclude` | everything | Which subtrees’ nodes are returned. A selection over the scanned root, never a scope: files outside it are still scanned, so an edge leaving the selection resolves and is marked `target_omitted` |
-| Node kinds | Selection | `--kind class,function` | every kind | Today’s entry kinds (`file`, `dir`, `symlink`, `other`) extended with the entity kinds; each family is filtered only when the list names one of its kinds, and a rejected node is still kept as the container of nodes the selection admits |
+| Node kinds | Selection | `--kind class,function` | every kind | Today’s entry kinds (`file`, `dir`, `symlink`, `other`) extended with the entity kinds; each family is filtered only when the list names one of its kinds, and a rejected node is still kept, marked `admitted: false`, as the container of nodes the selection admits |
 | Edge kinds | Selection, new | `--edges imports,calls`, or `--edges none` | every kind | Which relationships are returned |
 | Resolutions | Selection, new | `--resolution resolved,ambiguous` | all four | Which resolutions a returned edge may have |
 | Entity depth | Selection, new | `--entity-depth 1` | unbounded | Nesting below the file: 0 is no entities, 1 top-level entities, 2 adds their members |
 | Bounds | Selection | `--limit`, `--depth`, `--min-share`, `--breadth` | 4,000 nodes and 4,000 edges | [Bounds and defaults](#bounds-and-defaults) |
-| Order | Selection | `--sort`, `--reverse` | size | Which nodes survive the node bound, and sibling order |
+| Order | Selection | `--sort`, `--reverse` | size | `--sort` decides which nodes survive the node bound and the sibling order; `--reverse` reverses only the sibling order ([bounds](#bounds-and-defaults)) |
 
 Three new Selection values, because none composes from what exists: `--kind` names what
 a record is, not which relations it has, so edge kinds and resolutions need values of
@@ -734,19 +818,23 @@ Two keys an earlier draft carried are not part of this request: a selection by l
 every report and so to `fdu-1blp`.
 
 **One query, one answer.** The selection applies to every view of the request: under
-`--kind class`, a tree row’s `entities` tally counts only classes, so the graph’s node
-count of a kind always equals the matching tally
+`--kind class`, a tree row’s `entities` tally counts only classes
 ([One Query, One Answer](../../architecture/fdu-design-principles.md#one-query-one-answer-whichever-view-reports-it)).
+So, with the bounds lifted, the graph’s *admitted* entity nodes of each kind equal the
+matching tally, with one stated exception: in a file whose structure coverage is
+`capped`, the tally also counts the entities past the symbol cap, which have no node.
+Containers kept with `admitted: false` are not counted, since the selection rejected
+them.
 
 **Pay only for what is asked.** Each layer runs only when a request needs it, as fdu’s
 other analyses do:
 
 | Request | Work done |
 | --- | --- |
-| No `structure` in `--analyze`, no structure view | None. Scanners do not run, the token sink compiles to nothing, and the structure record set is not loaded. |
+| No `structure` in the analysis, whatever the view, `--view graph` included | None. Scanners do not run, the token sink compiles to nothing, and the structure record set is not loaded; a graph holds directory and file nodes from the index alone. |
 | `--analyze=structure` with a list or tree view | Scanners on changed files only (others hit the cache); tallies roll up on rows. |
-| `--view graph` or `--view symbols` with in-file edges only | The above, plus entity records read from the cache and assembled into nodes. |
-| Cross-file edge kinds, including the graph’s default | The above, plus the link pass over the kept nodes’ edges. |
+| `--view symbols`, or a structure graph with `--edges none` | The above, plus entity records read from the cache and assembled into nodes; no link pass. |
+| A structure graph with any edge kind (its default), or `--view imports` | The above, plus the link pass over the kept nodes’ edges. |
 | An entity metric from a later analyzer, such as complexity | The entity-metric unit’s record set, beside structure’s. |
 
 **`--view full` and `--analyze=all`.** `full` is every summary view, and leaves out
@@ -782,7 +870,7 @@ The slot is designed for more, each registered as an **entity metric** beside `M
 | `name` | The key, such as `cyclomatic` |
 | `owner` | The requestable unit. Entity metrics share one, `entity-metrics`, with one `AnalysisSet` bit and one record set: `AnalysisSet` is a `u8` whose bits are persisted, and lines, code, words, structure, and this unit use five of its eight |
 | `analyzer` | Identity and version, such as `code-complexity-v1`, part of the unit’s identity |
-| `inputs` | The analyzers its records are computed from, `code-structure-v1` and `code-sloc-v1`, whose versions join the unit’s identity ([cache](#cache-one-record-set-per-analyzer-unit)) |
+| `inputs` | The analyzers its records are computed from, `code-structure-v1` and `code-sloc-v1`, whose identities, versions, and options join the unit’s identity under the [declared-input rule](#cache-one-record-set-per-analyzer-unit) |
 | `applies_to` | Kinds that carry it, such as `function`, `method`, and `constructor` |
 | `rollup` | `sum`, which makes it an additive measure that partitions by population; `max`, which places it beside the measures, as pooled estimates are, because a maximum does not [partition](../../architecture/fdu-design-principles.md#a-roll-up-partitions-what-it-reports-on); or none |
 
@@ -800,13 +888,15 @@ directory, appears beside them.
 
 #### Views and Export
 
-- **`graph` view**: the [graph](#the-graph-view) above, on every surface.
-- **`symbols` preset**: `graph --edges none`, restricted to entity nodes before the node
-  bound applies, shown as rows of path, kind, name, parent, line range, and whether it
-  is documented. It is a named preset over `graph`, as `largest` is over `files`, not
-  separate machinery.
-- **`imports` preset**: `graph --entity-depth 0 --edges imports`, restricted to file
-  nodes, shown as rows of importing and imported path.
+- **`graph` view**: the [graph](#the-graph-view) above, on every surface: directory and
+  file nodes alone without structure, and entities and edges with it.
+- **`symbols` preset**: `graph --edges none` with structure implied, restricted to
+  entity nodes before the node bound applies, shown as rows of path, kind, name, parent,
+  line range, and whether it is documented.
+  It is a named preset over `graph`, as `largest` is over `files`, not separate
+  machinery.
+- **`imports` preset**: `graph --entity-depth 0 --edges imports` with structure implied,
+  restricted to file nodes, shown as rows of importing and imported path.
   It needs the link pass, so it lands with it.
 - **Row metrics** (`fdu-ew7q`, with `fdu-kxnb` and `fdu-a51g`): list and tree rows carry
   every requested metric, entity tallies included, so
@@ -844,13 +934,14 @@ directory, appears beside them.
   `lines`; the structure record type; configuration records; the link pass;
   `ViewSpec::Graph` with the `Symbols` and `Imports` presets; Selection’s entity kinds
   beside its entry kinds, and its edge kinds, resolutions, and entity depth; and the
-  graph section of the report.
-  The report schema moves to its next version for the row metrics and again for the
-  graph section, unless both land in one release.
-- **Command line:** `--analyze=structure`, implied by `--view graph`, `symbols`, and
-  `imports`, as content views already imply their analysis; entity kinds as `--kind`
-  values; `--edges`, `--resolution`, and `--entity-depth`; the tallies in `--sort` and
-  the default columns; the export format.
+  graph section of the report; per-row `structure` coverage and the analyzer entry’s
+  `inputs` and `accuracy` ([coverage and accuracy](#coverage-and-accuracy)). The report
+  schema moves to its next version for the row metrics and again for the graph section,
+  unless both land in one release.
+- **Command line:** `--analyze=structure`, implied by `--view symbols` and `imports`, as
+  content views already imply their analysis, and not by `--view graph`, which has a
+  metadata meaning; entity kinds as `--kind` values; `--edges`, `--resolution`, and
+  `--entity-depth`; the tallies in `--sort` and the default columns; the export format.
 - **Python:** the same `Query`, `Selection`, and `View` values with the new members;
   graph sections constructed from the same answer, with no pages; the tallies on rows;
   and `ContentUnit.STRUCTURE`.
@@ -864,11 +955,11 @@ Beads are not PRs; each layer names the beads it closes.
 
 | Layer | Pull request | Beads |
 | --- | --- | --- |
-| 0 | Research and this plan, as Draft (#229) | `fdu-daig` |
+| 0 | Research and this plan, as Draft (#229) | None open; the research bead, `fdu-daig`, closed on 2026-11-30 |
 | 1 | Lean sources classified and their lines counted (#239) | `fdu-e1nf`, `fdu-l3eo` |
 | 2 | Per-analyzer content record sets (#241) | `fdu-mla0` |
 | 3 | Every requested metric on every row | `fdu-ew7q` |
-| 4 | Scanner framework, structure unit, tallies, and the Python scanner, labelled partial until layer 5 measures it | `fdu-7osi`, `fdu-kxnb`, `fdu-a51g` |
+| 4 | Scanner framework, structure unit, tallies, and the Python scanner, its accuracy labelled unmeasured until layer 5 measures it | `fdu-7osi`, `fdu-kxnb`, `fdu-a51g` |
 | 5 | Accuracy harness and speed budget | `fdu-mxr2` |
 | 6 | JavaScript and TypeScript scanner | `fdu-2bdl` |
 | 7 | Rust scanner | `fdu-tloq` |
@@ -882,9 +973,9 @@ The design review is not a layer.
 small change of its own that marks the plan approved.
 Layers 1 through 3 are phase 1 and need nothing from that review, so they can merge once
 #229 does; layer 4 and above wait on it.
-Layer 4 ships the Python scanner before the harness that grades it, so coverage labels
-Python `partial`, with accuracy unmeasured as the reason, until layer 5 runs; swapping
-the two layers would leave the harness nothing to grade.
+Layer 4 ships the Python scanner before the harness that grades it, so the analyzer’s
+`accuracy` labels every Python facet `unmeasured` until layer 5 runs; swapping the two
+layers would leave the harness nothing to grade.
 The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 (`fdu-77wc`) sit outside the stack, and entity metrics (`fdu-twc0`) come after it.
 
@@ -1016,12 +1107,26 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
 
 - **End-to-end tryscript goldens** in `tests/golden/cli-structure.tryscript.md`, over
   the whole fixture tree: `--analyze=structure` tallies in the list, tree, and languages
-  views; `--view symbols`; `--view graph --format json` with and without each selection
-  (`--kind`, `--edges`, `--resolution`, `--entity-depth`, `--include`); bounds,
-  `omissions`, and `omitted` counts; resolved cross-file edges in each multi-file
-  project; the text outline; and coverage.
-  Python parity replays the same requests through the Python API, and every graph golden
-  is validated against the section’s JSON Schema with `softschema validate --schema`.
+  views; `--view symbols`; `--view graph --format json` without structure (directory and
+  file nodes only, with the note) and with it, with and without each selection
+  (`--kind`, with its `admitted: false` containers, `--edges`, `--resolution`,
+  `--entity-depth`, `--include`); bounds, `omissions`, and `omitted` counts; resolved
+  cross-file edges in each multi-file project; the text and `--format tree` outline; and
+  per-row structure coverage and the analyzer’s `accuracy`. Python parity replays the
+  same requests through the Python API.
+
+- **Schema validation.** Every graph golden is validated against the section’s JSON
+  Schema. softschema 0.6.0, which the gate pins in the benchmark environment’s `dev`
+  group (`explorations/benchmarks/pyproject.toml`), validates only documents with YAML
+  frontmatter: `softschema validate --schema S report.json` stops with “missing
+  --contract because the document has no YAML frontmatter”, and with `--contract` it
+  still reports `no_frontmatter`. Review C found that 0.9.1 validates a plain JSON
+  report as
+  `softschema validate --profile pure-yaml --contract fdu:Report/<n> --status enforced --schema S report.json`,
+  exiting 0 on a conforming document and 1 on a violating one.
+  So layer 9 raises that pin to a release with the `pure-yaml` profile, run through the
+  same `uv run --project explorations/benchmarks --group dev` environment as
+  `perf-schema-check`; softschema is first-party, so the cool-off does not hold it back.
 
 **Streaming and determinism tests over the same fixtures**, so every new fixture
 strengthens them without new test code:
@@ -1037,9 +1142,12 @@ strengthens them without new test code:
   it starts exposing token boundaries to the scanners.
 - **Invariants.** One node with a null `parent` per requested root; every other `parent`
   an earlier `id`; every edge endpoint present or counted in `omitted`; a directory’s
-  tallies equal the sum over its files; and, with the bounds lifted (`--limit all`), the
-  count of entity nodes of each kind equals the matching `entities_<kind>` tally, under
-  the default selection and under `--kind`.
+  tallies equal the sum over its files; every node carrying `admitted: false` has an
+  admitted descendant; and, with the bounds lifted (`--limit all`), the count of
+  admitted entity nodes of each kind equals the matching `entities_<kind>` tally, under
+  the default selection and under `--kind`, in every file whose structure coverage is
+  not `capped`. A capped fixture asserts the other side: its tally exceeds its nodes by
+  exactly the entities past the symbol cap.
 - **Cache units.** A structure version bump leaves code records hit; a `code-sloc-v1`
   version bump misses the structure set as well as the code set; a record set over its
   bound is skipped and reported.
@@ -1118,9 +1226,14 @@ fails when a threshold is missed:
     is reported as unmeasured until the SCIP join (`fdu-q4hv`) gives a resolved oracle.
 
 **Lean needs two more rules.** `.ilean` records declaration names and ranges but no
-kinds, so names, ranges, and parents are graded against it and kinds are graded on a
-seeded, hand-labelled sample of 500 declarations, where at most one error rules out a 1%
-error rate at 95% confidence (or against doc-gen4’s output on one small package).
+kinds, so names, ranges, and parents are graded against it, and kinds are graded per
+kind, never pooled: a random sample of Mathlib is mostly theorems, so a pooled error
+rate would say nothing about `class`, `structure`, or `inductive`. The kind oracle is
+doc-gen4’s declaration kinds on Lean core’s `src/Init/` and one Mathlib subtree, which
+between them hold every kind.
+Where doc-gen4 is not run, a seeded hand-labelled sample stratified by kind stands in:
+300 declarations of each kind, or every one of a kind that has fewer, where no error in
+300 rules out a 1% error rate at 95% confidence.
 And `.ilean` also lists declarations no source keyword introduces: auto-named instances,
 structure projections, and `@[to_additive]` copies.
 The harness matches by range, not by name: a declaration whose range another already has
@@ -1147,8 +1260,11 @@ Drawing a corpus’s graph is the visual form of the same check.
 
 On the tier 3 corpora, with `FDU_COUNTERS=1`:
 
-- A warm `--analyze=structure` run reads no file; touching one file rescans exactly that
-  file, and the answer changes only in its nodes and the edges into and out of it.
+- A warm `--analyze=structure` run reads no file, and touching one file rescans exactly
+  that file. Compared by `key`, not by `id` (ids are positions, so a changed entity count
+  shifts every later one), the answer is unchanged outside that file’s nodes, its
+  ancestors’ sizes and tallies, and the edges into and out of it, except an `ambiguous`
+  edge elsewhere whose candidate count the file’s names change.
 - Alternating `--analyze=code` and `--analyze=structure` rereads nothing after the first
   run of each.
 - The structure set’s bytes per source megabyte, its total, and its write time after a
@@ -1170,9 +1286,11 @@ when requested. Release notes call out:
   ([API changes](#api-changes)). An older build does not recognize the per-unit sidecars
   and never clears them, so clear the cache before downgrading.
 - **Layer 3:** the report schema’s next version, for row metrics.
-- **Phase 2:** the accuracy report per language, with a language below target, or not
-  yet measured, labelled partial in coverage; the report schema version for the graph
-  section; and whatever [open question 9](#open-questions) decides for `--analyze=all`.
+- **Phase 2:** the accuracy report per language, and each language’s facets labelled
+  `complete`, `partial`, or `unmeasured` in the analyzer’s `accuracy`; the report schema
+  version for the graph section; that `--view graph` reads no file unless the request
+  names structure; and whatever [open question 9](#open-questions) decides for
+  `--analyze=all`.
 - **Every structure analyzer change** re-analyzes the structure set once, and every
   `code-sloc-v1` change re-analyzes the code and structure sets.
 
@@ -1218,8 +1336,19 @@ when requested. Release notes call out:
 9. **`--analyze=all`.** (a) It includes structure: `all` names the analyzer registry,
    and existing `all` runs then pay for the scanners and show the tallies.
    (b) It stays lines, code, and words, and structure is always named.
-   Recommendation: (a), called out in the release notes, since an `all` that means “all
-   but one” is a name that misleads.
+   Either way, two consequences follow, which the decision should state:
+   - `AnalysisSet::ALL` is defined today as every registered analyzer, which is code and
+     words, so a request for `code,words` canonicalizes to `all` and serializes as `all`
+     in `request.analyze` (`content_model.rs`, with tests).
+     Under (a), `code,words` stops being `all`: existing `code,words` requests report
+     `code,words`, and the goldens that show it move.
+     Under (b), `ALL` must be redefined as a fixed set rather than the registry.
+   - Under (a), `all` either includes the later entity-metrics unit or does not; the
+     rule that `all` names the registry says it does, so `all` grows again when that
+     unit lands. Recommendation: (a), including entity metrics, called out in the release
+     notes, since an `all` that means “all but one” is a name that misleads.
+     The case against: a scripted `--analyze=all` grows in cost on upgrade, and the
+     release note is the only signal.
 10. **A selection by language.** An earlier draft’s graph request had `languages`.
     `--include` globs cover most uses, but not a type decided by content, such as a
     script found by its shebang.
@@ -1237,8 +1366,10 @@ when requested. Release notes call out:
     scc 4.x. #239 ran tokei 14.0.0 alone, since scc was not installed and tokei 15 was
     not available, so the bead’s acceptance is not met as written.
     (a) Amend `fdu-l3eo` to the tokei 14.0.0 differential #239 ran, in which all 510
-    disagreeing files of 9,356 traced to three constructs tokei mishandles, and track an
-    scc run as a follow-up.
+    disagreeing files of 9,356 traced to three constructs: two that tokei misreads (code
+    after a multi-line comment closes, and a comment marker inside a string) and one, a
+    blank line inside a multi-line string, where the tools follow different conventions.
+    Track an scc run as a follow-up.
     (b) Run scc on Mathlib before #239 merges.
     Recommendation: (a): scc would add an independent reading of the same constructs,
     worth recording but not worth holding layer 1.
