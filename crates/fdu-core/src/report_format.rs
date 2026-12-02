@@ -118,7 +118,10 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 /// and tree rows, and both raw clocks (`mtime_ns`, `changed_ns`) on list rows; and the
 /// envelope gives what the selection admitted and the scan retained (`selected`,
 /// `scanned`).
-pub const REPORT_SCHEMA: &str = "fdu.report/12";
+/// `fdu.report/13` ranks gitignored files last in a bounded `recent` section with no sort
+/// chosen, which then counts the newer gitignored files it left out in `ignored_demoted`,
+/// present only when that is more than zero.
+pub const REPORT_SCHEMA: &str = "fdu.report/13";
 /// Machine-output schema identity for cache status.
 ///
 /// Its own identity because cache status is its own document: a fact about the cache
@@ -924,8 +927,13 @@ fn emit_section(sink: &mut impl Sink, section: &Section, several: bool, time: Ti
                 emit_metric_summary(sink, summary);
             });
         }
-        Section::Files { rows, total, .. } => {
+        Section::Files { rows, total, ignored_demoted, .. } => {
             emit_bound_field(sink, rows.len(), *total);
+            // Only where ranked recency passed over newer gitignored files, so every page
+            // that did says so and no other section grows a field that is always zero.
+            emit_field(sink, Field::when_set("ignored_demoted"), *ignored_demoted > 0, |sink| {
+                emit_scalar(sink, Scalar::U64(*ignored_demoted as u64));
+            });
             emit_field(sink, Field::always("files"), true, |sink| {
                 sink.event(Event::BeginSeq(Shape::Block));
                 for row in rows {
@@ -4997,7 +5005,7 @@ mod tests {
     #[test]
     fn machine_output_carries_the_schema_and_provenance() {
         let json = render(&fixture(&[ViewSpec::Summary]), Format::Json, false);
-        assert!(json.contains("\"schema\": \"fdu.report/12\""));
+        assert!(json.contains("\"schema\": \"fdu.report/13\""));
         assert!(json.contains("\"request\": {"));
         assert!(json.contains("\"status\": {"));
         assert!(json.contains("\"provenance\": {"));
@@ -5012,7 +5020,7 @@ mod tests {
     fn the_schema_constant_is_the_versioning_promise() {
         // Fails loudly when the schema string moves, so a field rename cannot ship
         // without a deliberate version bump and a golden update.
-        assert_eq!(REPORT_SCHEMA, "fdu.report/12");
+        assert_eq!(REPORT_SCHEMA, "fdu.report/13");
     }
 
     /// Every format says whether ignore rules were read and which files were refused, and
@@ -5372,11 +5380,11 @@ mod tests {
     #[test]
     fn every_report_uses_one_schema_and_states_nullable_analysis() {
         let metadata = render(&fixture(&[ViewSpec::Tree]), Format::Json, false);
-        assert!(metadata.contains("\"schema\": \"fdu.report/12\""));
+        assert!(metadata.contains("\"schema\": \"fdu.report/13\""));
         assert!(metadata.contains("\"analysis\": null"));
 
         let metrics = render(&fixture(&[ViewSpec::Types]), Format::Json, false);
-        assert!(metrics.contains("\"schema\": \"fdu.report/12\""));
+        assert!(metrics.contains("\"schema\": \"fdu.report/13\""));
         assert!(metrics.contains("\"analysis\": null"));
         assert!(metrics.contains("\"share\": {\"numerator\":"));
     }

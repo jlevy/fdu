@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from . import _native
 from ._api import (
@@ -41,10 +41,27 @@ from ._models import (
 )
 
 __all__ = [
+    "DEFAULT_COUNT_CAP",
+    "DEFAULT_JOURNAL_CAPACITY_BYTES",
+    "MAX_CONTINUATIONS",
+    "MAX_CONTINUATION_RECORD_BYTES",
+    "MAX_COUNT_CAP",
+    "MAX_DIRTY_PATHS",
+    "MAX_ISSUE_MESSAGE_BYTES",
+    "MAX_ISSUE_PATH_BYTES",
+    "MAX_PAGE_ROWS",
+    "MAX_PAGE_WORK",
+    "MAX_PRIORITY_PATHS",
+    "MAX_READ_PROJECTIONS",
+    "MAX_REFRESH_PATHS",
+    "MAX_REPORT_VIEWS",
+    "MAX_RETAINED_ISSUES",
+    "MIN_JOURNAL_CAPACITY_BYTES",
     "Aggregate",
     "AggregateResult",
     "Attributes",
     "Bound",
+    "ChangeCancel",
     "ChangeCursorUnavailableError",
     "ChangeOutcome",
     "ChangeOutcomeKind",
@@ -92,6 +109,7 @@ __all__ = [
     "OpenedIndexClosedError",
     "OpenedIndexError",
     "OpenedIndexLimitError",
+    "OpenedIndexPanicError",
     "OpenedIndexStoppedError",
     "OpenedOptions",
     "OpenedState",
@@ -158,6 +176,63 @@ class ChangeCursorUnavailableError(OpenedIndexError):
 
 class OpenedIndexLimitError(OpenedIndexError):
     """A request exceeded one of the opened engine's explicit public bounds."""
+
+
+class OpenedIndexPanicError(OpenedIndexError):
+    """The native engine panicked during the call, which is a bug in fdu.
+
+    The message is the panic's. A panic while the engine held its index write lock also
+    poisons the root, so every later operation on it raises ``OpenedIndexError``; the
+    root's other state is never served half-updated.
+
+    Only opened-root calls map a panic this way. A panic in a retained or one-shot call,
+    :func:`fdu.open`, :func:`fdu.scan`, :func:`fdu.report`, or a method of the
+    ``fdu.Index`` they return, still raises PyO3's ``PanicException``, a
+    ``BaseException`` that ``except FduError`` does not catch: those calls do not fail
+    closed the way an opened root does, so the bug is left to surface rather than be
+    handled.
+    """
+
+
+# The engine's bounds, under its own names and taken from it, so a caller sizes its
+# requests from these rather than copying numbers. A request past an input bound raises
+# ``OpenedIndexLimitError`` naming the limit; nothing is truncated.
+
+#: Projections one ``read`` accepts.
+MAX_READ_PROJECTIONS: Final[int] = _native.MAX_READ_PROJECTIONS
+#: The largest ``Page.limit``.
+MAX_PAGE_ROWS: Final[int] = _native.MAX_PAGE_ROWS
+#: The largest ``max_work`` of a ``Page``, an ``Aggregate``, or a ``ReportProjection``.
+MAX_PAGE_WORK: Final[int] = _native.MAX_PAGE_WORK
+#: Views and omitted-view records one ``ReportProjection`` accepts.
+MAX_REPORT_VIEWS: Final[int] = _native.MAX_REPORT_VIEWS
+#: ``Aggregate.count_cap`` when none is given.
+DEFAULT_COUNT_CAP: Final[int] = _native.DEFAULT_COUNT_CAP
+#: The largest ``Aggregate.count_cap``.
+MAX_COUNT_CAP: Final[int] = _native.MAX_COUNT_CAP
+#: Continuations one root retains at once. Issuing one past it evicts the oldest, whose
+#: ``Continue`` then returns a :class:`RefusedResult` with
+#: ``RefusalReason.CONTINUATION_UNAVAILABLE``.
+MAX_CONTINUATIONS: Final[int] = _native.MAX_CONTINUATIONS
+#: Bytes one continuation may retain; a page whose continuation would retain more is
+#: refused with ``RefusalReason.CONTINUATION_RECORD_LIMIT``.
+MAX_CONTINUATION_RECORD_BYTES: Final[int] = _native.MAX_CONTINUATION_RECORD_BYTES
+#: Paths one ``refresh`` accepts.
+MAX_REFRESH_PATHS: Final[int] = _native.MAX_REFRESH_PATHS
+#: Paths one ``prioritize`` accepts.
+MAX_PRIORITY_PATHS: Final[int] = _native.MAX_PRIORITY_PATHS
+#: Dirty paths one commit's ``Impact`` names; past it, the impact is ``all_dirty``.
+MAX_DIRTY_PATHS: Final[int] = _native.MAX_DIRTY_PATHS
+#: Issues a root retains with detail; ``IssueSummary.omitted`` counts the rest.
+MAX_RETAINED_ISSUES: Final[int] = _native.MAX_RETAINED_ISSUES
+#: UTF-8 bytes retained of one issue's message.
+MAX_ISSUE_MESSAGE_BYTES: Final[int] = _native.MAX_ISSUE_MESSAGE_BYTES
+#: Encoded bytes of the longest path an issue retains.
+MAX_ISSUE_PATH_BYTES: Final[int] = _native.MAX_ISSUE_PATH_BYTES
+#: The smallest ``OpenedOptions.journal_capacity_bytes``.
+MIN_JOURNAL_CAPACITY_BYTES: Final[int] = _native.MIN_JOURNAL_CAPACITY_BYTES
+#: The journal budget when ``OpenedOptions.journal_capacity_bytes`` is ``None``.
+DEFAULT_JOURNAL_CAPACITY_BYTES: Final[int] = _native.DEFAULT_JOURNAL_CAPACITY_BYTES
 
 
 class LifecyclePhase(StrEnum):
@@ -258,6 +333,7 @@ class InvalidateReason(StrEnum):
     WATCH_OVERFLOW = "watch_overflow"
     UNPAIRED_RENAME = "unpaired_rename"
     WATCH_SETUP_RACE = "watch_setup_race"
+    WATCH_REGISTRATION_FAILED = "watch_registration_failed"
     PERIODIC_SWEEP = "periodic_sweep"
     VERIFICATION_FAILED = "verification_failed"
     UNKNOWN_ANCESTRY = "unknown_ancestry"
@@ -298,8 +374,8 @@ class OpenedOptions:
     #: a later change reads them; ``TimeBasis.MODIFIED`` reads a clock no link moves.
     observe: bool = False
     #: A byte budget for the exact change journal ``changes()`` reads from, or ``None``
-    #: for the engine default of 8 MiB. The smallest budget is the engine's minimum,
-    #: ``MIN_JOURNAL_CAPACITY_BYTES`` in Rust: a floor that refuses an item count passed
+    #: for :data:`DEFAULT_JOURNAL_CAPACITY_BYTES`, 8 MiB. The smallest budget is
+    #: :data:`MIN_JOURNAL_CAPACITY_BYTES`: a floor that refuses an item count passed
     #: where bytes are expected, so a smaller positive value raises ``InvalidArgumentError``
     #: at open, and the error names the minimum. Bytes are estimated rather than measured:
     #: each retained commit costs a fixed allowance, plus, for every change, state
@@ -499,7 +575,20 @@ class Continuation:
 
 @dataclass(frozen=True, slots=True)
 class Page:
+    """Output and work bounds for one resumable page."""
+
+    #: Rows to return at most, excluding the projection's fixed envelope.
     limit: int = 256
+    #: Retained-index rows the page may inspect. The bound is inclusive, and reaching it is
+    #: not a refusal: a projection stays complete until admissible work is actually
+    #: refused, so one that needs exactly ``max_work`` rows returns its whole answer. A
+    #: flat page that needs a row more stops short, with a continuation or a
+    #: :class:`LimitResult`, and ``Aggregate`` and ``ReportProjection`` follow the same
+    #: rule. A tree page's allowance says where it stops, not how much it reads: it never
+    #: stops before its first row, so every page makes progress, it counts the row it stops
+    #: at, and it finishes a search for the next parent before checking. Its
+    #: ``work.rows_visited`` can exceed ``max_work``, and a tree that needed more can still
+    #: answer whole. Any page that came back with no continuation omits nothing.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -615,7 +704,9 @@ class Flat:
 @dataclass(frozen=True, slots=True)
 class Aggregate:
     selection: EntrySelection = field(default_factory=EntrySelection)
-    count_cap: int = 10_000
+    count_cap: int = DEFAULT_COUNT_CAP
+    #: Portable index rows to inspect at most, inclusive: a count that needs exactly
+    #: ``max_work`` rows is exact, as :attr:`Page.max_work` states.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -627,6 +718,8 @@ class Aggregate:
 class ReportProjection:
     query: Query = field(default_factory=Query)
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    #: Index rows the report may read, inclusive: a report that needs exactly ``max_work``
+    #: rows is answered whole, as :attr:`Page.max_work` states.
     max_work: int = 100_000
 
     def __post_init__(self) -> None:
@@ -1411,6 +1504,13 @@ def _projection_wire(projection: object) -> dict[str, object]:
 def _opened_call(function: Callable[..., Any], /, *args: object, **kwargs: object) -> Any:
     try:
         return function(*args, **kwargs)
+    except _native.PanicException as error:
+        # PyO3 makes a panic a `BaseException` so a broad handler cannot swallow a bug.
+        # Here it is an `OpenedIndexError` instead: the root fails closed after a panic
+        # that could leave it inconsistent, so nothing inconsistent is served, and a
+        # caller's per-root `except OpenedIndexError` handles it as it handles a poisoned
+        # root's later calls (fdu-e0dm).
+        raise OpenedIndexPanicError(str(error)) from error
     except _native.OpenedIndexClosedError as error:
         raise OpenedIndexClosedError(str(error)) from error
     except _native.OpenedIndexStoppedError as error:
@@ -1440,6 +1540,54 @@ def _opened_call(function: Callable[..., Any], /, *args: object, **kwargs: objec
         raise OpenedIndexError(str(error)) from error
 
 
+class ChangeCancel:
+    """Ends a blocked :meth:`OpenedIndex.changes` call without closing the root.
+
+    Pass one as ``changes(..., cancel=handle)`` and call :meth:`cancel` from any thread:
+    the poll stops waiting and returns ``ChangeOutcomeKind.IDLE`` with its cursor
+    unmoved, as a timeout would, while the root, its other waiters, and later polls are
+    unaffected. An async bridge cancels the poll of a cancelled task this way instead of
+    waiting out the timeout or closing the root for every alias::
+
+        cancel = opened.ChangeCancel()
+        waiting = loop.run_in_executor(
+            None, lambda: index.changes(cursor, timeout=30.0, cancel=cancel)
+        )
+        try:
+            poll = await waiting
+        except asyncio.CancelledError:
+            cancel.cancel()
+            raise
+
+    A cancel ends waiting, never an answer: a poll still returns commits that are already
+    retained. A handle stays cancelled, so a cancel issued before the poll starts is not
+    lost and every later poll given the handle returns without waiting; use one per poll.
+    """
+
+    __slots__ = ("_native",)
+
+    def __init__(self) -> None:
+        self._native = _native.ChangeCancel()
+
+    def cancel(self) -> None:
+        """Stop every poll waiting with this handle, and every later one, from waiting."""
+
+        self._native.cancel()
+
+    @property
+    def is_cancelled(self) -> bool:
+        """Whether :meth:`cancel` has been called.
+
+        A property, as the Rust ``is_cancelled`` and :attr:`ControlObservation.is_complete`
+        are named, not ``asyncio.Future.cancelled()``'s method.
+        """
+
+        return self._native.is_cancelled
+
+    def __repr__(self) -> str:
+        return f"ChangeCancel(is_cancelled={self.is_cancelled})"
+
+
 class OpenedIndex:
     """Synchronous, long-lived inventory over one filesystem root.
 
@@ -1449,12 +1597,11 @@ class OpenedIndex:
     executor policy so the application owns task lifetime and shutdown.
 
     Every failure of an accepted call raises ``OpenedIndexError`` or one of its
-    subclasses. The exception is a panic inside the native engine on the calling thread,
-    which surfaces as ``pyo3_runtime.PanicException``: a ``BaseException``, so neither
-    ``except Exception`` nor ``except FduError`` catches it. A panic while the engine held
-    its index write lock also poisons the root: every later operation on it raises
-    ``OpenedIndexError``, and so does ``close()``, which still cancels and joins the root's
-    work before reporting the poison.
+    subclasses, a panic inside the native engine on the calling thread included: it raises
+    :class:`OpenedIndexPanicError` with the panic's message, chained from PyO3's
+    ``PanicException``. A panic while the engine held its index write lock also poisons
+    the root: every later operation on it raises ``OpenedIndexError``, and so does
+    ``close()``, which still cancels and joins the root's work before reporting the poison.
     """
 
     __slots__ = ("_native",)
@@ -1516,8 +1663,18 @@ class OpenedIndex:
 
         return _read_response(_opened_call(self._native.state))
 
-    def changes(self, after: EngineVersion, *, timeout: float = 0.0) -> ChangePoll:
-        """Wait up to ``timeout`` seconds for exact commits after ``after``."""
+    def changes(
+        self,
+        after: EngineVersion,
+        *,
+        timeout: float = 0.0,
+        cancel: ChangeCancel | None = None,
+    ) -> ChangePoll:
+        """Wait up to ``timeout`` seconds for exact commits after ``after``.
+
+        With ``cancel``, the wait also ends, idle and with its cursor unmoved, when that
+        :class:`ChangeCancel` is cancelled from another thread; see that class.
+        """
 
         if not math.isfinite(timeout) or timeout < 0:
             raise ValueError("timeout must be finite and non-negative")
@@ -1525,7 +1682,12 @@ class OpenedIndex:
         if timeout_ms > 2**64 - 1:
             raise ValueError("timeout is too large")
         return _change_poll(
-            _opened_call(self._native.changes, _version_wire(after), timeout_ms=timeout_ms)
+            _opened_call(
+                self._native.changes,
+                _version_wire(after),
+                timeout_ms=timeout_ms,
+                cancel=cancel._native if cancel is not None else None,
+            )
         )
 
     def refresh(self, paths: Sequence[str | Path]) -> RefreshReceipt:
@@ -1536,7 +1698,15 @@ class OpenedIndex:
         return _refresh_receipt(_opened_call(self._native.refresh, list(paths)))
 
     def prioritize(self, paths: Sequence[str | Path]) -> None:
-        """Move pending progressive discovery toward a bounded path set."""
+        """Move pending progressive discovery toward a bounded path set.
+
+        Each call replaces the whole priority set rather than adding to it: the paths an
+        earlier call named stop being prioritized, and an empty sequence clears the set.
+        One call takes at most :data:`MAX_PRIORITY_PATHS` (64) paths, and more raises
+        :class:`OpenedIndexLimitError` rather than being truncated, so a longer list cannot
+        be chunked across calls: only the last chunk would count. A prioritized path pulls
+        its ancestors and its whole pending subtree ahead of other work.
+        """
 
         if isinstance(paths, (str, Path)):
             raise TypeError("prioritize takes a sequence of paths; wrap one path in a tuple")

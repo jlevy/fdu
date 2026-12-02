@@ -60,9 +60,13 @@ pub enum ViewSpec {
     /// A named preset over [`Self::Files`], not separate machinery:
     /// `largest ≡ files --sort size --limit 20`, restricted to regular files.
     Largest,
-    /// The most recently changed files, on the report's clock.
+    /// The most recently changed regular files, on the report's clock; 20 by default.
     ///
-    /// `recent ≡ files --sort time --limit 20`, restricted to regular files.
+    /// A heuristic ranked view for "what did I change lately", not a preset over
+    /// [`Self::Files`]: when the caller chooses no sort, it fills its bound with files no
+    /// rule ignores before gitignored ones, so a dependency install does not crowd out the
+    /// caller's own work, and shows the chosen rows in time order. An explicit sort key is
+    /// strict on every view, this one included, so `--sort time` is time order alone.
     Recent,
     /// One aggregate row for everything selected.
     Summary,
@@ -102,6 +106,19 @@ impl ViewSpec {
             Some(key) => key,
             None => self.default_sort(),
         }
+    }
+
+    /// Whether this view ranks gitignored rows last when it selects: `recent` when the
+    /// caller chose no sort.
+    ///
+    /// An explicit sort key is strict: it means exactly that order on every view, `recent`
+    /// included. `recent` alone is a heuristic for "what did I change lately", so it follows
+    /// the engine architecture's ranked-recency contract (rows selected by ignored state,
+    /// then time, then path, and the page shown by time and path), because installing
+    /// dependencies writes thousands of files at once and time alone would answer with a
+    /// page of vendored output.
+    fn ranks_ignored_last(self, requested: Option<SortKey>) -> bool {
+        matches!(self, Self::Recent) && requested.is_none()
     }
 
     /// The ordering this view uses when the caller did not choose one.
@@ -1464,6 +1481,16 @@ pub enum Section {
         /// unless the report says otherwise, and a consumer reading the machine format
         /// has no other way to tell.
         total: usize,
+        /// Gitignored rows that order ahead of this page's last row by time, which time
+        /// alone would show before it, left out because `recent` ranks gitignored rows
+        /// last when the caller chose no sort; zero for every other view, for an explicit
+        /// sort, which is strict, and whenever the ranking passed over nothing.
+        ///
+        /// The ranking states itself as a bound does: the rows are what the ranking chose,
+        /// and this says how many ignored files it passed over to choose them, newer ones,
+        /// or older under [`Selection::reverse`](crate::query::Selection::reverse). Machine
+        /// output names it `ignored_demoted` where it is not zero.
+        ignored_demoted: usize,
     },
     /// A summary view.
     Summary(SummaryRow),
@@ -2337,6 +2364,16 @@ fn totals_fit<'a>(roots: impl Iterator<Item = (&'a Path, [u64; 4])>) -> crate::R
     Ok(())
 }
 
+/// The note for the gitignored files `recent` passed over to rank them last: newer ones,
+/// or older ones when the page reads oldest first.
+fn passed_over_note(passed_over: usize, reverse: bool) -> String {
+    format!(
+        "note: gitignored files rank last: {} {} not shown",
+        crate::report_format::human_count(passed_over as u64),
+        if reverse { "older" } else { "newer" }
+    )
+}
+
 /// The note for a time sort beside views whose rows carry no time, which keep size order
 /// rather than fall back silently; `None` when the sort reached every sorted view. A
 /// request in which no sorted view carries a time is refused before it is read.
@@ -2554,6 +2591,13 @@ fn report_of(
         notes.push(timed_by_modification_note(timed_by_modification));
     }
     notes.extend(timeless_rows_note(query));
+    for section in &sections {
+        if let Section::Files { ignored_demoted, .. } = section
+            && *ignored_demoted > 0
+        {
+            notes.push(passed_over_note(*ignored_demoted, query.selection.reverse));
+        }
+    }
     if shows_incomplete_row_below_share(&sections, query) {
         notes.push(INCOMPLETE_ROW_NOTE.to_owned());
     }
@@ -3466,8 +3510,8 @@ fn build_section(
         | ViewSpec::Files
         | ViewSpec::Largest
         | ViewSpec::Recent => {
-            let (rows, total) = file_rows(view, reads, labels, query, content);
-            Section::Files { view, rows, total }
+            let (rows, total, ignored_demoted) = file_rows(view, reads, labels, query, content);
+            Section::Files { view, rows, total, ignored_demoted }
         }
     }
 }
@@ -4190,32 +4234,135 @@ pub fn pages(row: &MetricRow, words_per_page: u64) -> Option<Pages> {
 }
 
 /// Rows for a flat view, over every root.
+/// A flat view's rows, the candidates before its bound, and the gitignored rows ranked
+/// recency passed over ([`ViewSpec::ranks_ignored_last`]).
 fn file_rows(
     view: ViewSpec,
     reads: &[RootRead<'_>],
     labels: Option<&[NamedRoot]>,
     query: &Query,
     content: AnalysisSet,
-) -> (Vec<FileRow>, usize) {
+) -> (Vec<FileRow>, usize, usize) {
     let ranks = labels.map(label_ranks);
     let ranks = ranks.as_deref();
+    let ranked =
+        query.limit_for(view).limit().filter(|_| view.ranks_ignored_last(query.selection.sort));
+    // Each root's rows are built once. With no selection walk and one row-consuming
+    // section they are built on demand, a join and clone of every path, so ranked
+    // recency's count of what it passed over reads the rows the page was chosen from
+    // rather than building them a second time.
     if let [read] = reads {
-        return root_file_rows(view, read, ranks, query, content);
+        let source = read.entry_rows();
+        let (rows, total) = root_file_rows(view, read, &source, ranks, query, content);
+        return match ranked {
+            Some(limit) => {
+                let rows = rank_ignored_last(rows, limit, query, view, ranks);
+                let demoted = passed_over(&[(read.root, &*source)], &rows, query, view, ranks);
+                (rows, total, demoted)
+            }
+            None => (rows, total, 0),
+        };
     }
     // Each root's rows are bounded on their own first. That is exact for a sorted top-k:
     // the comparator orders a root's rows among themselves as it orders them alone, since
     // the root's rank ties within it, so no row the merged bound keeps can have been cut
-    // by its own root's.
+    // by its own root's. Ranked recency keeps each root's first rows of each class, which
+    // hold the union's ranked page.
+    // Ranked recency keeps each root's rows until the union's page is known, which is
+    // what its count needs; that holds at most what a report with two row-consuming
+    // sections holds anyway. Any other view drops each root's rows once bounded.
     let mut rows = Vec::new();
     let mut total = 0;
+    let mut sources = Vec::new();
     for read in reads {
-        let (part, count) = root_file_rows(view, read, ranks, query, content);
+        let source = read.entry_rows();
+        let (part, count) = root_file_rows(view, read, &source, ranks, query, content);
         rows.extend(part);
         total += count;
+        if ranked.is_some() {
+            sources.push((read.root, source));
+        }
+    }
+    if let Some(limit) = ranked {
+        let rows = rank_ignored_last(rows, limit, query, view, ranks);
+        let sources: Vec<(usize, &[FileRow])> =
+            sources.iter().map(|(root, source)| (*root, &**source)).collect();
+        let demoted = passed_over(&sources, &rows, query, view, ranks);
+        return (rows, total, demoted);
     }
     sort_file_rows(&mut rows, query, view, ranks);
     truncate(&mut rows, query.limit_for(view));
-    (rows, total)
+    (rows, total, 0)
+}
+
+/// Ranked recency's page of at most `limit` rows from `rows`.
+///
+/// Rows are selected unignored first, each class in the view's own order (newest first,
+/// or oldest under `--reverse`), and the selected rows keep that order, so an ignored row
+/// that fills the bound sits among the others by its time. `rows` must hold, for each
+/// class, at least its first `limit` rows in that order, which is what
+/// [`root_file_rows`] keeps for this view. A row whose ignored state is unknown is not
+/// ranked last: nothing shows it is ignored.
+fn rank_ignored_last(
+    mut rows: Vec<FileRow>,
+    limit: usize,
+    query: &Query,
+    view: ViewSpec,
+    ranks: Option<&[usize]>,
+) -> Vec<FileRow> {
+    let ignored = |row: &FileRow| row.ignored == Some(true);
+    sort_file_rows(&mut rows, query, view, ranks);
+    let keep_unignored = rows.iter().filter(|row| !ignored(row)).count().min(limit);
+    let keep_ignored = limit - keep_unignored;
+    let (mut unignored_kept, mut ignored_kept) = (0, 0);
+    rows.retain(|row| {
+        let (kept, bound) = if ignored(row) {
+            (&mut ignored_kept, keep_ignored)
+        } else {
+            (&mut unignored_kept, keep_unignored)
+        };
+        *kept += 1;
+        *kept <= bound
+    });
+    rows
+}
+
+/// How many gitignored rows ranked recency passed over to choose `page`: the candidate
+/// rows that order ahead of its last row (newer, or older under `reverse`, then by path)
+/// but are not on it, because `recent` ranks gitignored rows last. That is not how many a
+/// page in time order alone would have shown in their place, which is at most the page's
+/// length.
+///
+/// Every such row is gitignored, since an unignored one ahead of the last row is chosen
+/// before it, so the count needs no ignored state. `sources` pairs each root's position
+/// with the rows its page was chosen from, so this is one comparator pass over rows
+/// already built; an empty page passed over nothing.
+fn passed_over(
+    sources: &[(usize, &[FileRow])],
+    page: &[FileRow],
+    query: &Query,
+    view: ViewSpec,
+    ranks: Option<&[usize]>,
+) -> usize {
+    let Some(last) = page.last() else {
+        return 0;
+    };
+    let rank_of = |root: usize| ranks.map_or(0, |ranks| ranks[root]);
+    let mut ahead = 0;
+    for &(root, rows) in sources {
+        // A read's rows carry root 0 until chosen, so each is ranked as its read's.
+        let rank = |row: &FileRow| {
+            if std::ptr::eq(row, last) { rank_of(last.root) } else { rank_of(root) }
+        };
+        let (order, reversed) = row_order(query, view, file_row_accessors(rank));
+        let first = if reversed { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+        ahead += rows
+            .iter()
+            .filter(|row| !view.files_only() || row.kind == EntryKind::File)
+            .filter(|row| order(row, last) == first)
+            .count();
+    }
+    ahead.saturating_sub(page.len() - 1)
 }
 
 /// Each root's rank in label order, by position: where its rows fall among the roots' when
@@ -4313,12 +4460,12 @@ fn file_row_accessors<R: Fn(&FileRow) -> usize>(
 fn root_file_rows(
     view: ViewSpec,
     read: &RootRead<'_>,
+    source: &[FileRow],
     ranks: Option<&[usize]>,
     query: &Query,
     content: AnalysisSet,
 ) -> (Vec<FileRow>, usize) {
     let (index, walked) = (read.index, read.walked.as_ref());
-    let source = read.entry_rows();
     let candidates: Vec<usize> = (0..source.len())
         .filter(|position| !view.files_only() || source[*position].kind == EntryKind::File)
         .collect();
@@ -4350,11 +4497,25 @@ fn root_file_rows(
         // holds and copies only those, rather than copying and sorting every one: `recent`
         // with a limit of one sorted every file of the tree. Every row of one root carries
         // the same root, so its rank orders nothing among them, and the root is set once
-        // the rows are chosen.
-        (Some(limit), _) => first_file_rows(&source, candidates, limit, query, view, ranks)
-            .into_iter()
-            .map(|position| FileRow { root: read.root, ..source[position].clone() })
-            .collect(),
+        // the rows are chosen. Ranked recency keeps the first rows of each class, unignored
+        // and ignored, for [`rank_ignored_last`] to choose from: both its page and the
+        // time-ordered one it compares with are among them.
+        (Some(limit), _) => {
+            let positions = if view.ranks_ignored_last(query.selection.sort) {
+                let (ignored, unignored): (Vec<usize>, Vec<usize>) = candidates
+                    .into_iter()
+                    .partition(|position| source[*position].ignored == Some(true));
+                let mut positions = first_file_rows(source, unignored, limit, query, view, ranks);
+                positions.extend(first_file_rows(source, ignored, limit, query, view, ranks));
+                positions
+            } else {
+                first_file_rows(source, candidates, limit, query, view, ranks)
+            };
+            positions
+                .into_iter()
+                .map(|position| FileRow { root: read.root, ..source[position].clone() })
+                .collect()
+        }
     };
     let held = index.content().and_then(|tier| tier.admit(&index.content_identity(content)));
     for row in &mut rows {
@@ -9954,6 +10115,329 @@ mod tests {
                     assert_eq!(listed, sorted, "name order is label, then path");
                     assert!(listed[0].starts_with("alpha/"), "{listed:?}");
                 }
+            }
+        }
+    }
+
+    /// A root whose newest files are gitignored dependencies, by modification time.
+    fn installed_dependencies(root: &Path, offset: u64) -> Index {
+        for (path, contents, seconds) in [
+            (".gitignore", "deps/\n", 5),
+            ("keep-old.txt", "old", 10),
+            ("keep-new.txt", "new", 20),
+            ("deps/a.js", "a", 30),
+            ("deps/b.js", "b", 40),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+            fs::write(&path, contents).expect("fixture");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open for timestamp")
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds + offset)),
+                )
+                .expect("set timestamp");
+        }
+        crate::scan::scan_into_index(root, &crate::ScanConfig::default()).expect("scan").0
+    }
+
+    /// What the ranked-recency contract selects from `everything`, in the contract's own
+    /// words rather than the view's: order the files by ignored state, then modification
+    /// time (newest first, or oldest under `reverse`), then root and path; keep the first
+    /// `limit`; show those by time; and count, by a linear scan of every file in time
+    /// order, those ahead of the last one shown that are not shown.
+    fn ranked_recency(
+        everything: &[FileRow],
+        limit: usize,
+        reverse: bool,
+    ) -> (Vec<FileRow>, usize) {
+        let by_time = |a: &&FileRow, b: &&FileRow| {
+            let order = b
+                .times
+                .modified
+                .cmp(&a.times.modified)
+                .then_with(|| a.root.cmp(&b.root))
+                .then_with(|| a.path.cmp(&b.path));
+            if reverse { order.reverse() } else { order }
+        };
+        let mut in_time: Vec<&FileRow> = everything.iter().collect();
+        in_time.sort_by(by_time);
+        let mut shown = in_time.clone();
+        shown.sort_by(|a, b| {
+            (a.ignored == Some(true)).cmp(&(b.ignored == Some(true))).then_with(|| by_time(a, b))
+        });
+        shown.truncate(limit);
+        shown.sort_by(by_time);
+        let passed_over = shown.last().map_or(0, |last| {
+            in_time
+                .iter()
+                .take_while(|row| !std::ptr::eq(**row, *last))
+                .filter(|row| !shown.iter().any(|kept| std::ptr::eq(*kept, **row)))
+                .count()
+        });
+        (shown.into_iter().cloned().collect(), passed_over)
+    }
+
+    fn recent_of(report: &Report) -> (Vec<FileRow>, usize) {
+        match report.sections.first() {
+            Some(Section::Files { view: ViewSpec::Recent, rows, ignored_demoted, .. }) => {
+                (rows.clone(), *ignored_demoted)
+            }
+            other => panic!("expected a recent section, got {other:?}"),
+        }
+    }
+
+    /// `recent` with no sort chosen ranks gitignored files last on every route, as the
+    /// engine architecture's ranked-recency contract requires: a bound is filled with
+    /// unignored files first, newest first, and only then with ignored ones, and the page
+    /// that survives is shown newest first. A dependency install newer than the caller's
+    /// own work no longer answers "what changed recently", and the section counts the newer
+    /// ignored files it passed over. Not observing ignore rules ranks by time alone.
+    #[test]
+    fn recent_ranks_gitignored_files_last_and_counts_what_that_left_out() {
+        let root = tempfile::tempdir().expect("root");
+        let index = installed_dependencies(root.path(), 0);
+        let selection = |limit| Selection {
+            time: TimeBasis::Modified,
+            limit: Some(limit),
+            ..Selection::default()
+        };
+        // Portable spellings, so the expected paths read the same on Windows.
+        let names = |rows: &[FileRow]| {
+            rows.iter().map(|row| row.path.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>()
+        };
+
+        let (everything, demoted) =
+            recent_of(&run(&index, &query(&[ViewSpec::Recent], selection(Bound::All))));
+        assert_eq!(
+            names(&everything),
+            ["deps/b.js", "deps/a.js", "keep-new.txt", "keep-old.txt", ".gitignore"],
+            "an unbounded page is every file, newest first"
+        );
+        assert_eq!(demoted, 0);
+
+        for (limit, shown, left_out) in [
+            (1, &["keep-new.txt"][..], 2),
+            (2, &["keep-new.txt", "keep-old.txt"][..], 2),
+            (4, &["deps/b.js", "keep-new.txt", "keep-old.txt", ".gitignore"][..], 1),
+            (5, &["deps/b.js", "deps/a.js", "keep-new.txt", "keep-old.txt", ".gitignore"][..], 0),
+        ] {
+            let report = run(&index, &query(&[ViewSpec::Recent], selection(Bound::Limit(limit))));
+            let (rows, demoted) = recent_of(&report);
+            assert_eq!(names(&rows), shown, "limit {limit}");
+            assert_eq!(demoted, left_out, "limit {limit}");
+            // Machine output says so only where the ranking passed something over.
+            let json =
+                crate::report_format::render(&report, crate::report_format::Format::Json, false)
+                    .expect("json");
+            assert_eq!(
+                json.contains(&format!("\"ignored_demoted\": {left_out},")),
+                left_out > 0,
+                "limit {limit}: {json}"
+            );
+            assert_eq!(json.contains("ignored_demoted"), left_out > 0, "limit {limit}");
+            assert_eq!((names(&rows), demoted), {
+                let (expected, displaced) = ranked_recency(&everything, limit, false);
+                (names(&expected), displaced)
+            });
+        }
+
+        // Excluding ignored files leaves nothing to rank last.
+        let excluded = Selection { ignored: IgnoredEntries::Exclude, ..selection(Bound::Limit(1)) };
+        let (rows, demoted) = recent_of(&run(&index, &query(&[ViewSpec::Recent], excluded)));
+        assert_eq!((names(&rows), demoted), (vec!["keep-new.txt".to_owned()], 0));
+
+        // `files` sorted by time is a listing, not ranked recency: time order alone.
+        let timed = Selection {
+            sort: Some(SortKey::Time),
+            kinds: vec![EntryKind::File],
+            ..selection(Bound::Limit(1))
+        };
+        let Section::Files { rows, ignored_demoted, .. } =
+            &run(&index, &query(&[ViewSpec::Files], timed)).sections[0]
+        else {
+            panic!("files")
+        };
+        assert_eq!((names(rows), *ignored_demoted), (vec!["deps/b.js".to_owned()], 0));
+
+        // A scan that read no rules ranks by time alone.
+        let (unobserved, _) = crate::scan::scan_into_index(
+            root.path(),
+            &crate::ScanConfig { read_controls: false, ..crate::ScanConfig::default() },
+        )
+        .expect("scan without rules");
+        let (rows, demoted) =
+            recent_of(&run(&unobserved, &query(&[ViewSpec::Recent], selection(Bound::Limit(1)))));
+        assert_eq!((names(&rows), demoted), (vec!["deps/b.js".to_owned()], 0));
+    }
+
+    /// `--sort` is strict: an explicit key means exactly that order on every view, `recent`
+    /// included. Only `recent` with no sort chosen ranks gitignored files last, so under
+    /// every key, the content metrics included, in either direction and at every bound, it
+    /// is the order `files` lists its regular files in: a bound only cuts that order short,
+    /// no file is passed over, no note says one was, and machine output carries no
+    /// `ignored_demoted`.
+    #[test]
+    fn recent_with_any_explicit_sort_is_that_order_alone() {
+        let root = tempfile::tempdir().expect("root");
+        // A gitignored file that is the largest, the oldest, and the longest, so that under
+        // every key, in each direction, a gitignored file orders ahead of one no rule
+        // ignores, and ranking gitignored files last would change some page.
+        let big = root.path().join("deps/big.js");
+        fs::create_dir_all(big.parent().expect("parent")).expect("deps");
+        fs::write(&big, "x();\n".repeat(1_000)).expect("big");
+        fs::File::options()
+            .write(true)
+            .open(&big)
+            .expect("open for timestamp")
+            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1)))
+            .expect("set timestamp");
+        let mut index = installed_dependencies(root.path(), 0);
+        // A content metric is a key once its analyzer has run.
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest {
+                profile: AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+        );
+        let names = |rows: &[FileRow]| {
+            rows.iter().map(|row| row.path.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>()
+        };
+        // The fixture's files by modification time alone, newest first: an anchor for the
+        // listing each key's page is compared with.
+        let newest_first =
+            ["deps/b.js", "deps/a.js", "keep-new.txt", "keep-old.txt", ".gitignore", "deps/big.js"];
+        let keys = [SortKey::Size, SortKey::Count, SortKey::Time, SortKey::Name]
+            .into_iter()
+            .chain(crate::content::METRICS.iter().map(|metric| SortKey::Metric(metric.name)));
+        for key in keys {
+            for reverse in [false, true] {
+                let selection = |limit| Selection {
+                    time: TimeBasis::Modified,
+                    size: SizeMetric::Apparent,
+                    limit: Some(limit),
+                    sort: Some(key),
+                    reverse,
+                    ..Selection::default()
+                };
+                // `files` over regular files is a listing, which never ranks: the order an
+                // explicit key means.
+                let listed = |limit| {
+                    let files = Selection { kinds: vec![EntryKind::File], ..selection(limit) };
+                    match &run(&index, &query(&[ViewSpec::Files], files)).sections[0] {
+                        Section::Files { rows, .. } => names(rows),
+                        other => panic!("expected a files section, got {other:?}"),
+                    }
+                };
+                let order = listed(Bound::All);
+                if key == SortKey::Time {
+                    let mut in_time = newest_first.map(str::to_owned).to_vec();
+                    if reverse {
+                        in_time.reverse();
+                    }
+                    assert_eq!(order, in_time, "reverse={reverse}");
+                }
+                // With no bound `recent` ranks nothing: it is that listing, each row carrying
+                // its file's ignored state.
+                let (everything, _) =
+                    recent_of(&run(&index, &query(&[ViewSpec::Recent], selection(Bound::All))));
+                assert_eq!(names(&everything), order, "{key:?} reverse={reverse}");
+                let first_ignored = everything.iter().position(|row| row.ignored == Some(true));
+                let last_unignored = everything.iter().rposition(|row| row.ignored == Some(false));
+                assert!(
+                    matches!((first_ignored, last_unignored), (Some(i), Some(u)) if i < u),
+                    "{key:?} reverse={reverse}: no gitignored file orders ahead of an unignored \
+                     one in {order:?}"
+                );
+                for limit in 1..=order.len() {
+                    let context = format!("{key:?} reverse={reverse} limit={limit}");
+                    let report =
+                        run(&index, &query(&[ViewSpec::Recent], selection(Bound::Limit(limit))));
+                    let (rows, demoted) = recent_of(&report);
+                    assert_eq!(names(&rows), order[..limit], "{context}");
+                    assert_eq!(names(&rows), listed(Bound::Limit(limit)), "{context}");
+                    assert_eq!(demoted, 0, "{context}");
+                    assert!(
+                        !report
+                            .notes
+                            .iter()
+                            .any(|note| note.contains("gitignored files rank last")),
+                        "{context}: {:?}",
+                        report.notes
+                    );
+                    let json = crate::report_format::render(
+                        &report,
+                        crate::report_format::Format::Json,
+                        false,
+                    )
+                    .expect("json");
+                    assert!(!json.contains("ignored_demoted"), "{context}: {json}");
+                }
+            }
+        }
+        // With no sort chosen the same page differs: an unignored file comes first.
+        let unsorted = Selection {
+            time: TimeBasis::Modified,
+            limit: Some(Bound::Limit(1)),
+            ..Selection::default()
+        };
+        let (rows, demoted) = recent_of(&run(&index, &query(&[ViewSpec::Recent], unsorted)));
+        assert_eq!((names(&rows), demoted), (vec!["keep-new.txt".to_owned()], 2));
+    }
+
+    /// Over several roots the ranking applies once, to their union, exactly as over one.
+    #[test]
+    fn recent_over_several_roots_ranks_their_union() {
+        let (first, second) =
+            (tempfile::tempdir().expect("first"), tempfile::tempdir().expect("second"));
+        let indexes =
+            [installed_dependencies(first.path(), 0), installed_dependencies(second.path(), 1)];
+        let both: Vec<&Index> = indexes.iter().collect();
+        // Each root as its index holds it: Windows canonicalizes a temporary directory's
+        // short name and adds the verbatim prefix, and the request must name the same root.
+        let roots = Roots::named(vec![
+            NamedRoot { label: "one".into(), path: indexes[0].root_path().to_path_buf() },
+            NamedRoot { label: "two".into(), path: indexes[1].root_path().to_path_buf() },
+        ]);
+        let key = |rows: &[FileRow]| {
+            rows.iter()
+                .map(|row| format!("{}:{}", row.root, row.path.display()))
+                .collect::<Vec<_>>()
+        };
+        // Under `--reverse` the page reads oldest first, and gitignored files still rank last.
+        for reverse in [false, true] {
+            let selection = |limit| Selection {
+                time: TimeBasis::Modified,
+                limit: Some(limit),
+                reverse,
+                ..Selection::default()
+            };
+            let (everything, _) = recent_of(&run_roots(
+                &both,
+                &roots,
+                &query(&[ViewSpec::Recent], selection(Bound::All)),
+            ));
+            assert_eq!(everything.len(), 10);
+            for limit in 1..=10 {
+                let report = run_roots(
+                    &both,
+                    &roots,
+                    &query(&[ViewSpec::Recent], selection(Bound::Limit(limit))),
+                );
+                let (rows, demoted) = recent_of(&report);
+                let (expected, passed_over) = ranked_recency(&everything, limit, reverse);
+                assert_eq!(
+                    (key(&rows), demoted),
+                    (key(&expected), passed_over),
+                    "reverse={reverse} limit={limit}"
+                );
+                let noted =
+                    report.notes.iter().any(|note| *note == passed_over_note(passed_over, reverse));
+                assert_eq!(noted, passed_over > 0, "{:?}", report.notes);
             }
         }
     }

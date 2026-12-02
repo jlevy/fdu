@@ -1294,6 +1294,15 @@ pub struct Index {
     unreadable_control_paths: BTreeSet<PathBuf>,
     freshness_epoch: u64,
     freshness_marks: BTreeMap<PathBuf, FreshnessMark>,
+    /// Scopes the observer could not register a watch for
+    /// ([`InvalidateReason::WatchRegistrationFailed`]).
+    ///
+    /// Nothing inside one produces an event, so a reconciliation that reads it verifies what
+    /// it holds then and does not keep it current. Each reads `Stale` through any
+    /// reconciliation, and keeps the observation gap that says why, until the observer
+    /// reports it watched ([`InvalidateReason::WatchSetupRace`] at or above it) or it is
+    /// removed. Freshness marks cannot carry this: a reconciliation of a scope clears them.
+    unobserved: BTreeSet<PathBuf>,
     /// Coherent opened-root state. Detached indexes retain the settled default and do
     /// not acquire live identity or worker ownership by carrying this value.
     state: IndexState,
@@ -1330,6 +1339,9 @@ pub(crate) struct ReconcileErrors<'a> {
 #[derive(Clone, Debug)]
 struct ActiveReconcile {
     path: PathBuf,
+    // Whether this pass marked its scope reconciling, at its start or once its walk found a
+    // directory (`Index::announce_reconcile`).
+    announced: bool,
     // One scope per entry present when this pass began. This bounds concurrent
     // verification history by retained state, including on a root-only index.
     scope_budget: usize,
@@ -1379,6 +1391,27 @@ impl ActiveReconcile {
 pub(crate) struct ReconcileFinish {
     pub(crate) commit: Option<Commit>,
     pub(crate) retry: bool,
+}
+
+/// Which reconciliations [`Index::begin_reconciles`] announces as in progress.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReconcileAnnouncement {
+    /// Mark every pass's scope reconciling.
+    Always,
+    /// Mark only a pass over the root or a retained directory, whose walk re-verifies
+    /// retained descendants and can commit what it finds in several steps.
+    RetainedDirectories,
+}
+
+/// One pass for [`Index::finish_reconciles`] to close, with what its walk found.
+#[derive(Clone, Copy)]
+pub(crate) struct ReconcileClose<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) started_at: u64,
+    pub(crate) complete: bool,
+    pub(crate) listed_incomplete: &'a [PathBuf],
+    pub(crate) failed_paths: &'a [PathBuf],
+    pub(crate) errors: ReconcileErrors<'a>,
 }
 
 enum ChildIds<'a> {
@@ -1818,6 +1851,25 @@ impl IndexHandle {
 
     pub(crate) fn begin_reconcile(&self, path: &Path) -> crate::Result<(u64, Option<Commit>)> {
         self.write_index()?.begin_reconcile(path)
+    }
+
+    pub(crate) fn begin_reconciles(
+        &self,
+        paths: &[PathBuf],
+        announce: ReconcileAnnouncement,
+    ) -> crate::Result<(Vec<u64>, Option<Commit>)> {
+        self.write_index()?.begin_reconciles(paths, announce)
+    }
+
+    pub(crate) fn finish_reconciles(
+        &self,
+        closes: &[ReconcileClose<'_>],
+    ) -> crate::Result<ReconcileFinish> {
+        self.write_index()?.finish_reconciles(closes)
+    }
+
+    pub(crate) fn announce_reconcile(&self, started_at: u64) -> crate::Result<Option<Commit>> {
+        self.write_index()?.announce_reconcile(started_at)
     }
 
     pub(crate) fn finish_reconcile(
@@ -2457,6 +2509,7 @@ impl Index {
             stale_maxima: BTreeSet::new(),
             freshness_epoch: 0,
             freshness_marks: BTreeMap::new(),
+            unobserved: BTreeSet::new(),
             state: IndexState::default(),
             issues: Vec::new(),
             issue_epochs: Vec::new(),
@@ -2732,11 +2785,19 @@ impl Index {
     }
 
     /// Trust state for one subtree, including any stale descendant it contains.
+    ///
+    /// A scope the observer cannot watch is `Stale` at least, whatever its marks say.
     pub fn freshness_at(&self, path: &Path) -> Freshness {
+        let unobserved = self
+            .unobserved
+            .iter()
+            .any(|scope| path.starts_with(scope) || scope.starts_with(path))
+            .then_some(Freshness::Stale);
         self.freshness_marks
             .iter()
             .filter(|(marked, _)| path.starts_with(marked) || marked.starts_with(path))
             .map(|(_, mark)| mark.state)
+            .chain(unobserved)
             .max_by_key(|state| state.rank())
             .unwrap_or(Freshness::Fresh)
     }
@@ -2971,6 +3032,17 @@ impl Index {
                     let previous_index_state = self.state;
                     let previous = self.freshness_at(path);
                     self.pending_invalidations.push((path.clone(), *reason));
+                    match reason {
+                        InvalidateReason::WatchRegistrationFailed => {
+                            self.unobserved.insert(path.clone());
+                        }
+                        // Watched now, so what is below is observed from here on; the
+                        // reconciliation this requests retires the gaps that said not.
+                        InvalidateReason::WatchSetupRace => {
+                            self.unobserved.retain(|scope| !scope.starts_with(path));
+                        }
+                        _ => {}
+                    }
                     self.mark_unfresh(path, Freshness::Stale);
                     let current = self.freshness_at(path);
                     self.state.freshness = self.published_freshness();
@@ -2979,6 +3051,7 @@ impl Index {
                         InvalidateReason::WatchOverflow
                             | InvalidateReason::UnpairedRename
                             | InvalidateReason::WatchSetupRace
+                            | InvalidateReason::WatchRegistrationFailed
                             | InvalidateReason::VerificationFailed
                             | InvalidateReason::UnknownAncestry
                             | InvalidateReason::WatchContention
@@ -3474,20 +3547,34 @@ impl Index {
     /// An issue about a path at or below `path`, published before the pass began, described
     /// something the pass has just read without an error: a directory that could not be
     /// listed, an entry whose metadata could not be read, a control the index refused. It is
-    /// no longer true, and keeping it would explain a state the root is not in. Three kinds
-    /// of issue survive. An observation gap records that the observer lost precision and had
-    /// to recover, which the recovery does not undo. An issue without a path cannot be placed
-    /// under the pass. And an issue published at or after `started_at` came from a pass
-    /// that closed while this one ran, whose `Partial` mark this pass leaves in place: the
-    /// issue is stamped with the same epoch as that mark so the two survive together. The
-    /// omitted count stays: what it counted was never retained.
+    /// no longer true, and keeping it would explain a state the root is not in.
+    ///
+    /// An observation gap is one of them. It says the observer lost precision there, so
+    /// facts below it may be stale until that subtree is read again, and this pass is that
+    /// read: what the gap qualified is now verified. Kept, it outlived the relist that closed
+    /// it and the directory it named, so a watched answer reported an error a cold run of the
+    /// same tree does not, and routine gaps (one per directory created under observation)
+    /// filled the issue bound ahead of the issues that explain a partial answer. That the
+    /// gap happened stays in the change history, as the `Invalidated` change that opened it.
+    ///
+    /// Three kinds of issue survive. An issue without a path cannot be placed under the
+    /// pass. An issue published at or after `started_at` came from a pass that closed while
+    /// this one ran, or a gap opened while it ran, which this pass did not read past: the
+    /// issue is stamped with the same epoch as that pass's mark so the two survive together.
+    /// And the gap of a scope the observer could not register a watch for (see
+    /// [`Self::unobserved`]) says that nothing there will report a change, which a read does
+    /// not make untrue: it stays until the observer reports the scope watched or the scope
+    /// is removed, and a pass after that retires it. The omitted count stays: what it
+    /// counted was never retained.
     fn drop_disproven_issues(&mut self, path: &Path, started_at: u64) {
         let mut position = 0;
         while position < self.issues.len() {
             let issue = &self.issues[position];
-            let disproven = issue.kind != crate::IssueKind::ObservationGap
-                && issue.path.as_deref().is_some_and(|issue_path| issue_path.starts_with(path))
-                && self.issue_epochs[position] < started_at;
+            let disproven = issue.path.as_deref().is_some_and(|issue_path| {
+                issue_path.starts_with(path)
+                    && !(issue.kind == crate::IssueKind::ObservationGap
+                        && self.unobserved.contains(issue_path))
+            }) && self.issue_epochs[position] < started_at;
             if disproven {
                 self.issues.remove(position);
                 self.issue_epochs.remove(position);
@@ -3792,41 +3879,136 @@ impl Index {
     }
 
     pub(crate) fn begin_reconcile(&mut self, path: &Path) -> crate::Result<(u64, Option<Commit>)> {
-        let path = canonical_relative_path(path)?;
+        let (epochs, commit) =
+            self.begin_reconciles(&[path.to_path_buf()], ReconcileAnnouncement::Always)?;
+        Ok((epochs[0], commit))
+    }
+
+    /// Open one reconciliation per path, announcing them together in at most one commit.
+    ///
+    /// Each pass gets its own epoch, as [`Self::begin_reconcile`] gives one, so passes
+    /// arbitrate exactly as if opened one at a time. What `announce` decides is which
+    /// passes mark their scope [`Freshness::Reconciling`]: the mark says retained facts
+    /// beneath a path are being re-verified, which matters only while a walk can commit
+    /// what it finds in several steps. Under [`ReconcileAnnouncement::RetainedDirectories`]
+    /// a pass over a path the index holds as anything but a directory -- a file, a symlink,
+    /// a path it does not hold -- has no retained descendant to re-verify, so it is opened
+    /// unannounced and costs no commit. If its walk then finds a directory there, the walk
+    /// lists it in several commits, and [`Self::announce_reconcile`] marks the scope before
+    /// the first. The returned epochs are in `paths` order.
+    pub(crate) fn begin_reconciles(
+        &mut self,
+        paths: &[PathBuf],
+        announce: ReconcileAnnouncement,
+    ) -> crate::Result<(Vec<u64>, Option<Commit>)> {
+        let paths = paths
+            .iter()
+            .map(|path| canonical_relative_path(path))
+            .collect::<crate::Result<Vec<_>>>()?;
         let next_clock = self.clock.checked_next().ok_or(crate::Error::ClockExhausted)?;
         let previous_index_state = self.state;
-        let previous = self.freshness_at(&path);
-        let epoch = self.mark_unfresh(&path, Freshness::Reconciling);
-        self.active_reconciles.insert(
-            epoch,
-            ActiveReconcile {
-                path: path.clone(),
-                scope_budget: usize::try_from(self.len()).unwrap_or(usize::MAX),
-                evidence: ReconcileEvidence::Scopes(BTreeSet::new()),
-            },
-        );
-        if path.as_os_str().is_empty() {
-            self.active_root_reconciles.insert(epoch, Self::now_unix_nanos());
-        }
-        let current = self.freshness_at(&path);
-        self.state.freshness = self.published_freshness();
-        let commit = if previous == current && previous_index_state == self.state {
-            None
-        } else {
-            let mut state = Vec::new();
+        let mut state = Vec::new();
+        let mut epochs = Vec::with_capacity(paths.len());
+        for path in paths {
+            let announced = match announce {
+                ReconcileAnnouncement::Always => true,
+                ReconcileAnnouncement::RetainedDirectories => {
+                    path.as_os_str().is_empty()
+                        || self.lookup(&path).is_some_and(|id| self.entry(id).kind.is_dir())
+                }
+            };
+            let previous = self.freshness_at(&path);
+            let epoch = if announced {
+                self.mark_unfresh(&path, Freshness::Reconciling)
+            } else {
+                self.next_freshness_epoch()
+            };
+            self.active_reconciles.insert(
+                epoch,
+                ActiveReconcile {
+                    path: path.clone(),
+                    announced,
+                    scope_budget: usize::try_from(self.len()).unwrap_or(usize::MAX),
+                    evidence: ReconcileEvidence::Scopes(BTreeSet::new()),
+                },
+            );
+            if path.as_os_str().is_empty() {
+                self.active_root_reconciles.insert(epoch, Self::now_unix_nanos());
+            }
+            let current = self.freshness_at(&path);
             if previous != current {
                 state.push(StateTransition::Freshness { path, previous, current });
             }
-            if previous_index_state != self.state {
-                state.push(StateTransition::IndexState {
-                    previous: previous_index_state,
-                    current: self.state,
-                });
-            }
+            epochs.push(epoch);
+        }
+        self.state.freshness = self.published_freshness();
+        if previous_index_state != self.state {
+            state.push(StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+        let commit = (!state.is_empty()).then(|| {
             let effects = ExactConsequences { state, ..ExactConsequences::default() };
-            Some(self.publish_effects(next_clock, effects, Work::default(), true))
+            self.publish_effects(next_clock, effects, Work::default(), true)
+        });
+        Ok((epochs, commit))
+    }
+
+    /// Announce a pass [`Self::begin_reconciles`] opened unannounced, once its walk finds a
+    /// directory at its path: a new directory, or one that replaced a file.
+    ///
+    /// The walk lists that directory and commits what it finds in several steps, so its
+    /// scope reads [`Freshness::Reconciling`] until the pass closes, as every directory walk
+    /// does, and discovery and the observer agree on what a walk in progress looks like. The
+    /// mark takes the pass's own epoch rather than a new one, so the pass's close retires it
+    /// as it retires a mark made at the start, and it never replaces a newer mark at the
+    /// path. A pass already announced, or closed, commits nothing. Neither does a pass
+    /// that must be retried or that a newer verification of its path or an ancestor has
+    /// superseded: every op its walk finds is refused, so the mark would only move the
+    /// version and read a verified path as reconciling until the close took it back.
+    pub(crate) fn announce_reconcile(&mut self, started_at: u64) -> crate::Result<Option<Commit>> {
+        let Some(active) = self.active_reconciles.get(&started_at) else {
+            return Ok(None);
         };
-        Ok((epoch, commit))
+        if active.announced {
+            return Ok(None);
+        }
+        let path = active.path.clone();
+        // The predicate `close_reconcile` reads as `fully_superseded`, or a retry.
+        let refused = match &active.evidence {
+            ReconcileEvidence::Retry => true,
+            ReconcileEvidence::Scopes(scopes) => scopes.iter().any(|newer| path.starts_with(newer)),
+        };
+        let next_clock = self.clock.checked_next().ok_or(crate::Error::ClockExhausted)?;
+        if let Some(active) = self.active_reconciles.get_mut(&started_at) {
+            active.announced = true;
+        }
+        if refused || self.freshness_marks.get(&path).is_some_and(|mark| mark.epoch > started_at) {
+            return Ok(None);
+        }
+        let previous_index_state = self.state;
+        let previous = self.freshness_at(&path);
+        self.freshness_marks.insert(
+            path.clone(),
+            FreshnessMark { state: Freshness::Reconciling, epoch: started_at },
+        );
+        let current = self.freshness_at(&path);
+        self.state.freshness = self.published_freshness();
+        let mut state = Vec::new();
+        if previous != current {
+            state.push(StateTransition::Freshness { path, previous, current });
+        }
+        if previous_index_state != self.state {
+            state.push(StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+        Ok((!state.is_empty()).then(|| {
+            let effects = ExactConsequences { state, ..ExactConsequences::default() };
+            self.publish_effects(next_clock, effects, Work::default(), true)
+        }))
     }
 
     /// Close one reconciliation opened by [`Self::begin_reconcile`].
@@ -3846,9 +4028,66 @@ impl Index {
         failed_paths: &[PathBuf],
         errors: ReconcileErrors<'_>,
     ) -> crate::Result<ReconcileFinish> {
-        let path = canonical_relative_path(path)?;
+        self.finish_reconciles(&[ReconcileClose {
+            path,
+            started_at,
+            complete,
+            listed_incomplete,
+            failed_paths,
+            errors,
+        }])
+    }
+
+    /// Close several reconciliations in one commit, each as [`Self::finish_reconcile`]
+    /// closes one, in order.
+    ///
+    /// A refresh closes every pass it opened together, so a refresh that found nothing
+    /// changed publishes its verification once rather than once per path. The commit's
+    /// transitions are each pass's in turn, then one [`StateTransition::IndexState`] from
+    /// the state before the first to the state after the last. `retry` is set when any pass
+    /// must be retried.
+    pub(crate) fn finish_reconciles(
+        &mut self,
+        closes: &[ReconcileClose<'_>],
+    ) -> crate::Result<ReconcileFinish> {
+        // Everything that can fail is checked before any pass is closed, so no state moves
+        // without the commit that publishes it.
+        let paths = closes
+            .iter()
+            .map(|close| canonical_relative_path(close.path))
+            .collect::<crate::Result<Vec<_>>>()?;
         let next_clock = self.clock.checked_next().ok_or(crate::Error::ClockExhausted)?;
         let previous_index_state = self.state;
+        let mut state = Vec::new();
+        let mut retry = false;
+        for (close, path) in closes.iter().zip(paths) {
+            retry |= self.close_reconcile(path, close, &mut state);
+        }
+        if previous_index_state != self.state {
+            state.push(StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+        let commit = (!state.is_empty()).then(|| {
+            let effects = ExactConsequences { state, ..ExactConsequences::default() };
+            self.publish_effects(next_clock, effects, Work::default(), true)
+        });
+        Ok(ReconcileFinish { commit, retry })
+    }
+
+    /// Close one pass, appending its transitions, except the index state, to `state`.
+    ///
+    /// Returns whether the pass must be retried.
+    fn close_reconcile(
+        &mut self,
+        path: PathBuf,
+        close: &ReconcileClose<'_>,
+        state: &mut Vec<StateTransition>,
+    ) -> bool {
+        let ReconcileClose {
+            started_at, complete, listed_incomplete, failed_paths, errors, ..
+        } = *close;
         let previous = self.freshness_at(&path);
         // Retired evidence is needed only until every older overlapping pass closes.
         let evidence = self.active_reconciles.get(&started_at).map_or_else(
@@ -3872,23 +4111,10 @@ impl Index {
                         .to_string(),
                 ));
                 let current = self.freshness_at(&path);
-                let mut state = Vec::new();
                 if previous != current {
                     state.push(StateTransition::Freshness { path, previous, current });
                 }
-                if previous_index_state != self.state {
-                    state.push(StateTransition::IndexState {
-                        previous: previous_index_state,
-                        current: self.state,
-                    });
-                }
-                let commit = if state.is_empty() {
-                    None
-                } else {
-                    let effects = ExactConsequences { state, ..ExactConsequences::default() };
-                    Some(self.publish_effects(next_clock, effects, Work::default(), true))
-                };
-                return Ok(ReconcileFinish { commit, retry: true });
+                return true;
             }
         };
         let fully_superseded = superseded.iter().any(|newer| path.starts_with(newer));
@@ -3912,24 +4138,10 @@ impl Index {
             if self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible) {
                 self.state.freshness = Freshness::Partial;
             }
-            let mut state = Vec::new();
             if previous != current {
                 state.push(StateTransition::Freshness { path, previous, current });
             }
-            if previous_index_state != self.state {
-                state.push(StateTransition::IndexState {
-                    previous: previous_index_state,
-                    current: self.state,
-                });
-            }
-            if state.is_empty() {
-                return Ok(ReconcileFinish { commit: None, retry: false });
-            }
-            let effects = ExactConsequences { state, ..ExactConsequences::default() };
-            return Ok(ReconcileFinish {
-                commit: Some(self.publish_effects(next_clock, effects, Work::default(), true)),
-                retry: false,
-            });
+            return false;
         }
         let still_owned =
             |candidate: &Path| !superseded.iter().any(|newer| candidate.starts_with(newer));
@@ -3992,7 +4204,6 @@ impl Index {
         {
             self.drop_disproven_omitted(started_at);
         }
-        let mut state = Vec::new();
         // Completeness describes this directory's own listing, not its descendants.
         // Withdraw old listing evidence at failures before publishing the partial pass.
         // Do not touch successful ancestors: readers compose only eligible descendants,
@@ -4109,6 +4320,9 @@ impl Index {
             state.push(StateTransition::DirectoryComplete { path: directory.clone() });
         }
 
+        // An observation gap still open says facts below it may be stale, which freshness
+        // carries; it says nothing about which directories were listed, so it does not
+        // hold coverage partial.
         if complete
             && self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
             && !self.issues.iter().any(|issue| issue.kind != crate::IssueKind::ObservationGap)
@@ -4131,22 +4345,9 @@ impl Index {
         self.active_reconciles.remove(&started_at);
         self.compact_omitted_epochs();
         if previous != current {
-            state.push(StateTransition::Freshness { path: path.clone(), previous, current });
+            state.push(StateTransition::Freshness { path, previous, current });
         }
-        if previous_index_state != self.state {
-            state.push(StateTransition::IndexState {
-                previous: previous_index_state,
-                current: self.state,
-            });
-        }
-        if state.is_empty() {
-            return Ok(ReconcileFinish { commit: None, retry: false });
-        }
-        let effects = ExactConsequences { state, ..ExactConsequences::default() };
-        Ok(ReconcileFinish {
-            commit: Some(self.publish_effects(next_clock, effects, Work::default(), true)),
-            retry: false,
-        })
+        false
     }
 
     /// When a completed reconciliation last covered this path, if one did.
@@ -4159,11 +4360,16 @@ impl Index {
     }
 
     fn mark_unfresh(&mut self, path: &Path, state: Freshness) -> u64 {
-        self.freshness_epoch =
-            self.freshness_epoch.checked_add(1).expect("freshness epoch exhausted");
-        let epoch = self.freshness_epoch;
+        let epoch = self.next_freshness_epoch();
         self.freshness_marks.insert(path.to_path_buf(), FreshnessMark { state, epoch });
         epoch
+    }
+
+    /// Mint the next freshness epoch, which orders passes and marks against each other.
+    fn next_freshness_epoch(&mut self) -> u64 {
+        self.freshness_epoch =
+            self.freshness_epoch.checked_add(1).expect("freshness epoch exhausted");
+        self.freshness_epoch
     }
 
     /// Current user-visible state for one path.
@@ -6852,6 +7058,32 @@ impl Index {
         true
     }
 
+    /// Drop the unobserved scopes at or below `path`, which is gone: nothing there is left
+    /// to observe, and a directory made there again is registered as it arrives.
+    fn forget_unobserved<C: ConsequenceSink>(&mut self, path: &Path, effects: &mut C) {
+        if !self.unobserved.iter().any(|scope| scope.starts_with(path)) {
+            return;
+        }
+        let previous_index_state = self.state;
+        let previous = self.freshness_at(path);
+        self.unobserved.retain(|scope| !scope.starts_with(path));
+        let current = self.freshness_at(path);
+        self.state.freshness = self.published_freshness();
+        if previous != current {
+            effects.state(|| StateTransition::Freshness {
+                path: path.to_path_buf(),
+                previous,
+                current,
+            });
+        }
+        if previous_index_state != self.state {
+            effects.state(|| StateTransition::IndexState {
+                previous: previous_index_state,
+                current: self.state,
+            });
+        }
+    }
+
     fn remove_entry<C: ConsequenceSink>(
         &mut self,
         id: EntryId,
@@ -6859,6 +7091,7 @@ impl Index {
         effects: &mut C,
     ) {
         let removed_root = self.path_of(id).expect("a live entry has a path");
+        self.forget_unobserved(&removed_root, effects);
         self.invalidate_content(&removed_root);
         self.remove_serving_subtree_semantics(id, &removed_root);
         let parent = self.entry(id).parent;
@@ -9627,6 +9860,146 @@ mod tests {
         );
     }
 
+    /// Close `path`'s pass at `started_at` complete, as a walk that disproved what it held.
+    fn close_complete(index: &mut Index, path: &str, started_at: u64) -> ReconcileFinish {
+        index
+            .finish_reconcile(
+                Path::new(path),
+                started_at,
+                true,
+                &[],
+                &[],
+                ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+            )
+            .expect("close")
+    }
+
+    /// An announcement never replaces a hint that arrived after its pass began.
+    ///
+    /// A refresh opens its pass over `n`, which the index does not hold, unannounced. An
+    /// observer's invalidation then marks `n` stale at a newer epoch, and only after that
+    /// does the walk find a directory and announce. Taking the mark over at the pass's older
+    /// epoch would let the pass's close retire it, and `n` would read fresh although the
+    /// change the hint reported was never verified.
+    #[test]
+    fn an_announcement_never_replaces_a_newer_hint() {
+        let mut index = Index::new("/root");
+        let (epochs, begun) = index
+            .begin_reconciles(&[PathBuf::from("n")], ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin");
+        assert!(begun.is_none(), "a path the index does not hold opens unannounced");
+        index.apply_ok(&Observation::new(vec![Op::InvalidateSubtree {
+            path: PathBuf::from("n"),
+            reason: InvalidateReason::UnpairedRename,
+        }]));
+        assert_eq!(index.freshness_at(Path::new("n")), Freshness::Stale);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(epochs[0]).expect("announce").is_none());
+        assert_eq!(index.clock(), clock, "the announcement committed nothing");
+        assert_eq!(index.freshness_at(Path::new("n")), Freshness::Stale);
+
+        close_complete(&mut index, "n", epochs[0]);
+        assert_eq!(
+            index.freshness_at(Path::new("n")),
+            Freshness::Stale,
+            "the pass's close retired a hint that arrived after it began"
+        );
+    }
+
+    /// An older pass's announcement never replaces a newer pass's mark.
+    ///
+    /// Two refreshes open unannounced passes over `n`, and the newer walk finds the
+    /// directory and announces first. If the older one's announcement took the mark over at
+    /// its own epoch, the older pass's close would retire it and return `n` to fresh while
+    /// the newer walk was still committing what it lists.
+    #[test]
+    fn an_older_announcement_never_replaces_a_newer_walks_mark() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let (newer, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin newer");
+        let (older, newer) = (older[0], newer[0]);
+        assert!(index.announce_reconcile(newer).expect("announce newer").is_some());
+        assert_eq!(index.freshness_at(&n), Freshness::Reconciling);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(older).expect("announce older").is_none());
+        assert_eq!(index.clock(), clock, "the state was already reconciling");
+
+        close_complete(&mut index, "n", older);
+        assert_eq!(
+            index.freshness_at(&n),
+            Freshness::Reconciling,
+            "the older pass's close ended the newer walk's mark"
+        );
+        close_complete(&mut index, "n", newer);
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+    }
+
+    /// A pass a newer verification already superseded announces nothing.
+    ///
+    /// An unannounced refresh pass is open over `n` when a newer pass over `n` opens and
+    /// closes complete, so `n` reads fresh and the older pass can commit nothing its walk
+    /// finds. Its walk then finds a directory. Announcing it marked `n` reconciling again
+    /// and its close took the mark back: two commits that moved the version, and every
+    /// version-keyed cache with it, for a walk that could change nothing.
+    #[test]
+    fn a_superseded_pass_announces_nothing() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let (newer, _) = index.begin_reconcile(&n).expect("begin newer");
+        close_complete(&mut index, "n", newer);
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+
+        let clock = index.clock();
+        assert!(index.announce_reconcile(older[0]).expect("announce").is_none());
+        assert_eq!(index.freshness_at(&n), Freshness::Fresh);
+        let closed = close_complete(&mut index, "n", older[0]);
+        assert!(closed.commit.is_none(), "the close of a superseded pass committed");
+        assert!(!closed.retry);
+        assert_eq!(index.clock(), clock, "a superseded walk moved the version");
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+    }
+
+    /// A pass that must be retried announces nothing either: its walk's ops are refused,
+    /// and its close reports the scope partial and asks for the retry, which announces
+    /// itself.
+    #[test]
+    fn a_pass_that_must_be_retried_announces_nothing() {
+        let mut index = Index::new("/root");
+        let n = PathBuf::from("n");
+        let (older, _) = index
+            .begin_reconciles(std::slice::from_ref(&n), ReconcileAnnouncement::RetainedDirectories)
+            .expect("begin older");
+        let older = older[0];
+        // Newer verifications below `n` until the older pass's evidence overflows its scope
+        // budget, which discards its proof rather than widening it.
+        for child in ["n/a", "n/b", "n/c"] {
+            let (newer, _) = index.begin_reconcile(Path::new(child)).expect("begin newer");
+            close_complete(&mut index, child, newer);
+            if matches!(index.active_reconciles[&older].evidence, ReconcileEvidence::Retry) {
+                break;
+            }
+        }
+        assert!(matches!(index.active_reconciles[&older].evidence, ReconcileEvidence::Retry));
+
+        let clock = index.clock();
+        let previous = index.freshness_at(&n);
+        assert!(index.announce_reconcile(older).expect("announce").is_none());
+        assert_eq!(index.clock(), clock, "a pass that must be retried moved the version");
+        assert_eq!(index.freshness_at(&n), previous);
+        assert!(close_complete(&mut index, "n", older).retry);
+    }
+
     #[cfg(feature = "watch")]
     #[test]
     fn observation_failure_cannot_overwrite_a_terminal_resource_stop() {
@@ -11732,12 +12105,10 @@ mod tests {
     fn older_root_closer_preserves_newer_pass_omissions_and_partial_coverage() {
         let root = Path::new("/root");
         let mut index = Index::new(root);
+        // Issues no pass can disprove, since they name no path, so the bound stays full
+        // through both passes and their own errors are what each pass omits.
         for number in 0..66 {
-            let path = PathBuf::from(format!("a-{number:02}"));
-            index.retain_issue(Issue::observation_gap(
-                &path,
-                crate::InvalidateReason::WatchOverflow,
-            ));
+            index.retain_issue(Issue::provider_failure(None, format!("filler {number:02}")));
         }
         index.state.coverage = Coverage::Partial(CoverageReason::Inaccessible);
         assert_eq!(index.state.issues.omitted, 2);
@@ -11775,6 +12146,148 @@ mod tests {
 
         assert_eq!(index.state.issues.omitted, 2, "the older closer cannot erase newer omissions");
         assert_eq!(index.state.coverage, Coverage::Partial(CoverageReason::Inaccessible));
+    }
+
+    /// A reconciliation that reads past an observation gap retires it; one that began
+    /// before the gap opened does not.
+    ///
+    /// The gap says facts below its path may be stale until that subtree is read again.
+    /// Kept after the read that closed it, it outlived the directory it named, so a watched
+    /// answer reported an error a cold run of the same tree does not. The change history
+    /// still records it, as the invalidation that opened it.
+    #[test]
+    fn a_reconciliation_retires_only_the_observation_gaps_it_read_past() {
+        let root = Path::new("/root");
+        let mut index = Index::new(root);
+        let invalidate = |index: &mut Index, path: &str, reason| {
+            index
+                .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                    path: PathBuf::from(path),
+                    reason,
+                }]))
+                .expect("invalidate")
+        };
+        let finish = |index: &mut Index, path: &str, started| {
+            index
+                .finish_reconcile(
+                    Path::new(path),
+                    started,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish")
+        };
+        let gaps = |index: &Index| -> Vec<PathBuf> {
+            index
+                .issues()
+                .iter()
+                .filter(|issue| issue.kind == crate::IssueKind::ObservationGap)
+                .filter_map(|issue| issue.path.clone())
+                .collect()
+        };
+
+        let opened = invalidate(&mut index, "new", crate::InvalidateReason::WatchSetupRace);
+        assert_eq!(gaps(&index), [PathBuf::from("new")]);
+        let (started, _) = index.begin_reconcile(Path::new("new")).expect("begin");
+        finish(&mut index, "new", started);
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
+        assert_eq!(index.state().issues, crate::IssueSummary { retained: 0, omitted: 0 });
+        let history = index.since(Clock::ZERO);
+        let opened = opened.commit.expect("the invalidation commits").clock;
+        assert!(history.commits.iter().any(|commit| {
+            commit.clock == opened
+                && commit.changes.iter().any(|change| {
+                    matches!(change, EffectiveChange::Invalidated { path, .. } if path == Path::new("new"))
+                })
+        }));
+
+        // A gap opened while a pass runs is not one it read past, so the pass keeps it, and
+        // a pass over another subtree never touches it.
+        let (started, _) = index.begin_reconcile(Path::new("")).expect("begin root pass");
+        invalidate(&mut index, "late", crate::InvalidateReason::WatchOverflow);
+        finish(&mut index, "", started);
+        let (elsewhere, _) = index.begin_reconcile(Path::new("other")).expect("begin");
+        finish(&mut index, "other", elsewhere);
+        assert_eq!(gaps(&index), [PathBuf::from("late")]);
+    }
+
+    /// The gap of a scope whose watch could not be registered survives the reconciliation
+    /// that reads it, and the scope stays `Stale`: the read is right when it is made, and
+    /// nothing reports a change there afterwards. It goes once the observer reports the
+    /// scope watched and a pass reads it again, or once the scope is removed.
+    #[test]
+    fn a_registration_failure_outlasts_the_reconciliation_that_reads_it() {
+        let root = Path::new("/root");
+        let mut index = Index::new(root);
+        let apply =
+            |index: &mut Index, op: Op| index.apply(&Observation::new(vec![op])).expect("apply");
+        let invalidate = |index: &mut Index, path: &str, reason| {
+            apply(index, Op::InvalidateSubtree { path: PathBuf::from(path), reason });
+        };
+        let reconcile = |index: &mut Index, path: &str| {
+            let (started, _) = index.begin_reconcile(Path::new(path)).expect("begin");
+            index
+                .finish_reconcile(
+                    Path::new(path),
+                    started,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish");
+        };
+        let gaps = |index: &Index| -> Vec<PathBuf> {
+            index
+                .issues()
+                .iter()
+                .filter(|issue| issue.kind == crate::IssueKind::ObservationGap)
+                .filter_map(|issue| issue.path.clone())
+                .collect()
+        };
+        for name in ["new", "gone"] {
+            apply(
+                &mut index,
+                Op::Upsert {
+                    path: PathBuf::from(name),
+                    kind: EntryKind::Dir,
+                    attrs: Attrs::default(),
+                },
+            );
+        }
+
+        invalidate(&mut index, "new", crate::InvalidateReason::WatchRegistrationFailed);
+        reconcile(&mut index, "new");
+        reconcile(&mut index, "");
+        assert_eq!(gaps(&index), [PathBuf::from("new")]);
+        assert_eq!(index.freshness_at(Path::new("new")), Freshness::Stale);
+        assert_eq!(index.freshness_at(Path::new("other")), Freshness::Fresh);
+        assert_eq!(index.state().freshness, Freshness::Stale);
+        assert_eq!(index.state().coverage, Coverage::Complete);
+
+        // Reported watched: the pass that follows retires the gap, and the scope is fresh.
+        invalidate(&mut index, "new", crate::InvalidateReason::WatchSetupRace);
+        reconcile(&mut index, "new");
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+
+        // Removed: nothing is left to observe.
+        invalidate(&mut index, "gone", crate::InvalidateReason::WatchRegistrationFailed);
+        reconcile(&mut index, "gone");
+        assert_eq!(index.state().freshness, Freshness::Stale);
+        let removed = apply(&mut index, Op::Remove { path: PathBuf::from("gone") });
+        assert_eq!(index.state().freshness, Freshness::Fresh);
+        assert!(
+            removed.commit.expect("the removal commits").state.iter().any(|transition| matches!(
+                transition,
+                StateTransition::IndexState { current, .. } if current.freshness == Freshness::Fresh
+            )),
+            "the removal publishes the freshness it restores"
+        );
+        reconcile(&mut index, "");
+        assert_eq!(gaps(&index), Vec::<PathBuf>::new());
     }
 
     #[test]

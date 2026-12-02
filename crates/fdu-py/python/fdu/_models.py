@@ -148,6 +148,9 @@ class View(StrEnum):
     CODE = "code"
     DOCUMENTS = "documents"
     LARGEST = "largest"
+    #: A heuristic ranked view of the most recently changed regular files: with no
+    #: :attr:`Selection.sort`, it fills its rows with files no rule ignores before
+    #: gitignored ones, so a dependency install does not crowd out your own work.
     RECENT = "recent"
     FILES = "files"
     FULL = "full"
@@ -177,7 +180,11 @@ _DEFAULT_SIZE = SizeMetric(_native.DEFAULT_SIZE)
 
 
 class SortKey(StrEnum):
-    """Report row ordering."""
+    """Report row ordering.
+
+    A key is strict: it gives exactly that order on every view, :attr:`View.RECENT`
+    included.
+    """
 
     SIZE = "size"
     COUNT = "count"
@@ -455,7 +462,9 @@ class ScanOptions:
     #: Observe ``.gitignore`` control state, as the engine's ``ScanConfig.read_controls``.
     #: On by default for :func:`fdu.open`, :func:`fdu.scan`, :func:`fdu.report`, and a
     #: watch, so an index keeps the exact control state and every report row carries its
-    #: ignored share. Off, no control file is read, rows carry ``ignored=None`` rather than
+    #: ignored share. The files read are the ``.gitignore`` files at or below the root and
+    #: none above it, with no repository detection, whether or not the root is in a
+    #: repository. Off, no control file is read, rows carry ``ignored=None`` rather than
     #: a zero share, a selection by ``IgnoredEntries`` is refused, and the snapshot is of a
     #: separate scope. The command line spells it ``--no-gitignore``.
     read_controls: bool = _native.DEFAULT_READ_CONTROLS
@@ -538,6 +547,7 @@ class Selection:
     limit: int | Bound | str | None = None
     breadth: int | Bound | str | None = None
     min_share: str | None = None
+    #: ``None`` lets each view apply its own order; a key is strict on every view.
     sort: SortKey | None = None
     reverse: bool = False
     size: SizeMetric = _DEFAULT_SIZE
@@ -1111,12 +1121,20 @@ class FilesSection:
     """A flat list of matching files and directories, with subtree metrics for directories.
 
     ``view`` preserves the requested list or legacy preset. ``largest`` and ``recent``
-    produce this shape with their bounded regular-file selection.
+    produce this shape with their bounded regular-file selection. ``recent`` with no
+    sort chosen ranks gitignored files last: a bound is filled with unignored files,
+    newest first, before any ignored one, and the page is shown newest first.
     """
 
     view: View
     files: tuple[FileRow, ...]
     bound: SectionBound | None = None
+    #: Gitignored files that order ahead of this page's last row (newer, or older under
+    #: ``reverse``) but are not on it, passed over because ``recent`` with no sort chosen
+    #: ranks them last; zero for every other view, for an explicit sort, which is strict,
+    #: and whenever the ranking passed over none. Reading no ignore rules
+    #: (``ScanOptions(read_controls=False)``) ranks by time alone.
+    ignored_demoted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -2231,6 +2249,7 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                         for row in rows
                     ),
                     _bound(raw),
+                    ignored_demoted=int(raw["ignored_demoted"]) if "ignored_demoted" in raw else 0,
                 )
             )
         elif "tree" in raw and view in (View.LIST, View.TREE, View.FILES):
