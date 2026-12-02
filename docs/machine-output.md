@@ -1,6 +1,6 @@
 # Machine Output and Directory Inventories
 
-All reports use `fdu.report/12`, including metadata-only and content-analyzed reports.
+All reports use `fdu.report/13`, including metadata-only and content-analyzed reports.
 Cache status uses `fdu.cache/4`, and raw watch changes use `fdu.stream/3`. Check the
 schema before decoding.
 The [schema rule](project/guides/release-process.md) requires a new version when a
@@ -59,6 +59,13 @@ The default List in JSON, JSONL, or YAML exposes complete matching rows unless a
 explicit limit bounds them.
 A flat section has `view: list`, a `files` array, and `bound`, which is null when no
 rows were omitted. A bounded section gives shown/total counts.
+A bounded `recent` section with no sort chosen ranks gitignored files last: it fills its
+rows with files no rule ignores, newest first, before any ignored one, and lists the
+rows it chose newest first.
+When that passed over gitignored files that order ahead of its last row by time, the
+section gives their number as `ignored_demoted`, which is absent otherwise.
+`--sort` is strict, so a sorted `recent` section is in that order alone and, like one
+from a report that read no rules, carries no `ignored_demoted`.
 `--view tree --format json` gives the `tree` hierarchy with explicit limits and
 omissions. A Python List requested in Tree format also serializes its stored tree
 projection as a `tree` object, so inspect the payload key as well as `view`.
@@ -335,7 +342,7 @@ require one compatible list section.
 Largest/recent retain their file ranking and support Paths and Long.
 Cache-status human aliases render its table.
 A List watch repaints snapshots.
-A Files watch first writes an ordinary report (`fdu.report/12` in machine formats), then
+A Files watch first writes an ordinary report (`fdu.report/13` in machine formats), then
 streams raw changes (`fdu.stream/3`) in Text or machine formats; explicit Tree, Paths,
 and Long repaint snapshots instead.
 Aggregate views also repaint reports.

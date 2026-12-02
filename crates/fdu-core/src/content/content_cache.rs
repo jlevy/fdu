@@ -2451,6 +2451,46 @@ mod tests {
         assert_eq!(records(&restored), cold(root.path(), all.profile));
     }
 
+    /// Hard links share one fingerprint, so only the path bytes the join compares can tell
+    /// a record of one link from the other's. With `x.md` and `x.rs` one inode, every unit
+    /// saved, then a file that sorts first and only the lines set rewritten, the code and
+    /// words sets sit one position behind the lines set, and a warm `all` still joins each
+    /// record to its own path (review D, probe P-C7, on #241).
+    #[test]
+    fn hard_links_at_shifted_positions_join_by_path() {
+        let tree = tempfile::tempdir().expect("tree");
+        let cache_dir = tempfile::tempdir().expect("cache");
+        let cache = cache_dir.path().join("content.cache");
+        fs::write(tree.path().join("x.rs"), b"fn a() {\n    let b = 1; // c\n}\n// d\n")
+            .expect("x.rs");
+        fs::hard_link(tree.path().join("x.rs"), tree.path().join("x.md")).expect("hard link");
+        let mut first = scanned(tree.path());
+        super::super::analyze_index(&mut first, request_for(AnalysisSet::ALL));
+        save_content_cache(&first, &cache).expect("save all");
+
+        fs::write(tree.path().join("a0.txt"), b"first by name\n").expect("a0");
+        let mut lines = scanned(tree.path());
+        super::super::analyze_index(&mut lines, request_for(AnalysisSet::LINES_ONLY));
+        save_content_cache(&lines, &cache).expect("save lines");
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut warm = scanned(tree.path());
+        let loaded = load(&mut warm, all, &cache);
+        assert_eq!(loaded.stale, 0, "every record rejoins its own path: {loaded:?}");
+        super::super::analyze_index(&mut warm, all);
+        let cold = cold(tree.path(), all.profile);
+        assert_eq!(records(&warm), cold);
+        let record = |name| {
+            let found = cold.iter().find(|(path, _)| path == Path::new(name));
+            found.map(|(_, record)| record).expect("a record of each link")
+        };
+        let (md, rs) = (record("x.md"), record("x.rs"));
+        assert!(
+            md.code != rs.code || md.words != rs.words,
+            "only links whose code or words outcomes differ test the join: {md:?} {rs:?}"
+        );
+    }
+
     /// A set read after one that failed part way finds its files by path past the failure
     /// as well as before it, where the failed set carried no path.
     #[test]

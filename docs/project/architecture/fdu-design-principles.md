@@ -637,9 +637,14 @@ Bare `fdu` is safe discovery: it prints help and never assumes that the current
 directory, which may contain millions of entries, was meant to be scanned.
 The concrete test for “no more complexity”: before adding a view or a flag, show it
 cannot be expressed as a composition of what exists.
-`largest` and `recent` pass that test only as named presets over `files`
-(`files --sort size --limit 20` and `files --sort time --limit 20`, restricted to
-regular files), never as separate machinery.
+`largest` passes that test only as a named preset over `files`
+(`files --sort size --limit 20`, restricted to regular files), never as separate
+machinery. `recent` passes it as its own view, because it is the one that cannot be
+composed: a heuristic ranked view for what you changed lately, which with no sort chosen
+fills its rows with files no rule ignores before gitignored ones, so that a dependency
+install does not answer “what changed recently?”, a rule no axis expresses.
+`--sort` is strict: an explicit key gives exactly that order on every view, `recent`
+included, because a heuristic must never override an order the caller asked for.
 
 ### Six Axes, No One-Off Flags
 
@@ -1024,6 +1029,18 @@ Turning observation off is a scope, not a filter, because what was never read ca
 selected afterwards.
 Selecting by ignored state over such a scan is refused rather than answered with every
 entry or none.
+
+Which rules apply is not guessed either.
+fdu reads the `.gitignore` files at or below the root and none above it, and it never
+detects a repository, so the ignored set depends on the tree under the root and never on
+where the root sits.
+That departs from git in three places, and the departure is the contract: a root outside
+any repository applies its files, where git applies none; a root inside one does not
+apply the files above it, where git does; and a repository nested below the root still
+gets the rules above it, where git in that repository applies none of them.
+Matching git would mean inferring a boundary from a `.git` that may be absent, nested,
+or moved, and a tree copied out of a repository would then answer differently from the
+same tree in place.
 
 ### A Roll-Up Partitions What It Reports On
 

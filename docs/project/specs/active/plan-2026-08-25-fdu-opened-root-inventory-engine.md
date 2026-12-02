@@ -660,8 +660,8 @@ offer, and the difference is principled rather than incidental.
 A filtered or aggregate scan can run arbitrarily long without producing a row, so it has
 none, and returns a typed query-limit result.
 A tree page always has the next parent ahead of it, so the budget is a soft one there:
-the page stops at the first position its cursor can name, which may be a little past the
-bound, and returns rows with a continuation.
+the page stops at the first position its cursor can name once it has a row, which may be
+past the bound, and returns rows with a continuation.
 Overrun is reported, not refused.
 
 What no projection may do is stop with rows left and no continuation, or relabel a
@@ -817,9 +817,9 @@ parent at the next depth*. The first walks siblings; the second descends only on
 level above is exhausted.
 
 **For the tree, `max_work` is a soft budget: it says where to stop, not how much to
-refuse.** A page spends it, then stops at the first position the cursor can name, and
-reports what it actually spent.
-Overrunning slightly is the normal case, not a fault.
+refuse.** A page spends it, then stops at the first position the cursor can name once it
+has a row, and reports what it actually spent.
+Overrunning is the normal case, not a fault.
 
 That is not a weaker promise than a hard cap, because the two things a bound is really
 for still hold, and they are what the tests pin rather than the number itself.
@@ -835,13 +835,19 @@ about to be read -- which the next page reproduces exactly.
 The bound then stops meaning “work per page” and starts meaning “no page ever finishes”.
 A budget decides where to stop, never whether to start.
 
-The overrun is bounded by the distance to the next nameable position.
+Once a page has a row, the overrun is bounded by the distance to the next nameable
+position: at most one more child, or one same-depth search for the next parent, which
+can cross a run of childless directories and is paid once at that boundary, because the
+parent it finds is what the frame then records.
 Descending costs nothing, because the next level’s first parent is noticed while the
 current level is emitted rather than searched for afterwards.
-What remains is the same-depth advance, which can cross a run of childless directories
-before reaching the next parent; that run is bounded by one level’s width and is paid
-once at that boundary, because the parent it finds is what the frame then records.
-A `depth: Limit(1)` read never advances at all.
+Before its first row, a page is not bounded by `max_work` at all: it reads on through
+the rest of its level, and through the next level if that has no rows either, so a
+resumed page over 2,000 empty directories can read nearly all of them at a budget of 10.
+That is the cost of *every page moves*, and the tree bounds it.
+A cursor that stopped a rowless page part-way would break that rule, so a cheaper
+advance must make the search resumable rather than cut it short (`fdu-pokc`). A
+`depth: Limit(1)` read never advances at all.
 
 Cutting the advance short instead would be worse than the overrun it prevents.
 A search abandoned mid-level has no emitted row for the one frame to name, so the next

@@ -463,10 +463,11 @@ a patch. The tool version is inventoried in
 like any executable dependency.
 The Python API has no such check, so review still holds it.
 A machine-output field change requires a version bump of the schema that carries it: the
-report (`fdu.report/12`), the watch stream (`fdu.stream/3`), and cache status
-(`fdu.cache/4`) each version independently, as
+report (`fdu.report/N`), the watch stream (`fdu.stream/N`), and cache status
+(`fdu.cache/N`) each version independently, and
 [the surface architecture](../architecture/fdu-surface-architecture.md#machine-output-schemas)
-lists. The bump rule protects consumers of a released schema.
+lists their current versions.
+The bump rule protects consumers of a released schema.
 A schema version that no published release has emitted yet is still a draft: it may
 change in place before its first release, without a new number, and the CHANGELOG entry
 for the release that first emits it describes its final shape.

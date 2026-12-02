@@ -288,8 +288,12 @@ All four reads use one retained index without rescanning.
 adds size and signed age, and JSON/JSONL/YAML carry exact metrics.
 `TEXT` selects automatic human presentation.
 The `View.FILES` preset uses flat name ordering, and `View.TREE` presents structured
-directory output. Largest/recent remain regular-file presets, with optional Paths/Long
-output.
+directory output. `View.LARGEST` is a regular-file preset, and `View.RECENT` a heuristic
+ranked view for what you changed lately: with no `Selection.sort`, it fills its rows
+with regular files no rule ignores before gitignored ones, so a dependency install does
+not crowd out your own work.
+A sort key is strict: it gives exactly that order on every view, `View.RECENT` included.
+`View.LARGEST` and `View.RECENT` both offer optional Paths/Long output.
 
 Every time a report reads is on one clock, `Selection.time`: `TimeBasis.CHANGED` by
 default, the newer of modification and status change, so a copy or an extracted archive
@@ -393,7 +397,7 @@ The terminal gives that remainder one root-level line, such as
 `… and 12,345 more files`, with its combined size and root share in the usual columns.
 Use `report.render(bar_size=20)` for wider bars, or `bar_size=0` (also negative values)
 to hide them; the default is 10. Machine formats are unchanged.
-Machine reports use `fdu.report/12`. Machine List output is complete unless explicitly
+Machine reports use `fdu.report/13`. Machine List output is complete unless explicitly
 limited. Details and exact fields are in the
 [usage guide](https://github.com/jlevy/fdu/blob/main/docs/usage.md) and
 [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md).
@@ -424,7 +428,9 @@ Opened native open/read/state, change polling, refresh, prioritization, and clos
 release the GIL. Report serialization and Python result construction currently hold it.
 An async application adapts them with its own executor policy, keeping task and shutdown
 ownership visible. The package does not run a private event loop or shell out to the
-command line. Cancelling an executor future does not itself cancel native work.
+command line. Cancelling an executor future does not itself cancel native work: pass
+`changes(..., cancel=opened.ChangeCancel())` and cancel that handle when the task is
+cancelled, and the blocked poll returns idle at once, with the root still open.
 Closing an `OpenedIndex` shuts down its shared root for all aliases rather than one
 request.
 
@@ -437,6 +443,20 @@ models and retain both the wire representation and a native rendering handle;
 Neither reports nor pages are zero-copy exports.
 Complete paged enumeration can bound Python retention when previous pages are released,
 subject to continuation invalidation as the engine version changes.
+
+Every request is bounded in what it may name, every flat page, count, and report in its
+work allowance, and the continuations, commit impacts, issues, and journal kept beside
+the index in what they may retain.
+`fdu.opened` exports each bound under the engine’s own name and value:
+`MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REFRESH_PATHS`,
+`MAX_PRIORITY_PATHS`, `MAX_CONTINUATIONS`, `MAX_DIRTY_PATHS`, and the rest.
+Size requests from them rather than copying numbers; a request past an input bound
+raises `OpenedIndexLimitError` naming the limit.
+Three costs have no constant: discovery retains every entry under the root unless
+`OpenedOptions.max_files` caps its regular files; refreshing a directory walks its whole
+subtree, since only the number of paths named is bounded; and a tree page stops at its
+allowance but may read past it first, until it has a row and through one search for the
+next parent (`Page.max_work`).
 
 The wheel also exposes the native Rust CLI as the `fdu` console script.
 Argument parsing, help, streams, color, errors, broken-pipe handling, and exit status

@@ -299,9 +299,14 @@ metadata visible but does not retain a separate lower-level metric record for th
 - `--view documents` for words and pages by document format; it runs words analysis
   itself and is the default view for that analyzer.
 - `--view largest` for the 20 largest regular files, and `--view recent` for the 20 most
-  recently changed. Both are presets over `files`, not separate machinery: `largest` is
-  `files --sort size --limit 20` and `recent` is `files --sort time --limit 20`, each
-  restricted to regular files, and `--sort` and `--limit` still override them.
+  recently changed. `largest` is a preset over `files`, not separate machinery:
+  `files --sort size --limit 20`, restricted to regular files.
+  `recent` is a heuristic ranked view for what you changed lately: with no `--sort`, it
+  fills its rows with files no rule ignores before gitignored ones, so a dependency
+  install does not crowd out your own work, and a note counts the newer gitignored files
+  it passed over. `--sort` is strict: an explicit key gives exactly that order on every
+  view, `recent` included, so `--sort time` is time order alone.
+  `--limit` still overrides both.
 - `--view files` for a complete flat listing: every matching entry, in name order.
   One-shot text adds the performance footer described below; use a machine format when
   output is consumed programmatically.
@@ -634,13 +639,18 @@ separately. Unknown classifications cannot justify pruning.
 `--no-gitignore` with either selection is a usage error.
 Only per-directory `.gitignore` files apply, not `core.excludesFile`,
 `.git/info/exclude`, or a global ignore file.
+They are the ones at or below `PATH`, never those above it, and fdu never looks for a
+repository: outside one it still applies them, where git applies none; in a repository
+subdirectory it skips the files above `PATH`, which git applies; and a repository nested
+below `PATH` still gets the rules above it, which git in that repository ignores.
 Each is found as git opens it, so a `.GITIGNORE` counts on a case-insensitive volume;
 matching itself is case-sensitive.
 Unignored does not mean tracked: `.git` is unignored unless a rule names it.
-For recent working files, add both `--ignored=exclude` and `--exclude='.git/**'`. An
-unreadable `.gitignore` makes the result partial (exit 2), while one past
-`--gitignore-budget` or `--gitignore-line-limit` is refused whole and named in a note:
-sizes stay exact, the ignored shares under that directory do not.
+`recent` with no `--sort` already ranks gitignored files last; to leave them out
+entirely, add both `--ignored=exclude` and `--exclude='.git/**'`. An unreadable
+`.gitignore` makes the result partial (exit 2), while one past `--gitignore-budget` or
+`--gitignore-line-limit` is refused whole and named in a note: sizes stay exact, the
+ignored shares under that directory do not.
 
 What `--no-gitignore` saves is the reading: no `.gitignore` is opened and no rule is
 matched. It is also its own snapshot scope.
@@ -686,7 +696,7 @@ Use a retained index and reconciliation when maintaining an inventory.
 
 Check the process exit status and these fields:
 
-- `schema` before parsing anything else: reports carry `fdu.report/12`, watch change
+- `schema` before parsing anything else: reports carry `fdu.report/13`, watch change
   records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/4`. A Files
   watch first emits an ordinary report, then change records; aggregate views repaint
   reports. An `invalidate` change requires rebuilding or resynchronizing the inventory.

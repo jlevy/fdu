@@ -213,7 +213,7 @@ surface emits the same string.
 
 | Schema | Document | Constant |
 | --- | --- | --- |
-| `fdu.report/12` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
+| `fdu.report/13` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
 
@@ -432,9 +432,10 @@ That adapter may own an event-loop bridge, root generations, and application cac
 invalidation, but it may not become another inventory engine: it does not walk the
 filesystem, retain an entry replica, rebuild roll-ups, or invent fingerprint and paging
 semantics. The bridge bounds in-flight polls and native results and joins its worker on
-close. Cancelling an executor future does not itself cancel native work.
-Closing an `OpenedIndex` shuts down its shared root for all aliases, rather than one
-request.
+close. Cancelling an executor future does not itself cancel native work; the bridge ends
+a blocked change poll by cancelling the `ChangeCancel` it passed to that poll, which
+returns it idle. Closing an `OpenedIndex` shuts down its shared root for all aliases,
+rather than one request.
 
 An explicitly selected adapter fails visibly when its package or API is unavailable; it
 does not silently substitute another provider.

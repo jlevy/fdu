@@ -617,7 +617,7 @@ def _tree_section(tree: object) -> dict[str, object]:
 
 def _envelope(sections: list[dict[str, object]]) -> dict[str, object]:
     return {
-        "schema": "fdu.report/12",
+        "schema": "fdu.report/13",
         "generator": "fdu 0.1.0",
         "root": "/root",
         "request": {

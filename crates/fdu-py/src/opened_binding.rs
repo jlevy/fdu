@@ -23,7 +23,7 @@ use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
 use fdu_core::query::{EntrySelection, Query, Selection};
 use fdu_core::{
-    ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
+    ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
     Impact, ImpactDomain, IndexState, Issue, IssueKind, Knowledge, LifecyclePhase,
     LimitedProjection, OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult,
@@ -513,6 +513,7 @@ fn invalidation_reason_label(value: fdu_core::InvalidateReason) -> &'static str 
         fdu_core::InvalidateReason::WatchOverflow => "watch_overflow",
         fdu_core::InvalidateReason::UnpairedRename => "unpaired_rename",
         fdu_core::InvalidateReason::WatchSetupRace => "watch_setup_race",
+        fdu_core::InvalidateReason::WatchRegistrationFailed => "watch_registration_failed",
         fdu_core::InvalidateReason::PeriodicSweep => "periodic_sweep",
         fdu_core::InvalidateReason::VerificationFailed => "verification_failed",
         fdu_core::InvalidateReason::UnknownAncestry => "unknown_ancestry",
@@ -1169,6 +1170,36 @@ pub(super) struct PyOpenedIndex {
     inner: OpenedIndex,
 }
 
+/// Ends one blocked change wait without closing the root; see `fdu_core::ChangeCancel`.
+#[pyclass(name = "ChangeCancel", module = "fdu._native", frozen)]
+pub(super) struct PyChangeCancel {
+    inner: ChangeCancel,
+}
+
+#[pymethods]
+impl PyChangeCancel {
+    /// A handle that has not been cancelled.
+    #[new]
+    fn new() -> Self {
+        Self { inner: ChangeCancel::new() }
+    }
+
+    /// Stop every poll waiting with this handle, and every later one, from waiting.
+    ///
+    /// Detached: waking a poll takes its root's journal lock, which a poll holds across an
+    /// index read, so a cancel from the event-loop thread could otherwise stall every
+    /// Python thread behind a commit.
+    fn cancel(&self, py: Python<'_>) {
+        py.detach(|| self.inner.cancel());
+    }
+
+    /// Whether `cancel` has been called, as `fdu_core::ChangeCancel::is_cancelled`.
+    #[getter]
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
 #[pymethods]
 impl PyOpenedIndex {
     /// Open one root and start progressive discovery.
@@ -1266,18 +1297,24 @@ impl PyOpenedIndex {
     }
 
     /// Poll exact commits after a previously returned engine version.
-    #[pyo3(signature = (after, *, timeout_ms = 0))]
+    ///
+    /// With `cancel`, the wait ends idle when that handle is cancelled.
+    #[pyo3(signature = (after, *, timeout_ms = 0, cancel = None))]
     fn changes<'py>(
         &self,
         py: Python<'py>,
         after: &Bound<'py, PyDict>,
         timeout_ms: u64,
+        cancel: Option<&Bound<'py, PyChangeCancel>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let after = parse_version(after)?;
+        let request = ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) };
+        // A clone shares the handle's state, so the wait needs no Python reference.
+        let cancel = cancel.map(|cancel| cancel.get().inner.clone());
         let poll = py
-            .detach(|| {
-                self.inner
-                    .changes(ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) })
+            .detach(|| match &cancel {
+                Some(cancel) => self.inner.changes_cancellable(request, cancel),
+                None => self.inner.changes(request),
             })
             .map_err(opened_py_err)?;
         change_poll_dict(py, &poll)
@@ -1315,9 +1352,28 @@ impl PyOpenedIndex {
     }
 }
 
-/// Register the opened-root class and its typed native errors.
+/// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
+    module.add_class::<PyChangeCancel>()?;
+    // Each bound under the engine's own name and value, so `fdu.opened` states them once
+    // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
+    module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
+    module.add("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS)?;
+    module.add("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK)?;
+    module.add("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS)?;
+    module.add("DEFAULT_COUNT_CAP", fdu_core::DEFAULT_COUNT_CAP)?;
+    module.add("MAX_COUNT_CAP", fdu_core::MAX_COUNT_CAP)?;
+    module.add("MAX_CONTINUATIONS", fdu_core::MAX_CONTINUATIONS)?;
+    module.add("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES)?;
+    module.add("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS)?;
+    module.add("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS)?;
+    module.add("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS)?;
+    module.add("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES)?;
+    module.add("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES)?;
+    module.add("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES)?;
+    module.add("MIN_JOURNAL_CAPACITY_BYTES", fdu_core::MIN_JOURNAL_CAPACITY_BYTES)?;
+    module.add("DEFAULT_JOURNAL_CAPACITY_BYTES", fdu_core::DEFAULT_JOURNAL_CAPACITY_BYTES)?;
     module.add("OpenedIndexError", module.py().get_type::<OpenedIndexError>())?;
     module.add("OpenedIndexClosedError", module.py().get_type::<OpenedIndexClosedError>())?;
     module.add("OpenedIndexStoppedError", module.py().get_type::<OpenedIndexStoppedError>())?;
@@ -1331,6 +1387,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.py().get_type::<ChangeCursorUnavailableError>(),
     )?;
     module.add("OpenedIndexLimitError", module.py().get_type::<OpenedIndexLimitError>())?;
+    // The type PyO3 raises when a native call panics, a `BaseException`, named here so the
+    // public package can map it to `OpenedIndexPanicError` (fdu-e0dm).
+    module.add("PanicException", module.py().get_type::<pyo3::panic::PanicException>())?;
     Ok(())
 }
 
@@ -1358,15 +1417,147 @@ mod tests {
         }
     }
 
+    /// How long a tiny root may take to finish discovery before a test fails.
+    ///
+    /// A deadline, not a count of polls: 10,000 `yield_now` calls ran out in well under a
+    /// second on a loaded host, failing 14 of 240 runs under six parallel loops. The bound
+    /// only decides how long a real failure takes to report, so it is generous.
+    const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
     fn ready(opened: &OpenedIndex) -> ReadResponse {
-        for _ in 0..10_000 {
+        let deadline = std::time::Instant::now() + READY_TIMEOUT;
+        loop {
             let response = opened.read(ReadRequest::default()).expect("read opened state");
             if response.state.coverage == Coverage::Complete {
                 return response;
             }
-            std::thread::yield_now();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tiny opened root did not complete discovery within {READY_TIMEOUT:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("tiny opened root did not complete discovery")
+    }
+
+    /// A panic in a native call reaches Python as the type `register` exports as
+    /// `PanicException`, the one `fdu.opened` maps to `OpenedIndexPanicError`: the panic
+    /// crosses the same generated trampoline every method of the module does.
+    #[test]
+    fn a_native_panic_raises_the_exported_panic_type() {
+        #[pyfunction]
+        fn panics() {
+            panic!("injected native panic");
+        }
+
+        Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "panics").expect("module");
+            register(&module).expect("register");
+            let globals = PyDict::new(py);
+            globals.set_item("native", &module).expect("bind module");
+            globals
+                .set_item("panics", wrap_pyfunction!(panics, &module).expect("wrap"))
+                .expect("bind function");
+            // Caught in Python: a `PyErr` fetched back into Rust resumes the panic instead.
+            py.run(
+                c"try:\n    panics()\nexcept BaseException as error:\n    raised = error\n",
+                Some(&globals),
+                None,
+            )
+            .expect("the panic is raised as a Python exception");
+            let raised = globals.get_item("raised").expect("read").expect("an exception");
+            let exported = module.getattr("PanicException").expect("PanicException exported");
+            assert!(raised.get_type().is(&exported), "raised {}", raised.get_type());
+            assert!(raised.to_string().contains("injected native panic"), "{raised}");
+        });
+    }
+
+    /// Every bound `fdu.opened` re-exports is the engine's constant under the engine's
+    /// name: the expected list is written from `fdu_core`, not from `register`, so a bound
+    /// registered under another bound's name, or left out, fails here.
+    #[test]
+    fn every_opened_bound_is_the_engines() {
+        let expected: [(&str, u64); 16] = [
+            ("DEFAULT_COUNT_CAP", fdu_core::DEFAULT_COUNT_CAP),
+            ("DEFAULT_JOURNAL_CAPACITY_BYTES", fdu_core::DEFAULT_JOURNAL_CAPACITY_BYTES as u64),
+            ("MAX_CONTINUATIONS", fdu_core::MAX_CONTINUATIONS as u64),
+            ("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES as u64),
+            ("MAX_COUNT_CAP", fdu_core::MAX_COUNT_CAP),
+            ("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS as u64),
+            ("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES as u64),
+            ("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES as u64),
+            ("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS as u64),
+            ("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK),
+            ("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS as u64),
+            ("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS as u64),
+            ("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS as u64),
+            ("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS as u64),
+            ("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES as u64),
+            ("MIN_JOURNAL_CAPACITY_BYTES", fdu_core::MIN_JOURNAL_CAPACITY_BYTES as u64),
+        ];
+        Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "bounds").expect("module");
+            register(&module).expect("register");
+            for (name, value) in expected {
+                let exported: u64 = module
+                    .getattr(name)
+                    .unwrap_or_else(|_| panic!("{name} is not exported"))
+                    .extract()
+                    .expect("an integer");
+                assert_eq!(exported, value, "{name}");
+            }
+        });
+    }
+
+    /// A Python thread cancels a poll that is waiting with the GIL released, and the poll
+    /// returns idle long before its timeout. The cancel needs the GIL, so this also proves
+    /// the wait released it.
+    #[test]
+    fn a_python_thread_cancels_a_blocked_change_poll() {
+        Python::initialize();
+        let root = TestRoot::new();
+        let opened = open_planned(&root.0, OpenOptions::default()).expect("open test root");
+        let cursor = ready(&opened).change_cursor;
+
+        Python::attach(|py| {
+            let index =
+                Py::new(py, PyOpenedIndex { inner: opened }).expect("allocate opened class");
+            let cancel = Py::new(py, PyChangeCancel::new()).expect("allocate cancel");
+            let canceller = cancel.clone_ref(py);
+            let worker = std::thread::spawn(move || {
+                Python::attach(|py| canceller.bind(py).get().cancel(py));
+            });
+
+            let after = version_dict(py, cursor).expect("convert cursor");
+            let started = std::time::Instant::now();
+            let poll = index
+                .borrow(py)
+                .changes(py, &after, 600_000, Some(cancel.bind(py)))
+                .expect("cancelled poll");
+            assert!(started.elapsed() < Duration::from_secs(60), "the poll waited out its time");
+            let outcome = poll
+                .get_item("outcome")
+                .expect("read outcome")
+                .expect("outcome present")
+                .cast_into::<PyDict>()
+                .expect("outcome mapping");
+            assert_eq!(
+                outcome
+                    .get_item("kind")
+                    .expect("read kind")
+                    .expect("kind present")
+                    .extract::<String>()
+                    .expect("kind string"),
+                "idle"
+            );
+            assert!(cancel.bind(py).get().is_cancelled());
+            // Joined detached: the canceller re-attaches when its detached cancel returns,
+            // so joining it with the GIL held deadlocks whenever this thread took the GIL
+            // back first.
+            py.detach(move || worker.join()).expect("Python canceller thread");
+            index.borrow(py).close(py).expect("close opened index");
+        });
     }
 
     #[test]
@@ -1392,8 +1583,10 @@ mod tests {
             });
 
             let cursor = version_dict(py, cursor).expect("convert cursor");
-            let poll =
-                index.borrow(py).changes(py, &cursor, 2_000).expect("poll through Python binding");
+            let poll = index
+                .borrow(py)
+                .changes(py, &cursor, 2_000, None)
+                .expect("poll through Python binding");
             let outcome = poll
                 .get_item("outcome")
                 .expect("read outcome")
@@ -1409,7 +1602,7 @@ mod tests {
                     .expect("kind string"),
                 "changes"
             );
-            worker.join().expect("Python producer thread");
+            py.detach(move || worker.join()).expect("Python producer thread");
             index.borrow(py).close(py).expect("close opened index");
         });
     }

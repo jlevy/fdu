@@ -66,56 +66,65 @@ fn report_allocations(index: &Index, views: Vec<ViewSpec>, selection: Selection)
 fn bounded_single_file_view_does_not_clone_every_materialized_path() {
     const FILES: usize = 1_024;
     let index = allocation_fixture(FILES);
-    let query = Query {
-        views: vec![ViewSpec::Largest],
-        selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
-        ..Query::default()
-    };
-    let request = Request::new(Basis::held_by(&index), query, UNIX_EPOCH);
-    let (report, allocations) = {
-        let _guard = COUNTER_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let _disable = DisableCounters;
-        fdu_core::counters::reset();
-        fdu_core::counters::enable(true);
-        let report = fdu_core::query::report(&index, &request, UNIX_EPOCH, None).expect("report");
-        let allocations = usize::try_from(fdu_core::counters::thread_snapshot().allocs)
-            .expect("allocation count fits usize");
-        fdu_core::counters::enable(false);
-        (report, allocations)
-    };
-
-    let fdu_core::query::Section::Files { rows, total, .. } = &report.sections[0] else {
-        panic!("largest files section")
-    };
-    assert_eq!((*total, rows.len()), (FILES, 1));
-    assert_eq!(rows[0].bytes, u64::try_from(FILES).expect("fixture size"));
     let types = report_allocations(&index, vec![ViewSpec::Types], Selection::default());
-    assert!(
-        allocations < types,
-        "a bounded Largest view must cost less than a view that aggregates every file: \
-         {allocations} allocations versus {types} for Types"
-    );
+    // `recent` holds the same bound: ranked recency chooses its page from the rows the
+    // bounded selection already built and counts what it passed over in those same rows.
+    // Building them a second time for the count measured 4,114 here.
+    for view in [ViewSpec::Largest, ViewSpec::Recent] {
+        let query = Query {
+            views: vec![view],
+            selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
+            ..Query::default()
+        };
+        let request = Request::new(Basis::held_by(&index), query, UNIX_EPOCH);
+        let (report, allocations) = {
+            let _guard = COUNTER_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let _disable = DisableCounters;
+            fdu_core::counters::reset();
+            fdu_core::counters::enable(true);
+            let report =
+                fdu_core::query::report(&index, &request, UNIX_EPOCH, None).expect("report");
+            let allocations = usize::try_from(fdu_core::counters::thread_snapshot().allocs)
+                .expect("allocation count fits usize");
+            fdu_core::counters::enable(false);
+            (report, allocations)
+        };
 
-    // This bound is also what detects the opposite H138 fault: sharing a walk when only
-    // one view consumes it, which the sibling guard cannot see because it compares a pair
-    // against two singles.
-    //
-    // The margin is stated rather than inherited. One walk of this fixture is about
-    // `FILES * 2` — `every_entry` joins and clones once per entry — and the bounded view
-    // adds only shaping on top, measuring 2,055. Sharing a walk that nothing else
-    // consumes adds a second full-tree pass, measuring 3,080. Half a walk sits between
-    // them with roughly five hundred allocations of clearance on each side.
-    //
-    // An earlier bound of `FILES * 3` separated those two numbers by eight. That is not a
-    // margin, it is a coincidence, and the natural response to a flake there — widening
-    // it — would have retired the detection silently. If this ever needs widening,
-    // re-measure both numbers and restate the margin; do not round the bound up.
-    assert!(
-        allocations < FILES * 2 + FILES / 2,
-        "sharing a full-tree walk that only one view consumes adds a second pass: \
-         {allocations} allocations for {FILES} files, against a bound of {}",
-        FILES * 2 + FILES / 2
-    );
+        let fdu_core::query::Section::Files { rows, total, .. } = &report.sections[0] else {
+            panic!("{view:?} files section")
+        };
+        // The fixture's largest file is also its newest.
+        assert_eq!((*total, rows.len()), (FILES, 1), "{view:?}");
+        assert_eq!(rows[0].bytes, u64::try_from(FILES).expect("fixture size"), "{view:?}");
+        assert!(
+            allocations < types,
+            "a bounded {view:?} view must cost less than a view that aggregates every file: \
+             {allocations} allocations versus {types} for Types"
+        );
+
+        // This bound is also what detects the opposite H138 fault: sharing a walk when only
+        // one view consumes it, which the sibling guard cannot see because it compares a
+        // pair against two singles.
+        //
+        // The margin is stated rather than inherited. One walk of this fixture is about
+        // `FILES * 2` — `every_entry` joins and clones once per entry — and the bounded
+        // view adds only shaping on top, measuring 2,063 for Largest and 2,064 for Recent.
+        // Sharing a walk that nothing else consumes adds a second full-tree pass, measuring
+        // 3,080, and building Recent's rows twice measured 4,114. Half a walk sits between
+        // them with roughly five hundred allocations of clearance on each side.
+        //
+        // An earlier bound of `FILES * 3` separated those two numbers by eight. That is not
+        // a margin, it is a coincidence, and the natural response to a flake there —
+        // widening it — would have retired the detection silently. If this ever needs
+        // widening, re-measure both numbers and restate the margin; do not round the bound
+        // up.
+        assert!(
+            allocations < FILES * 2 + FILES / 2,
+            "{view:?}: a second full-tree pass over rows only one view consumes: \
+             {allocations} allocations for {FILES} files, against a bound of {}",
+            FILES * 2 + FILES / 2
+        );
+    }
 }
 
 #[test]
