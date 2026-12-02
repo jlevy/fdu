@@ -12,7 +12,7 @@ summarize the results.
 The pass tested commit `6a0d9af2815c22357b1f7f2f74c2fff927e4324b`, tree
 `a597f938a6115bcd819a9673fd62d2cee369e0de`. A release commit with that tree inherits
 every result here by tree identity; check it with `git rev-parse <commit>^{tree}` before
-tagging. Nothing failed, and nothing was skipped.
+tagging. All 15 automated steps passed.
 
 | Gate or phase | Verdict |
 | --- | --- |
@@ -52,27 +52,38 @@ tagging. Nothing failed, and nothing was skipped.
 
 ## Reproduce
 
+Replace the example paths with the local fixtures and the evidence directory that
+contains the downloaded rehearsal wheels.
+
 ```shell
 export COMMIT=6a0d9af2815c22357b1f7f2f74c2fff927e4324b
 export VERSION=0.7.0
-export RELEASE=<a directory outside any checkout>
-export FDU_QA_SMALL='fdu release checkout'
-export FDU_QA_MEDIUM='medium fixture repository'
-export FDU_QA_MEDIUM_ANALYZE='fixture repository docs'
-export FDU_QA_LARGE='uv package cache'
-export FDU_QA_PROGRESS_TREE='medium fixture repository'
-export FDU_QA_PROGRESS_ANALYZE='Cargo registry sources'
-export FDU_QA_PEER_TREES='fdu release checkout:Cargo registry sources'
+export RELEASE=/path/to/fdu-release-evidence
+export FDU_QA_SMALL=/path/to/fdu-checkout
+export FDU_QA_MEDIUM=/path/to/medium-repository
+export FDU_QA_MEDIUM_ANALYZE="$FDU_QA_MEDIUM/docs"
+export FDU_QA_LARGE=/path/to/uv-cache
+export FDU_QA_PROGRESS_TREE="$FDU_QA_MEDIUM"
+export FDU_QA_PROGRESS_ANALYZE=/path/to/cargo-registry-src
+export FDU_QA_PEER_TREES="$FDU_QA_SMALL:$FDU_QA_PROGRESS_ANALYZE"
 make release-stability ARGS="--wheels $RELEASE/rehearsal/files"
 ```
 
 ## Test Coverage
+
+The first `make check` attempt reached the library-only tests before the 25-minute
+limit. The passing run reused the release worktree’s Cargo target with incremental
+compilation and debug symbols disabled in the development and test profiles.
+The driver used an explicit 3 GB free-space floor for that cached run.
 
 The installed-wheel pseudo-terminal checks and teardown tests exercise rendering,
 resize, output redirection, and interruption on macOS. A person watching a window and
 Windows Terminal verification remain pending.
 The [three-platform CI run](https://github.com/jlevy/fdu/actions/runs/46806999646)
 covered Windows Rust tests, CLI goldens, and cold-answer agreement.
+
+A separate metadata comparison on the macOS system trees matched all 13 measurements on
+`/Applications`. The home Library comparison is pending.
 
 ## Full Tables
 
@@ -697,10 +708,6 @@ mechanism failures (cache did not serve): 30
 stale reference instants: 0
 cases the snapshot served: 0 of 30
 ```
-
-<!-- This document follows common-doc-guidelines.md.
-See github.com/jlevy/practical-prose and review guidelines before editing.
--->
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
