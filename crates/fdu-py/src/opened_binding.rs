@@ -25,10 +25,10 @@ use fdu_core::query::{EntrySelection, Query, Selection};
 use fdu_core::{
     ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
-    Impact, ImpactDomain, IndexState, Issue, IssueKind, Knowledge, LifecyclePhase,
-    LimitedProjection, OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult,
-    ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary,
-    RowShape, SemanticIdentity, Source, StateTransition, Work,
+    Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase, LimitedProjection,
+    OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult, ReadDiagnostics,
+    ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary, RowShape,
+    SemanticIdentity, Source, StateTransition, Work,
 };
 
 create_exception!(fdu, OpenedIndexError, PyRuntimeError);
@@ -40,6 +40,12 @@ create_exception!(fdu, ChangeCursorUnavailableError, OpenedIndexError);
 create_exception!(fdu, OpenedIndexLimitError, OpenedIndexError);
 
 fn opened_py_err(error: fdu_core::Error) -> PyErr {
+    // By the engine's classification rather than by name, so a bound the engine adds later
+    // raises `OpenedIndexLimitError` here too, as the README promises for every input
+    // bound, instead of falling through to the wildcard below (review B2 on #242).
+    if error.is_request_bound() {
+        return OpenedIndexLimitError::new_err(error.to_string());
+    }
     match error {
         fdu_core::Error::OpenedIndexClosed => OpenedIndexClosedError::new_err(error.to_string()),
         fdu_core::Error::OpenedIndexStopped => OpenedIndexStoppedError::new_err(error.to_string()),
@@ -51,15 +57,6 @@ fn opened_py_err(error: fdu_core::Error) -> PyErr {
         }
         fdu_core::Error::ChangeCursorUnavailable { .. } => {
             ChangeCursorUnavailableError::new_err(error.to_string())
-        }
-        fdu_core::Error::PriorityPathLimit { .. }
-        | fdu_core::Error::RefreshPathLimit { .. }
-        | fdu_core::Error::ReadProjectionLimit { .. }
-        | fdu_core::Error::PageRowLimit { .. }
-        | fdu_core::Error::PageWorkLimit { .. }
-        | fdu_core::Error::CountCapLimit { .. }
-        | fdu_core::Error::ReportViewLimit { .. } => {
-            OpenedIndexLimitError::new_err(error.to_string())
         }
         // A poisoned index belongs with the lifecycle and journal poison beside it: after a
         // panic under the index write guard, every operation on this root returns it.
@@ -358,13 +355,9 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     let format: Option<String> = optional_string(dict, "format")?;
     let query =
         opened_read(selection.as_ref(), views, format.as_deref(), words_per_page, generated_at)?;
-    Ok(fdu_core::ReportRequest {
-        query,
-        // The instant this read resolves against, which is also what it reports as its
-        // `generated_at`; the wire field keeps its name.
-        now: generated_at,
-        max_work: required(dict, "max_work")?.extract()?,
-    })
+    // The instant this read resolves against, which is also what it reports as its
+    // `generated_at`; the wire field keeps its name.
+    Ok(fdu_core::ReportRequest::new(query, generated_at, required(dict, "max_work")?.extract()?))
 }
 
 fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadProjection> {
@@ -376,7 +369,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
         parse_page(&value)
     };
     match kind.as_str() {
-        "lookup" => Ok(ReadProjection::Lookup { path: path()? }),
+        "lookup" => Ok(ReadProjection::lookup(path()?)),
         "rollup" => Ok(ReadProjection::RollUp { path: path()? }),
         "tree" => {
             // Both default to what a caller gets today if they say nothing: one level,
@@ -390,7 +383,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
                 Some(value) => value.extract::<bool>()?,
                 None => true,
             };
-            Ok(ReadProjection::Tree { path: path()?, depth, include_ignored, page: page()? })
+            Ok(ReadProjection::tree(path()?, depth, include_ignored, page()?))
         }
         "flat" => {
             let selection =
@@ -430,10 +423,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
         }
         "continue" => {
             let continuation = mapping(required(&dict, "continuation")?, "continuation")?;
-            Ok(ReadProjection::Continue {
-                continuation: parse_continuation(&continuation)?,
-                page: page()?,
-            })
+            Ok(ReadProjection::continue_from(parse_continuation(&continuation)?, page()?))
         }
         "diagnostics" => Ok(ReadProjection::Diagnostics),
         other => Err(PyValueError::new_err(format!(
@@ -483,17 +473,6 @@ fn coverage_reason_label(value: CoverageReason) -> &'static str {
         CoverageReason::Cancelled => "cancelled",
         CoverageReason::Inaccessible => "inaccessible",
         CoverageReason::Failed => "failed",
-    }
-}
-
-fn issue_kind_label(value: IssueKind) -> &'static str {
-    match value {
-        IssueKind::Permission => "permission",
-        IssueKind::Disappeared => "disappeared",
-        IssueKind::InvalidMetadata => "invalid_metadata",
-        IssueKind::ResourceBudget => "resource_budget",
-        IssueKind::ObservationGap => "observation_gap",
-        IssueKind::ProviderFailure => "provider_failure",
     }
 }
 
@@ -718,7 +697,7 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
 
 fn issue_dict<'py>(py: Python<'py>, issue: &Issue) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("kind", issue_kind_label(issue.kind))?;
+    out.set_item("kind", issue.kind.as_str())?;
     out.set_item("path", issue.path.as_ref().map(|path| path.as_os_str()))?;
     out.set_item("message", &issue.message)?;
     out.set_item("os_error", issue.os_error)?;
@@ -1082,6 +1061,14 @@ fn projection_result_dict<'py>(
             }
             out.set_item("value", value)?;
         }
+        // A later result answers only a later projection, which `parse_projection` must
+        // learn to build before Python can ask for it, so no read reaches this arm until
+        // then. If one does, it raises rather than returning a result Python cannot type.
+        _ => {
+            return Err(OpenedIndexError::new_err(
+                "the engine returned a projection result this binding does not decode",
+            ));
+        }
     }
     Ok(out)
 }
@@ -1110,7 +1097,7 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
     out.set_item("state", state_dict(py, poll.state)?)?;
     let outcome = PyDict::new(py);
     match &poll.outcome {
-        ChangeOutcome::Changes { commits, impact } => {
+        ChangeOutcome::Changes { commits, impact, .. } => {
             outcome.set_item("kind", "changes")?;
             let items = PyList::empty(py);
             for commit in commits {
@@ -1122,9 +1109,18 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
         ChangeOutcome::Idle => {
             outcome.set_item("kind", "idle")?;
         }
-        ChangeOutcome::Reset { impact } => {
+        ChangeOutcome::Reset { impact, .. } => {
             outcome.set_item("kind", "reset")?;
             outcome.set_item("impact", impact_dict(py, impact)?)?;
+        }
+        // A later outcome answers only a poll that asks for it, such as an impact-only
+        // poll, which `changes` must learn to request first, so no poll reaches this arm
+        // until then. If one does, it raises rather than returning an outcome Python
+        // cannot type.
+        _ => {
+            return Err(OpenedIndexError::new_err(
+                "the engine returned a change outcome this binding does not decode",
+            ));
         }
     }
     out.set_item("outcome", outcome)?;
@@ -1308,7 +1304,7 @@ impl PyOpenedIndex {
         cancel: Option<&Bound<'py, PyChangeCancel>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let after = parse_version(after)?;
-        let request = ChangeRequest { after, timeout: Duration::from_millis(timeout_ms) };
+        let request = ChangeRequest::new(after, Duration::from_millis(timeout_ms));
         // A clone shares the handle's state, so the wait needs no Python reference.
         let cancel = cancel.map(|cancel| cancel.get().inner.clone());
         let poll = py
@@ -1469,6 +1465,45 @@ mod tests {
             let exported = module.getattr("PanicException").expect("PanicException exported");
             assert!(raised.get_type().is(&exported), "raised {}", raised.get_type());
             assert!(raised.to_string().contains("injected native panic"), "{raised}");
+        });
+    }
+
+    /// Every request bound the engine refuses with raises `OpenedIndexLimitError`, which
+    /// `fdu.opened` re-raises under the same name, as the README promises for every input
+    /// bound. The binding maps them by the engine's `Error::is_request_bound`, a match with
+    /// no wildcard, so a bound added later raises it too once the engine classifies it,
+    /// rather than reaching `to_py_err`'s `RuntimeError` (review B2 on #242). The two
+    /// argument errors beside the bounds stay `ValueError`, which `fdu.opened` re-raises as
+    /// `InvalidArgumentError`.
+    #[test]
+    fn every_request_bound_raises_the_limit_error() {
+        use fdu_core::Error;
+        let bounds = [
+            Error::PriorityPathLimit { attempted: 2, limit: 1 },
+            Error::RefreshPathLimit { attempted: 2, limit: 1 },
+            Error::ReadProjectionLimit { attempted: 2, limit: 1 },
+            Error::PageRowLimit { attempted: 0, limit: 1 },
+            Error::PageWorkLimit { attempted: 0, limit: 1 },
+            Error::CountCapLimit { attempted: 0, limit: 1 },
+            Error::ReportViewLimit { attempted: 2, limit: 1 },
+        ];
+        let arguments =
+            [Error::TreeDepthZero, Error::JournalCapacityTooSmall { requested: 1, minimum: 2 }];
+        Python::initialize();
+        Python::attach(|py| {
+            let limit = py.get_type::<OpenedIndexLimitError>();
+            for error in bounds {
+                assert!(error.is_request_bound(), "{error:?}");
+                let message = error.to_string();
+                let raised = opened_py_err(error);
+                assert!(raised.get_type(py).is(&limit), "{message}: {}", raised.get_type(py));
+                assert_eq!(raised.value(py).to_string(), message);
+            }
+            for error in arguments {
+                assert!(!error.is_request_bound(), "{error:?}");
+                let raised = opened_py_err(error);
+                assert!(raised.get_type(py).is(py.get_type::<PyValueError>()), "{raised}");
+            }
         });
     }
 

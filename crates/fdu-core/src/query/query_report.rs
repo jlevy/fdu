@@ -35,7 +35,11 @@ use crate::query::query_subtrees::newer_times;
 use crate::query::{Rejection, ReportProvenance, TreeStatus, query_subtrees, query_volumes};
 
 /// Which roll-up or listing a view reports.
+///
+/// Non-exhaustive, so a later view is an additive change: a match outside this crate
+/// carries a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum ViewSpec {
     /// Matching entries, rendered as a tree or a flat list by the format axis.
     List,
@@ -186,7 +190,11 @@ impl ViewSpec {
     ///
     /// One list, so a front end cannot hold a stale copy: the Python binding kept its own
     /// view parser and silently rejected `largest` and `recent` for exactly that reason.
-    pub const ALL: [Self; 14] = [
+    ///
+    /// A slice, so a later view changes its length and not its type: as an array, every
+    /// view added was a break for a caller that named `[ViewSpec; N]`, and one that
+    /// `cargo-semver-checks` does not report.
+    pub const ALL: &'static [Self] = &[
         Self::List,
         Self::Summary,
         Self::Volumes,
@@ -392,7 +400,8 @@ impl ViewSpec {
     /// contains.
     pub fn full_report(analysis: AnalysisSet) -> (Vec<Self>, Vec<Self>) {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|view| {
                 view.is_summary_view()
                     && (!analysis.includes_code() || !matches!(view, Self::Languages))
@@ -774,7 +783,11 @@ impl ReportSource {
 }
 
 /// One directory's row in a tree view.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TreeNode {
     /// Path relative to the index root; empty for the root itself.
     pub path: PathBuf,
@@ -838,7 +851,12 @@ pub struct TreeNode {
 }
 
 /// Which independent display bound first removed a tree subtree.
+///
+/// Non-exhaustive, so a later bound's reason, such as a node budget's, is an additive
+/// change: a match outside this crate carries a wildcard arm and labels any reason with
+/// [`Self::label`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TreeOmissionReason {
     /// Below the root-relative minimum share.
     Share,
@@ -863,7 +881,12 @@ impl TreeOmissionReason {
 }
 
 /// A disjoint group of direct child subtrees omitted by one display bound.
+///
+/// Non-exhaustive, so a later tally of what was omitted, such as its symlinks beside its
+/// files, is an additive change: code outside the engine reads its fields; only the engine
+/// builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeOmission {
     /// The first exclusion boundary.
     pub reason: TreeOmissionReason,
@@ -907,7 +930,11 @@ impl IgnoredSize {
 /// subtree, even where expansion below that child is bounded. Only the root's immediate
 /// omission boundaries contribute, or the omitted root when no root row is shown.
 /// Unknown or overflowing constituents propagate as `None`.
+///
+/// Non-exhaustive, so a later tally beside `files` is an additive change: code outside the
+/// engine reads its fields and builds one with [`Self::from_tree`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeRemainder {
     /// Recursive regular files outside displayed top-level subtrees.
     pub files: Option<u64>,
@@ -960,7 +987,11 @@ impl TreeRemainder {
 }
 
 /// Resolved, independent display bounds for one hierarchical section.
+///
+/// Non-exhaustive, so a later bound is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeDisplayLimits {
     /// Deepest displayed entry; root is depth zero.
     pub depth: Bound,
@@ -993,7 +1024,12 @@ impl Drop for TreeNode {
 /// re-include a file below an excluded directory. Below a refused `.gitignore`
 /// ([`Report::ignore_rules`]) the split is not exact in either direction; the sizes it
 /// divides are.
+///
+/// Non-exhaustive, so a later count beside `files` and `dirs` is an additive change: code
+/// outside the engine reads its fields, and builds one only from [`Default`], then by
+/// field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct IgnoredTally {
     /// Ignored files.
     pub files: u64,
@@ -1040,7 +1076,11 @@ pub struct TypeRow {
 }
 
 /// Dimension used by a generic metric-summary section.
+///
+/// Non-exhaustive, so a later dimension, such as a tally by registry group, is an additive
+/// change: a match outside this crate carries a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum MetricGroup {
     /// Stable detected file type or language ID.
     Type,
@@ -1357,7 +1397,11 @@ pub struct ContentReportMetadata {
 
 /// One matching entry in a flat view. Directory size and times describe its subtree
 /// after exclusions; other entries carry their own metadata. Nested rows may overlap.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FileRow {
     /// Position of the row's root among the report's roots ([`Report::roots`]); 0 for a
     /// report over one root.
@@ -1412,7 +1456,12 @@ impl FileRow {
 }
 
 /// The aggregate row of a summary view.
+///
+/// Non-exhaustive, so a later count beside `files` and `dirs`, such as the roll-up's leaf
+/// counts, is an additive change: code outside the engine reads its fields, and builds one
+/// only from [`Default`], then by field.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct SummaryRow {
     /// Files selected.
     pub files: u64,
@@ -1430,11 +1479,17 @@ pub struct SummaryRow {
 }
 
 /// One view's results.
+///
+/// Non-exhaustive, and so is each variant with named fields, so a later section or field
+/// is an additive change: a match outside this crate carries a wildcard arm and reads a
+/// variant's fields with `..`; only the engine builds one.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Section {
     /// A code-first overview with selected totals and bounded language rows.
     Code(Box<CodeOverview>),
     /// A tree view.
+    #[non_exhaustive]
     Tree {
         /// The view whose directory hierarchy is shown.
         view: ViewSpec,
@@ -1451,6 +1506,7 @@ pub enum Section {
         roots: Option<Box<RootTrees>>,
     },
     /// A raw-extension view.
+    #[non_exhaustive]
     Extensions {
         /// The rows, already sorted and bounded.
         rows: Vec<TypeRow>,
@@ -1460,6 +1516,7 @@ pub enum Section {
         share_omitted: usize,
     },
     /// A generic type/family content summary.
+    #[non_exhaustive]
     Metrics {
         /// Requested preset that selected grouping and family filters.
         view: ViewSpec,
@@ -1470,6 +1527,7 @@ pub enum Section {
     ///
     /// Carries the view for the same reason `Metrics` does — three views share this shape
     /// and a reader has to be told which one produced the rows.
+    #[non_exhaustive]
     Files {
         /// Which of `files`, `largest`, or `recent` produced these rows.
         view: ViewSpec,
@@ -1530,7 +1588,11 @@ pub struct RootTree {
 ///
 /// The same values a [`TreeNode`] carries, without the identity of an entry: no path,
 /// name, or kind, because no entry is the total.
+///
+/// Non-exhaustive, so a later value a tree node gains is an additive change here too: code
+/// outside the engine reads its fields; only the engine builds one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TreeTotal {
     /// Apparent bytes under every root.
     pub bytes: u64,
@@ -1673,7 +1735,12 @@ pub struct SelectionCoverage {
 }
 
 /// Files, directories, and bytes in both metrics, for [`SelectionCoverage`].
+///
+/// Non-exhaustive, so a later count a summary row gains is an additive change here too:
+/// code outside the engine reads its fields, and builds one only from [`Default`], then by
+/// field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EntryTotals {
     /// Regular files.
     pub files: u64,
@@ -7034,7 +7101,7 @@ mod tests {
     /// `--analyze code` cannot come to mean different reports.
     #[test]
     fn a_view_implies_exactly_the_analyzers_that_choose_it() {
-        for view in ViewSpec::ALL {
+        for &view in ViewSpec::ALL {
             let implied = view.implies();
             match view {
                 ViewSpec::Code | ViewSpec::Documents => {
