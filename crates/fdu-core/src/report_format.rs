@@ -71,7 +71,7 @@ use crate::classify::human_language_name;
 use crate::content::{CoverageReason, METRICS};
 use crate::control::ControlCoverage;
 use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink, YamlSink};
-use crate::engine_contract::{Coverage, EntryKind, Freshness, IssueKind, Source, TimeBasis, Times};
+use crate::engine_contract::{Coverage, EntryKind, Freshness, Source, TimeBasis, Times};
 use crate::query::{
     AgeProfile, AgeTally, CodeOverview, CodeTally, FileRow, IgnoredEntries, IgnoredTally,
     MONTH_SECONDS, MetricGroup, MetricRow, MetricSummary, Report, ReportSource, Section,
@@ -680,7 +680,7 @@ fn emit_status(sink: &mut impl Sink, report: &Report) {
             if let Some(path) = &error.path {
                 emit_raw_identity(sink, "path_raw", path);
             }
-            emit_str_field(sink, "kind", issue_kind_label(error.kind));
+            emit_str_field(sink, "kind", error.kind.as_str());
             emit_str_field(sink, "message", &error.message);
             emit_field(sink, Field::when_set("os_error"), error.os_error.is_some(), |sink| {
                 emit_scalar(sink, Scalar::I64(i64::from(error.os_error.expect("present errno"))));
@@ -2897,17 +2897,6 @@ fn structural_coverage_label(reason: crate::engine_contract::CoverageReason) -> 
         crate::engine_contract::CoverageReason::Cancelled => "cancelled",
         crate::engine_contract::CoverageReason::Inaccessible => "inaccessible",
         crate::engine_contract::CoverageReason::Failed => "failed",
-    }
-}
-
-fn issue_kind_label(kind: IssueKind) -> &'static str {
-    match kind {
-        IssueKind::Permission => "permission",
-        IssueKind::Disappeared => "disappeared",
-        IssueKind::InvalidMetadata => "invalid_metadata",
-        IssueKind::ResourceBudget => "resource_budget",
-        IssueKind::ObservationGap => "observation_gap",
-        IssueKind::ProviderFailure => "provider_failure",
     }
 }
 
