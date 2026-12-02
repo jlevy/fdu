@@ -120,6 +120,12 @@ CLASSES: dict[str, DivergenceClass] = {
             "the tool does not count",
         ),
         DivergenceClass(
+            "modeline",
+            "population",
+            "tool",
+            "fdu identifies a file by an editor modeline that the other tool does not read",
+        ),
+        DivergenceClass(
             "extension-unknown-to-tool",
             "population",
             "tool",
@@ -172,6 +178,18 @@ CLASSES: dict[str, DivergenceClass] = {
             "tool",
             "a quote inside a JavaScript or TypeScript regular expression literal opens a "
             "string in a tool that does not read regular expressions",
+        ),
+        DivergenceClass(
+            "quote-in-nested-template",
+            "lines",
+            "tool",
+            "a quote in a nested JavaScript template keeps a peer's string open past its end",
+        ),
+        DivergenceClass(
+            "comment-in-heredoc",
+            "lines",
+            "tool",
+            "a peer counts a line of shell here-document body text starting with # as a comment",
         ),
         DivergenceClass(
             "blank-in-string",
@@ -447,6 +465,8 @@ def population_class(
     if fdu_type and tool_language is None:
         if fdu_source == "shebang":
             return "shebang-script"
+        if fdu_source == "modeline":
+            return "modeline"
         if fdu_source == "extension":
             return "extension-unknown-to-tool"
         return None
@@ -877,6 +897,28 @@ def _regex_quote(diff: FirstDiff) -> bool:
     )
 
 
+_NESTED_TEMPLATE_QUOTE = re.compile(r"`[^`\n]*\$\{[^`\n]*`[^`\n]*['\"][^`\n]*`[^}\n]*\}[^`\n]*`")
+_HEREDOC = re.compile(r"(?<!<)<<-?\s*(?P<quote>['\"]?)[A-Za-z_][A-Za-z_0-9]*(?P=quote)")
+
+
+def _nested_template_quote(diff: FirstDiff) -> bool:
+    return (
+        diff.fdu_class == "blank"
+        and diff.tool_class == "code"
+        and not diff.text.strip()
+        and bool(_NESTED_TEMPLATE_QUOTE.search(_window_lines(diff)[0]))
+    )
+
+
+def _comment_in_heredoc(diff: FirstDiff) -> bool:
+    return (
+        diff.fdu_class == "code"
+        and diff.tool_class == "comment"
+        and diff.text.lstrip().startswith("#")
+        and bool(_HEREDOC.search(_window_lines(diff)[0]))
+    )
+
+
 def _code_after_close(diff: FirstDiff) -> bool:
     if diff.fdu_class != "code" or diff.tool_class != "comment":
         return False
@@ -909,6 +951,13 @@ RULES: tuple[Rule, ...] = (
     ("docstring-as-comment", frozenset({"python"}), frozenset({"scc"}), _docstring),
     ("doc-comment-markdown", frozenset({"rust"}), frozenset({"tokei"}), _doc_comment_markdown),
     ("quote-in-regex", frozenset({"javascript", "typescript"}), None, _regex_quote),
+    (
+        "quote-in-nested-template",
+        frozenset({"javascript", "typescript"}),
+        None,
+        _nested_template_quote,
+    ),
+    ("comment-in-heredoc", frozenset({"shell"}), None, _comment_in_heredoc),
     ("code-after-close", None, frozenset({"tokei"}), _code_after_close),
     ("blank-in-string", None, None, _blank_in_string),
 )
@@ -999,10 +1048,16 @@ def cache_check(corpus: Path, fdu: str, cache_dir: Path, json_path: Path | None)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if any(cache_dir.iterdir()):
         raise SystemExit(f"{cache_dir} is not empty; the check needs an empty cache")
-    arms = {"gitignore read": [], "gitignore off": ["--no-gitignore"]}
+    arms = {
+        "gitignore read": ("controls", []),
+        "gitignore off": ("no-controls", ["--no-gitignore"]),
+    }
     failures: list[str] = []
     outcome: dict[str, list[dict[str, object]]] = {}
-    for arm, extra in arms.items():
+    for arm, (scope, extra) in arms.items():
+        # Answer reuse across compatible scopes is valid. Each experiment needs its own
+        # empty cache so the first cached run proves it populates one.
+        scope_cache = cache_dir / scope
         base = [fdu, "--view=code", "--format=json", "--quiet", *extra]
         steps = (
             ("cold", [*base, "--analyze=code", "--cache=off"], "scanned"),
@@ -1014,7 +1069,7 @@ def cache_check(corpus: Path, fdu: str, cache_dir: Path, json_path: Path | None)
         cold_text: str | None = None
         rows: list[dict[str, object]] = []
         for label, argv, expected in steps:
-            text = run([*argv, "--cache-dir", str(cache_dir), "."], cwd=corpus).decode()
+            text = run([*argv, "--cache-dir", str(scope_cache), "."], cwd=corpus).decode()
             source = content_source_of(text)
             document = json.loads(text)
             code = document["reports"][0]["code"]
@@ -1153,6 +1208,7 @@ def self_test() -> int:
     assert found["shell"].differing == [("run", "shebang-script", "shell", None)]
     assert found["c"].differing == [("x.h", "tool-other-language", "c", "C++ Header")]
     assert ("m.inl", "extension-unknown-to-fdu", None, "C++ Header") in found["cpp"].differing
+    assert population_class("script.inc", "rust", "modeline", None) == "modeline"
     assert "css" not in found, "a language fdu does not count is not compared"
     ts = compare_language("typescript", "tokei", found["typescript"], fdu_files, tool_files)
     assert ts.differing_files == ["a.ts"] and ts.equal_files == 1
@@ -1215,6 +1271,17 @@ def self_test() -> int:
     assert attribute(rule("//!", "comment", "none"), "rust", "tokei") == "doc-comment-markdown"
     assert attribute(rule("///", "comment", "blank"), "rust", "tokei") == "doc-comment-markdown"
     assert attribute(rule("", "code", "blank"), "typescript", "scc") == "blank-in-string"
+
+    nested_quote = "return `x${f(`'quote'`)}y`;"
+    assert attribute(rule("", "blank", "code", nested_quote), "javascript", "scc") == (
+        "quote-in-nested-template"
+    )
+    assert attribute(
+        rule("# Data.", "code", "comment", "cat <<'EOF'\n# Data."), "shell", "scc"
+    ) == ("comment-in-heredoc")
+    assert attribute(
+        rule("# Comment", "code", "comment", "grep x <<<c\n# Comment"), "shell", "scc"
+    ) == ("UNATTRIBUTED")
     assert attribute(rule("\f", "blank", "code"), "c", "scc") == "form-feed"
     assert attribute(rule("x = 1", "code", "comment"), "python", "tokei") == "UNATTRIBUTED"
     for opener in (
