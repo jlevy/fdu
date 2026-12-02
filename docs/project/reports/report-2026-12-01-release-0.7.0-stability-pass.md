@@ -116,9 +116,11 @@ for pdu and GNU `du -l` when bracketed separately.
 These runs cleared the peer-size differences in the repeat measurements.
 The exact contributions to the earlier live-tree differences were not measured.
 
-The comparator still counted one interrupted fdu read in the full-Library repeat.
+The full-Library comparison still failed on the repeat because the comparator counted
+one interrupted fdu read.
 In both runs that reported an interruption, the affected reading listed the same 64
-unreadable paths as every other fdu reading and omitted the same 451 details.
+unreadable paths as every other fdu reading.
+Each reading reported 451 omitted errors.
 The independent metadata walk also marked those 64 paths unreadable.
 The interruption changed one diagnostic reason while the visible refusal coverage stayed
 the same. The original failed comparison and the more specific repeat results are both
