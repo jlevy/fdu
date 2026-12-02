@@ -163,12 +163,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exhaustive match over `Error`, `ReadProjection`, `ProjectionResult`, `ChangeOutcome`,
   `RowShape`, `IssueKind`, `query::ViewSpec`, `query::Section`, `query::MetricGroup`, or
   `query::TreeOmissionReason` needs a wildcard arm.
-  Every `ReadProjection` is still built as written except `Lookup` and `Continue`, which
-  are built with `ReadProjection::lookup(path)` and
-  `ReadProjection::continue_from(continuation, page)`; those two, `ChangeOutcome`’s
+  Every `ReadProjection` is still built as written except `Lookup`, `Tree`, and
+  `Continue`, which are built with `ReadProjection::lookup(path)`,
+  `ReadProjection::tree(path, depth, include_ignored, page)`, and
+  `ReadProjection::continue_from(continuation, page)`; those three, `ChangeOutcome`’s
   `Changes` and `Reset`, and `Section`’s `Tree`, `Extensions`, `Metrics`, and `Files`
-  are matched with `..`. `EntryValue`, `ChangePoll`, `query::FileRow`,
-  `query::TreeNode`, `query::TreeTotal`, `query::TreeOmission`, and
+  are matched with `..`. `EntryValue`, `TreePage`, `FlatPage`, `ChangePoll`,
+  `query::FileRow`, `query::TreeNode`, `query::TreeTotal`, `query::TreeOmission`, and
   `query::TreeDisplayLimits` are read outside the engine and built only by it, and
   `query::TreeRemainder` only by it or `TreeRemainder::from_tree`. `Impact`, `RollUp`,
   `RollUpSummary`, `query::SummaryRow`, `query::IgnoredTally`, and `query::EntryTotals`

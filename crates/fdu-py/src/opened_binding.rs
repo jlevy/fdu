@@ -386,7 +386,7 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
                 Some(value) => value.extract::<bool>()?,
                 None => true,
             };
-            Ok(ReadProjection::Tree { path: path()?, depth, include_ignored, page: page()? })
+            Ok(ReadProjection::tree(path()?, depth, include_ignored, page()?))
         }
         "flat" => {
             let selection =

@@ -1001,9 +1001,12 @@ pub enum Knowledge<T> {
 ///
 /// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
 /// change: a match outside this crate carries a wildcard arm, and every variant is still
-/// built as written. [`Self::Lookup`] and [`Self::Continue`] are non-exhaustive too, so a
-/// field either gains later is an additive change: code outside the engine builds them
-/// with [`Self::lookup`] and [`Self::continue_from`], and matches them with `..`.
+/// built as written. [`Self::Lookup`], [`Self::Tree`], and [`Self::Continue`] are
+/// non-exhaustive too, so a field one gains later, such as a tree page's row shape, is an
+/// additive change: code outside the engine builds them with [`Self::lookup`],
+/// [`Self::tree`], and [`Self::continue_from`], and matches them with `..`. A later field
+/// is set through a new constructor that takes it, since outside this crate a built
+/// variant has no field to assign.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ReadProjection {
@@ -1021,6 +1024,9 @@ pub enum ReadProjection {
         path: PathBuf,
     },
     /// Return one page of portable descendants, level by level to `depth`.
+    ///
+    /// Built outside the engine with [`Self::tree`].
+    #[non_exhaustive]
     Tree {
         /// Directory relative to the opened root.
         path: PathBuf,
@@ -1079,6 +1085,17 @@ impl ReadProjection {
         Self::Lookup { path: path.into() }
     }
 
+    /// One page of `path`'s descendants to `depth` levels, bounded by `page`, traversing
+    /// the ignored partition only when `include_ignored` is set ([`Self::Tree`]).
+    pub fn tree(
+        path: impl Into<PathBuf>,
+        depth: crate::query::Bound,
+        include_ignored: bool,
+        page: PageRequest,
+    ) -> Self {
+        Self::Tree { path: path.into(), depth, include_ignored, page }
+    }
+
     /// Resume the page chain `continuation` names, bounded by `page` ([`Self::Continue`]).
     pub const fn continue_from(continuation: ContinuationId, page: PageRequest) -> Self {
         Self::Continue { continuation, page }
@@ -1102,7 +1119,11 @@ pub struct ReadDiagnostics {
 }
 
 /// One structural page of a directory's descendants, to the requested depth.
+///
+/// Non-exhaustive, so a later field, such as the version the page was read at, is an
+/// additive change: code outside the engine reads its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct TreePage {
     /// Directory whose descendants are listed.
     pub directory: EntryValue,
@@ -1130,7 +1151,11 @@ pub enum RowShape {
 }
 
 /// One portable flat-entry page.
+///
+/// Non-exhaustive, so a later field, such as the version the page was read at, is an
+/// additive change: code outside the engine reads its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct FlatPage {
     /// Rows in complete canonical POSIX-relative UTF-8 byte order.
     pub rows: Vec<EntryValue>,
