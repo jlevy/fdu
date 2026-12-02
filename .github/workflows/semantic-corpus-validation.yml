@@ -118,7 +118,7 @@ jobs:
               failed=1
               continue
             fi
-            for peer in scc tokei15; do
+            for peer in scc tokei14 tokei15; do
               python3 -IB "$script" firstdiff "$out" --corpus "$root" --tool "$peer" \
                 2>&1 | tee "$out/firstdiff-$peer.log" || failed=1
             done
