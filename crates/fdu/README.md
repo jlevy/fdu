@@ -10,15 +10,8 @@ It walks a tree on several threads through each platform’s native directory in
 [performance measurements](https://github.com/jlevy/fdu/blob/main/docs/performance-measurements.md)
 compares it with other tools by build, platform, and tree.
 
-This crate is the `fdu` command line.
-It is also a library that re-exports the whole
-[`fdu-core`](https://crates.io/crates/fdu-core) engine, so there is one name to know for
-installing the tool and for depending on it.
-
-**Status:** 0.x. A new minor release may change the Rust API, the Python API, or the
-command line;
-[the release process](https://github.com/jlevy/fdu/blob/main/docs/project/guides/release-process.md)
-states the compatibility rules.
+The `fdu` crate provides the command line and re-exports the
+[`fdu-core`](https://crates.io/crates/fdu-core) Rust API.
 
 ## Set Up with Any Coding Agent
 

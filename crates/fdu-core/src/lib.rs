@@ -1,63 +1,41 @@
-//! **fdu** — a fast, incremental file roll-up engine.
+//! Scan a directory tree and query each directory’s size, file count, recency, and file
+//! types. Request content analysis to include line or document metrics.
 //!
-//! fdu answers, for any directory in a tree: how big is it, how many files does it hold,
-//! what changed most recently, and what kinds of files live in it — hierarchically, for
-//! every directory at once, from a single walk.
+//! # Quick Start
 //!
-//! # The shape: three artifacts, one contract
-//!
-//! 1. **The index** ([`Index`]) — the in-memory hierarchical structure: entry
-//!    records plus per-directory roll-up state.
-//! 2. **The snapshot** ([`snapshot`]) — that index, serialized.
-//! 3. **The change contract** ([`Observation`] and [`Commit`]) —
-//!    producers submit verified observations; the index commits clocked effective
-//!    changes.
-//!
-//! Everything else is a producer of observations or a consumer of exact commits. The
-//! walker establishes a baseline from upsert observations; the reconciler submits the
-//! conditional diff between indexed state and reality; the watch layer submits verified,
-//! coalesced observations. The index arbitrates them and re-rolls its reducers; a change
-//! feed consumes exact effective changes and state transitions from [`Commit`].
-//!
-//! A deliberate consequence: **watching is not tied to the roll-up logic.** The index
-//! knows `apply(Observation)` and nothing about filesystem events, so a batch scan, a test
-//! feeding synthetic observations, and a live watcher are indistinguishable to it.
-//!
-//! # Freshness is a ladder, not a set of alternatives
-//!
-//! [`open`] is the conservative, blocking entry point: it loads a compatible snapshot,
-//! reconciles the configured filesystem scope, and only then returns. It does not serve
-//! the loaded baseline concurrently. Applications that want that model can own an
-//! [`IndexHandle`], call the applying reconciliation APIs, and inspect [`Freshness`]
-//! while readers continue between short write batches. With the `watch` feature,
-//! `watch::Watcher::apply_next` verifies event hints and closes invalidations through
-//! subtree reconciliation; neither `open` nor the Python binding starts it implicitly.
-//! [`OpenedIndex`] is the additive long-lived owner: its clones share one live identity,
-//! cancellation domain, index, and joined shutdown. A cloned [`Index`] remains a
-//! detached image and never inherits that authority.
+//! [`open`] checks the filesystem before returning an [`Index`] for repeated queries.
+//! It can reuse a compatible snapshot. The default scope reads `.gitignore` files.
 //!
 //! ```no_run
-//! use fdu_core::{CachePolicy, open};
+//! use fdu_core::content::AnalysisSet;
 //! use fdu_core::query::{Basis, Delivery, Scope};
-//! use std::path::Path;
+//! use fdu_core::{open, CachePolicy};
 //!
-//! let basis = Basis { root: Path::new(".").into(), scope: Scope::default(), content: Default::default() };
-//! let (index, report) = open(&basis, &Delivery::new(CachePolicy::Auto, None))?;
-//! let total = index.total();
-//! println!("{} files, {} bytes ({:?})", total.files, total.bytes, report.path_taken);
-//! # Ok::<(), fdu_core::Error>(())
+//! fn main() -> fdu_core::Result<()> {
+//!     let basis = Basis {
+//!         root: ".".into(),
+//!         scope: Scope::default(),
+//!         content: AnalysisSet::NONE,
+//!     };
+//!     let delivery = Delivery::new(CachePolicy::Auto, None);
+//!     let (index, _) = open(&basis, &delivery)?;
+//!     let total = index.total();
+//!     println!("{} files, {} bytes", total.files, total.bytes);
+//!     Ok(())
+//! }
 //! ```
 //!
-//! # Build features
+//! # Choosing an API
 //!
-//! - `watch` — the OS-native watch layer.
+//! - Use [`prepare_report`] to prepare a one-shot report.
+//! - Use [`open`] to load an index before querying it. Set [`Basis::content`](query::Basis::content)
+//!   to request analysis and read the totals through [`Index::content_rollup`].
+//! - Use [`OpenedIndex`] to query a tree during discovery or to refresh it later.
+//!   Enable the `watch` build feature if you need native filesystem notifications.
+//!   Request observation through [`OpenOptions`].
 //!
-//! `fdu-core` has no default build features. The command and Python packages opt into
-//! watch, while embedding consumers can retain the smaller one-shot engine.
-//!
-//! `.gitignore` handling is not a build feature: it has no dependency, so it is always
-//! compiled in, and whether a scan reads control files is decided at runtime by
-//! [`ScanConfig::read_controls`].
+//! The [engine architecture](https://github.com/jlevy/fdu/blob/main/docs/project/architecture/fdu-engine-architecture.md)
+//! describes snapshots, freshness, and how observations update the index.
 
 pub mod admission;
 pub mod cache;
@@ -80,11 +58,7 @@ mod stored_state;
 #[cfg(test)]
 mod test_support;
 
-/// The crate README's Rust examples, compiled and run as doctests.
-///
-/// crates.io shows the README as this crate's front page, so its examples are the first
-/// code a reader copies. Nothing compiled them, and they kept naming an `AnalysisProfile`
-/// type for a release after the content axis became `AnalysisSet`.
+/// The crate README’s Rust examples, compiled and run as doctests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
