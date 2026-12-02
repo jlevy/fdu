@@ -367,6 +367,7 @@ $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 
         "complete": true,
         "age_ns": [AGE_NS],
         "time_at": "[RFC3339]",
+        "classification": null,
         "truncated": true,
         "omissions": [
           {"reason": "rows", "entries": 5, "files": 6, "bytes": 141, "allocated": [ALLOCATED]}
@@ -387,6 +388,7 @@ $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 
             "complete": true,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": null,
             "truncated": true,
             "omissions": [
               {"reason": "depth", "entries": 1, "files": 1, "bytes": 128, "allocated": [ALLOCATED]}
@@ -489,6 +491,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
         "complete": false,
         "age_ns": null,
         "time_at": null,
+        "classification": null,
         "truncated": false,
         "omissions": [],
         "children": [
@@ -507,6 +510,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "markdown",
+              "family": "prose",
+              "source": "extension",
+              "confidence": "certain",
+              "flags": {"generated": false, "vendored": false, "documentation": true}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -526,6 +536,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "make",
+              "family": "code",
+              "source": "exact_filename",
+              "confidence": "certain",
+              "flags": {"generated": false, "vendored": false, "documentation": false}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -545,6 +562,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "unknown",
+              "family": "unknown",
+              "source": "unknown",
+              "confidence": "heuristic",
+              "flags": {"generated": false, "vendored": false, "documentation": false}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -564,6 +588,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
@@ -583,6 +608,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
@@ -602,6 +628,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
