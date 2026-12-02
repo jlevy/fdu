@@ -5,7 +5,7 @@ title: "Plan: code structure from fdu-owned scanners (design review)"
 kind: task
 status: in_progress
 priority: 2
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -17,7 +17,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:38.507Z
-updated_at: 2026-12-02T18:52:57.647Z
+updated_at: 2026-12-02T19:22:36.471Z
 started_at: 2026-12-02T07:37:17.923Z
 ---
 The plan is docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, landed as a Draft by PR #229 (the base of stack 240). Close this bead when the external design review approves the plan, after its open questions are answered or deferred in the plan itself, in a small change of its own that marks the plan approved; #229 does not close it. Until then, layer 4 and above (from fdu-7osi) do not start; phase 1 work that needs nothing from the review (fdu-e1nf, fdu-l3eo, fdu-mla0, fdu-ew7q) may. The review waits on nothing else: the harness (fdu-mxr2) grades scanners that come after it, the cache work (fdu-mla0) is a prerequisite of fdu-7osi rather than of the review, and the semantic-join spikes (fdu-q4hv, fdu-3nno) no longer gate the schema, since the plan fixes the key, positions, and edge granularity from the scanners' own output (research recommendation 4 is superseded).
@@ -35,3 +35,9 @@ Early syntax oracle probes supplied two concrete fixture requirements. CPython 3
 #244 now ends at 7d479b83 and #247 at be576ed8. Real peer tests found that a pure bisection could skip a nearby reproducing window. The harness now checks the nearest eight starts before falling back to bisection. With scc 4.1.0 and tokei 14.0.0, the pinned tbd file resolves to quote-in-regex at line 142, and the four-file sample also confirms Rust doc-comment-markdown and both fdu and Metabrowser Python docstring-as-comment. The published 0.7.0 wheel and CLI agree on all three languages in the sample, and the cache check passes with and without ignoring. These spot checks leave the full branch build and four-corpus run open.
 
 Metabrowser #1009 (step 0.2) passes CI and remains draft. Its conformance registry expresses provider semantics. The first semantic handoff is the fdu.report/14 row contract from #247: additive all/unignored metrics, separately pooled estimates, classification, and a bounded type mix with exact others. Send the contract and parity evidence once the FDU layer lands. The standalone graph is later.
+
+Hosted run https://github.com/jlevy/fdu/actions/runs/46946047698 built #244 at 7d479b834 and compared 14,266 tracked files with tokei 14.0.0 and 15.0.0 and scc 4.1.0. The wheel matched the CLI on 16 languages and all 40 cached outputs matched cold. The four provenance failures came from cache sharing between ignore modes. #244 at 5f35bff4 isolates those histories and adds verified modeline, heredoc, and nested-template peer attributions. The exact rerun is https://github.com/jlevy/fdu/actions/runs/46950524722. #247 includes that change at f4832b90. Current individual and stack guides resolve in Metabrowser.
+
+For the pinned Metabrowser Mermaid windows, Oxc 0.95.0 confirms raw template text in chunk-CPAW7BRR.mjs:177, chunk-SVHOGJPR.mjs:39, and chunk-VLFMOWSA.mjs:34. It confirms actual block comments in chunk-CPAW7BRR.mjs:322 and mermaid.esm.min.mjs:11. Tokei disagrees with the verified FDU classifications at the first and third raw-text windows. scc disagrees with FDU at line 322, both peer tools do so at line 11, and FDU is wrong at chunk-SVHOGJPR.mjs:39. The three-line reduction in fdu-x189 also fails latest published 0.7.0. The oracle observations explain the reported line windows, without asserting every line in the affected files was audited.
+
+The independent design readiness review found no new blocker within the plan once its gates are met. Layer 4 still needs the explicit design disposition, content API transition, and the TypeScript/oxc prototype. Before contract freeze, complete the cross-language fixture expectations, isolated empty-sink checks, and CPython storage measurements for the fixed caps. The planned deferred edge kinds and serving mode stay deferred.
