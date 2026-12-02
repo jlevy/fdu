@@ -119,7 +119,8 @@ born non-exhaustive never needs it.
   nothing outside the crate can build it otherwise; a non-exhaustive enum still lets
   callers build each of its variants.
   A field added later to such a variant is set through a new constructor that takes it:
-  outside the crate a built variant has no field to assign, as a request struct does.
+  outside the crate a built variant’s field is reached only through a pattern
+  (`if let … = &mut`), never assigned by name as a request struct’s is.
 - A returned value, and an enum that gains variants, is non-exhaustive, as is each of
   its variants with named fields that a later field may extend.
 - A list of an enum’s values is a slice (`ViewSpec::ALL`), not an array, whose length is

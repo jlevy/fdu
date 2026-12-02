@@ -1032,8 +1032,8 @@ pub enum Knowledge<T> {
 /// non-exhaustive too, so a field one gains later, such as a tree page's row shape, is an
 /// additive change: code outside the engine builds them with [`Self::lookup`],
 /// [`Self::tree`], and [`Self::continue_from`], and matches them with `..`. A later field
-/// is set through a new constructor that takes it, since outside this crate a built
-/// variant has no field to assign.
+/// is set through a new constructor that takes it: outside this crate a built variant's
+/// field is reached only through a pattern (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ReadProjection {
