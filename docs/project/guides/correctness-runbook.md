@@ -218,6 +218,38 @@ dataless files that a read can materialize — is tracked separately as `fdu-q09
 
 ### Last Recorded Run
 
+The 0.7.0 stability pass on 2026-12-01 tested commit
+`6a0d9af2815c22357b1f7f2f74c2fff927e4324b` (tree
+`a597f938a6115bcd819a9673fd62d2cee369e0de`). The verified
+`fdu-0.7.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.7.0`. The
+host was a bare-metal Apple Silicon Mac running macOS 26.5.2 on APFS. All runs were
+unprivileged and each case used a fresh cache directory.
+
+The refusal tree held 14 kinds and the served tree held 13. Both omitted `chardev`,
+`blockdev`, and `non-utf8-name`. There were 30 cases in each tree and 72 cross-warm
+pairs.
+
+| Pass | Result |
+| --- | --- |
+| `--refusals-only`, refusal tree, as an unprivileged user | 30 of 30 cases partial and withheld; 0 answer mismatches, 0 mechanism failures, 0 stale reference instants; exit status 0 |
+| `warm_cold.py`, complete tree | 30 of 30 served `cache_only` and labelled `stale`; 0 answer mismatches, 0 mechanism failures, 0 stale reference instants; exit status 0 |
+| `cross_warm.py`, complete tree | 72 of 72 pairs matched the cold answer; 0 violations; exit status 0 |
+
+Each pass was checked by breaking it:
+
+- **No snapshot stored.** A wrapper turned `--cache on` into `--cache off`:
+  `warm_cold.py` exited 1, 30 of 30 cases caught (21 `NO-SNAPSHOT`, 9 `NOT-WARM`);
+  `cross_warm.py` exited 1, 17 of 17 same-analyzer pairs `NOT-WARM`.
+- **Partial answer stored.** A wrapper answered `--stale-ok` with the cold output
+  relabeled `cache_only`: `warm_cold.py --refusals-only` exited 1, 30 of 30 cases
+  `PARTIAL-STORED`.
+
+The
+[0.7.0 stability report](../reports/report-2026-12-01-release-0.7.0-stability-pass.md)
+records each case.
+
+### Previous Run: 0.6.0 Release on Linux
+
 The 0.6.0 release pass tested release commit `4450be7e58b1e87a3d2b0fc8ffc0e8646e5b7a09`
 (tree `2d4612556db40fae7fc7cba10f55e42434c5650d`), the merge of
 [#213](https://github.com/jlevy/fdu/pull/213), in two runs on one host on 2026-11-12,
@@ -283,8 +315,8 @@ failures, and 0 stale reference instants.
 The refusal pass and the deliberate breaks were not run.
 This sandbox gives even `nobody` read access to a mode-000 file, so no user there can
 experience a refusal; the next release’s `make release-stability` runs both.
-The 0.6.0 release pass ran both, unprivileged, as
-[Last Recorded Run](#last-recorded-run) records.
+The [0.6.0 release pass](#previous-run-060-release-on-linux) ran both as an unprivileged
+user.
 
 On 2026-11-11, the same pull request’s fixes for its review F were checked the same way,
 in the same regime, at a build of `e2f451e7` with four cases added for one report time:
