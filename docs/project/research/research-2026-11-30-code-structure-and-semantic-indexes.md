@@ -18,7 +18,8 @@ The findings and options below are kept as researched.
 ## Overview
 
 fdu counts files, bytes, and code, comment, and blank lines per file and per directory,
-for 15 languages. This brief asks how to go up a level, for two use cases:
+for 15 languages, 16 once the plan’s first layer adds Lean.
+This brief asks how to go up a level, for two use cases:
 
 1. **Treemap-ready rollups.** Every directory and file with its file count, bytes, and
    code lines, exported compactly enough that another program can draw a treemap sized
@@ -371,10 +372,12 @@ minimum Rust was 1.85 when this brief was written and is 1.100 since PR #236
 (`fdu-otdl`), a maintainer decision of 2026-11-30 made for reasons beyond this brief.
 At 1.100 every front end above fits, including tree-sitter 0.27 (Rust 1.90),
 `oxc_resolver` (1.95), and tsrs (1.100), so the minimum version no longer constrains
-placement. The gates still do: `make msrv` and CI’s minimum-Rust job run
-`cargo check --all-features --target x86_64-pc-windows-msvc` from a non-Windows host,
-and `make cross-lint` checks five targets, on the stated property that checking needs no
-toolchain for the other platforms.
+placement.
+The gates still do: `make cross-lint` checks five targets from one host, among
+them `x86_64-pc-windows-msvc` and `i686-unknown-linux-gnu`, on the stated property that
+checking needs no toolchain for the other platforms, and the release stability pass
+requires every one of them.
+(PR #236 also removed the separate `make msrv` gate and CI’s minimum-Rust job.)
 Review A probed a scratch crate whose build script compiles one C file with `cc`:
 `cargo check` passed for the macOS targets and failed for `x86_64-pc-windows-msvc` (no
 `lib.exe`) and `i686-unknown-linux-gnu` (no cross `gcc`). No C is compiled anywhere in
@@ -383,10 +386,11 @@ The native front ends do not have this problem.
 Resolving `oxc_parser`, `oxc_semantic`, and `oxc_allocator` 0.161.0,
 `ruff_python_parser` 0.0.23, and `ra_ap_syntax` 0.0.369 together gives 142 crates with
 no `cc`, `cmake`, `bindgen`, or `-sys` crate among them, so they are pure Rust.
-129 of those 142 are not in fdu’s lock file, which holds 80 crates today; 15 are oxc’s
-and 11 ruff’s or rust-analyzer’s. Their minimums also keep climbing (ruff’s parser went
-from 1.97 to 1.98 at 0.0.23), so fdu either raises its own minimum in step or holds a
-front end at an older release.
+129 of those 142 were not in fdu’s lock file, which held 79 crates.io versions when this
+was measured and holds 70 since `main` was merged in; 15 are oxc’s and 11 ruff’s or
+rust-analyzer’s. Their minimums also keep climbing (ruff’s parser went from 1.97 to 1.98
+at 0.0.23), so fdu either raises its own minimum in step or holds a front end at an
+older release.
 
 **Size.** A probe that calls each front end on real files, built with fdu’s release
 profile (fat LTO, one codegen unit, stripped) on macOS arm64, measured what each adds to
@@ -406,7 +410,10 @@ The command line would grow from about 4.9 to 7.7 MB and the Python module from 
 4.2 to 6.9 MB, a 55–65% increase that is small in absolute terms; a wheel download would
 grow from about 2.2 to 3.5 MB. These are floors: the extractor’s own visitors and tables
 add to them. The crate sources a Rust consumer downloads add 137 crate versions and 16.8
-MB compressed, against fdu’s 83 versions and about 21 MB today.
+MB compressed, against the 79 crates.io versions and about 21 MB in fdu’s lock file when
+this was measured. Each clean build ran once, and all three front ends together built
+faster than oxc alone, so the build times give the order of a minute per front end, not
+a measured marginal cost.
 The combined build was not measured; expect fdu’s clean build and the `make check` gate
 to grow substantially, since the final LTO link runs on one codegen unit.
 
@@ -832,10 +839,11 @@ its own build feature, or in the sibling tool, for the languages after them.
   rust-analyzer), 129 crates new to fdu, each pinned exactly.
   Their minimum Rust keeps rising, so every upgrade may also move fdu’s minimum.
   It adds about 2.8 MB to every binary and Python wheel that enables it, 137 crate
-  versions to the build, and 78 s of clean release build on its own.
-- The tree-sitter variant brings the first C into the workspace, which `make msrv` and
-  `make cross-lint` cannot check without cross C toolchains, and C scanners run over
-  untrusted files.
+  versions to the build, and about a minute of clean release build on its own (65 to 84
+  s per front end in single runs).
+- The tree-sitter variant brings the first C into the workspace, which `make cross-lint`
+  and the release stability pass cannot check without cross C toolchains, and C scanners
+  run over untrusted files.
 - The 14-day cool-off keeps them about two weeks behind upstream at all times.
 - Syntactic edges are name-matched, so call graphs are approximate in both variants,
   though `oxc_semantic` resolves references within a file.
@@ -853,9 +861,10 @@ its own build feature, or in the sibling tool, for the languages after them.
 language, uniform output, and every new language costs a grammar and a query file.
 It gives up oxc’s scoped references and accuracy, Python docstrings without custom
 queries, and possibly speed: tree-sitter’s throughput is unpublished.
-With the minimum at 1.100, the native variant is the only one that passes every gate
-this repository runs, so it is the default for the required languages, subject to the
-spike’s speed, memory, and recall figures.
+With the minimum at 1.100, the native variant is, inferred from its dependency list, the
+only one that passes every gate this repository runs; no branch wiring it in has shown
+it. So it is the default for the required languages, subject to the spike’s speed,
+memory, and recall figures.
 
 ### Option C: Delegate Structure to Language Servers
 
@@ -966,7 +975,7 @@ weekly breaking releases, and whole-file memory are paid on every build and ever
 ## Recommendations
 
 These were the research’s recommendations before the decision for
-[Option F](#option-f-fdu-owned-streaming-scanners); 5 and 6 are superseded by the
+[Option F](#option-f-fdu-owned-streaming-scanners); 4, 5, and 6 are superseded by the
 [plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md), which keeps the
 others’ order: rows, Lean, and the per-analyzer cache first, then the scanners, then
 edges and export. In order, each with the case against it:
@@ -1001,14 +1010,19 @@ edges and export. In order, each with the case against it:
    resolution at all. *Against:* it front-loads the path users will reach last.
    Indexes need a configured, buildable project and go stale, while fdu’s value is an
    answer with no setup, and outlines and docstrings, half the structure goal, need no
-   resolution.
+   resolution. *Superseded:* the plan fixes the key, the positions, and the edge
+   granularity from what its own scanners emit, which needs no index:
+   path-plus-descriptor keys, line ranges, and edges aggregated per source, target, and
+   kind. Semantic joins then upgrade edges the scanners already wrote, marked
+   `via: semantic`, so neither spike blocks the schema, and both sit outside the plan’s
+   stack.
 5. **Measure the front ends with the gates as an exit criterion** (`fdu-mxr2`): marginal
    wall time through fdu’s content pipeline end to end (a cold `--analyze=code` run here
    read content at 41–61 MiB/s across workers, against the counter’s 156 MB/s
    single-thread kernel figure), peak memory per file, recall against a hand-checked
    sample, structure-record bytes per source megabyte against the sidecar caps, build
-   time, and binary size, with each placement wired into a branch where `make check`,
-   `make msrv`, and `make cross-lint` must pass.
+   time, and binary size, with each placement wired into a branch where `make check` and
+   `make cross-lint` must pass.
    It runs at the 1.100 minimum (`fdu-otdl`). *Against:* a five-parser benchmark is the
    most expensive item here; with tree-sitter failing the cross-target checks, it can
    narrow to the native front ends plus one tree-sitter grammar for comparison.
@@ -1115,8 +1129,9 @@ bead below except the semantic-join spikes and Metabrowser’s path:
 **Lean 4 support, `fdu-2h8m`:**
 
 - [ ] Classify Lean sources and Lake artifacts (`fdu-e1nf`).
-- [ ] Count Lean code, comment, and blank lines, with a differential against tokei and
-  scc on Mathlib (`fdu-l3eo`).
+- [ ] Count Lean code, comment, and blank lines, with a differential on Mathlib
+  (`fdu-l3eo`). Layer 1 ran tokei 14.0.0; scc was not run, which the plan’s open
+  questions take up.
 - [ ] Spike: read `.ilean` files for declarations, references, and imports, after
   measuring Mathlib’s `.ilean` set (`fdu-3nno`).
 - [ ] The Lean structure scanner (`fdu-labw`); it belongs to the structure tier and is
@@ -1127,28 +1142,35 @@ bead below except the semantic-join spikes and Metabrowser’s path:
 - [ ] Plan review: the
   [plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) (`fdu-zhcm`),
   open until an external design review approves it.
-- [ ] Every requested metric on every row (`fdu-ew7q`): the treemap use case, first.
 - [ ] Per-analyzer content record sets (`fdu-mla0`), so structure and line counts never
   evict each other.
-- [ ] Scanner oracle harness and speed budget (`fdu-mxr2`).
-- [ ] Structure scanners for Python, TypeScript and JavaScript, and Rust (`fdu-7osi`).
-- [ ] Entity tallies per kind on every row, with doc-comment lines (`fdu-a51g`,
-  `fdu-kxnb`).
-- [ ] The graph: directory, file, and entity nodes, containment, and in-file edges
+- [ ] Every requested metric on every row (`fdu-ew7q`): the treemap use case.
+- [ ] The scanner framework, the structure unit, and the Python scanner (`fdu-7osi`),
+  with entity tallies per kind on every row and doc-comment lines (`fdu-kxnb`,
+  `fdu-a51g`).
+- [ ] Scanner oracle harness and speed budget (`fdu-mxr2`), once there is a scanner to
+  grade.
+- [ ] The JavaScript and TypeScript scanner (`fdu-2bdl`).
+- [ ] The Rust scanner (`fdu-tloq`).
+- [ ] The graph view: directory, file, and entity nodes, containment, and in-file edges
   (`fdu-1a5s`).
-- [ ] The cross-file link pass, relationship edges, and the `imports` view (`fdu-qkpq`).
+- [ ] Configuration records, the cross-file link pass, relationship edges, and the
+  `imports` preset (`fdu-qkpq`).
 - [ ] Entity metrics such as function length and complexity, later (`fdu-twc0`).
-- [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`).
+- [ ] Spike: import SCIP indexes as semantic joins (`fdu-q4hv`), outside the plan’s
+  stack.
 - [x] Raise fdu’s minimum Rust to 1.100 (`fdu-otdl`), landed in PR #236; no longer
   needed by this work.
-- [ ] Field projection and the compact columnar format (`fdu-1blp`), after the symbol
-  and edge tables are measured; shares its column schema with `fdu-g20s`.
+- [ ] Field projection and the compact columnar format (`fdu-1blp`), after the graph’s
+  cross-file edges; shares its column schema with `fdu-g20s`.
 - [ ] Treemap and graph adapters: CodeCharta, flat `id`/`parent`, node-link
   (`fdu-gjdc`).
 - [ ] Metabrowser’s treemap through an opened root (`fdu-77wc`), with Metabrowser’s
-  provider plan.
+  provider plan; the plan’s open questions ask whether the graph reaches Metabrowser
+  this way.
 
-The row metrics, the Lean counter, and the additive counts can start now.
+The Lean counter, the per-analyzer cache, and the row metrics need nothing from the plan
+review; the scanners and the additive counts they produce wait on it.
 
 ## Methodology
 
