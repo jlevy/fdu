@@ -179,7 +179,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   does not report; iterate it by reference, or with `.iter().copied()` for values.
   `IssueKind::as_str` is each cause’s stable label, the one every surface prints, and
   `IssueKind::ALL` lists every cause.
-  Python is unchanged.
+  `Error::is_request_bound` says whether an error refuses a request outside one of the
+  engine’s `MAX_*` bounds, so a caller that maps errors can map a later bound without
+  naming it. Python is unchanged.
 
 - **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
   release `rust-toolchain.toml` pins and every CI job builds with.

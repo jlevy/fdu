@@ -40,6 +40,12 @@ create_exception!(fdu, ChangeCursorUnavailableError, OpenedIndexError);
 create_exception!(fdu, OpenedIndexLimitError, OpenedIndexError);
 
 fn opened_py_err(error: fdu_core::Error) -> PyErr {
+    // By the engine's classification rather than by name, so a bound the engine adds later
+    // raises `OpenedIndexLimitError` here too, as the README promises for every input
+    // bound, instead of falling through to the wildcard below (review B2 on #242).
+    if error.is_request_bound() {
+        return OpenedIndexLimitError::new_err(error.to_string());
+    }
     match error {
         fdu_core::Error::OpenedIndexClosed => OpenedIndexClosedError::new_err(error.to_string()),
         fdu_core::Error::OpenedIndexStopped => OpenedIndexStoppedError::new_err(error.to_string()),
@@ -51,15 +57,6 @@ fn opened_py_err(error: fdu_core::Error) -> PyErr {
         }
         fdu_core::Error::ChangeCursorUnavailable { .. } => {
             ChangeCursorUnavailableError::new_err(error.to_string())
-        }
-        fdu_core::Error::PriorityPathLimit { .. }
-        | fdu_core::Error::RefreshPathLimit { .. }
-        | fdu_core::Error::ReadProjectionLimit { .. }
-        | fdu_core::Error::PageRowLimit { .. }
-        | fdu_core::Error::PageWorkLimit { .. }
-        | fdu_core::Error::CountCapLimit { .. }
-        | fdu_core::Error::ReportViewLimit { .. } => {
-            OpenedIndexLimitError::new_err(error.to_string())
         }
         // A poisoned index belongs with the lifecycle and journal poison beside it: after a
         // panic under the index write guard, every operation on this root returns it.
@@ -1468,6 +1465,45 @@ mod tests {
             let exported = module.getattr("PanicException").expect("PanicException exported");
             assert!(raised.get_type().is(&exported), "raised {}", raised.get_type());
             assert!(raised.to_string().contains("injected native panic"), "{raised}");
+        });
+    }
+
+    /// Every request bound the engine refuses with raises `OpenedIndexLimitError`, which
+    /// `fdu.opened` re-raises under the same name, as the README promises for every input
+    /// bound. The binding maps them by the engine's `Error::is_request_bound`, a match with
+    /// no wildcard, so a bound added later raises it too once the engine classifies it,
+    /// rather than reaching `to_py_err`'s `RuntimeError` (review B2 on #242). The two
+    /// argument errors beside the bounds stay `ValueError`, which `fdu.opened` re-raises as
+    /// `InvalidArgumentError`.
+    #[test]
+    fn every_request_bound_raises_the_limit_error() {
+        use fdu_core::Error;
+        let bounds = [
+            Error::PriorityPathLimit { attempted: 2, limit: 1 },
+            Error::RefreshPathLimit { attempted: 2, limit: 1 },
+            Error::ReadProjectionLimit { attempted: 2, limit: 1 },
+            Error::PageRowLimit { attempted: 0, limit: 1 },
+            Error::PageWorkLimit { attempted: 0, limit: 1 },
+            Error::CountCapLimit { attempted: 0, limit: 1 },
+            Error::ReportViewLimit { attempted: 2, limit: 1 },
+        ];
+        let arguments =
+            [Error::TreeDepthZero, Error::JournalCapacityTooSmall { requested: 1, minimum: 2 }];
+        Python::initialize();
+        Python::attach(|py| {
+            let limit = py.get_type::<OpenedIndexLimitError>();
+            for error in bounds {
+                assert!(error.is_request_bound(), "{error:?}");
+                let message = error.to_string();
+                let raised = opened_py_err(error);
+                assert!(raised.get_type(py).is(&limit), "{message}: {}", raised.get_type(py));
+                assert_eq!(raised.value(py).to_string(), message);
+            }
+            for error in arguments {
+                assert!(!error.is_request_bound(), "{error:?}");
+                let raised = opened_py_err(error);
+                assert!(raised.get_type(py).is(py.get_type::<PyValueError>()), "{raised}");
+            }
         });
     }
 

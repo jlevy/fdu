@@ -2038,8 +2038,9 @@ impl Commit {
 /// Errors the engine can report.
 ///
 /// Non-exhaustive, so a later error, such as a new request bound's refusal, is an additive
-/// change: a match outside this crate names the errors it acts on and handles the rest as
-/// a group, as the Python binding does.
+/// change: a match outside this crate carries a wildcard arm. A surface that maps errors to
+/// classes of its own asks the engine's classification first, [`Self::is_request_bound`],
+/// so a later bound reaches the class every bound has rather than the wildcard's.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -2420,6 +2421,68 @@ pub enum Error {
 impl Error {
     pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io { path: path.into(), source }
+    }
+
+    /// Whether this error refuses a request outside one of the engine's public per-request
+    /// bounds, the `MAX_*` constants a caller sizes its requests from. The whole request is
+    /// refused and nothing is truncated; one within the limit the error names is not
+    /// refused for it.
+    ///
+    /// The engine classifies its own errors, in a match with no wildcard, so a bound added
+    /// later does not compile until it is classified here, and a surface that maps by this
+    /// class, as the Python binding's `OpenedIndexLimitError` does, maps it without naming
+    /// it (review B2 on #242). A tree page of zero levels and a journal budget below its
+    /// minimum are argument errors instead: neither has a `MAX_*` bound to size from.
+    pub const fn is_request_bound(&self) -> bool {
+        match self {
+            Self::PriorityPathLimit { .. }
+            | Self::RefreshPathLimit { .. }
+            | Self::ReadProjectionLimit { .. }
+            | Self::PageRowLimit { .. }
+            | Self::PageWorkLimit { .. }
+            | Self::CountCapLimit { .. }
+            | Self::ReportViewLimit { .. } => true,
+            Self::Io { .. }
+            | Self::PathEscapesRoot(_)
+            | Self::UnknownAncestry { .. }
+            | Self::InvalidControlPath(_)
+            | Self::Snapshot(_)
+            | Self::UnsupportedScanConfig(_)
+            | Self::ControlStateNotObserved
+            | Self::ControlLimitsOutsideScope { .. }
+            | Self::JournalCapacityTooSmall { .. }
+            | Self::ScanScopeMismatch { .. }
+            | Self::SubtreeOutsideScanScope { .. }
+            | Self::IndexLockPoisoned
+            | Self::ClockExhausted
+            | Self::UnrepresentableTotal { .. }
+            | Self::OpenedIdentityExhausted
+            | Self::OpenedIndexClosed
+            | Self::OpenedIndexStopped
+            | Self::VersionUnavailable { .. }
+            | Self::TreeDepthZero
+            | Self::UnsupportedFlatSelection
+            | Self::InvalidRequest(_)
+            | Self::ContinuationUnavailable
+            | Self::ContinuationIdentityExhausted
+            | Self::ContinuationStale { .. }
+            | Self::ChangeCursorUnavailable { .. }
+            | Self::OpenedJournalPoisoned
+            | Self::InvalidDirectoryCompletion(_)
+            | Self::OpenedLifecyclePoisoned
+            | Self::OpenedWorkerPanicked { .. }
+            | Self::OpenedWorkerFailed { .. }
+            | Self::OpenedWorkerSpawn { .. }
+            | Self::WatchStopped
+            | Self::WatchWorkerPanicked
+            | Self::ObservationHandoffIncomplete
+            | Self::InvalidValue { .. }
+            | Self::WatchRootMismatch { .. } => false,
+            #[cfg(all(feature = "watch", test))]
+            Self::WatchScript(_) => false,
+            #[cfg(test)]
+            Self::CommitRejected(_) => false,
+        }
     }
 }
 
