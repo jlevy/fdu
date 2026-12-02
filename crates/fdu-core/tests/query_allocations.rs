@@ -71,11 +71,8 @@ fn bounded_single_file_view_does_not_clone_every_materialized_path() {
     // bounded selection already built and counts what it passed over in those same rows.
     // Building them a second time for the count measured 4,114 here.
     for view in [ViewSpec::Largest, ViewSpec::Recent] {
-        let query = Query {
-            views: vec![view],
-            selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
-            ..Query::default()
-        };
+        let mut query = Query { views: vec![view], ..Query::default() };
+        query.selection.limit = Some(Bound::Limit(1));
         let request = Request::new(Basis::held_by(&index), query, UNIX_EPOCH);
         let (report, allocations) = {
             let _guard = COUNTER_LOCK.lock().unwrap_or_else(PoisonError::into_inner);

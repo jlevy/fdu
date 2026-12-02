@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use fdu_core::query::{
-    Basis, Bound, Query, Request, Section, Selection, ShareThreshold, TreeNode, ViewSpec,
-};
+use fdu_core::query::{Basis, Bound, Query, Request, Section, ShareThreshold, TreeNode, ViewSpec};
 use fdu_core::{
     ApplyOutcome, ApplyStats, Attrs, Clock, Commit, Coverage, EffectiveChange, EntryKind, ExtTally,
     Freshness, Impact, ImpactDomain, Index, IndexState, InvalidateReason, Observation,
@@ -660,11 +658,11 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
         domains.insert(ImpactDomain::State);
         model_dirty(transition.path(), &mut dirty_paths, &mut all_dirty, EXPECTED_DIRTY_PATH_LIMIT);
     }
-    Impact {
-        domains: domains.into_iter().collect(),
-        dirty_paths: if all_dirty { Vec::new() } else { dirty_paths.into_iter().collect() },
-        all_dirty,
-    }
+    let mut impact = Impact::default();
+    impact.domains = domains.into_iter().collect();
+    impact.dirty_paths = if all_dirty { Vec::new() } else { dirty_paths.into_iter().collect() };
+    impact.all_dirty = all_dirty;
+    impact
 }
 
 fn model_work(observations: u64, stats: ApplyStats) -> fdu_core::Work {
@@ -771,14 +769,11 @@ fn attrs(value: u64) -> Attrs {
 /// Over a complete index the tree reads each row's activity from the roll-up the index
 /// maintains, so this holds that maintenance to the model's from-scratch definition.
 fn tree_activity(index: &Index) -> BTreeMap<PathBuf, Option<Times>> {
-    let selection = Selection {
-        depth: Some(Bound::All),
-        breadth: Some(Bound::All),
-        limit: Some(Bound::All),
-        min_share: Some(ShareThreshold::parse("0%").expect("share")),
-        ..Selection::default()
-    };
-    let query = Query { views: vec![ViewSpec::Tree], selection, ..Query::default() };
+    let mut query = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+    query.selection.depth = Some(Bound::All);
+    query.selection.breadth = Some(Bound::All);
+    query.selection.limit = Some(Bound::All);
+    query.selection.min_share = Some(ShareThreshold::parse("0%").expect("share"));
     let instant = std::time::SystemTime::UNIX_EPOCH;
     let request = Request::new(Basis::held_by(index), query, instant);
     let report = fdu_core::query::report(index, &request, instant, None).expect("tree report");

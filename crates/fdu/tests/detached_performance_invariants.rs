@@ -209,13 +209,14 @@ fn measure_opened(root: &Path, expected_entries: u64) -> Counts {
     let mut cursor = EngineVersion { sequence: Clock::ZERO, ..initial.version };
     loop {
         let poll = opened
-            .changes(ChangeRequest { after: cursor, timeout: Duration::from_secs(30) })
+            .changes(ChangeRequest::new(cursor, Duration::from_secs(30)))
             .expect("opened discovery changes");
         cursor = poll.cursor;
         match poll.outcome {
             ChangeOutcome::Changes { .. } => {}
             ChangeOutcome::Idle => panic!("opened discovery did not settle"),
             ChangeOutcome::Reset { .. } => panic!("opened discovery outran the test journal"),
+            _ => panic!("a commits poll returned another outcome"),
         }
         if matches!(
             poll.state.phase,

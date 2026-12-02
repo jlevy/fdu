@@ -631,15 +631,9 @@ fn report_for_render(arguments: &Arguments) -> ProbeResult<(Index, fdu_core::que
     if !scan.is_complete() {
         return Err(ProbeError("report render setup scan was partial".into()));
     }
-    let query = Query {
-        selection: Selection {
-            depth: Some(Bound::All),
-            limit: Some(Bound::All),
-            ..Selection::default()
-        },
-        views: vec![ViewSpec::Tree, ViewSpec::Files],
-        ..Query::default()
-    };
+    let mut query = Query { views: vec![ViewSpec::Tree, ViewSpec::Files], ..Query::default() };
+    query.selection.depth = Some(Bound::All);
+    query.selection.limit = Some(Bound::All);
     let now = std::time::SystemTime::now();
     let request = Request::new(
         Basis {
@@ -1531,9 +1525,7 @@ fn settle_opened(
 ) -> ProbeResult<(IndexState, EngineVersion, Vec<Commit>)> {
     let mut commits = Vec::new();
     loop {
-        let poll = match opened
-            .changes(ChangeRequest { after: cursor, timeout: Duration::from_secs(30) })
-        {
+        let poll = match opened.changes(ChangeRequest::new(cursor, Duration::from_secs(30))) {
             Ok(poll) => poll,
             Err(error) => {
                 close_after_error(opened);
@@ -1550,6 +1542,12 @@ fn settle_opened(
             ChangeOutcome::Reset { .. } => {
                 close_after_error(opened);
                 return Err(ProbeError(reset.into()));
+            }
+            // A commits poll answers with commits, idle, or a reset; any later outcome
+            // answers a poll that asked for it, which this one does not.
+            _ => {
+                close_after_error(opened);
+                return Err(ProbeError("a commits poll returned another outcome".into()));
             }
         }
         if matches!(
@@ -1685,11 +1683,11 @@ fn opened_second_report(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
     }
 
     let request = ReadRequest {
-        projections: vec![ReadProjection::Report(ReportRequest {
-            query: Query { views: vec![ViewSpec::Tree], ..Query::default() },
-            now: std::time::SystemTime::now(),
-            max_work: fdu_core::MAX_PAGE_WORK,
-        })],
+        projections: vec![ReadProjection::Report(ReportRequest::new(
+            Query { views: vec![ViewSpec::Tree], ..Query::default() },
+            std::time::SystemTime::now(),
+            fdu_core::MAX_PAGE_WORK,
+        ))],
         expected: None,
     };
     let first = match opened.read(request.clone()) {
@@ -1794,10 +1792,8 @@ fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResul
         ));
     }
 
-    let selection = fdu_core::query::EntrySelection::from(Selection {
-        kinds: vec![EntryKind::File],
-        ..Selection::default()
-    });
+    let mut selection = fdu_core::query::EntrySelection::default();
+    selection.query.kinds = vec![EntryKind::File];
     // This thread's counts, not the process's: the reads run here, and a discovery worker
     // that flushes its counts as it exits after settling would otherwise be charged to
     // them.
@@ -1855,49 +1851,37 @@ fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
         .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
         .ok_or_else(|| ProbeError("the clock is outside the range a window can hold".into()))?;
     let every = Some(Bound::All);
-    let base = || Selection {
-        size: fdu_core::query::SizeMetric::Apparent,
-        time: fdu_core::TimeBasis::Modified,
-        ..Selection::default()
+    // Each report's selection is the base with `edit` applied.
+    let report = |views: Vec<ViewSpec>, edit: &dyn Fn(&mut Selection)| {
+        let mut selection = Selection::default();
+        selection.size = fdu_core::query::SizeMetric::Apparent;
+        selection.time = fdu_core::TimeBasis::Modified;
+        edit(&mut selection);
+        let query = Query { views, selection, ..Query::default() };
+        ReadProjection::Report(ReportRequest::new(query, now, fdu_core::MAX_PAGE_WORK))
     };
-    let ranked = || Selection {
-        limit: every,
-        min_share: fdu_core::query::ShareThreshold::parse("0%"),
-        ..base()
-    };
-    let report = |views: Vec<ViewSpec>, selection: Selection| {
-        ReadProjection::Report(ReportRequest {
-            query: Query { views, selection, ..Query::default() },
-            now,
-            max_work: fdu_core::MAX_PAGE_WORK,
-        })
+    let ranked = |selection: &mut Selection| {
+        selection.limit = every;
+        selection.min_share = fdu_core::query::ShareThreshold::parse("0%");
     };
     let mut projections = vec![
-        report(vec![ViewSpec::Summary, ViewSpec::Extensions, ViewSpec::Types], ranked()),
-        report(
-            vec![ViewSpec::Types],
-            Selection { ignored: fdu_core::query::IgnoredEntries::Exclude, ..ranked() },
-        ),
-        report(
-            vec![ViewSpec::Recent],
-            Selection {
-                limit: Some(Bound::Limit(1)),
-                reverse: true,
-                kinds: vec![EntryKind::File],
-                ..base()
-            },
-        ),
+        report(vec![ViewSpec::Summary, ViewSpec::Extensions, ViewSpec::Types], &ranked),
+        report(vec![ViewSpec::Types], &|selection| {
+            ranked(selection);
+            selection.ignored = fdu_core::query::IgnoredEntries::Exclude;
+        }),
+        report(vec![ViewSpec::Recent], &|selection| {
+            selection.limit = Some(Bound::Limit(1));
+            selection.reverse = true;
+            selection.kinds = vec![EntryKind::File];
+        }),
     ];
     projections.extend(WINDOWS_SECONDS.map(|seconds| {
         let since = now_ns.saturating_sub(seconds.saturating_mul(1_000_000_000));
-        report(
-            vec![ViewSpec::Summary],
-            Selection {
-                kinds: vec![EntryKind::File],
-                window: fdu_core::query::TimeWindow { since: Some(since), before: None },
-                ..base()
-            },
-        )
+        report(vec![ViewSpec::Summary], &|selection| {
+            selection.kinds = vec![EntryKind::File];
+            selection.window = fdu_core::query::TimeWindow { since: Some(since), before: None };
+        })
     }));
     let response = opened.read(ReadRequest { projections, expected: None })?;
     if let Some(other) =
@@ -1929,7 +1913,7 @@ fn selected_flat_rows(
         let Some(continuation) = flat.next else {
             return Ok(rows);
         };
-        projection = ReadProjection::Continue { continuation, page };
+        projection = ReadProjection::continue_from(continuation, page);
     }
 }
 
@@ -1995,10 +1979,7 @@ fn index_second_report(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
 
 fn summarize_opened(opened: &OpenedIndex, version: EngineVersion) -> ProbeResult<Summary> {
     let root = opened.read(ReadRequest {
-        projections: vec![
-            ReadProjection::Lookup { path: PathBuf::new() },
-            ReadProjection::Diagnostics,
-        ],
+        projections: vec![ReadProjection::lookup(PathBuf::new()), ReadProjection::Diagnostics],
         expected: Some(version),
     })?;
     let [
@@ -2034,7 +2015,7 @@ fn summarize_opened(opened: &OpenedIndex, version: EngineVersion) -> ProbeResult
             digest.add(&engine_record(&normalized_path(&row.path)?, row.kind, &row.attrs)?);
         }
         let Some(continuation) = rows.next else { break };
-        projection = ReadProjection::Continue { continuation, page };
+        projection = ReadProjection::continue_from(continuation, page);
     }
     if summary.entries != diagnostics.entries
         || summary.files != total.files
