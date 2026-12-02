@@ -2335,16 +2335,7 @@ fn attach_content_summary(summary: &mut Summary, index: &Index) {
         ("words", &root.total.words.coverage),
     ] {
         for (reason, count) in coverage {
-            let reason = match reason {
-                CoverageReason::Analyzed => "analyzed",
-                CoverageReason::Binary => "binary",
-                CoverageReason::InvalidUtf8 => "invalid_utf8",
-                CoverageReason::UnsupportedEncoding => "unsupported_encoding",
-                CoverageReason::Unsupported => "unsupported",
-                CoverageReason::IoError => "io_error",
-                CoverageReason::ChangedDuringRead => "changed_during_read",
-                CoverageReason::TextOnly => "text_only",
-            };
+            let reason = reason.as_str();
             let _ = write!(record, "\0{unit}.{reason}={count}");
         }
     }

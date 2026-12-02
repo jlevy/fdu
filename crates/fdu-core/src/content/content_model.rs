@@ -795,6 +795,22 @@ pub enum CoverageReason {
     TextOnly,
 }
 
+impl CoverageReason {
+    /// The stable label emitted in machine reports.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Analyzed => "analyzed",
+            Self::Binary => "binary",
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::UnsupportedEncoding => "unsupported_encoding",
+            Self::Unsupported => "unsupported",
+            Self::IoError => "io_error",
+            Self::ChangedDuringRead => "changed_during_read",
+            Self::TextOnly => "text_only",
+        }
+    }
+}
+
 /// Sparse analysis record for one regular file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
