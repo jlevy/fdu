@@ -37,15 +37,19 @@ in all.
 | --- | ---: | --- |
 | `quote-in-regex` | 12 | `packages/tbd/tests/gray-matter.test.ts:88`, `/from\s+['"]gray-matter['"]/`: scc opens a string at the `'` inside the regular expression and counts the blank line at 92 as code |
 | `blank-in-string` | 1 | `packages/tbd/tests/cli-policy.test.ts:614`, a blank line in a template literal that nests another template literal inside `${…}` |
-| Not yet attributed | 1 | `packages/tbd/tests/watch-beads-shortcut.test.ts:142`: fdu counts a blank line as blank where scc counts code, inside a template literal holding a shell script with `\${1:-}` |
+| `quote-in-regex` (parser-confirmed) | 1 | `packages/tbd/tests/watch-beads-shortcut.test.ts:142` is a blank line between two tests. Regex literals on lines 139 and 140 contain backticks. |
 
 Three of the 12 `quote-in-regex` files were first reported unattributed, because the
 rule did not look inside bracket classes such as `['"]`; the rule was fixed and the
 self-test covers those three openers.
 The counts above are by the fixed rule, read off the windows, not from a second probe
-run.
-The last row is a lead, not a finding: fdu leaving a template literal early would be
-an fdu defect, and it is unconfirmed until reduced to a minimal file.
+run. Oxc parser 0.95.0 parsed the pinned tbd file without errors.
+Line 142 is outside every template-literal range, and the literals on lines 139 and 140
+are regular expressions.
+The Rust counter’s regex test now covers a reduced input with a blank line after both
+literals at every byte split.
+The published fdu 0.7.0 reported the blank line in the reduced input.
+The recorded peer run still needs the pinned scc and tokei binaries.
 
 ## Still to Do
 
@@ -53,8 +57,8 @@ an fdu defect, and it is unconfirmed until reduced to a minimal file.
 - [ ] Run `collect`, `firstdiff` against tokei 15 and scc, and `compare` on all four
   corpora: fdu at that commit, Metabrowser at `0047ed0a`, tbd at `0006467f`, and Mathlib
   at `90d586a3`.
-- [ ] Reduce the `watch-beads-shortcut.test.ts:142` window to a minimal file and count
-  it with every tool; file a bead if fdu is wrong.
+- [x] Resolve the TypeScript lead at `watch-beads-shortcut.test.ts:142` against a parser
+  oracle and add a reduced counter test.
 - [ ] Confirm `doc-comment-markdown` on this repository’s Rust and
   `docstring-as-comment` on its and Metabrowser’s Python, with examples.
 - [ ] Run `cache` on every corpus, both arms, and `python` on at least one.
