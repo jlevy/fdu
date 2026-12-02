@@ -342,57 +342,55 @@ pub fn load_content_cache(
     };
     let wanted = admission.identity();
     let paths = crate::cache::CachePaths::from_metadata(snapshot_path);
-    let read_started = crate::counters::enabled().then(Instant::now);
-    let mut images = Vec::new();
-    for unit in wanted.analysis.units() {
-        if let Some(image) = read_unit_image(&paths.analysis(unit))? {
-            images.push((unit, image));
-        }
-    }
-    crate::counters::add_elapsed(read_started, |counts, elapsed| {
-        counts.content_sidecar_read_us = counts.content_sidecar_read_us.saturating_add(elapsed);
-    });
     let mut timings = crate::counters::enabled().then(RestoreTimings::default);
     let root = index.root_path().to_path_buf();
-    let streams = timed(&mut timings, true, || {
-        images
-            .iter()
-            .filter_map(|(unit, image)| parse_header(image, &root, wanted, *unit))
-            .collect::<Vec<_>>()
-    });
-    if streams.is_empty() {
-        if let Some(timings) = timings {
-            timings.publish();
-        }
-        return Ok(ContentCacheLoad::default());
-    }
-    // Keyed by hash rather than by order. This map is only ever drained or looked up --
-    // nothing iterates it in an order anyone observes -- and ordering a `PathBuf` costs
-    // more than it looks: `Ord` walks components, so building a tree pays about log2(n)
-    // comparisons per insert and each one walks the paths again.
-    //
-    // Worth about 3%, not more. A flat callgrind profile of a warm 14,542-file open
-    // shows `compare_components` at 34% of instructions and it is tempting to read that
-    // as this map; the caller tree says this map's sort is about 0.9%, and the measured
-    // change was −3.03% [−4.62%, −1.62%]. The 34% was mostly
-    // `classify::classify_path_with_prefix`. Cache-only restore now walks file
-    // identities without classifying (`restore_analysis_candidates`); the sidecar
-    // already stores the classification that would have replaced the live result.
-    let candidates_started = crate::counters::enabled().then(Instant::now);
-    let RestoreCandidates { slots, by_path, visited } =
-        index.restore_analysis_candidates(wanted.analysis, Slot::new);
-    crate::counters::add_elapsed(candidates_started, |counts, elapsed| {
-        counts.content_sidecar_candidates_us =
-            counts.content_sidecar_candidates_us.saturating_add(elapsed);
-    });
-    // Completeness is files visited, not unique `PathBuf` keys. Trailing-separator
-    // aliases collapse in the map and would otherwise shrink the denominator.
-    let mut loaded = ContentCacheLoad { candidates: visited, ..ContentCacheLoad::default() };
-    let mut join = Join { slots, by_path, first: Vec::new() };
-    let mut admitted = Vec::with_capacity(streams.len());
-    for mut stream in streams {
-        let unit = stream.admission.unit();
-        if let Some(stale) = restore_unit(&mut stream, &mut join, &mut timings) {
+    let mut loaded = ContentCacheLoad::default();
+    let mut join: Option<Join> = None;
+    let mut admitted = Vec::new();
+    // One set at a time: each image is read, parsed, joined, and dropped before the next
+    // is read, so a load holds the bytes of one set at most rather than of every set the
+    // request names. What a set restored outlives its image in the slots, which own it.
+    for unit in wanted.analysis.units() {
+        let read_started = crate::counters::enabled().then(Instant::now);
+        let image = read_unit_image(&paths.analysis(unit))?;
+        crate::counters::add_elapsed(read_started, |counts, elapsed| {
+            counts.content_sidecar_read_us = counts.content_sidecar_read_us.saturating_add(elapsed);
+        });
+        let Some(image) = image else { continue };
+        let Some(mut stream) =
+            timed(&mut timings, true, || parse_header(&image, &root, wanted, unit))
+        else {
+            continue;
+        };
+        // Built at the first set whose header admits it, so a request whose sets are all
+        // absent or foreign walks no candidates.
+        let join = join.get_or_insert_with(|| {
+            // Keyed by hash rather than by order. This map is only ever drained or looked
+            // up -- nothing iterates it in an order anyone observes -- and ordering a
+            // `PathBuf` costs more than it looks: `Ord` walks components, so building a
+            // tree pays about log2(n) comparisons per insert and each one walks the paths
+            // again.
+            //
+            // Worth about 3%, not more. A flat callgrind profile of a warm 14,542-file
+            // open shows `compare_components` at 34% of instructions and it is tempting to
+            // read that as this map; the caller tree says this map's sort is about 0.9%,
+            // and the measured change was −3.03% [−4.62%, −1.62%]. The 34% was mostly
+            // `classify::classify_path_with_prefix`. Cache-only restore now walks file
+            // identities without classifying (`restore_analysis_candidates`); the sidecar
+            // already stores the classification that would have replaced the live result.
+            let candidates_started = crate::counters::enabled().then(Instant::now);
+            let RestoreCandidates { slots, by_path, visited } =
+                index.restore_analysis_candidates(wanted.analysis, Slot::new);
+            crate::counters::add_elapsed(candidates_started, |counts, elapsed| {
+                counts.content_sidecar_candidates_us =
+                    counts.content_sidecar_candidates_us.saturating_add(elapsed);
+            });
+            // Completeness is files visited, not unique `PathBuf` keys. Trailing-separator
+            // aliases collapse in the map and would otherwise shrink the denominator.
+            loaded.candidates = visited;
+            Join { slots, by_path, first: Vec::new() }
+        });
+        if let Some(stale) = restore_unit(&mut stream, join, &mut timings) {
             loaded.restored = loaded.restored.with(unit);
             if stale > 0 {
                 loaded.stale = loaded.stale.saturating_add(stale);
@@ -408,13 +406,13 @@ pub fn load_content_cache(
         }
     }
     loaded.usable = loaded.restored == ContentUnits::of(wanted.analysis);
-    if loaded.restored.is_empty() {
+    let Some(join) = join.filter(|_| !loaded.restored.is_empty()) else {
         // Every set failed past its header: a miss, which leaves the tier as it was.
         if let Some(timings) = timings {
             timings.publish();
         }
         return Ok(ContentCacheLoad::default());
-    }
+    };
     index.prepare_content_analysis(AnalysisRequest {
         profile: wanted.analysis,
         ..AnalysisRequest::default()
@@ -480,9 +478,9 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
 /// A record whose path no candidate holds, whose fingerprint is not the file's, whose
 /// outcome is an operational failure, or that repeats a path is stale: it describes no
 /// file of this tree as it is. A record whose path leaves the root fails the set.
-fn restore_unit<'a>(
-    stream: &mut UnitStream<'a, '_>,
-    join: &mut Join<'a>,
+fn restore_unit(
+    stream: &mut UnitStream<'_, '_>,
+    join: &mut Join,
     timings: &mut Option<RestoreTimings>,
 ) -> Option<u64> {
     let unit = stream.admission.unit();
@@ -490,16 +488,18 @@ fn restore_unit<'a>(
     let mut stale = 0_u64;
     for position in 0..usize::try_from(stream.remaining).ok()? {
         let (bytes, fingerprint, part) = timed(timings, true, || read_unit_record(stream))?;
-        let slot = match join.first.get(position) {
-            Some(&(first, slot)) if first == bytes => slot,
-            _ => {
-                let path = timed(timings, true, || record_path(bytes))?;
-                let slot = timed(timings, false, || join.by_path.get(path.as_ref()).copied());
-                if recording {
-                    join.first.push((bytes, slot));
-                }
-                slot
+        let named = join.first.get(position).copied().flatten().filter(|&at| {
+            join.slots.get(at).is_some_and(|slot| encodes(bytes, &slot.candidate.relative_path))
+        });
+        let slot = if named.is_some() {
+            named
+        } else {
+            let path = timed(timings, true, || record_path(bytes))?;
+            let slot = timed(timings, false, || join.by_path.get(path.as_ref()).copied());
+            if recording {
+                join.first.push(slot);
             }
+            slot
         };
         // Apply includes the lookup and fingerprint compare so the restore timers cover
         // the whole load. Decode stays in parse. exp-109's apply 63.3% wrapped the whole
@@ -526,21 +526,25 @@ fn restore_unit<'a>(
 }
 
 /// The live files the unit sets restore into, and how each set's records find them.
-struct Join<'a> {
+struct Join {
     /// Each live file, with the outcomes the sets restored for it so far.
     slots: Vec<Slot>,
     /// The position in `slots` of the file at each relative path.
     by_path: HashMap<PathBuf, usize>,
-    /// The path bytes of each record the first set restored, in its order, with the
-    /// position of the slot each names.
+    /// The position in `slots` of the file each record of the first set restored named,
+    /// in the set's order, or `None` where a record named no live file.
     ///
     /// One save writes every unit's set from one list of records, so the sets it wrote
     /// hold the same paths at the same positions. A later set's record whose path bytes
-    /// equal the first set's at its position names the same slot: equal bytes decode to
-    /// the same path, which the first set already checked stays inside the root and
-    /// already looked up. A record that differs -- a set another save wrote, or one
-    /// past where the first set failed -- is decoded, checked, and looked up itself.
-    first: Vec<(&'a [u8], Option<usize>)>,
+    /// encode the path of the slot the first set named at that position names that slot
+    /// too: the bytes decode to exactly that path, which the first set's record already
+    /// checked stays inside the root and already looked up, since the slot holds the path
+    /// the lookup found. A record that differs -- a set another save wrote, or one past
+    /// where the first set failed -- is decoded, checked, and looked up itself.
+    ///
+    /// Compared against the slot's path rather than the first set's bytes, so nothing here
+    /// borrows from an image and each set's goes before the next set's is read.
+    first: Vec<Option<usize>>,
 }
 
 /// One unit's outcome for one file, as its set stores it.
@@ -995,6 +999,28 @@ fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
 fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
     let path = PathBuf::from(decode_os_string(bytes)?);
     record_path_stays_inside_root(&path).then_some(Cow::Owned(path))
+}
+
+/// Whether a record's encoded path bytes are `path` as this platform's sidecar encodes it
+/// ([`crate::snapshot::put_os_str`]), so they decode to exactly that path.
+#[cfg(unix)]
+fn encodes(bytes: &[u8], path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    bytes == path.as_os_str().as_bytes()
+}
+
+#[cfg(windows)]
+fn encodes(bytes: &[u8], path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let (units, []) = bytes.as_chunks::<2>() else {
+        return false;
+    };
+    units.iter().map(|&unit| u16::from_le_bytes(unit)).eq(path.as_os_str().encode_wide())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn encodes(bytes: &[u8], path: &Path) -> bool {
+    path.as_os_str().to_str().is_some_and(|text| text.as_bytes() == bytes)
 }
 
 /// Whether a sidecar record's path is relative and never ascends, so it names an entry

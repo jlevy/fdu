@@ -288,8 +288,11 @@ Keeping them separate from metadata remains load-bearing rather than tidy:
   `lines` and `code` sets whichever runs wrote them, and a later `words` run neither
   reads nor replaces either.
   A mismatch is a clean miss for that unit and never invalidates metadata sizes.
-- The layer is loaded only for an explicitly requested analysis profile, bounded before
-  allocation, and removed through the same cache lifecycle as its recognized snapshot.
+- The layer is loaded only for an explicitly requested analysis profile and removed
+  through the same cache lifecycle as its recognized snapshot.
+  Its sets are read one at a time, each bounded before allocation and released before
+  the next is read, so a load holds at most one set’s image, of at most 512 MiB, beside
+  the records it has restored.
   A metadata-only run never opens it and never pays for content structures.
 
 The payback is largest here.
