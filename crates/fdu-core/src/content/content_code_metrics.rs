@@ -634,7 +634,10 @@ fn scan_piece<const LEAN: bool>(
             }
             continue;
         }
-        match state.clone() {
+        // Every field the arms bind is `Copy`, so matching the place copies them and no
+        // byte clones the state; the variants that own a buffer are handled above or never
+        // reach this loop.
+        match *state {
             State::BlockComment { mut depth } => {
                 line.comment = true;
                 let block = syntax.block.expect("block state requires block syntax");
