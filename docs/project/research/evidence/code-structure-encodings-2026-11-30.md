@@ -136,13 +136,20 @@ command line with `cargo build --release --locked -p fdu` in a fresh target dire
 | Probe, all three | 3,081,024 B | 1,418,973 B | 78 s | 343 MB |
 | fdu 0.6.0 command line | 4,920,704 B | 2,048,795 B | 112 s | 94 MB |
 
+Each build ran once.
+All three front ends together built in less time than oxc alone, so the clean-build
+times are within run-to-run noise of one another: they say a front end costs about a
+minute of clean build beside fdu’s 112 s, not what each adds.
+
 The published fdu 0.6.0 Python native module (`_native.abi3.so`, macOS arm64) is
 4,168,912 B; its wheels on PyPI are 2,180,583 B (macOS arm64) to 2,543,944 B (Windows).
 
 Dependencies, from `cargo tree -e normal,build` over the probe with all three features
 and from the cached `.crate` files: 144 crate versions, 17,396,232 B compressed, of
-which 137 versions and 16,831,141 B are not in fdu’s lock file; fdu’s lock file holds 83
-versions, about 21 MB compressed.
+which 137 versions and 16,831,141 B are not in fdu’s lock file.
+When this was measured, fdu’s lock file held 82 entries: the three workspace crates and
+79 crates.io versions, whose `.crate` files come to 20,972,533 B, about 21 MB. Since
+`main` was merged in, it holds 73 entries, 70 from crates.io.
 None of the 144 is `cc`, `cmake`, `bindgen`, or a `-sys` crate.
 
 <!-- This document follows common-doc-guidelines.md.
