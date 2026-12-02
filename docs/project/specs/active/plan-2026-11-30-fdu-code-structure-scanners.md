@@ -564,22 +564,20 @@ The graph adds `id` and `parent` to those rows, and entity nodes beneath the fil
 The same section is what the Rust API returns, what Python constructs its values from,
 and what `--format json` writes; nothing about it depends on which surface asked.
 
-**The graph implies no analysis.** Without structure, it still has something to show:
-the directory and file nodes, with containment and the
-[node bound](#bounds-and-defaults), which is the heaviest-first treemap a client such as
-Metabrowser’s asks for.
+**Metadata graph view.** Without structure, it still has something to show: the
+directory and file nodes, with containment and the [node bound](#bounds-and-defaults),
+which is the heaviest-first treemap a client such as Metabrowser’s asks for.
 So the graph has a metadata meaning, and by the principles’ rule
 ([cost flows one way](../../architecture/fdu-design-principles.md#one-scan-many-views))
 naming it never turns a metadata report into a read of every file.
 Entity nodes and edges appear when the request’s analysis includes structure
-(`--analyze=structure`); without it the section has directory and file nodes only, no
-edges, and a note naming `--analyze=structure`, as a view `full` omitted for lack of
-analysis is named.
-The `symbols` and `imports` presets show nothing without structure, so
-they imply it, as `code` implies the code analyzer.
+(`--analyze=graph`); without it the section has directory and file nodes only, no edges,
+and a note naming `--analyze=graph`, as a view `full` omitted for lack of analysis is
+named. The `symbols` and `imports` presets show nothing without structure, so they imply
+it, as `code` implies the code analyzer.
 
-For `fdu --analyze=code,structure --view graph --size apparent --format json` over a
-small TypeScript project, the section reads as below.
+For `fdu --analyze=code,graph --view graph --size apparent --format json` over a small
+TypeScript project, the section reads as below.
 The envelope is elided, the directory and file nodes show only some of their tree-row
 fields. The sample shows an excerpt of the `all` population.
 Actual row metrics also carry the `unignored` population where it applies and all
@@ -818,7 +816,7 @@ Each control has a home on an existing
 | Control | Axis | Command line | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | The view | View | `--view graph` |  | `ViewSpec::Graph` and the list-shaped `symbols` and `imports` sections ([views](#views-and-export)) |
-| Metrics | Content | `--analyze` | the units the request names | `graph` implies nothing, since it has a metadata meaning; entities and edges need `--analyze=structure`. `symbols` and `imports` imply `structure`, as `code` implies the code analyzer |
+| Metrics | Content | `--analyze` | the units the request names | `graph` implies nothing, since it has a metadata meaning; entities and edges need `--analyze=graph`. `symbols` and `imports` imply `structure`, as `code` implies the code analyzer |
 | Subtrees | Selection | `--include`, `--exclude` | everything | Which subtrees’ nodes are returned. A selection over the scanned root, never a scope: files outside it are still scanned, so an edge leaving the selection resolves and is marked `target_omitted` |
 | Node kinds | Selection | `--entity-kind class,function` | every kind | Entity admission filters content tallies and graph nodes. Entry admission remains `--kind file,dir,symlink,other`. Keep rejected ancestors needed for containment as `admitted: false`. |
 | Edge kinds | Selection, new | `--edges imports,uses_type`, or `--edges none` | every kind | Which relationships are returned |
@@ -852,18 +850,18 @@ other analyses do:
 | Request | Work done |
 | --- | --- |
 | No `structure` in the analysis, whatever the view, `--view graph` included | None. Scanners do not run, the empty sink is used, and the structure record set stays unloaded; a graph holds directory and file nodes from the index alone. |
-| `--analyze=structure` with a list or tree view | Scanners on changed files only. Load outcomes and tallies from warm records, without the entity payload. |
+| `--analyze=graph` with a list or tree view | Scanners on changed files only. Load outcomes and tallies from warm records, without the entity payload. |
 | `--view symbols`, or a structure graph with `--edges none` | The above, plus entity records retained in the snapshot and assembled into nodes, without a link pass. |
 | A structure graph with any edge kind (its default), or `--view imports` | The above, plus the link pass over the kept nodes’ edges. |
 | An entity metric from a later analyzer, such as complexity | The entity-metric unit’s record set, beside structure’s. |
 
-**`--view full` and `--analyze=all`.** `full` is every summary view, and leaves out
-unbounded enumerations such as `files`. `graph`, `symbols`, and `imports` enumerate
-entities and edges, so `full` leaves them out too, and they are asked for by name.
-The `full` diagnostics recommend the specific units their views use.
-`--analyze=all` retains its initial set of lines, code and words.
-Structure is selected explicitly or through a view that implies it.
-The request echo wire format is a list of normalized unit labels.
+**Presets.** `--view=full` selects summary views.
+Request enumerations such as `files`, `graph`, `symbols`, and `imports` by name.
+`--analyze=metrics` selects lines, code and words.
+`--analyze=graph` selects the structure unit and defaults to a bounded graph view.
+An explicit view chooses the projection.
+The request echo names the normalized analyzer units.
+See [Reports and Extraction](#reports-and-extraction).
 
 #### Entity Tallies and Entity Metrics
 
@@ -927,9 +925,11 @@ directory, appears beside them.
   Sort and limit the rows through the report model.
   The section never requires graph node positions.
 - **Row metrics** (`fdu-ew7q`, with `fdu-kxnb` and `fdu-a51g`): list and tree rows carry
-  every requested metric, entity tallies included, so
-  `--analyze=code,structure --view tree` sizes and colors a treemap by code lines,
-  classes, functions, or documentation coverage.
+  every requested metric, entity tallies included, so `--analyze=code,graph --view tree`
+  sizes and colors a treemap by code lines, classes, functions, or documentation
+  coverage.
+- **Bulk graph export** (`fdu-nfox`) streams file-linked graph records for batch tools.
+  See [Bulk Graph Format](#bulk-graph-format).
 - **Compact export** (`fdu-1blp`): a field projection for every report and a columnar
   serialization of the same answer, the graph’s nodes and edges as columns with an
   intern table for strings, entities and their edges in per-file chunks so a consumer
@@ -1039,12 +1039,13 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   kinds beside its entry kinds, and its edge kinds, resolutions, and entity depth; and
   the graph section of the report; per-row `structure` coverage and the analyzer entry’s
   `inputs` and `accuracy` ([coverage and accuracy](#coverage-and-accuracy)). The report
-  schema moves to its next version for the row metrics and again for the graph section,
-  unless both land in one release.
-- **Command line:** `--analyze=structure`, implied by `--view symbols` and `imports`, as
-  content views already imply their analysis, and not by `--view graph`, which has a
-  metadata meaning; `--entity-kind` for entity admission; `--edges`, `--resolution`, and
-  `--entity-depth`; the tallies in `--sort` and the default columns; the export format.
+  compatibility decision for each released shape follows the
+  [version rubric](../../guides/release-process.md#machine-output-schema-versions).
+- **Command line.** `--analyze=metrics` for lines, code and words.
+  `--analyze=graph` selects structure, which `symbols` and `imports` also imply.
+  A bare `--view=graph` uses the metadata index.
+  Selection gains `--entity-kind`, `--edges`, `--resolution`, and `--entity-depth`. The
+  full-scope artifact requires an explicit export request.
 - **Python:** the same `Query`, `Selection`, and `View` values with the new members;
   graph sections constructed from the same answer, with no pages; the tallies on rows;
   and `ContentUnit.STRUCTURE`.
@@ -1153,6 +1154,8 @@ and an end to re-reading the tree when the requested analysis changes.
 - [ ] Configuration records, the link pass with per-language import resolution,
   cross-file relationship edges in the graph, the `imports` preset, and the tier 2
   resolution checks (`fdu-qkpq`).
+- [ ] The bulk graph document and JSON Lines export, with both contracts and the replay
+  checks in [Bulk Graph Format](#bulk-graph-format) (`fdu-nfox`).
 - [ ] Field projection and the compact columnar export (`fdu-1blp`).
 - [ ] Adapters for CodeCharta, flat `id`/`parent`, and node-link JSON (`fdu-gjdc`).
 
@@ -1256,7 +1259,7 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
   never blindly.
 
 - **End-to-end tryscript goldens** in `tests/golden/cli-structure.tryscript.md`, over
-  the whole fixture tree: `--analyze=structure` tallies in the list, tree, and languages
+  the whole fixture tree: `--analyze=graph` tallies in the list, tree, and languages
   views; `--view symbols`; `--view graph --format json` without structure (directory and
   file nodes only, with the note) and with it, with and without each selection
   (`--kind`, with its `admitted: false` containers, `--edges`, `--resolution`,
@@ -1265,18 +1268,18 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
   per-row structure coverage and the analyzer’s `accuracy`. Python parity replays the
   same requests through the Python API.
 
-- **Schema validation.** Every graph golden is validated against the section’s JSON
-  Schema. softschema 0.6.0, which the gate pins in the benchmark environment’s `dev`
-  group (`explorations/benchmarks/pyproject.toml`), validates only documents with YAML
-  frontmatter: `softschema validate --schema S report.json` stops with “missing
-  --contract because the document has no YAML frontmatter”, and with `--contract` it
-  still reports `no_frontmatter`. Review C found that 0.9.1 validates a plain JSON
-  report as
-  `softschema validate --profile pure-yaml --contract fdu:Report/<n> --status enforced --schema S report.json`,
-  exiting 0 on a conforming document and 1 on a violating one.
-  So layer 9 raises that pin to a release with the `pure-yaml` profile, run through the
-  same `uv run --project explorations/benchmarks --group dev` environment as
-  `perf-schema-check`; softschema is first-party, so the cool-off does not hold it back.
+- **Schema validation.** Give each machine format a softschema contract and a field
+  reference before it ships.
+  JSON and YAML report documents share the report contract.
+  JSON Lines report records, watch changes and cache status have their own contracts.
+  The bounded graph view belongs to the report contract.
+  The bulk graph uses the [draft export schema](schemas/graph-export.schema.yaml) and
+  the stream invariants below.
+  Compact export and adapter formats need a contract for their emitted shape.
+  Validate the full machine golden payloads and test invalid variants.
+  The benchmark tooling needs a softschema version with `pure-yaml` validation for plain
+  JSON and YAML. Review C exercised 0.9.1. Run through that pinned environment with
+  `--require structural` so that a skipped schema check fails the test.
 
 **Streaming and determinism tests over the same fixtures**, so every new fixture
 strengthens them without new test code:
@@ -1426,11 +1429,12 @@ Drawing a corpus’s graph is the visual form of the same check.
 ### Tier 4: Cache and Speed on Real Trees
 
 On the tier 3 corpora, with `FDU_COUNTERS=1`, beside the differential runbook’s cache
-check, which holds the code unit to cold-equals-cached and to an unchanged answer under
-`--analyze=all`:
+check, which holds the code unit to cold-equals-cached.
+Existing fixtures use `--analyze=all`; replay the same units through `--analyze=metrics`
+across the rename.
 
-- A warm `--analyze=structure` run reads no file, and touching one file rescans exactly
-  that file. Compared by `key`, not by `id` (ids are positions, so a changed entity count
+- A warm `--analyze=graph` run reads no file, and touching one file rescans exactly that
+  file. Compared by `key`, not by `id` (ids are positions, so a changed entity count
   shifts every later one), the answer is unchanged outside that file’s nodes, its
   ancestors’ sizes and tallies, and the edges into and out of it, except an `ambiguous`
   edge elsewhere whose candidate count the file’s names change.
@@ -1474,9 +1478,11 @@ when requested. Release notes call out:
 - **Layer 3:** the report schema’s next version, for row metrics.
 - **Phase 2:** the accuracy report per language, and each language’s facets labelled
   `at_target`, `below_target`, or `unmeasured` in the analyzer’s `accuracy`; the report
-  schema version for the graph section; that `--view graph` reads no file unless the
-  request names structure.
-  `--analyze=all` continues to select lines, code and words.
+  graph projection and its report schema decision; and the new `--analyze=graph` preset.
+  Explain the limited command-line rename from `--analyze=all` to `--analyze=metrics`
+  and that both names refer to lines, code and words across the migration.
+- **Phase 3.** Describe the bulk graph schema and how batch tools identify a complete
+  stream and read coverage.
 - **Every structure analyzer change** re-analyzes the structure set once, and every
   `code-sloc-v1` change re-analyzes the code and structure sets.
 
@@ -1494,7 +1500,7 @@ when each choice affects users.
 | 4. Scanner caps | Fix record and protective caps by scanner version. Report a per-file outcome when a cap is hit. | A cap can limit retained detail or stop recognition. The outcome lets consumers distinguish exact counts from lower bounds. User-adjustable limits would also change cache identity and retained-index behavior. |
 | 5. Relationships | Start with imports, inheritance, implementation and type edges. Defer call edges and Lean body references. | Those first edges come from declaration or import syntax. Calls and body references would need their own oracle, work and storage limits, and cache identity. |
 | 8. Metabrowser | Share a graph shape between one-shot reports and retained Python indexes. Use Q16 for metadata treemaps. | Both report paths have analyzed content available. An opened root needs a separate design for live retention and stays under `fdu-77wc`. |
-| 9. Metrics preset | Present lines, code and words as `--analyze=metrics`. Keep `--analyze=all` as a transition spelling for the current set. Request additional measures explicitly. | Existing requests keep their cost. Report rows can add requested measures such as function count or complexity as analyzers become available. See [Reports and Extraction](#reports-and-extraction). |
+| 9. Analysis presets | Move lines, code and words from `--analyze=all` to `--analyze=metrics` in the feature release. Select structure explicitly with `--analyze=graph`. | The two names describe specific results and costs. New analyzers can be enabled explicitly. See [Reports and Extraction](#reports-and-extraction). |
 
 ### Open Decisions
 
@@ -1510,37 +1516,31 @@ when each choice affects users.
 
 ### Reports and Extraction
 
-The working choice is an explicit graph extraction operation alongside reports, with
-both built over one inventory in `fdu-core`. This proposal revisits the report graph
-surface described in [Requesting the Graph](#requesting-the-graph).
-The scanner records, selection rules, and report rollups are shared in either design.
-A dedicated artifact lets the graph’s node and edge contract evolve independently of
-ordinary reports.
+The working choice is optional graph analysis with three outputs over one inventory in
+`fdu-core`. Ordinary metadata and metric requests keep their existing scope, results,
+and cost.
 
-**Reports.** `--analyze=metrics` would name the current lines, code and words preset.
-Normalize both spellings to the same analyzer list during the transition, including in
-the request echo and the cache key.
-Keep the old spelling pinned to its current set.
-When entity tallies arrive, a report can request function counts and roll them up by
-file and directory. A later entity-metric unit can add cyclomatic complexity, with
-separately named totals and maxima over measured callables.
-A tally-only request can use retained counts without decoding the graph payload or
-resolving edges.
-Review the default cost and results before expanding the metrics preset.
+| Request | Output | Work |
+| --- | --- | --- |
+| `--analyze=metrics` | The existing lines, code and words reports | The same analyzer units as the old `--analyze=all` preset |
+| `--analyze=graph --view=tree` | Graph-derived measures by file and directory, such as function counts and, when requested and supported, cyclomatic complexity | Read summary records. Use separately named totals and maxima for complexity. |
+| `--analyze=graph` | A bounded graph by default, for outlines and relationship views | Load the entity and relationship records the chosen view needs. An explicit `--view` chooses a different projection. |
+| Explicit bulk extraction | The available graph across the requested roots and selection, with record-level coverage | Read the retained records and link the available graph. Emit the export incrementally. |
 
-**Extraction.** The proposed `fdu extract` operation would emit a separately versioned
-graph artifact containing the selected file nodes, entities, containment and
-relationship records.
-The CLI spelling needs a path fixture because `extract` can also name a directory.
-Rust and Python would expose the same operation on an index.
-The artifact uses the inventory’s root-relative file keys and records the scope and
+Retire `--analyze=all` in the feature release and point users to `--analyze=metrics`. A
+literal all-analyzers preset would inherit new I/O and linking costs whenever an
+analyzer ships. The named presets give scripts a way to choose that work.
+The rename preserves the normalized unit list, cache identity, and answers when a caller
+switches spellings. Bare `--view=graph` still produces a metadata projection.
+
+The full export is a separate request over the same index.
+`fdu extract` is a candidate spelling.
+Test a directory named `extract` before choosing the command or flag.
+Rust and Python can request the same result from a retained index.
+The export uses the inventory’s root-relative file keys and records the scope and
 revision that supplied its facts.
-A client can join a report and an extraction prepared from the same retained index.
-A bulk export emits the available graph within the chosen scope and records unsupported
-inputs, capped records and unresolved edges.
-A bounded report preview can project that same graph for an outline or treemap, with
-omissions visible. Test streamed output and protective work limits before settling the
-bulk format.
+Matching report rows and graph files can be joined on those file keys.
+The graph’s separate output contract can evolve independently of report rows.
 
 **Extractor registration.** Register built-in Rust extractors by supported inputs,
 producer identity and version, and output kinds.
@@ -1560,6 +1560,44 @@ Verify that the report’s function total matches the extracted graph where cove
 complete and both requests select the same population.
 Changing an extractor version should refresh its records and affected consumers while
 preserving unrelated metric caches.
+
+#### Bulk Graph Format
+
+[`fdu.graph/1` draft soft schema](schemas/graph-export.schema.yaml) defines a JSON or
+YAML document and the individual record variants for JSON Lines.
+Validate the `fdu:GraphExport/v1` softschema contract with `--profile pure-yaml`,
+`--status permissive` and `--require structural` during design.
+JSON and YAML encode the same document containing `inventory`, `nodes`, `edges`, and
+`summary`. JSON Lines writes one header, then nodes and edges, then one terminal
+summary. A batch reader validates each line and checks the stream as a whole.
+
+| Data | Meaning |
+| --- | --- |
+| Inventory | Root keys and labels, selection and scope in `scope`, the inventory revision used by the export, and the producer identities and versions. Join to a report prepared from the same inventory and compare the selection for tally equality. |
+| Directory and file nodes | A stable `key`, root key, root-relative `path`, optional lossless `path_raw`, and parent key. The root has an empty path and null parent. File `coverage` identifies the affected producers and outcomes. A null producer names a file-level outcome such as an unread file. |
+| Entity nodes | A stable entity key, owning file key, parent key, entity kind, name and producer. The file key maps back to the report’s file row. |
+| Relationships | Stable source key, relation kind, original reference text, resolution and producer. A resolved edge gives the stable target key. A target outside the selection carries `target_omitted: true`. |
+| Summary | Counts of emitted node and edge records and file coverage by outcome. File outcome counts can overlap across producers. `complete` is false when eligible requested data was missed or limited by an extraction or link budget. A terminal summary shows that the writer reached the end, including when coverage is partial. |
+
+For example, this stream describes one source file with an external import:
+
+```jsonl
+{"record":"header","schema":"fdu.graph/1","inventory":{"roots":[{"key":"demo","label":"demo"}],"revision":"demo-1","scope":{},"producers":[{"id":"typescript","version":1}]}}
+{"record":"node","node":{"key":"demo:","kind":"dir","root":"demo","path":"","parent":null}}
+{"record":"node","node":{"key":"demo:api.ts","kind":"file","root":"demo","path":"api.ts","parent":"demo:","coverage":[{"producer":"typescript","outcome":"complete"}]}}
+{"record":"node","node":{"key":"demo:api.ts:read","kind":"entity","file":"demo:api.ts","parent":"demo:api.ts","entity_kind":"function","name":"read","producer":"typescript"}}
+{"record":"edge","edge":{"from":"demo:api.ts","kind":"imports","text":"node:fs","resolution":"external","producer":"typescript"}}
+{"record":"summary","summary":{"complete":true,"nodes":3,"edges":1,"coverage":{"unread_files":0,"unsupported_files":0,"truncated_files":0,"capped_files":0,"unreliable_files":0}}}
+```
+
+The verifier checks stream framing, unique node keys, valid root and producer keys,
+endpoint and parent references, and summary counts.
+An export missing its terminal summary fails the completion check.
+The preview’s node and edge budgets govern the preview.
+Bulk extraction reports its own protective limits and unsupported or unreliable files.
+Exercise a large tree through a line-by-line consumer, check the same inventory through
+JSON and JSON Lines, and measure exporter memory and throughput.
+The writer emits records from the retained graph without building another full copy.
 
 ### TypeScript Oracle Fixture
 
