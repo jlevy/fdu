@@ -108,7 +108,7 @@ analyzer its unit depends on does.
 - **Language servers.** No LSP client.
 - **Call graphs and Lean body references.** These have a later analyzer unit, a
   reference budget and a separate oracle.
-  See the [staged scope](#staged-scope).
+  See the [decision register](#decision-register).
 - **Opened-root serving.** Content analysis at an opened root, and paged reads of the
   graph there, are separate engine work (`fdu-77wc`); this plan serves one-shot reports,
   retained indexes, the command line, and Python.
@@ -174,8 +174,8 @@ The maintainer asked for an approach where “everything is native”, covering 
 languages accurately with room to add more, fast and compatible with what fdu already
 does. This plan reads “native” as fdu-native: code fdu owns, in Rust, inside the engine,
 presented through the command line and the Python package like every other capability.
-If “native Python” was meant literally (scanners written in Python), the
-[staged scope](#staged-scope) say what would change.
+Keeping scanners in the engine lets Rust, Python, and command-line consumers use the
+same cache records and report schema.
 
 ## Design
 
@@ -1395,16 +1395,48 @@ when requested. Release notes call out:
 - **Every structure analyzer change** re-analyzes the structure set once, and every
   `code-sloc-v1` change re-analyzes the code and structure sets.
 
-## Staged Scope
+## Decision Register
 
-This initial scope keeps the four reviewed choices explicit.
+Tentative choices describe the scope proposed for the first structure release.
+Open decisions need the evidence or design review named below.
+The draft remains under review in `fdu-zhcm`. [Rollout Plan](#rollout-plan) describes
+when each choice affects users.
 
-| Review question | Initial release | Follow-on |
+### Tentative Scope
+
+| Review question | Proposed choice | Rationale |
 | --- | --- | --- |
-| 4. Scanner caps | Fixed record and protective caps. Every affected file carries an outcome. | A Content-axis control can lift record caps after request identity and retained-index behavior are designed on all three surfaces. |
-| 5. Calls | Imports, inheritance, implementation and type edges. | A separate unit for call edges and Lean body references. Require an oracle, bounded storage and traversal, and versioned cache identity. |
-| 8. Metabrowser | One-shot reports and retained Python indexes use the common graph shape. Metadata treemaps share Q16. | Decide live content serving under `fdu-77wc` after the graph shape and stable keys ship. Keep one inventory authority. |
-| 9. `--analyze=all` | Lines, code and words. A request for structure loads tallies and entity payload only as needed by its views. | If the preset is extended, measure and publish its warm and cold cost and verify the request echo and diagnostic labels. |
+| 4. Scanner caps | Fix record and protective caps by scanner version. Report a per-file outcome when a cap is hit. | A cap can limit retained detail or stop recognition. The outcome lets consumers distinguish exact counts from lower bounds. User-adjustable limits would also change cache identity and retained-index behavior. |
+| 5. Relationships | Start with imports, inheritance, implementation and type edges. Defer call edges and Lean body references. | Those first edges come from declaration or import syntax. Calls and body references would need their own oracle, work and storage limits, and cache identity. |
+| 8. Metabrowser | Share a graph shape between one-shot reports and retained Python indexes. Use Q16 for metadata treemaps. | Both report paths have analyzed content available. An opened root needs a separate design for live retention and stays under `fdu-77wc`. |
+| 9. `--analyze=all` | Keep the preset at lines, code and words. Request `structure` explicitly and load entity detail only for views that need it. | Existing invocations keep their current analysis cost. Expanding the preset would require warm and cold measurements plus request-echo and diagnostic checks. |
+
+### Open Decisions
+
+| Decision | Evidence or dependency | Tracking |
+| --- | --- | --- |
+| Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare a scanner prototype against oxc, write the tier 1 fixture expectations, and verify that the empty token sink preserves code-only performance. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
+| Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
+| Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |
+| Set shared graph admission, stable keys, ranking and returned text and edge budgets. | Settle shared admission under [Q16](plan-2026-11-30-fdu-query-semantics-paging-observation.md), then verify stable keys and truncation with the layer 9 graph fixtures. | `fdu-g27f`, `fdu-1a5s` |
+| Choose supported configuration, glob and re-export forms and cap link work. | Measure the link pass on Mathlib and the TypeScript compiler, and check that exhausting the bound is visible in the output. | `fdu-qkpq` |
+| Decide how to serve live content graphs from opened roots. | First land the graph shape and stable keys. Evaluate how the same inventory can serve live content, refreshes and paging. | `fdu-77wc` |
+
+### TypeScript Oracle Fixture
+
+The [oxc fixture probe](../../../../explorations/code-structure/typescript-oracle.mjs)
+records how a pinned parser represents TSX text, generic arrows, division, regexes,
+nested templates and overloads.
+It also checks UTF-16 parser positions against UTF-8 byte spans for a non-BMP
+identifier. These assertions establish reference cases for the scanner prototype.
+The separate comparison against scanner output will test whether it can reproduce them.
+
+Run the probe from the repository root with Node.js and the directory of an existing
+`oxc-parser@0.95.0` package installation:
+
+```sh
+node explorations/code-structure/typescript-oracle.mjs "$oracle_package_dir"
+```
 
 ### Recorded Lean Differential
 
