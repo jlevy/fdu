@@ -680,7 +680,7 @@ fn set_tree_status(
         if let Some(path) = &issue.path {
             item.set_item("path", path.as_os_str())?;
         }
-        item.set_item("kind", issue_kind_label(issue.kind))?;
+        item.set_item("kind", issue.kind.as_str())?;
         item.set_item("message", &issue.message)?;
         if let Some(os_error) = issue.os_error {
             item.set_item("os_error", os_error)?;
@@ -699,17 +699,6 @@ fn structural_coverage_reason_label(reason: fdu_core::CoverageReason) -> &'stati
         fdu_core::CoverageReason::Cancelled => "cancelled",
         fdu_core::CoverageReason::Inaccessible => "inaccessible",
         fdu_core::CoverageReason::Failed => "failed",
-    }
-}
-
-fn issue_kind_label(kind: fdu_core::IssueKind) -> &'static str {
-    match kind {
-        fdu_core::IssueKind::Permission => "permission",
-        fdu_core::IssueKind::Disappeared => "disappeared",
-        fdu_core::IssueKind::InvalidMetadata => "invalid_metadata",
-        fdu_core::IssueKind::ResourceBudget => "resource_budget",
-        fdu_core::IssueKind::ObservationGap => "observation_gap",
-        fdu_core::IssueKind::ProviderFailure => "provider_failure",
     }
 }
 
@@ -1551,6 +1540,12 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let time_bases: Vec<&str> =
         fdu_core::TimeBasis::ALL.iter().map(|basis| basis.label()).collect();
     contract.set_item("time_bases", time_bases)?;
+    // Derived like the views: `fdu.opened.IssueKind` decodes each label by value and
+    // raises on one it lacks, so a cause the engine adds fails public_smoke until Python
+    // lists it, not a caller's read of a root that reports it (review A5 on #242).
+    let issue_kinds: Vec<&str> =
+        fdu_core::IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    contract.set_item("issue_kinds", issue_kinds)?;
     let sort_keys: Vec<_> = ["size", "count", "time", "name"]
         .into_iter()
         .chain(fdu_core::content::METRICS.iter().map(|metric| metric.name))
