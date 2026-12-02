@@ -109,23 +109,30 @@ A public type that a planned change will extend is `#[non_exhaustive]` from its 
 release, with a constructor where callers build it.
 Adding a field to an exhaustive struct, or a variant to an exhaustive enum, breaks every
 caller that builds or matches it, so each later item would break callers again.
-fdu took that break once, for every type the opened-root and query plans extend, in the
-release that carries the `recent` ranking (decision Q3, `fdu-o7xt`); a type born
-non-exhaustive never needs it.
+fdu took that break once, for every type a planned item names a new field or variant
+for, in the release that carries the `recent` ranking (decision Q3, `fdu-o7xt`); a type
+born non-exhaustive never needs it.
 
 - A request type gets a constructor for its required fields, or `Default` when every
   field is optional, and callers set its other public fields after it.
   A variant callers build is non-exhaustive only with a constructor function, since
   nothing outside the crate can build it otherwise; a non-exhaustive enum still lets
   callers build each of its variants.
+  A field added later to such a variant is set through a new constructor that takes it:
+  outside the crate a built variant has no field to assign, as a request struct does.
 - A returned value, and an enum that gains variants, is non-exhaustive, as is each of
   its variants with named fields that a later field may extend.
 - A list of an enum’s values is a slice (`ViewSpec::ALL`), not an array, whose length is
   part of its type, and `make semver-check` does not report that break.
-- A wire label lives on the engine type (`IssueKind::as_str`). A binding that decodes
-  labels by value is held to the engine’s list by a test (`IssueKind::ALL` through
-  `contract()`), because a wildcard arm compiles whether or not the binding is behind,
-  and its own wildcard arms raise rather than guess.
+- A wire label lives on the engine type (`IssueKind::as_str`), and so does a class a
+  binding maps by (`Error::is_request_bound`), written as a match with no wildcard so a
+  new variant does not compile until it is classified.
+  A binding that decodes labels by value is held to the engine’s list by a test
+  (`IssueKind::ALL` through `contract()`), because a wildcard arm compiles whether or
+  not the binding is behind; the list is declared with the enum, so it cannot miss a
+  variant. The binding’s own wildcard arms raise rather than guess, and a test in the
+  engine matches each such enum without one and names the binding function a new variant
+  must reach.
 - An option goes where adding it is additive: a per-view or per-query setting, such as
   an extension level or a tree’s node budget, goes on `query::Selection`, not on a
   `ViewSpec` variant callers build, nor on `query::Query`.
@@ -133,6 +140,9 @@ non-exhaustive never needs it.
 Types nothing plans to extend stay exhaustive, so callers keep building them as struct
 literals: `query::Query`, `PageRequest`, and `ReadRequest` among them.
 Adding a field to one is a break its release names, and `make semver-check` reports it.
+So is replacing a type or changing a signature, which no marking makes additive.
+Decision Q3 of [the query-semantics plan](https://github.com/jlevy/fdu/pull/223) lists
+the planned breaks the step leaves out, each named by the release that makes it.
 
 ## How Agreement Is Enforced
 
