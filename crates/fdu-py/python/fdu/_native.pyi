@@ -19,6 +19,24 @@ DEFAULT_READ_CONTROLS: bool
 MIN_WATCH_INTERVAL_SECONDS: float
 MAX_WATCH_INTERVAL_SECONDS: float
 
+#: The opened-root bounds, under the engine's names; ``fdu.opened`` re-exports them.
+MAX_READ_PROJECTIONS: int
+MAX_PAGE_ROWS: int
+MAX_PAGE_WORK: int
+MAX_REPORT_VIEWS: int
+DEFAULT_COUNT_CAP: int
+MAX_COUNT_CAP: int
+MAX_CONTINUATIONS: int
+MAX_CONTINUATION_RECORD_BYTES: int
+MAX_REFRESH_PATHS: int
+MAX_PRIORITY_PATHS: int
+MAX_DIRTY_PATHS: int
+MAX_RETAINED_ISSUES: int
+MAX_ISSUE_MESSAGE_BYTES: int
+MAX_ISSUE_PATH_BYTES: int
+MIN_JOURNAL_CAPACITY_BYTES: int
+DEFAULT_JOURNAL_CAPACITY_BYTES: int
+
 class Index:
     @property
     def root(self) -> str: ...
@@ -49,6 +67,15 @@ class ContinuationUnavailableError(OpenedIndexError): ...
 class ChangeCursorUnavailableError(OpenedIndexError): ...
 class OpenedIndexLimitError(OpenedIndexError): ...
 
+#: What PyO3 raises when a native call panics.
+class PanicException(BaseException): ...
+
+class ChangeCancel:
+    def __init__(self) -> None: ...
+    def cancel(self) -> None: ...
+    @property
+    def is_cancelled(self) -> bool: ...
+
 class OpenedIndex:
     @staticmethod
     def open(root: str | PathLike[str], **kwargs: object) -> OpenedIndex: ...
@@ -64,6 +91,7 @@ class OpenedIndex:
         after: dict[str, Any],
         *,
         timeout_ms: int = 0,
+        cancel: ChangeCancel | None = None,
     ) -> dict[str, Any]: ...
     def refresh(self, paths: list[str | PathLike[str]]) -> dict[str, Any]: ...
     def prioritize(self, paths: list[str | PathLike[str]]) -> None: ...

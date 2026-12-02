@@ -989,8 +989,8 @@ and an end to re-reading the tree when the requested analysis changes.
 - [ ] Every requested metric on every list and tree row, file types on tree nodes, and
   per-population content totals (`fdu-ew7q`).
 - [ ] Classify Lean sources and Lake artifacts (`fdu-e1nf`).
-- [ ] Count Lean code, comment, and blank lines, with a differential against tokei on
-  Mathlib (`fdu-l3eo`). #239 ran tokei 14.0.0 alone; scc was not run
+- [ ] Count Lean code, comment, and blank lines, with a differential against tokei and
+  scc on Mathlib (`fdu-l3eo`). #239 ran tokei 14.0.0, tokei 15.0.0, and scc 4.1.0
   ([open question 12](#open-questions)).
 
 ### Phase 2: Structure Scanners
@@ -1362,17 +1362,17 @@ when requested. Release notes call out:
     2, which takes merges, since no branch in the stack is rebased.
     Recommendation: (a); (b) if a plan under `specs/active` should only ever hold
     approved plans.
-12. **The Lean differential.** `fdu-l3eo` asks for a differential against tokei 15 and
-    scc 4.x. #239 ran tokei 14.0.0 alone, since scc was not installed and tokei 15 was
-    not available, so the bead’s acceptance is not met as written.
-    (a) Amend `fdu-l3eo` to the tokei 14.0.0 differential #239 ran, in which all 510
-    disagreeing files of 9,356 traced to three constructs: two that tokei misreads (code
-    after a multi-line comment closes, and a comment marker inside a string) and one, a
-    blank line inside a multi-line string, where the tools follow different conventions.
-    Track an scc run as a follow-up.
-    (b) Run scc on Mathlib before #239 merges.
-    Recommendation: (a): scc would add an independent reading of the same constructs,
-    worth recording but not worth holding layer 1.
+12. **The Lean differential.** Resolved by option (b), running scc on Mathlib before
+    #239 merges. `fdu-l3eo` asked for a differential against tokei 15 and scc 4.x, and
+    #239 first ran tokei 14.0.0 alone.
+    Its review A then had it run tokei 15.0.0 and scc 4.1.0 on the same Mathlib commit.
+    tokei 15 counts every file as tokei 14 does: all 510 disagreeing files of 9,356
+    trace to three constructs, two that tokei misreads (code after a multi-line comment
+    closes, and a comment marker inside a string) and one, a blank line inside a
+    multi-line string, where the tools follow different conventions.
+    scc agrees with fdu on 9,341 of the 9,356 files, and its 15 are among the 17 that
+    the comment-close split leaves.
+    The bead’s acceptance is met as written, as review B on #239 confirmed.
 
 ## References
 

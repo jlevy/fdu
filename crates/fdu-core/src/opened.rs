@@ -25,6 +25,8 @@ mod golden_tests;
 mod journal;
 pub(crate) mod read;
 
+pub use journal::ChangeCancel;
+
 /// First ordinal reserved for a minted session; zero never identifies a live owner.
 const FIRST_SESSION_ORDINAL: u64 = 1;
 /// FNV-1a offset used to mix the process and open instance into an opaque identity.
@@ -197,6 +199,37 @@ impl OpenOptions {
 /// Clones are cheap references to one authority. Calling [`Self::close`] through any
 /// clone cancels and joins every worker owned by that authority, and every concurrent
 /// caller receives the same stored terminal outcome.
+///
+/// # Bounds
+///
+/// Every request is bounded in what it may name, every flat page, count, and report in its
+/// work allowance, and the continuations, commit impacts, issues, and journal kept beside
+/// the index in what they may retain. Each such bound, or for the journal its minimum and
+/// default, is a public constant, so a caller sizes its requests from these values rather
+/// than copying them. Python exports the same names from `fdu.opened`. A request past an
+/// input bound is refused whole with a typed error naming the limit, never truncated.
+///
+/// Three costs have no constant. Discovery retains every entry under the root unless
+/// [`DiscoveryBudget::max_files`] caps its regular files. A [`Self::refresh`] of a
+/// directory walks that whole subtree, since only the number of paths it names is bounded.
+/// And a tree page stops at its allowance but may read past it first, until it has a row
+/// and through one search for the next parent ([`crate::PageRequest::max_work`]).
+///
+/// | Constant | Bounds |
+/// | --- | --- |
+/// | [`crate::MAX_READ_PROJECTIONS`] | Projections in one [`Self::read`] |
+/// | [`crate::MAX_PAGE_ROWS`] | [`crate::PageRequest::limit`] |
+/// | [`crate::MAX_PAGE_WORK`] | Every `max_work`: pages, counts, and reports |
+/// | [`crate::MAX_COUNT_CAP`] | An aggregate's `count_cap`; [`crate::DEFAULT_COUNT_CAP`] is the usual one |
+/// | [`crate::MAX_REPORT_VIEWS`] | Views and omitted-view records in one report projection |
+/// | [`crate::MAX_CONTINUATIONS`] | Continuations retained at once; the oldest is evicted |
+/// | [`crate::MAX_CONTINUATION_RECORD_BYTES`] | One continuation record's retained payload |
+/// | [`MAX_REFRESH_PATHS`] | Paths in one [`Self::refresh`] |
+/// | [`MAX_PRIORITY_PATHS`] | Paths in one [`Self::prioritize`] |
+/// | [`crate::MAX_DIRTY_PATHS`] | Dirty paths one commit's impact names before it is all-dirty |
+/// | [`crate::MAX_RETAINED_ISSUES`] | Issues retained with detail; the rest are counted |
+/// | [`crate::MAX_ISSUE_MESSAGE_BYTES`], [`crate::MAX_ISSUE_PATH_BYTES`] | One issue's message and path |
+/// | [`crate::MIN_JOURNAL_CAPACITY_BYTES`] | The smallest journal budget [`OpenOptions`] accepts; [`crate::DEFAULT_JOURNAL_CAPACITY_BYTES`] is the default |
 #[derive(Clone)]
 pub struct OpenedIndex {
     state: Arc<OpenedState>,
@@ -314,6 +347,13 @@ impl OpenedIndex {
     /// This is a bounded best-effort scheduling hint. It does not change scope, facts,
     /// lifecycle state, or the index clock, and paths that are already complete simply
     /// have no effect.
+    ///
+    /// Each call replaces the whole priority set rather than adding to it: the paths an
+    /// earlier call named stop being prioritized, and an empty slice clears the set. One
+    /// call takes at most [`MAX_PRIORITY_PATHS`] paths, and more is refused with
+    /// [`crate::Error::PriorityPathLimit`] rather than truncated, so a caller with a longer
+    /// list cannot chunk it across calls: only the last chunk would count. A prioritized
+    /// path pulls its ancestors and its whole pending subtree ahead of other work.
     pub fn prioritize(&self, paths: &[PathBuf]) -> Result<()> {
         self.ensure_open()?;
         if paths.len() > MAX_PRIORITY_PATHS {
@@ -370,7 +410,23 @@ impl OpenedIndex {
     /// panic is recorded moments later, and [`Self::close`] names it either way.
     pub fn changes(&self, request: crate::ChangeRequest) -> Result<crate::ChangePoll> {
         self.ensure_open()?;
-        journal::poll(self, request)
+        journal::poll(self, request, None)
+    }
+
+    /// [`Self::changes`], and stop waiting when `cancel` is cancelled.
+    ///
+    /// A poll that would wait returns [`crate::ChangeOutcome::Idle`] with its cursor
+    /// unmoved as soon as [`ChangeCancel::cancel`] is called, from any thread, or at once
+    /// if it already was; one that finds retained commits returns them as `changes`
+    /// would. The root stays open and other waiters keep waiting, so this, not
+    /// [`Self::close`], is how one caller stops one poll.
+    pub fn changes_cancellable(
+        &self,
+        request: crate::ChangeRequest,
+        cancel: &ChangeCancel,
+    ) -> Result<crate::ChangePoll> {
+        self.ensure_open()?;
+        journal::poll(self, request, Some(cancel))
     }
 
     /// Verify a bounded set of relative paths and conditionally commit exact changes.
@@ -379,6 +435,16 @@ impl OpenedIndex {
     /// by an accepted ancestor cost no second walk, and an empty set is a no-op. The
     /// returned `(after, version]` interval is safe as the next journal boundary even
     /// when another producer committed concurrently.
+    ///
+    /// A refresh commits what it finds and then closes in one commit that records each
+    /// verified path. Every directory walk is announced before it commits anything, by
+    /// marking its scope [`crate::Freshness::Reconciling`], because it can commit in several
+    /// steps: a walk of a directory the root holds is announced at the start, all of them in
+    /// one commit, and a path the root held as a file, a symlink, or nothing is announced
+    /// only if its walk finds a directory there and no newer verification has superseded
+    /// it, since a superseded walk commits nothing. A file or a missing path is verified in
+    /// one step, so a refresh that walks no directory and finds nothing changed moves the
+    /// version once, with no fact changed.
     pub fn refresh(&self, paths: &[PathBuf]) -> Result<crate::RefreshResult> {
         let _active = self.state.begin_refresh()?;
         if paths.len() > MAX_REFRESH_PATHS {
@@ -710,7 +776,7 @@ impl OpenedState {
         #[cfg(feature = "watch")]
         let observer = if let Some(config) = observation {
             scan.validate_for_watch_scope(index.scope()?)?;
-            Some(crate::watch::Watcher::new(&root, config)?)
+            Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?)
         } else {
             None
         };
@@ -751,7 +817,9 @@ impl OpenedState {
                 let (watcher, sender) = crate::watch::Watcher::scripted(&root, config, &events)?;
                 (Some(watcher), Some(sender))
             }
-            (Some(config), None) => (Some(crate::watch::Watcher::new(&root, config)?), None),
+            (Some(config), None) => {
+                (Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?), None)
+            }
             (None, _) => (None, None),
         };
         #[cfg(feature = "watch")]
@@ -955,7 +1023,7 @@ impl OpenedState {
             session: self.session,
             joined,
             workers,
-            waiters: self.journal.waiters(),
+            waiters: self.journal.waiting(),
             continuations,
             close,
         }
@@ -2971,6 +3039,190 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// A long timeout, so a poll that returns within the gate's deadline was woken by its
+    /// cancel and did not wait the timeout out.
+    const UNCANCELLED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn spawn_poll(
+        opened: &OpenedIndex,
+        after: crate::EngineVersion,
+        cancel: Option<ChangeCancel>,
+    ) -> std::sync::mpsc::Receiver<Result<crate::ChangePoll>> {
+        let poller = opened.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let request = crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT };
+            let poll = match cancel {
+                Some(cancel) => poller.changes_cancellable(request, &cancel),
+                None => poller.changes(request),
+            };
+            let _ = sender.send(poll);
+        });
+        receiver
+    }
+
+    /// Cancelling wakes the one blocked wait at once, idle with its cursor unmoved, and
+    /// leaves the root open. The cancel is issued while the poll holds the journal lock on
+    /// its way into the wait, the boundary where a wakeup could be lost.
+    #[test]
+    fn a_cancelled_wait_returns_idle_at_once_and_leaves_the_root_open() {
+        let controls = Arc::new(TestControls::default());
+        controls.gate(TestPoint::BeforeJournalWait).arm();
+        let (_root, opened) = opened(Arc::clone(&controls));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        let poll = spawn_poll(&opened, after, Some(cancel.clone()));
+        controls.gate(TestPoint::BeforeJournalWait).wait_reached();
+
+        let handle = cancel.clone();
+        let cancel_thread = thread::spawn(move || handle.cancel());
+        controls.gate(TestPoint::BeforeJournalWait).release();
+        cancel_thread.join().expect("cancel thread");
+
+        let poll = poll
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("the cancel woke the wait")
+            .expect("a cancelled wait is not an error");
+        assert!(matches!(poll.outcome, crate::ChangeOutcome::Idle), "{:?}", poll.outcome);
+        assert_eq!(poll.cursor, after);
+        assert_eq!(poll.version, after);
+        assert!(cancel.is_cancelled());
+
+        let after_cancel = opened.read(crate::ReadRequest::default()).expect("still open");
+        assert_eq!(after_cancel.version, after, "a cancel commits nothing");
+        opened.close().expect("close");
+    }
+
+    /// A cancel ends waiting, never an answer: a cancelled handle stays cancelled, so a
+    /// poll given it never waits, and it still returns commits that are already there.
+    #[test]
+    fn a_cancelled_handle_never_waits_but_still_returns_retained_commits() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        cancel.cancel();
+        cancel.cancel();
+
+        let idle = spawn_poll(&opened, after, Some(cancel.clone()))
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("a cancelled handle does not wait")
+            .expect("idle poll");
+        assert!(matches!(idle.outcome, crate::ChangeOutcome::Idle), "{:?}", idle.outcome);
+        assert_eq!(idle.cursor, after);
+
+        apply_and_notify(
+            &opened,
+            &Observation::new(vec![Op::Upsert {
+                path: PathBuf::from("arrived"),
+                kind: EntryKind::File,
+                attrs: crate::Attrs::default(),
+            }]),
+        );
+        let changes = spawn_poll(&opened, after, Some(cancel))
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("retained commits need no wait")
+            .expect("change poll");
+        assert!(matches!(
+            changes.outcome,
+            crate::ChangeOutcome::Changes { ref commits, .. } if commits.len() == 1
+        ));
+        assert!(changes.cursor.sequence > after.sequence);
+        opened.close().expect("close");
+    }
+
+    /// Cancelling one wait leaves every other waiter waiting: a waiter with no handle and
+    /// one with its own still return only for the commit, and each is woken at most once
+    /// in between, by the cancel's notification, rather than spinning.
+    #[test]
+    fn cancelling_one_wait_leaves_the_other_waiters_waiting() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancelled = ChangeCancel::new();
+        let kept = ChangeCancel::new();
+        let plain = spawn_poll(&opened, after, None);
+        let own = spawn_poll(&opened, after, Some(kept.clone()));
+        let target = spawn_poll(&opened, after, Some(cancelled.clone()));
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.journal.waiting() < 3 {
+            assert!(std::time::Instant::now() < deadline, "three polls never waited");
+            thread::yield_now();
+        }
+        let wakeups = opened.state.journal.wakeups();
+
+        cancelled.cancel();
+        let target = target
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("the cancel woke its wait")
+            .expect("idle poll");
+        assert!(matches!(target.outcome, crate::ChangeOutcome::Idle));
+        assert!(!kept.is_cancelled());
+        assert!(matches!(plain.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert!(matches!(own.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        // The cancel woke all three, and the two it did not cancel go back to waiting.
+        // Commit only once all three have woken and both have resumed, so the count below
+        // cannot depend on whether the commit beat one of them back.
+        while opened.state.journal.wakeups() - wakeups < 3 || opened.state.journal.waiting() != 2 {
+            assert!(std::time::Instant::now() < deadline, "the other waits never resumed");
+            thread::yield_now();
+        }
+
+        apply_and_notify(
+            &opened,
+            &Observation::new(vec![Op::Upsert {
+                path: PathBuf::from("arrived"),
+                kind: EntryKind::File,
+                attrs: crate::Attrs::default(),
+            }]),
+        );
+        for waiter in [plain, own] {
+            let poll = waiter
+                .recv_timeout(TEST_GATE_TIMEOUT)
+                .expect("the commit woke the wait")
+                .expect("change poll");
+            assert!(matches!(
+                poll.outcome,
+                crate::ChangeOutcome::Changes { ref commits, .. } if commits.len() == 1
+            ));
+        }
+        // Five wakeups: the cancel wakes all three waits and the commit the two that went
+        // back to waiting. The slack admits the spurious wakeups a condition variable may
+        // deliver; a waiter that spun would exceed it by orders of magnitude.
+        // A spurious wakeup can also land between the cancel and the commit, which only
+        // adds to the count.
+        let woken = opened.state.journal.wakeups() - wakeups;
+        assert!((5..=8).contains(&woken), "waiters woke {woken} times");
+        opened.close().expect("close");
+    }
+
+    /// Close still wins over a cancellable wait: closing the root ends it with
+    /// `OpenedIndexClosed`, as it ends every waiter, and cancelling the handle afterwards
+    /// is harmless. A later poll given the handle is refused as closed, not answered idle.
+    #[test]
+    fn closing_the_root_ends_a_cancellable_wait_as_closed() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let after = current_version(&opened);
+        let cancel = ChangeCancel::new();
+        let poll = spawn_poll(&opened, after, Some(cancel.clone()));
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.journal.waiting() < 1 {
+            assert!(std::time::Instant::now() < deadline, "the poll never waited");
+            thread::yield_now();
+        }
+
+        opened.close().expect("close");
+        let closed = poll.recv_timeout(TEST_GATE_TIMEOUT).expect("close woke the wait");
+        assert!(matches!(closed, Err(Error::OpenedIndexClosed)), "{closed:?}");
+        assert!(!cancel.is_cancelled());
+
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+        let later = opened.changes_cancellable(
+            crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT },
+            &cancel,
+        );
+        assert!(matches!(later, Err(Error::OpenedIndexClosed)), "{later:?}");
+    }
+
     #[test]
     fn progressive_discovery_notifies_the_same_change_poll() {
         let root = tempfile::tempdir().expect("temp root");
@@ -4202,6 +4454,105 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// The work bound is inclusive: reaching it is not a refusal.
+    ///
+    /// A projection stays complete until admissible work is actually refused, as
+    /// `PageRequest::max_work` documents, so an allowance equal to the work an answer needs
+    /// returns that answer whole: no continuation, no limit, no lower bound. One row less
+    /// stops it. A provider that stopped at `>=` would report the same budget incomplete.
+    ///
+    /// The tree compares its allowance in two places, as it reads a row and as it steps to
+    /// the next level's first parent. The empty directory `z` is that next level, so the
+    /// tree's answer ends by stepping into it, and each comparison is reached at exactly
+    /// the allowance.
+    #[test]
+    fn a_projection_whose_work_meets_its_budget_exactly_is_complete() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let file = |name: &str| Op::Upsert {
+            path: PathBuf::from(name),
+            kind: EntryKind::File,
+            attrs: crate::Attrs::default(),
+        };
+        let mut ops = vec![file("a0.rs"), file("a1.rs")];
+        ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
+        ops.push(file("c.rs"));
+        ops.push(Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: crate::Attrs::default(),
+        });
+        opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
+        let selection = crate::query::EntrySelection {
+            query: crate::query::Selection {
+                include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
+                ..crate::query::Selection::default()
+            },
+            ..crate::query::EntrySelection::default()
+        };
+        let page = |max_work| crate::PageRequest { limit: crate::MAX_PAGE_ROWS, max_work };
+        let projection = |name: &str, max_work: u64| match name {
+            "flat" => crate::ReadProjection::Flat {
+                selection: selection.clone(),
+                shape: crate::RowShape::Compact,
+                page: page(max_work),
+            },
+            "aggregate" => crate::ReadProjection::Aggregate {
+                selection: selection.clone(),
+                count_cap: crate::DEFAULT_COUNT_CAP,
+                max_work,
+            },
+            _ => crate::ReadProjection::Tree {
+                path: PathBuf::new(),
+                depth: crate::query::Bound::All,
+                include_ignored: true,
+                page: page(max_work),
+            },
+        };
+        let read = |projection| {
+            opened
+                .read(crate::ReadRequest { projections: vec![projection], ..Default::default() })
+                .expect("bounded read")
+        };
+        // The complete answer, or `None` when the projection stopped short of one.
+        let complete = |result: &crate::ProjectionResult| match result {
+            crate::ProjectionResult::Flat(page) if page.next.is_none() => Some(format!("{page:?}")),
+            crate::ProjectionResult::Aggregate(count @ crate::CountResult::Exact(_)) => {
+                Some(format!("{count:?}"))
+            }
+            crate::ProjectionResult::Tree(crate::Knowledge::Present(page))
+                if page.next.is_none() =>
+            {
+                Some(format!("{page:?}"))
+            }
+            _ => None,
+        };
+
+        for name in ["flat", "aggregate", "tree"] {
+            let unbounded = read(projection(name, crate::MAX_PAGE_WORK));
+            let answer = complete(&unbounded.results[0]).expect("an unbounded answer");
+            let needed = unbounded.work.rows_visited;
+            assert!(needed > 1, "{name}: the fixture must cost more than one row");
+
+            let exact = read(projection(name, needed));
+            assert_eq!(
+                complete(&exact.results[0]).as_ref(),
+                Some(&answer),
+                "{name}: an allowance of exactly {needed} rows stopped: {:?}",
+                exact.results[0]
+            );
+            assert_eq!(exact.work.rows_visited, needed, "{name}");
+
+            let short = read(projection(name, needed - 1));
+            assert_eq!(
+                complete(&short.results[0]),
+                None,
+                "{name}: an allowance of {} rows answered whole",
+                needed - 1
+            );
+        }
+        opened.close().expect("close");
+    }
+
     /// Two reads proceed together: a page in progress does not hold the lifecycle lock.
     ///
     /// `read()` used to bind the lifecycle guard and project as its tail expression, so the
@@ -4500,7 +4851,7 @@ mod tests {
         ));
 
         let oldest = new_token();
-        for _ in 0..super::continuation::MAX_CONTINUATIONS {
+        for _ in 0..crate::MAX_CONTINUATIONS {
             let _ = new_token();
         }
         assert!(refuses_beside_a_lookup(oldest), "an evicted token refuses its page");
@@ -4890,6 +5241,78 @@ mod tests {
             }
 
             assert_eq!(seen, vec!["a/b/x.txt", "a/b/y.txt"], "budget {max_work} lost rows");
+        }
+        opened.close().expect("close");
+    }
+
+    /// A tree page stops only after a row, also when it stops between parents.
+    ///
+    /// A resumed page starts with no rows and its path walk charged. When its first parents
+    /// are empty, stepping from one to the next crosses the allowance before any child is
+    /// read, and stopping there returned no rows with a continuation: a page a caller could
+    /// take for the end. The cursor still moved, so paging finished, but only the row rule
+    /// in `collect_children` held. Twelve empty directories and a file below the last one
+    /// put a run of eleven empty parents before the only second-level row: without the
+    /// rule at the level step, every budget from 2 to 8 returned such a page, 15 in all.
+    #[test]
+    fn a_tree_page_with_a_continuation_always_has_a_row() {
+        let (_root, opened) = opened(Arc::new(TestControls::default()));
+        let mut whole: Vec<String> = (1..=12).map(|index| format!("d{index:02}")).collect();
+        let mut ops: Vec<Op> = whole
+            .iter()
+            .map(|name| Op::Upsert {
+                path: PathBuf::from(name),
+                kind: EntryKind::Dir,
+                attrs: crate::Attrs::default(),
+            })
+            .collect();
+        ops.push(Op::Upsert {
+            path: PathBuf::from("d12/last.txt"),
+            kind: EntryKind::File,
+            attrs: crate::Attrs { size: 1, ..crate::Attrs::default() },
+        });
+        opened.state.index.apply(&Observation::new(ops)).expect("seed tree");
+        whole.push("d12/last.txt".to_owned());
+
+        for max_work in 2..=12_u64 {
+            let page = crate::PageRequest { limit: crate::MAX_PAGE_ROWS, max_work };
+            let mut seen: Vec<String> = Vec::new();
+            let mut continuation = None;
+            let mut pages = 0;
+            loop {
+                let projection = match continuation {
+                    None => crate::ReadProjection::Tree {
+                        path: PathBuf::new(),
+                        depth: crate::query::Bound::All,
+                        include_ignored: true,
+                        page,
+                    },
+                    Some(token) => crate::ReadProjection::Continue { continuation: token, page },
+                };
+                let response = opened
+                    .read(crate::ReadRequest {
+                        projections: vec![projection],
+                        ..crate::ReadRequest::default()
+                    })
+                    .expect("tree read");
+                let crate::ProjectionResult::Tree(crate::Knowledge::Present(current)) =
+                    &response.results[0]
+                else {
+                    panic!("tree page");
+                };
+                pages += 1;
+                assert!(
+                    current.next.is_none() || !current.rows.is_empty(),
+                    "budget {max_work}: page {pages} stopped with no rows after {seen:?}"
+                );
+                seen.extend(current.rows.iter().map(|row| row.portable_path.as_str().to_owned()));
+                continuation = current.next;
+                assert!(pages <= whole.len() + 1, "budget {max_work} never finished paging");
+                if continuation.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, whole, "budget {max_work} lost or reordered rows");
         }
         opened.close().expect("close");
     }
@@ -5853,6 +6276,276 @@ mod tests {
         opened.close().expect("close");
     }
 
+    /// The commits a refresh published, read back from the journal.
+    fn refresh_commits(opened: &OpenedIndex, paths: &[&str]) -> Vec<crate::Commit> {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let result = opened.refresh(&paths).expect("refresh");
+        let poll = opened
+            .changes(crate::ChangeRequest {
+                after: result.after,
+                timeout: std::time::Duration::ZERO,
+            })
+            .expect("refresh commits");
+        match poll.outcome {
+            crate::ChangeOutcome::Changes { commits, .. } => {
+                assert_eq!(
+                    commits.last().map(|commit| commit.clock),
+                    Some(result.version.sequence)
+                );
+                commits
+            }
+            crate::ChangeOutcome::Idle => Vec::new(),
+            crate::ChangeOutcome::Reset { .. } => panic!("the journal lost the refresh"),
+        }
+    }
+
+    fn quiet_fixture() -> (tempfile::TempDir, OpenedIndex) {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("stable.txt"), b"stable").expect("fixture");
+        std::fs::create_dir_all(root.path().join("d/e")).expect("fixture directories");
+        std::fs::write(root.path().join("d/inner.txt"), b"inner").expect("fixture");
+        std::fs::write(root.path().join("d/e/deep.txt"), b"deep").expect("fixture");
+        std::fs::create_dir(root.path().join("f")).expect("fixture directory");
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        (root, opened)
+    }
+
+    /// A refresh that walks no directory and finds nothing changed moves the version once.
+    ///
+    /// Every path it names is verified in one step, a file stated or a missing path found
+    /// absent, so there is nothing in progress to announce: the freshness bracket, fresh to
+    /// reconciling and back, used to cost two state-only commits per path, and each moved
+    /// every version-keyed cache downstream. Now one commit records that the set was
+    /// verified, and no fact changes.
+    #[test]
+    fn a_refresh_that_finds_nothing_changed_commits_once() {
+        let (_root, opened) = quiet_fixture();
+        let commits = refresh_commits(&opened, &["stable.txt", "d/inner.txt", "missing.txt"]);
+
+        assert_eq!(commits.len(), 1, "{commits:#?}");
+        let commit = &commits[0];
+        assert!(commit.changes.is_empty(), "a fact changed: {:?}", commit.changes);
+        assert_eq!(
+            commit.state,
+            ["d/inner.txt", "missing.txt", "stable.txt"]
+                .map(|path| crate::StateTransition::Verified { path: PathBuf::from(path) }),
+            "only the verification is recorded, with no freshness bracket"
+        );
+        assert_eq!(opened.state.index.state().expect("state").freshness, crate::Freshness::Fresh);
+        opened.close().expect("close");
+    }
+
+    /// A refresh that walks retained directories announces the walk once and closes it
+    /// once, whatever it names: the bracket stays, because a walk can commit what it finds
+    /// in several steps, but every directory shares one opening and one closing commit.
+    #[test]
+    fn a_refresh_that_walks_directories_brackets_them_in_one_pair_of_commits() {
+        let (_root, opened) = quiet_fixture();
+        let commits = refresh_commits(&opened, &["d", "f", "stable.txt"]);
+
+        assert_eq!(commits.len(), 2, "{commits:#?}");
+        assert!(commits.iter().all(|commit| commit.changes.is_empty()));
+        let freshness = |commit: &crate::Commit| {
+            commit
+                .state
+                .iter()
+                .filter_map(|transition| match transition {
+                    crate::StateTransition::Freshness { path, current, .. } => {
+                        Some((path.clone(), *current))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            freshness(&commits[0]),
+            [
+                (PathBuf::from("d"), crate::Freshness::Reconciling),
+                (PathBuf::from("f"), crate::Freshness::Reconciling)
+            ],
+            "only the directories are announced"
+        );
+        assert_eq!(
+            freshness(&commits[1]),
+            [
+                (PathBuf::from("d"), crate::Freshness::Fresh),
+                (PathBuf::from("f"), crate::Freshness::Fresh)
+            ]
+        );
+        for path in ["d", "f", "stable.txt"] {
+            assert!(
+                commits[1]
+                    .state
+                    .contains(&crate::StateTransition::Verified { path: PathBuf::from(path) }),
+                "{path} was not recorded verified: {:?}",
+                commits[1].state
+            );
+        }
+        opened.close().expect("close");
+    }
+
+    /// A refresh that finds a directory where the root held none, a directory made since or
+    /// one that replaced a file, walks it in several commits. Its pass opens unannounced,
+    /// since the root holds no directory there to re-verify, and announces itself once the
+    /// walk finds one, before its first commit, as every directory walk is announced. So no
+    /// reader sees the directory held but unlisted while the index reads fresh: every
+    /// commit that changes a fact lands while it reads reconciling, and the closing commit
+    /// returns the path and the index to fresh.
+    #[test]
+    fn a_refresh_that_finds_a_new_directory_announces_its_walk() {
+        let new_directory = |root: &Path| {
+            for sub in ["s0", "s1", "s2"] {
+                std::fs::create_dir_all(root.join("n").join(sub)).expect("new directory");
+                std::fs::write(root.join("n").join(sub).join("f.txt"), b"f").expect("file");
+            }
+            "n"
+        };
+        let replaced_file = |root: &Path| {
+            std::fs::remove_file(root.join("stable.txt")).expect("remove file");
+            for sub in ["s0", "s1"] {
+                std::fs::create_dir_all(root.join("stable.txt").join(sub)).expect("directory");
+                std::fs::write(root.join("stable.txt").join(sub).join("f.txt"), b"f")
+                    .expect("file");
+            }
+            "stable.txt"
+        };
+        for (case, make) in [
+            ("a new directory", &new_directory as &dyn Fn(&Path) -> &'static str),
+            ("a file replaced by a directory", &replaced_file),
+        ] {
+            let (root, opened) = quiet_fixture();
+            let path = PathBuf::from(make(root.path()));
+            let commits = refresh_commits(&opened, &[path.to_str().expect("utf-8")]);
+
+            let freshness_of = |commit: &crate::Commit| {
+                commit.state.iter().find_map(|transition| match transition {
+                    crate::StateTransition::Freshness { path: marked, previous, current }
+                        if *marked == path =>
+                    {
+                        Some((*previous, *current))
+                    }
+                    _ => None,
+                })
+            };
+            let (first, last) = (&commits[0], &commits[commits.len() - 1]);
+            assert!(commits.len() >= 3, "{case}: {commits:#?}");
+            assert!(first.changes.is_empty(), "{case}: the announcement changed a fact");
+            assert_eq!(
+                freshness_of(first),
+                Some((crate::Freshness::Fresh, crate::Freshness::Reconciling)),
+                "{case}: the walk was not announced first: {first:#?}"
+            );
+            assert_eq!(
+                freshness_of(last),
+                Some((crate::Freshness::Reconciling, crate::Freshness::Fresh)),
+                "{case}: the close did not return the path to fresh: {last:#?}"
+            );
+            assert!(
+                last.state.contains(&crate::StateTransition::Verified { path: path.clone() }),
+                "{case}: {last:#?}"
+            );
+            // The index-level freshness each commit leaves, replayed from its transitions.
+            let mut index_freshness = crate::Freshness::Fresh;
+            for commit in &commits {
+                for transition in &commit.state {
+                    if let crate::StateTransition::IndexState { current, .. } = transition {
+                        index_freshness = current.freshness;
+                    }
+                }
+                if !commit.changes.is_empty() {
+                    assert_eq!(
+                        index_freshness,
+                        crate::Freshness::Reconciling,
+                        "{case}: a fact changed while the index read fresh: {commit:#?}"
+                    );
+                }
+            }
+            assert_eq!(index_freshness, crate::Freshness::Fresh, "{case}");
+            assert!(
+                commits[1..commits.len() - 1].iter().all(|commit| freshness_of(commit).is_none()),
+                "{case}: the walk was announced or closed twice"
+            );
+            assert_eq!(
+                opened.state.index.kind(&path.join("s1/f.txt")).expect("lookup"),
+                Some(EntryKind::File),
+                "{case}"
+            );
+            opened.close().expect("close");
+        }
+    }
+
+    /// A pass opened unannounced still retires the marks older than it in its scope: a file
+    /// marked stale before a refresh of it reads fresh again in the refresh's one commit.
+    #[test]
+    fn an_unannounced_refresh_clears_an_older_stale_mark() {
+        let (_root, opened) = quiet_fixture();
+        opened
+            .state
+            .index
+            .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                path: PathBuf::from("stable.txt"),
+                reason: crate::InvalidateReason::UnpairedRename,
+            }]))
+            .expect("mark stale");
+        assert_eq!(
+            opened.state.index.freshness_at(Path::new("stable.txt")).expect("freshness"),
+            crate::Freshness::Stale
+        );
+
+        let commits = refresh_commits(&opened, &["stable.txt"]);
+        assert_eq!(commits.len(), 1, "{commits:#?}");
+        assert!(
+            commits[0].state.contains(&crate::StateTransition::Freshness {
+                path: PathBuf::from("stable.txt"),
+                previous: crate::Freshness::Stale,
+                current: crate::Freshness::Fresh,
+            }),
+            "{commits:#?}"
+        );
+        assert_eq!(
+            opened.state.index.freshness_at(Path::new("stable.txt")).expect("freshness"),
+            crate::Freshness::Fresh
+        );
+        opened.close().expect("close");
+    }
+
+    /// A refresh that finds a change still commits it, and a file it changed is verified in
+    /// the same refresh: the fact, then the verification, and no bracket around a stat.
+    #[test]
+    fn a_refresh_that_finds_a_changed_file_commits_the_change_then_its_verification() {
+        let (root, opened) = quiet_fixture();
+        std::fs::write(root.path().join("stable.txt"), b"changed and longer").expect("change");
+        let commits = refresh_commits(&opened, &["stable.txt", "d/inner.txt"]);
+
+        assert_eq!(commits.len(), 2, "{commits:#?}");
+        assert!(matches!(
+            commits[0].changes.as_slice(),
+            [crate::EffectiveChange::Updated { path, .. }] if path == Path::new("stable.txt")
+        ));
+        assert_eq!(commits[1].changes, Vec::<crate::EffectiveChange>::new());
+        assert!(
+            commits
+                .iter()
+                .flat_map(|commit| &commit.state)
+                .all(|transition| !matches!(transition, crate::StateTransition::Freshness { .. }))
+        );
+        let read = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Lookup {
+                    path: PathBuf::from("stable.txt"),
+                }],
+                ..crate::ReadRequest::default()
+            })
+            .expect("read");
+        let crate::ProjectionResult::Lookup(crate::Knowledge::Present(entry)) = &read.results[0]
+        else {
+            panic!("lookup: {:?}", read.results[0]);
+        };
+        assert_eq!(entry.attrs.size, 18);
+        opened.close().expect("close");
+    }
+
     #[test]
     fn refresh_can_fill_remaining_file_budget_without_exceeding_it() {
         let root = tempfile::tempdir().expect("temp root");
@@ -6405,8 +7098,15 @@ mod tests {
         opened.close().expect("close");
     }
 
-    /// Deliver `hints` to a scripted observer, then block until a marker event sent after
-    /// them has been applied, so every earlier event has been too.
+    /// Deliver `hints` to a scripted observer, then block until the observer has finished
+    /// the pass that applied a marker event sent after them, so every earlier event has
+    /// been applied and reconciled.
+    ///
+    /// The marker is visible as soon as its batch commits, but the same pass then
+    /// reconciles what the batch invalidated, which is what retires a relisted directory's
+    /// gap, and retains any cause it could not read. Reading at the marker raced that
+    /// (fdu-qifr). The observer returns to its poll only once the pass is over, so the
+    /// helper waits for it there.
     #[cfg(feature = "watch")]
     fn observe_then_settle(
         opened: &OpenedIndex,
@@ -6424,6 +7124,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{marker} was not applied");
             std::thread::yield_now();
         }
+        // Armed after the marker's commit, so the poll it stops at follows that pass.
+        let poll = controls.gate(TestPoint::BeforeObservationPoll);
+        poll.arm();
+        poll.wait_reached();
+        poll.release();
     }
 
     /// A watched root over a control bound reaches `Watching`, and later events and
@@ -7190,9 +7895,10 @@ mod tests {
 
         let state = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
         assert_eq!(state.freshness, crate::Freshness::Fresh);
-        assert!(state.issues.retained > 0);
         let since = opened.state.index.since(crate::Clock::ZERO).expect("journal");
         assert!(!since.truncated);
+        // The overflow is in the history as the invalidation that opened it; the
+        // reconciliation that closed it read `src` again, so no gap remains to report.
         assert!(since.commits.iter().any(|commit| commit.changes.iter().any(|change| {
             matches!(
                 change,
@@ -7202,15 +7908,7 @@ mod tests {
                 } if path == Path::new("src")
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         opened.close().expect("close");
     }
 
@@ -7339,15 +8037,8 @@ mod tests {
                 crate::StateTransition::Freshness { current: crate::Freshness::Fresh, .. }
             )
         })));
-        assert!(
-            opened
-                .state
-                .index
-                .issues()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue.kind == crate::IssueKind::ObservationGap)
-        );
+        // Fresh because the root was read again, which is also what retires the gap.
+        assert_eq!(opened.state.index.issues().expect("issues"), []);
         opened.close().expect("close");
     }
 
@@ -7477,6 +8168,9 @@ mod tests {
     /// Re-walking one unreadable boundary retains one issue per cause, and a clean re-walk
     /// drops the cause it disproved.
     ///
+    /// Each re-walk follows an observation gap at the boundary, and reads past it as far as
+    /// it can: the gap is closed, and what the walk could not read is the permission issue.
+    ///
     /// Every provider gap over an unreadable directory retained another `ObservationGap`
     /// and another `Permission` issue, so a few dozen routine gaps filled the bounded list
     /// with copies and every later distinct issue was omitted with no text. The permission
@@ -7543,23 +8237,170 @@ mod tests {
         assert_eq!(state.phase, crate::LifecyclePhase::Watching);
         assert_eq!(permission.len(), 1, "{permission:?}");
         assert_eq!(permission[0].path.as_deref(), Some(Path::new("blocked")), "{permission:?}");
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].path.as_deref(), Some(Path::new("blocked")), "{gaps:?}");
-        assert_eq!(state.issues, crate::IssueSummary { retained: 2, omitted: 0 });
+        assert_eq!(gaps, [], "each re-walk closed the gap before it");
+        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
 
         // Readable again: the next re-walk completes, which disproves the permission issue.
-        // The gap stays, because it records that observation lost precision there.
         rescan_then_wait();
         let state = opened.state.index.state().expect("state");
         assert_eq!(issues_of(crate::IssueKind::Permission), []);
-        assert_eq!(issues_of(crate::IssueKind::ObservationGap).len(), 1);
-        assert_eq!(state.issues, crate::IssueSummary { retained: 1, omitted: 0 });
+        assert_eq!(issues_of(crate::IssueKind::ObservationGap), []);
+        assert_eq!(state.issues, crate::IssueSummary { retained: 0, omitted: 0 });
         assert_eq!(state.freshness, crate::Freshness::Fresh);
         assert_eq!(
             opened.state.index.kind(Path::new("blocked/secret")).expect("lookup"),
             Some(EntryKind::File)
         );
         opened.close().expect("close");
+    }
+
+    /// An observed open over a tree holding a directory the process cannot read reaches
+    /// `Watching` and keeps the rest of the root live.
+    ///
+    /// The native watch used to fail at that directory, so the open failed and a caller
+    /// could serve the root only unobserved. The directory is partial coverage with a
+    /// permission issue at its path, as a walk reports it, and nothing else.
+    ///
+    /// On inotify, where the watch plan runs, that holds at `Watching`. `FSEvents` can
+    /// deliver the fixture's own creates after its stream starts, and verification relists
+    /// each directory created as a registration race, an observation gap that says nothing
+    /// about the refusal. Those gaps retire once the relist finds the directory watched
+    /// (fdu-vcr1), so elsewhere the test waits, bounded, for them to go and then holds the
+    /// issues to the same exact list. A gap that never retires fails it.
+    /// `late_creates_over_an_unreadable_directory_leave_only_its_permission_issue` holds
+    /// that shape on every platform.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn an_observed_open_watches_around_an_unreadable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let options = OpenOptions {
+            observation: Some(crate::watch::WatchConfig {
+                settle: std::time::Duration::from_millis(1),
+                max_hold: std::time::Duration::from_millis(10),
+                ..crate::watch::WatchConfig::default()
+            }),
+            ..OpenOptions::default()
+        };
+        let opened = open_fixture(root.path(), options);
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let opened = opened.inspect_err(|_| restore()).expect("an observed open");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let planned =
+            <notify::RecommendedWatcher as notify::Watcher>::kind() == notify::WatcherKind::Inotify;
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let issues = loop {
+            let issues = opened.state.index.issues().expect("issues");
+            let racing = issues.iter().any(|issue| {
+                issue.kind == crate::IssueKind::ObservationGap
+                    && issue.message.ends_with("WatchSetupRace")
+            });
+            if planned || !racing || std::time::Instant::now() >= deadline {
+                break issues;
+            }
+            std::thread::yield_now();
+        };
+        std::fs::write(root.path().join("c/live.txt"), b"live").expect("live mutation");
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        let observed = loop {
+            if opened.state.index.kind(Path::new("c/live.txt")).expect("lookup")
+                == Some(EntryKind::File)
+            {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{issues:?}");
+        assert_eq!(issues[0].path.as_deref(), Some(Path::new("b/locked")), "{issues:?}");
+        assert!(observed, "a change beside the unreadable directory was not observed");
+    }
+
+    /// The fixture of `an_observed_open_watches_around_an_unreadable_directory`, with its
+    /// own directory creates delivered after the observer starts, as `FSEvents` can deliver
+    /// them, through a scripted observer, so no watch plan runs on any platform.
+    ///
+    /// Verification relists each directory created as a registration race, and the gap
+    /// retires once the relist finds it watched (fdu-vcr1). So the only issue is the
+    /// refusal's, both at `Watching` and after the same creates arrive again and settle.
+    /// Without the retirement, both `WatchSetupRace` gaps stayed: the failure macOS CI
+    /// reported.
+    #[cfg(all(unix, feature = "watch"))]
+    #[test]
+    fn late_creates_over_an_unreadable_directory_leave_only_its_permission_issue() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let locked = root.path().join("b/locked");
+        std::fs::create_dir_all(&locked).expect("locked");
+        std::fs::write(locked.join("secret"), b"s").expect("fixture");
+        std::fs::create_dir_all(root.path().join("c")).expect("c");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("make directory inaccessible");
+        let restore = || {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+                .expect("restore directory permissions");
+        };
+        let late_creates = "create-dir\tb/locked\ncreate-dir\tc\n";
+        let scripts = tempfile::tempdir().expect("script root");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, late_creates).expect("script");
+        let controls = Arc::new(TestControls::default());
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .inspect_err(|_| restore())
+        .expect("open scripted observer");
+
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        let at_watching = opened.state.index.issues().expect("issues");
+        observe_then_settle(&opened, &controls, root.path(), late_creates);
+        let settled = opened.state.index.issues().expect("issues");
+        restore();
+        opened.close().expect("close");
+
+        assert_eq!(
+            watching.coverage,
+            crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+        );
+        for (when, issues) in [("at Watching", &at_watching), ("once settled", &settled)] {
+            assert_eq!(issues.len(), 1, "{when}: {issues:?}");
+            assert_eq!(issues[0].kind, crate::IssueKind::Permission, "{when}: {issues:?}");
+            assert_eq!(
+                issues[0].path.as_deref(),
+                Some(Path::new("b/locked")),
+                "{when}: {issues:?}"
+            );
+        }
     }
 
     #[cfg(feature = "watch")]

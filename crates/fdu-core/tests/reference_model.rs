@@ -94,6 +94,9 @@ struct Model {
     freshness: BTreeMap<PathBuf, (Freshness, u64)>,
     /// Paths with a retained observation-gap issue: one issue per cause, never a copy.
     gap_issues: BTreeSet<PathBuf>,
+    /// Scopes whose watch registration failed: `Stale` whatever the marks say, until a
+    /// setup race at or above one reports it watched, or it is removed.
+    unobserved: BTreeSet<PathBuf>,
     state: IndexState,
 }
 
@@ -121,6 +124,7 @@ impl Model {
             freshness_epoch: 0,
             freshness: BTreeMap::new(),
             gap_issues: BTreeSet::new(),
+            unobserved: BTreeSet::new(),
             state: IndexState::default(),
         }
     }
@@ -234,6 +238,15 @@ impl Model {
                     let previous_index_state = self.state;
                     let previous = self.freshness_at(path);
                     self.pending_invalidations.push((path.clone(), *reason));
+                    match reason {
+                        InvalidateReason::WatchRegistrationFailed => {
+                            self.unobserved.insert(path.clone());
+                        }
+                        InvalidateReason::WatchSetupRace => {
+                            self.unobserved.retain(|scope| !scope.starts_with(path));
+                        }
+                        _ => {}
+                    }
                     self.mark_unfresh(path, Freshness::Stale);
                     let current = self.freshness_at(path);
                     self.state.freshness = self.freshness_at(Path::new(""));
@@ -359,6 +372,7 @@ impl Model {
             return false;
         }
         let parent = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        self.unobserved.retain(|scope| !scope.starts_with(path));
         let removed = self.removal_order(path);
         stats.removed += u64::try_from(removed.len()).expect("model entry count");
         for candidate in removed {
@@ -464,10 +478,16 @@ impl Model {
     }
 
     fn freshness_at(&self, path: &Path) -> Freshness {
+        let unobserved = self
+            .unobserved
+            .iter()
+            .any(|scope| path.starts_with(scope) || scope.starts_with(path))
+            .then_some(Freshness::Stale);
         self.freshness
             .iter()
             .filter(|(marked, _)| path.starts_with(marked) || marked.starts_with(path))
             .map(|(_, (state, _))| *state)
+            .chain(unobserved)
             .max_by_key(|state| freshness_rank(*state))
             .unwrap_or(Freshness::Fresh)
     }
@@ -595,6 +615,7 @@ fn is_observation_gap(reason: InvalidateReason) -> bool {
         InvalidateReason::WatchOverflow
             | InvalidateReason::UnpairedRename
             | InvalidateReason::WatchSetupRace
+            | InvalidateReason::WatchRegistrationFailed
             | InvalidateReason::VerificationFailed
             | InvalidateReason::UnknownAncestry
             | InvalidateReason::WatchContention
@@ -1062,11 +1083,12 @@ fn fixed_seed_operation_sequences_match_the_independent_model_after_every_step()
                             InvalidateReason::WatchOverflow,
                             InvalidateReason::UnpairedRename,
                             InvalidateReason::WatchSetupRace,
+                            InvalidateReason::WatchRegistrationFailed,
                             InvalidateReason::PeriodicSweep,
                             InvalidateReason::VerificationFailed,
                             InvalidateReason::WatchContention,
                             InvalidateReason::Requested,
-                        ][generator.choose(7)],
+                        ][generator.choose(8)],
                     }],
                     7 => model.nodes.get(&path).map_or_else(
                         || vec![Op::Remove { path: path.clone() }],
