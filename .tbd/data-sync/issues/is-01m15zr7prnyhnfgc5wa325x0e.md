@@ -5,7 +5,7 @@ title: Bound the tree level-advance search without stranding the cursor
 kind: task
 status: open
 priority: 2
-version: 15
+version: 16
 delegate: claude-code@vm
 labels:
   - stack-followup
@@ -15,7 +15,7 @@ dependencies:
 hold: null
 hold_until: null
 created_at: 2026-08-29T05:26:49.303Z
-updated_at: 2026-12-01T15:57:17.345Z
+updated_at: 2026-12-02T01:22:34.871Z
 started_at: 2026-12-01T15:57:10.353Z
 ---
 The breadth-first tree projection charges its level-advance search against `spent` but
