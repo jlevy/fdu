@@ -92,7 +92,8 @@ struct LineScan {
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
     /// The last character scanned in normal state was part of a Lean identifier, so a
-    /// `'` here is a prime, as in `h'`, and an `r` cannot open a raw string.
+    /// `'` here is a prime, as in `h'`, and an `r` cannot open a raw string. Only Lean's
+    /// instance of the scan reads or writes it.
     identifier: bool,
     /// The terminator probe while the line is a heredoc body.
     heredoc: Option<HeredocProbe>,
@@ -222,7 +223,7 @@ impl Syntax {
             // Lean 4's tokenizer: nested `/- -/` comments, of which `/--` and `/-!` are
             // documentation; strings that may span lines; raw strings spelled as Rust
             // spells them; character literals; and `«»` identifiers, which may hold any
-            // text. Lean-only sites in the scan read `Language::Lean`.
+            // text. Lean-only sites in the scan read its `LEAN` parameter.
             "lean" => Some(Self {
                 language: Language::Lean,
                 line_comments: &[b"--"],
@@ -398,15 +399,29 @@ impl CodeAccumulator {
         } else if self.line.heredoc.is_some() {
             self.probe_heredoc(final_piece);
         } else {
-            let piece = scan_piece(
-                self.syntax,
-                &mut self.state,
-                &mut self.javascript,
-                &mut self.shell,
-                &mut self.line,
-                &self.window,
-                final_piece,
-            );
+            // Lean's scan is its own instance of the loop, so no other language pays for
+            // the identifier tracking only Lean reads.
+            let piece = if self.syntax.language == Language::Lean {
+                scan_piece::<true>(
+                    self.syntax,
+                    &mut self.state,
+                    &mut self.javascript,
+                    &mut self.shell,
+                    &mut self.line,
+                    &self.window,
+                    final_piece,
+                )
+            } else {
+                scan_piece::<false>(
+                    self.syntax,
+                    &mut self.state,
+                    &mut self.javascript,
+                    &mut self.shell,
+                    &mut self.line,
+                    &self.window,
+                    final_piece,
+                )
+            };
             let stalled = piece.consumed == 0 && !final_piece;
             self.drop_consumed(piece.consumed);
             if piece.rest_ignored {
@@ -587,7 +602,11 @@ fn heredoc_could_continue(language: Language, rest: &[u8]) -> bool {
 /// on (`final_piece` false), it stops and the scan resumes there with more bytes. At the
 /// line's end every site decides on what there is, so the decisions are the ones the
 /// whole line gives.
-fn scan_piece(
+///
+/// `LEAN` is whether `syntax` is Lean's. Its sites, and the identifier flag only they
+/// read, are compiled out of every other language's instance: a language's counter pays
+/// for its own lexer and no other's.
+fn scan_piece<const LEAN: bool>(
     syntax: Syntax,
     state: &mut State,
     javascript: &mut JavaScriptContext,
@@ -747,7 +766,9 @@ fn scan_piece(
                 let byte = rest[0];
                 if byte.is_ascii_whitespace() {
                     line.whitespace_boundary = true;
-                    line.identifier = false;
+                    if LEAN {
+                        line.identifier = false;
+                    }
                     index += 1;
                     continue;
                 }
@@ -765,12 +786,14 @@ fn scan_piece(
                         && super::content_basic_metrics::is_content_whitespace(character)
                     {
                         line.whitespace_boundary = true;
-                        line.identifier = false;
+                        if LEAN {
+                            line.identifier = false;
+                        }
                         index += width;
                         continue;
                     }
                 }
-                if syntax.language == Language::Lean {
+                if LEAN {
                     if utf8_width.is_some() {
                         // The window holds the whole character, or the line ends here.
                         line.code = true;
@@ -882,15 +905,16 @@ fn scan_piece(
                     if rest.starts_with(block.open) {
                         // Lean's `/--` and `/-!` are one token, so the dash after the
                         // opener cannot begin a close: `/--/` opens a comment.
-                        let lean = syntax.language == Language::Lean;
-                        if lean && short(index, block.open.len() + 1) {
+                        if LEAN && short(index, block.open.len() + 1) {
                             break;
                         }
                         let documentation =
-                            lean && matches!(rest.get(block.open.len()), Some(b'-' | b'!'));
+                            LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!'));
                         line.comment = true;
                         line.whitespace_boundary = false;
-                        line.identifier = false;
+                        if LEAN {
+                            line.identifier = false;
+                        }
                         *state = State::BlockComment { depth: 1 };
                         index += block.open.len() + usize::from(documentation);
                         continue;
@@ -901,13 +925,10 @@ fn scan_piece(
                 }
                 // Lean reads `r"` as a raw string only where a token starts; in `ctor"`
                 // the identifier takes the `r` and an ordinary string follows.
-                if syntax.rust_raw_strings
-                    && (syntax.language != Language::Lean || !line.identifier)
-                {
+                if syntax.rust_raw_strings && (!LEAN || !line.identifier) {
                     if let Some((hashes, consumed)) = rust_raw_open(rest) {
                         line.code = true;
                         line.whitespace_boundary = false;
-                        line.identifier = false;
                         *state = State::RustRaw { hashes };
                         index += consumed;
                         continue;
@@ -1021,14 +1042,15 @@ fn scan_piece(
                     }
                     line.code = true;
                     line.whitespace_boundary = false;
-                    line.identifier = false;
+                    if LEAN {
+                        line.identifier = false;
+                    }
                     // A C string's `multiline` is whether the line ends with a backslash,
                     // which the line's end supplies (`c_string_opened`).
                     let c_string = syntax.language == Language::C && byte == b'"';
                     line.c_string_opened |= c_string;
                     let multiline = byte == b'`'
-                        || (byte == b'"'
-                            && matches!(syntax.language, Language::Rust | Language::Lean))
+                        || (byte == b'"' && (LEAN || syntax.language == Language::Rust))
                         || matches!(
                             syntax.language,
                             Language::Ruby | Language::Shell | Language::Sql
@@ -1117,10 +1139,12 @@ fn scan_piece(
                             | b'/'
                     );
                 }
+                if LEAN {
+                    line.identifier = lean_identifier_byte(byte, line.identifier);
+                }
                 line.code = true;
                 line.whitespace_boundary = syntax.language == Language::Shell
                     && matches!(byte, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>');
-                line.identifier = lean_identifier_byte(byte, line.identifier);
                 index += 1;
             }
         }
