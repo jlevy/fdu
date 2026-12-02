@@ -16,8 +16,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
   raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
   comment marker inside can open or close; a prime in an identifier, as in `h'`, which
-  opens no literal; a dotted name such as `x.r`, whose `r` opens no raw string; and `«»`
-  names, which may hold any text.
+  opens no literal; Mathlib’s `''` image notation, one token whose second quote opens no
+  literal; a dotted name such as `x.r`, whose `r` opens no raw string; and `«»` names,
+  which may hold any text.
   The counter for every other language carries none of Lean’s rules.
   An interpolated string such as `s!"…{…}…"` is read as a plain string.
   `lean-toolchain` is not Lean.
@@ -72,12 +73,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Estimate`, `RowEstimates`, `TypeMix`, `TypeShare`, and `TypeOthers` are new, a
   measure’s content metrics in its `values` mapping.
 
-- `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint,
-  so a content record cached by an earlier build is counted again once: the first
-  `--analyze code` scan of a cached tree after upgrading recounts the code of every
-  language, not only Lean’s, and later scans read the new records.
-  That includes a supplied registry that already named `.lean`, whose fingerprint did
-  not move and whose version-3 records call Lean unsupported.
+- `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint.
+  Neither adds to the cost of upgrading from a release: the crate version moves the
+  engine fingerprint, so each cached tree’s first run after upgrading scans cold anyway,
+  and its first analyzed run reads every file again.
+  A build of the same version with the compiled rules, such as one from a branch, pays
+  that cost once too: the new fingerprint refuses the snapshot and every cached content
+  record, line and word records included.
+  Under a supplied registry that already named `.lean`, whose fingerprint did not move
+  and whose version-3 records call Lean unsupported, only code records are counted
+  again, once, in every language; that case is why the version moved.
   Machine output names version 4 in `analysis.analyzers`.
 
 - **Breaking:** Content analysis is cached in one sidecar per analyzer unit,

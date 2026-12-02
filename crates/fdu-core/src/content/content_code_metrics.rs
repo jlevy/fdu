@@ -615,6 +615,9 @@ fn scan_piece<const LEAN: bool>(
     window: &[u8],
     final_piece: bool,
 ) -> PieceScan {
+    // Only the dispatch in `CodeAccumulator::scan` keeps these equal; a caller that
+    // paired them wrongly would run one language's file through another's lexer.
+    debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     let mut index = 0;
     let mut rest_ignored = false;
     // Whether a site needing `need` bytes must wait for them.
@@ -826,10 +829,19 @@ fn scan_piece<const LEAN: bool>(
                                 index += width;
                                 continue;
                             }
+                            // Lean opens no literal at a quote another quote follows, and
+                            // its token table takes `''`, Mathlib's image notation, as one
+                            // token, so the next token starts past both quotes. The wait
+                            // above holds the second.
+                            if rest.get(1) == Some(&b'\'') {
+                                line.code = true;
+                                index += 2;
+                                continue;
+                            }
                         }
-                        // A prime continues the identifier before it. A quote that opens
-                        // no literal is part of a symbol, such as Mathlib's `''`, and the
-                        // next quote starts a token of its own.
+                        // A prime continues the identifier before it. Any other quote that
+                        // opens no literal ends a symbol, such as `⁻¹'`, and the next
+                        // character starts a token of its own.
                         line.code = true;
                         index += 1;
                         continue;
@@ -1707,6 +1719,9 @@ mod tests {
                                 && let Some(width) = lean_character_literal(&line[index..])
                             {
                                 index += width;
+                            } else if !identifier && line.get(index + 1) == Some(&b'\'') {
+                                // `''` is one token.
+                                index += 2;
                             } else {
                                 index += 1;
                             }
@@ -2167,6 +2182,8 @@ mod tests {
             "def «a -- \" /- b» := f '' s ∪ f ⁻¹' t -- c\n".as_bytes(),
             "def «spans\n".as_bytes(),
             "-- lines» := ['α', '\\u03B1', '\\x41', '\\'', '\\\\'] ++ α'₁ -- c\n".as_bytes(),
+            b"def z := f '' '\"' -- c\n",
+            b"-- d\" -- e \"\n",
             b"\xef\xbb\xbfbom line // comment\n",
             b"\xef\xbb\xbf\n",
             b"\xff\xfe invalid utf8 // comment\n",
@@ -2644,6 +2661,16 @@ mod tests {
             (
                 "image and preimage notation are not quotes",
                 "example : f '' s = f ⁻¹' t ∪ \"a\n-- text\n\" := rfl\n".as_bytes(),
+                (3, 0, 0),
+            ),
+            (
+                "`''` is one token, so a literal after it starts at its own quote",
+                b"def y := f '' '\"'\n-- c\n",
+                (1, 1, 0),
+            ),
+            (
+                "`''` is one token, so its second quote opens no literal",
+                b"def y := f ''\"'\n-- c\n\"\n",
                 (3, 0, 0),
             ),
             (

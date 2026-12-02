@@ -303,7 +303,7 @@ dead end.
 | 230 | [H200: Lean’s lexer sites compiled out of the other languages’ scan cut code-sloc CPU 3.5% on a tree with no Lean](#exp-230--h200-leans-lexer-sites-compiled-out-of-the-other-languages-scan-cut-code-sloc-cpu-35-on-a-tree-with-no-lean) | H200 | `code-sloc` | -3.5% | ✅ accepted |
 | 231 | [H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line](#exp-231--h201-239s-gate-at-2547851d-code-sloc-6-more-cpu-than-the-base-a-per-byte-stateclone-the-split-left-out-of-line) | H201 | `code-sloc` | +6.0% | ↩︎ superseded |
 | 232 | [H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2%](#exp-232--h202-matching-the-scan-state-in-place-instead-of-cloning-it-per-byte-cut-code-sloc-cpu-72) | H202 | `code-sloc` | -7.2% | ✅ accepted |
-| 233 | [H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off user CPU flat](#exp-233--h201-239s-gate-at-a36ccf9a-code-sloc-level-with-the-base-and-code-off-user-cpu-flat) | H201 | `code-sloc` | +0.4% | ❌ rejected |
+| 233 | [H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive](#exp-233--h201-239s-gate-at-a36ccf9a-code-sloc-level-with-the-base-and-code-off-timing-inconclusive) | H201 | `code-sloc` | +0.4% | ❌ rejected |
 
 ## The experiments
 
@@ -7330,7 +7330,7 @@ profiling pass, and a36ccf9a’s profiling build has no such symbol.
 Full record:
 [`exp-232-h202-matching-the-scan-state-in-place-instead-of-cloning-it-.md`](../experiments/exp-232-h202-matching-the-scan-state-in-place-instead-of-cloning-it-.md)
 
-### exp-233 — H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off user CPU flat
+### exp-233 — H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive
 
 ❌ rejected · 2026-12-02 · H201 · commit `a36ccf9a`
 
@@ -7360,11 +7360,12 @@ Cost to carry: 0 lines; no new dependencies.
 
 **Rejected:** not a speed decision: #239’s gate rerun on the shipped commit; code-sloc
 cpu +0.40% [-2.06%, +1.50%], non-inferior at +3%, user -3.30% [-4.37%, -2.36%];
-text-prose cpu +1.31% [-2.45%, +1.76%], non-inferior; content-basic user +0.00%
-[-0.58%, +0.30%] but cpu +6.78% [-1.51%, +14.53%] inconclusive on system time;
-default-tree cpu -1.46% [-14.85%, +7.87%] and user +0.43% [-2.84%, +4.84%],
-inconclusive; the registered rerun of the two inconclusive cells on a quieter host is
-open.
+text-prose cpu +1.31% [-2.45%, +1.76%], non-inferior, but wall +9.66% [-4.89%, +24.01%]
+inconclusive; content-basic user +0.00% [-0.58%, +0.30%] and wall non-inferior, but cpu
++6.78% [-1.51%, +14.53%] inconclusive on system time; default-tree cpu -1.46%
+[-14.85%, +7.87%], user +0.43% [-2.84%, +4.84%], and wall +0.47% [-3.35%, +5.51%],
+inconclusive; with code analysis off the head executes the base’s instructions (review B
+on #239), and the rerun of the three code-off jobs on cpu and wall is open as fdu-h6c4.
 
 Full record:
 [`exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md`](../experiments/exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md)
@@ -7606,7 +7607,7 @@ state rather than a change.
 | 230 | H200: Lean’s lexer sites compiled out of the other languages’ scan cut code-sloc CPU 3.5% on a tree with no Lean | `code-sloc` | 2,162.4 | 2,334.8 | +3.6% | ✅ accepted |
 | 231 | H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line | `code-sloc` | 1,572.3 | 1,495.5 | -0.8% | ↩︎ superseded |
 | 232 | H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2% | `code-sloc` | 2,461.0 | 2,248.1 | -11.1% | ✅ accepted |
-| 233 | H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off user CPU flat | `code-sloc` | 1,354.2 | 1,287.3 | -13.7% | ❌ rejected |
+| 233 | H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive | `code-sloc` | 1,354.2 | 1,287.3 | -13.7% | ❌ rejected |
 
 ### cargo-registry-src-v2 (11,141 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
