@@ -42,25 +42,44 @@ its final head is recorded on it.
 
 - A checkout of the pull request’s head, owned by your ordinary user, with Cargo
   directories of its own as [AGENTS.md](../../../AGENTS.md#build-and-test) requires.
+
 - The [toolchain versions](../../../AGENTS.md#toolchain-versions): uv at the Makefile’s
   floor, the Rust `rust-toolchain.toml` pins, and the rustup targets `make cross-lint`
   checks.
+
 - For a pull request that sets the release version, whose pass runs `semver-check`, the
   reviewed `cargo-semver-checks`: the version
   [supply-chain-policy.json](../../../supply-chain-policy.json) inventories, installed
   with the one command `make semver-check` prints when the tool is missing or another
   version.
+
 - Python 3.11 or newer as `python3`, which `scripts/release/stability_pass.py` needs
   (`tomllib`, `datetime.UTC`). Where the system’s is older, as on Ubuntu 22.04 or RHEL
   9, run the script with `uv run --no-project --python 3.12 python` in place of
   `python3`, as the Makefile does.
+
 - GNU `time` at `/usr/bin/time`, and for peer agreement GNU `du`, `dust`, `pdu`, `dua`,
-  and `diskus` on `PATH`; the pass records a missing peer as skipped.
+  and `diskus` on `PATH`. The self-test needs every peer, so one missing peer skips both
+  peer-agreement steps.
+  A skip fails this gate, whose selected steps must all pass, and blocks a release tag
+  as a failure does. The 0.6.0 stability pass used the releases below, installed into the
+  ordinary user’s `~/.cargo/bin`; `time` is the Debian and Ubuntu package
+  (`dnf install time` on RHEL):
+
+  ```shell
+  sudo apt-get install -y time
+  cargo install --locked du-dust --version 1.2.5
+  cargo install --locked parallel-disk-usage --version 0.24.0
+  cargo install --locked dua-cli --version 2.45.0
+  cargo install --locked diskus --version 0.9.0
+  ```
+
 - The QA playbook’s trees, as
   [Local Fixtures](../../../tests/qa/cli-installed-e2e.qa.md#local-fixtures) defines
   them: `FDU_QA_SMALL` (this checkout), `FDU_QA_MEDIUM` (a larger working tree),
   `FDU_QA_LARGE` (a hostile wide tree, such as a home directory), and
   `FDU_QA_PEER_TREES`.
+
 - A short `TMPDIR`, such as `/var/tmp/fdu`, because the correctness trees hold a Unix
   socket and a socket path is limited to about 104 bytes.
 
