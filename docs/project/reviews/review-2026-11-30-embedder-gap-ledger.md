@@ -30,8 +30,10 @@ names the pull request that carries each:
 The motivating embedder is Metabrowser, whose Python inventory provider sets the
 baseline below.
 Its integration with fdu is being closed and will be rebuilt on the fixed
-fdu, so its current composition is evidence, never a requirement: no gap is assigned
-work that would serve only that composition.
+fdu, as Metabrowser’s plan
+([jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003), merged as
+`1f362faf`) lays out, so its current composition is evidence, never a requirement: no
+gap is assigned work that would serve only that composition.
 
 ## Revisions and Citation Keys
 
@@ -40,7 +42,7 @@ work that would serve only that composition.
 | `fdu@top` | `claude/metabrowser-up-3-reconciled-gaps` as of 2026-11-30, then the top of stack #228 (#218, #222, #224, #225, #226, #227, #219, #220) | `ffe42586` |
 | `mb@main` | Metabrowser `main`, the Python provider | `c135618ae` |
 | `mb@records` | Metabrowser `claude/mb-groundwork-1-records`, the integration retrospective and its measurements, under `docs/project/reviews/evidence/fdu-integration-2026-11-30/` | `c03b53ecf` |
-| `mb@1003` | Metabrowser `main` at the base of jlevy/metabrowser#1003, the plan to rebuild its inventory backend on fdu, which [review A](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255) checked each need against | `f5cc74682` |
+| `mb@1003` | Metabrowser `main` at the base of jlevy/metabrowser#1003, the plan to rebuild its inventory backend on fdu (merged as `1f362faf` on 2026-12-02), which [review A](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255) checked each need against | `f5cc74682` |
 | `#215` | jlevy/fdu#215, the embedder’s proposed changes F1–F28 and joint decisions 1–12 | open |
 
 Paths without a key are under `fdu@top`. The key is a snapshot: on 2026-12-01 the
@@ -177,7 +179,7 @@ maintainer’s decision, numbered Q1 to Q25 and all decided by 2026-12-01, in th
 | --- | --- | --- | --- | --- | --- | --- |
 | G27 | A walking report holds the index guard | A commit waited 764 ms to 6.8 s behind walking reads | `read_with` holds the guard for every projection (`read.rs:33`) | Core plan item 1, `fdu-p7q1`: work on `claude/wip-wt-fdu-lock` (`74cb3350`), based on `main` | L | Strict |
 | G28 | Work ceiling | Filtered reports are refused above about 500k entries; unfiltered multi-view reports above about 333k | #224 charges a filtered report two passes where directories can match (`read.rs:412-421`) against `MAX_PAGE_WORK` (`engine_contract.rs:773`); unfiltered views charge a pass each, and `extensions` is charged its entries though it reads the interned tally (`read.rs:425-455`) | Partly #224, merged (`fdu-me3z`, review fixes `fdu-izps`; follow-up `fdu-5ao5`); core plan A3; decided (Q10) | S–M | Design |
-| G29 | A roll-up tree costs a walk | 1.0–1.4 s at 51k entries and 13 s at 301k, 10 to 30 times the Python provider’s incremental roll-up | The report walks the subtree; the maintained per-directory tallies are read by no projection | Semantics plan U6, U4, node budget; decided (Q15, Q16); U4 lands before the rebuild (Q24), as its view level by the semantics plan’s reading | L | Design |
+| G29 | A roll-up tree costs a walk | 1.0–1.4 s at 51k entries and 13 s at 301k, 10 to 30 times the Python provider’s incremental roll-up | The report walks the subtree; the maintained per-directory tallies are read by no projection | Semantics plan U6, U4, node budget; decided (Q15, Q16); U4 lands before the rebuild (Q24) as its view level, as the maintainer confirmed on 2026-12-02 | L | Design |
 | G30 | Several filtered reports take several walks | Eight filtered reports in one read took 3.5 s at 301k after #227 | One walk per report projection | Core plan A3, `fdu-6wo3`; U11 (`fdu-9zjw`) waits for a measurement, by decision (Q14) | M | Strict |
 | G31 | The rest of the selected-walk cost | Glob matching allocates per component (56% of a `tree` with `include`); `ignored=exclude` adds passes; a filtered `recent` builds a row per listed entry | `query_glob.rs` is unchanged by #227 | Core plan A7: `fdu-uat2`, `fdu-gz6f` | S–M | Strict |
 | G32 | Binding cost per row | Per-row Python objects for every page row | Rows are objects | Rows as tuples, #226 (`fdu-6cmy`); the columnar accessor (`fdu-g20s`) waits for a second caller, by decision (Q18) | M | Strict |

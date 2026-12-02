@@ -8,8 +8,8 @@
 Every item keeps each answer identical and makes it cheaper in time, memory, or waiting.
 Five items merged into `main` with stack #228’s lower layers at `f7e82cf1` on
 2026-12-01, others are in progress on branches, and the rest are not started;
-[Item States](#item-states) records where each one stood that day, and the companion
-plan’s
+[Item States](#item-states) records where each one stood on 2026-12-02, and the
+companion plan’s
 [pull request map](plan-2026-11-30-fdu-query-semantics-paging-observation.md#pull-request-map)
 which pull request carries each.
 Every question this plan raised is decided.
@@ -64,8 +64,11 @@ serves a lazily expanded folder tree, per-folder breakdowns, recent files, a qui
 file list, and filtered views from it, while discovery and then observation keep
 committing. Metabrowser is such a host, and its integration measured everything below.
 That integration is being closed and will be rebuilt on fdu once the items it depends on
-land, so no item here exists for its current composition: each one stands on its own for
-any caller, and an item whose only measured demand is that composition waits under
+land, as Metabrowser’s plan
+([jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003), merged as
+`1f362faf`) lays out, so no item here exists for its current composition: each one
+stands on its own for any caller, and an item whose only measured demand is that
+composition waits under
 [Awaiting a Second Caller or a Measurement](#awaiting-a-second-caller-or-a-measurement).
 
 What such a host needs from fdu is general:
@@ -563,8 +566,9 @@ before packed buffers.
 
 ## Item States
 
-A snapshot as of 2026-12-01, with `main` at `6f90fac0`; stack #228’s lower six layers
-merged into `main` that day at `f7e82cf1`. Each bead carries the live state.
+A snapshot as of 2026-12-02, with `main` at `e5f51285`, where #243 upgraded tbd to
+0.12.1, which changes no item; stack #228’s lower six layers merged into `main` on
+2026-12-01 at `f7e82cf1`. Each bead carries the live state.
 The measured figures above are evidence of cause, not promised results.
 Wall-time effects of the merged layers are unrecorded (see
 [Testing Strategy](#testing-strategy)).
