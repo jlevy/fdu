@@ -435,13 +435,15 @@ def run_cache_lifecycle(args: Args) -> int:
                     )
         else:
             path = fdu.cache_path(root, cache_dir=args.cache_dir)
-            removed = fdu.clear_cache(root, cache_dir=args.cache_dir)
+            cleared = fdu.clear_snapshot(root, cache_dir=args.cache_dir)
             if path is not None:
                 print(f"Cache file: {path}")
-            print("Cache cleared." if removed else "Cache already empty.")
+            print("Cache cleared." if cleared.removed else "Cache already empty.")
             status = fdu.cache_status(root, cache_dir=args.cache_dir)
             if status is not None and status.state is fdu.CacheState.UNRECOGNIZED:
                 print("Left in place: the file is not an fdu snapshot.")
+            for sidecar in cleared.left:
+                print(f"Left in place: {sidecar}, which fdu may not read to tell it is its own.")
 
     if args.cache_status is not None:
         statuses = _statuses(root, args.cache_status, args.cache_dir)
