@@ -52,7 +52,7 @@ records the fixtures, four build gates, installed-wheel checks, and correctness 
 | Phase 4: Medium tree | ✅ Passed | 9 checks: 9 ok |
 | Phase 5: Bounded large tree | ✅ Passed | 2 checks: 2 ok |
 | Phase 6: Terminal Progress | ⏳ Pending | The installed wheel passed all 38 pseudo-terminal checks and all three terminal tests on macOS. A person watching a window and Windows Terminal verification remain pending. |
-| Phase 7: Peer agreement | ⏳ Pending | The self-test matched all 13 readings. The checkout and Cargo registry sources matched all 26 readings. A separate `/Applications` comparison matched all 13 readings. The home Library comparison is pending. |
+| Phase 7: Peer agreement | ❌ Failed on the live Library | All 13 self-test readings and all 39 readings across the checkout, Cargo registry sources, and `/Applications` agreed exactly. The Library comparison found three unexplained apparent-size readings and one interrupted fdu read. See the stability report. |
 | Phase 8: Results | ✅ Passed | 49 checks: 49 ok, 0 warn, 0 fail |
 
 The

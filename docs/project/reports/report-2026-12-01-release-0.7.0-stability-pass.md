@@ -82,8 +82,31 @@ Windows Terminal verification remain pending.
 The [three-platform CI run](https://github.com/jlevy/fdu/actions/runs/46806999646)
 covered Windows Rust tests, CLI goldens, and cold-answer agreement.
 
-A separate metadata comparison on the macOS system trees matched all 13 measurements on
-`/Applications`. The home Library comparison is pending.
+### Supplemental macOS Peer Comparison
+
+All 13 readings agreed on `/Applications`. Across the checkout, Cargo registry sources,
+and `/Applications`, all 39 real-tree readings agreed exactly.
+
+The home Library metadata comparison exited 1. Ten of its 13 peer readings agreed within
+measured movement. The apparent-size readings from dust, pdu, and dua remained
+unexplained after the script applied the counting rules and movement checks.
+One fdu read reported an interruption.
+The comparison used the live Library and kept the raw paths outside the repository.
+
+Separate metadata-only scans of the Library completed within 90 seconds on 0.6.0 and the
+0.7.0 candidate. Both returned partial reports with exit status 2, reported 64 detailed
+permission denials, and omitted 451 further errors.
+Those runs confirm the permission-limited behavior in both versions.
+The Library peer discrepancies remain open under `fdu-wo7c`.
+
+A focused follow-up alternated four read brackets on 0.6.0 and 0.7.0 around dust, pdu,
+and dua.
+Applying the same counting corrections from the full comparison, all three peers
+still fell outside the expected apparent-size range for both fdu versions.
+The largest difference between the two fdu versions in matching brackets was 12,654
+bytes. Neither reported an interruption in this follow-up.
+The follow-up reused the earlier counting corrections on a live tree, so it leaves the
+cause unresolved.
 
 ## Full Tables
 
