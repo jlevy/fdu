@@ -5,7 +5,7 @@ title: "Code structure tier: treemap rollup export, symbol extraction, and seman
 kind: epic
 status: open
 priority: 2
-version: 23
+version: 24
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 labels:
   - code-analysis
@@ -33,8 +33,9 @@ child_order_hints:
   - is-01m8t6sxwt9ykj21bh33jqpqgc
   - is-01m8thwctaw1k6j380e4khnswp
   - is-01m8we1wqjwbpnvgrd0px7eeqf
+  - is-01m8whtfhvnr7jaket1aa6p113
 created_at: 2026-11-30T20:20:47.410Z
-updated_at: 2026-12-02T22:29:56.076Z
+updated_at: 2026-12-02T23:35:47.514Z
 ---
 Go beyond file, byte, and code-line rollups for two use cases: treemap-ready rollups sized by files, bytes, or code lines, and extraction of types, classes, functions, docstrings, and edges for Python, TypeScript, Rust, and Lean 4, extensible, exported as concise normalized JSON for visualizers (call graphs, type-dependency graphs, structure views) built elsewhere, Metabrowser first. Per-file facts are computed by fdu and cached like line counts; resolved semantics are imported from SCIP and .ilean, never computed; language servers are left to a later live mode. Rationale and the proposed export shape: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md.
 
