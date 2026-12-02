@@ -5,7 +5,7 @@ title: Make the planned content request and result types extensible before scann
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-02T23:35:47.514Z
-updated_at: 2026-12-02T23:46:32.329Z
+updated_at: 2026-12-02T23:53:02.699Z
 started_at: 2026-12-02T23:36:20.269Z
 ---
 Complete the content-side Rust type transition planned before scanner framework implementation. Add non-exhaustive boundaries to the named types, keep request construction easy, migrate repository consumers, and confirm that CLI/Python answers and persisted formats stay identical. Stack a focused draft above the row-metrics layer.
+
+## Notes
+
+Draft PR #254 is formally stacked above #247. Initial Astra review A (https://github.com/jlevy/fdu/pull/254#issuecomment-7362409944) found an external performance example still matching the newly non-exhaustive coverage enum. Fixed in 34d6c2c0 by moving the same labels to the enum, used by the example and report writer. Exact hosted recheck 46997663370. This is an API prerequisite; design approval, analyzers and graph emission stay in their own work.
