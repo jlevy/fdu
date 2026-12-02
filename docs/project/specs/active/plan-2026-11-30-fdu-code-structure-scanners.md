@@ -941,8 +941,12 @@ directory, appears beside them.
 
 The decisions `fdu-ew7q` builds on, recorded before its code:
 
-- **Schema.** `fdu.report/14`. Release 0.7.0 carries `/13`, and this layer lands after
-  it.
+- **Schema.** Use `fdu.report/14`. Release 0.7.0 emits `fdu.report/13`. Layer 3 adds
+  `classification` to every tree node, including metadata-only reports.
+  The existing tree request therefore returns a changed row shape outside a documented
+  extension point. The same draft identifier can carry additional changes until its first
+  release.
+  [Version rubric](../../guides/release-process.md#machine-output-schema-versions)
 - **Measure objects.** A row’s `metrics` maps each population to a measure object, as
   [File Rollup Format v0.1](https://github.com/jlevy/metabrowser/blob/main/docs/project/architecture/file-rollup-format/file-rollup-format.md)
   does. The populations are `all`, every regular file the row counts under the selection,

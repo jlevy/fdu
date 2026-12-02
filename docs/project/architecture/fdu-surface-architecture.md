@@ -247,10 +247,9 @@ surface’s names for the two knobs.
 
 Machine output names its schema in a `schema` field: at the top of a JSON or YAML
 document, in the first record of JSON Lines, and on every watch stream record.
-The version is the compatibility promise: changing a field’s name, type, or meaning
-bumps it, and a golden fails when the output moves without a bump.
-A version no release has emitted yet is a draft that may still change in place, as
-[the release process](../guides/release-process.md) states.
+Goldens expose changes in serialized output.
+Review those changes against the published contract using the
+[schema version rubric](../guides/release-process.md#machine-output-schema-versions).
 Each identity is a constant in the engine’s
 [`report_format`](../../../crates/fdu-core/src/report_format.rs) module, so every
 surface emits the same string.

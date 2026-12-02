@@ -3,8 +3,9 @@
 All reports use `fdu.report/14`, including metadata-only and content-analyzed reports.
 Cache status uses `fdu.cache/4`, and raw watch changes use `fdu.stream/3`. Check the
 schema before decoding.
-The [schema rule](project/guides/release-process.md) requires a new version when a
-published shape changes.
+See the
+[schema version rubric](project/guides/release-process.md#machine-output-schema-versions)
+for compatibility and version decisions.
 Content analysis does not select another schema.
 `request.analyze` lists the analyzers the request enabled, whether `--analyze` named
 them or a content view implied them, so `--view=code` and `--analyze=code` serialize one

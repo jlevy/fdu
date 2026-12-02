@@ -109,8 +109,8 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 
 /// Machine-output schema identity.
 ///
-/// Any change to a field's name, type, or meaning bumps this, and a golden test fails if
-/// the schema moves without it — the versioning is the promise, not the intention.
+/// Goldens expose changes to serialized output. The release guide's schema version
+/// rubric compares those changes with the published contract before choosing an identity.
 ///
 /// `fdu.report/11` gave tree nodes their age (`mtime_ns`, `complete`, `age_ns`, and
 /// `modified_at`), list rows `modified_at`, and the envelope `age_reference_at`.
