@@ -45,50 +45,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not move and whose version-3 records call Lean unsupported.
   Machine output names version 4 in `analysis.analyzers`.
 
-## [0.7.0] - 2026-12-01
-
-fdu 0.7.0 improves live inventory recovery, filtered report performance, and recent-file
-ranking. See the [release notes](docs/project/release-notes/0.7.0.md) for upgrade
-details.
-
-### Added
-
-- A blocked change wait over an opened root can be ended without closing the root: Rust
-  `OpenedIndex::changes_cancellable` takes a `ChangeCancel`, and Python
-  `OpenedIndex.changes(..., cancel=opened.ChangeCancel())` does the same.
-  Cancelling the handle from any thread returns that poll idle with its cursor unmoved,
-  as a timeout would, while the root, its other waiters, and later polls are unaffected,
-  so an async bridge stops a cancelled task’s poll without waiting out its timeout.
-  A cancel ends waiting, never an answer: a poll still returns commits already retained,
-  and a handle stays cancelled, so a cancel issued before the poll begins is not lost.
-  Tests place the cancel at the wait boundary, where a wakeup could be lost, and check
-  that other waiters keep waiting and return only for the next commit.
-
-- `fdu.opened` exports every opened-root bound under the engine’s own name and value:
-  `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REPORT_VIEWS`,
-  `DEFAULT_COUNT_CAP`, `MAX_COUNT_CAP`, `MAX_CONTINUATIONS`,
-  `MAX_CONTINUATION_RECORD_BYTES`, `MAX_REFRESH_PATHS`, `MAX_PRIORITY_PATHS`,
-  `MAX_DIRTY_PATHS`, `MAX_RETAINED_ISSUES`, `MAX_ISSUE_MESSAGE_BYTES`,
-  `MAX_ISSUE_PATH_BYTES`, `MIN_JOURNAL_CAPACITY_BYTES`, and
-  `DEFAULT_JOURNAL_CAPACITY_BYTES`, so a caller sizes requests from them instead of
-  copying numbers. `Aggregate.count_cap` now defaults to `DEFAULT_COUNT_CAP`, the same
-  10,000. In Rust the retained-continuation bound, 128, is public as
-  `fdu_core::MAX_CONTINUATIONS`, and `OpenedIndex` documents every bound in one table.
-  Tests hold each Python value to the Rust constant and, where a request can reach it,
-  to the engine’s refusal one past it.
-
-- A custom file-type registry may be File Rollup registry schema 5, the schema of the
-  current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
-  Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,
-  `chroma_ratio`, a presentation value like `hue` and `lightness_rank`: it is checked by
-  shape (a number in `[0, 1]`, beside a `deviation`) and never retained, so a registry
-  written in schema 3, 4, or 5 is one classification identity and a snapshot recorded
-  under one is served under the others.
-  A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
-  under schema 3.
-
-### Changed
-
 - **Breaking:** Content analysis is cached in one sidecar per analyzer unit,
   `<key>.lines.analysis.bin`, `<key>.code.analysis.bin`, and `<key>.words.analysis.bin`
   (content format 9), where one sidecar held one analyzer set and any other set replaced
@@ -145,6 +101,64 @@ details.
   take the metadata snapshot path where they took the sidecar path, and
   `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as
   its one public field.
+
+### Fixed
+
+- A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
+  or `--cache-clear`, and a directory or other special file at a sidecar’s name no
+  longer fails the run.
+  The run takes either as a miss for that unit alone and analyzes the unit’s files
+  again; the set it then writes replaces an unreadable file, and a directory, which
+  nothing replaces, gets the warning any failed cache write gets.
+  Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
+  `unreadable`. A clear removes everything else, names each file it left (Rust
+  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
+  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
+  is its own.
+
+## [0.7.0] - 2026-12-01
+
+fdu 0.7.0 improves live inventory recovery, filtered report performance, and recent-file
+ranking. See the [release notes](docs/project/release-notes/0.7.0.md) for upgrade
+details.
+
+### Added
+
+- A blocked change wait over an opened root can be ended without closing the root: Rust
+  `OpenedIndex::changes_cancellable` takes a `ChangeCancel`, and Python
+  `OpenedIndex.changes(..., cancel=opened.ChangeCancel())` does the same.
+  Cancelling the handle from any thread returns that poll idle with its cursor unmoved,
+  as a timeout would, while the root, its other waiters, and later polls are unaffected,
+  so an async bridge stops a cancelled task’s poll without waiting out its timeout.
+  A cancel ends waiting, never an answer: a poll still returns commits already retained,
+  and a handle stays cancelled, so a cancel issued before the poll begins is not lost.
+  Tests place the cancel at the wait boundary, where a wakeup could be lost, and check
+  that other waiters keep waiting and return only for the next commit.
+
+- `fdu.opened` exports every opened-root bound under the engine’s own name and value:
+  `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REPORT_VIEWS`,
+  `DEFAULT_COUNT_CAP`, `MAX_COUNT_CAP`, `MAX_CONTINUATIONS`,
+  `MAX_CONTINUATION_RECORD_BYTES`, `MAX_REFRESH_PATHS`, `MAX_PRIORITY_PATHS`,
+  `MAX_DIRTY_PATHS`, `MAX_RETAINED_ISSUES`, `MAX_ISSUE_MESSAGE_BYTES`,
+  `MAX_ISSUE_PATH_BYTES`, `MIN_JOURNAL_CAPACITY_BYTES`, and
+  `DEFAULT_JOURNAL_CAPACITY_BYTES`, so a caller sizes requests from them instead of
+  copying numbers. `Aggregate.count_cap` now defaults to `DEFAULT_COUNT_CAP`, the same
+  10,000. In Rust the retained-continuation bound, 128, is public as
+  `fdu_core::MAX_CONTINUATIONS`, and `OpenedIndex` documents every bound in one table.
+  Tests hold each Python value to the Rust constant and, where a request can reach it,
+  to the engine’s refusal one past it.
+
+- A custom file-type registry may be File Rollup registry schema 5, the schema of the
+  current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
+  Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,
+  `chroma_ratio`, a presentation value like `hue` and `lightness_rank`: it is checked by
+  shape (a number in `[0, 1]`, beside a `deviation`) and never retained, so a registry
+  written in schema 3, 4, or 5 is one classification identity and a snapshot recorded
+  under one is served under the others.
+  A `chroma_ratio` in a document that declares schema 3 or 4 is refused, as an `icon` is
+  under schema 3.
+
+### Changed
 
 - **Breaking:** the report schema is `fdu.report/13`. `recent` is now a heuristic ranked
   view for what you changed lately, rather than a preset of
@@ -292,18 +306,6 @@ details.
   back.
 
 ### Fixed
-
-- A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
-  or `--cache-clear`, and a directory or other special file at a sidecar’s name no
-  longer fails the run.
-  The run takes either as a miss for that unit alone and analyzes the unit’s files
-  again; the set it then writes replaces an unreadable file, and a directory, which
-  nothing replaces, gets the warning any failed cache write gets.
-  Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
-  `unreadable`. A clear removes everything else, names each file it left (Rust
-  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
-  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
-  is its own.
 
 - A resumed tree page over an opened root (Rust `ReadProjection::Continue`, Python
   `Continue`) no longer comes back with no rows and a continuation when the parents it
