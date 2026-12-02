@@ -220,9 +220,9 @@ pub struct TypeOthers {
 
 /// Everything a row measures beyond its own fields, as the request asked.
 ///
-/// One box per row ([`FileRow::measures`](crate::query::FileRow::measures)), so a row a
-/// report that asks for none of it builds, every row of an unfiltered listing among them,
-/// is no larger for it. Non-exhaustive, so a later measure, such as an entity tally, is
+/// One box per row ([`FileRow::measures`](crate::query::FileRow::measures)), so the rows
+/// of a report that asks for none of it, every row of an unfiltered listing among them,
+/// are no larger for it. Non-exhaustive, so a later measure, such as an entity tally, is
 /// an additive change: code outside the engine reads it; only the engine builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
