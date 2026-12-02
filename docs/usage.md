@@ -146,12 +146,24 @@ repeated filesystem walks.
 | `code` | Source-line overview, language and population totals, and coverage; runs code analysis |
 | `documents` | Words and pages by document format; runs words analysis |
 | `largest` | Twenty largest regular files by default |
-| `recent` | Twenty most recently changed regular files by default |
+| `recent` | Twenty most recently changed regular files by default; with no `--sort`, gitignored ones ranked last |
 | `files` | Every selected entry in name order |
 | `full` | Every applicable view but `list`, `files`, and `volumes` |
 
-`largest` and `recent` are presets over `files`. `--sort` and `--limit` override their
-defaults. Use `--limit=all` where a bounded view should print every row.
+`largest` is a preset over `files`, `files --sort size --limit 20` restricted to regular
+files. `--sort` is strict: an explicit key gives exactly that order on every view,
+`recent` included. `--limit` overrides both views’ defaults.
+Use `--limit=all` where a bounded view should print every row.
+
+`recent` is a heuristic ranked view for what you changed lately: with no `--sort`, it
+fills its rows with files no rule ignores before gitignored ones, because installing
+dependencies writes thousands of files at once and time alone would answer with them.
+It shows the rows it chose newest first, or oldest first under `--reverse`, so an
+ignored file that fills a row sits among the others by its time.
+When that passed over newer gitignored files, a note counts them
+(`note: gitignored files rank last: 2 newer not shown`) and machine output gives the
+count as `ignored_demoted`. `--ignored=include|exclude|only` still chooses which files
+it ranks, and `--no-gitignore` or `--sort=time` gives time order alone.
 `--depth` limits reported tree levels, not scan depth; `--scan-depth` limits what can be
 scanned and therefore changes the cache scope.
 
@@ -229,7 +241,7 @@ an alphabetic inventory.
 `--sort time --reverse` puts oldest entries first.
 `--limit N` caps data rows per section, including the root in a tree.
 `--breadth N` caps immediate children per directory.
-Both default to `all`, except the 20-row largest/recent presets.
+Both default to `all`, except `largest` and `recent`, which show 20 rows.
 `--depth all` expands all levels and `--min-share 0%` admits all sizes.
 Display bounds compose and leave aggregate measurements unchanged.
 On a partial scan, verified small files and complete subtrees still obey the share
@@ -676,6 +688,14 @@ Unignored means what the observed rules leave.
 fdu does not read trackedness, `.git/info/exclude`, `core.excludesFile`, or a global
 ignore file. `.git` itself is unignored unless a rule names it.
 
+The rules are the `.gitignore` files at or below the root you name, and none above it.
+fdu never looks for a repository, so the same tree gets the same ignored set wherever it
+sits. Three cases differ from git: outside any repository fdu still applies the tree’s
+`.gitignore` files, where git applies none; for a subdirectory of a repository fdu does
+not apply the `.gitignore` files above it, where git does; and a repository nested below
+the root, such as a submodule, still gets the rules above it, where git in that
+repository applies none of them.
+
 Each directory’s rules come from `<dir>/.gitignore` as git opens it.
 On a case-insensitive volume, which macOS and Windows use by default, a `.GITIGNORE` is
 that file and its rules apply, as they do for git there; on a case-sensitive volume only
@@ -683,7 +703,8 @@ the exact name counts.
 fdu names such a file `.gitignore` wherever it reports one, as `git check-ignore -v`
 does. Pattern matching itself stays case-sensitive.
 
-For the most recent working files without ignored entries or repository internals:
+`recent` with no `--sort` ranks ignored entries last already; to leave them and
+repository internals out of the most recent working files entirely:
 
 ```shell
 fdu . --view=recent --limit=10 --ignored=exclude --exclude='.git/**'
@@ -930,6 +951,10 @@ watched tree ages the directory as a one-shot report does.
 A hard link is the exception: making or removing one moves the change time of every
 other name of the file, which no event names, so those names keep their old change time
 until they are next read; a link made outside the watched tree sends no event at all.
+A directory fdu cannot read is reported under `--watch` as in a one-shot report, so
+`--allow-partial` accepts it, and the watch observes everything else.
+On Linux it also observes the directory, and reads it again, once it becomes readable;
+on macOS and Windows what it holds waits for a change inside it or a refresh.
 `--interval` throttles rendering, not change detection; an idle tree performs no polling
 scan. On macOS, the kernel reports writes to a file only when it is closed, so watch
 shows a file held open for writing as of its last close; a one-shot report reads its

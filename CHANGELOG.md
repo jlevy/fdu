@@ -9,6 +9,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A blocked change wait over an opened root can be ended without closing the root: Rust
+  `OpenedIndex::changes_cancellable` takes a `ChangeCancel`, and Python
+  `OpenedIndex.changes(..., cancel=opened.ChangeCancel())` does the same.
+  Cancelling the handle from any thread returns that poll idle with its cursor unmoved,
+  as a timeout would, while the root, its other waiters, and later polls are unaffected,
+  so an async bridge stops a cancelled task’s poll without waiting out its timeout.
+  A cancel ends waiting, never an answer: a poll still returns commits already retained,
+  and a handle stays cancelled, so a cancel issued before the poll begins is not lost.
+  Tests place the cancel at the wait boundary, where a wakeup could be lost, and check
+  that other waiters keep waiting and return only for the next commit.
+
+- `fdu.opened` exports every opened-root bound under the engine’s own name and value:
+  `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REPORT_VIEWS`,
+  `DEFAULT_COUNT_CAP`, `MAX_COUNT_CAP`, `MAX_CONTINUATIONS`,
+  `MAX_CONTINUATION_RECORD_BYTES`, `MAX_REFRESH_PATHS`, `MAX_PRIORITY_PATHS`,
+  `MAX_DIRTY_PATHS`, `MAX_RETAINED_ISSUES`, `MAX_ISSUE_MESSAGE_BYTES`,
+  `MAX_ISSUE_PATH_BYTES`, `MIN_JOURNAL_CAPACITY_BYTES`, and
+  `DEFAULT_JOURNAL_CAPACITY_BYTES`, so a caller sizes requests from them instead of
+  copying numbers. `Aggregate.count_cap` now defaults to `DEFAULT_COUNT_CAP`, the same
+  10,000. In Rust the retained-continuation bound, 128, is public as
+  `fdu_core::MAX_CONTINUATIONS`, and `OpenedIndex` documents every bound in one table.
+  Tests hold each Python value to the Rust constant and, where a request can reach it,
+  to the engine’s refusal one past it.
+
 - A custom file-type registry may be File Rollup registry schema 5, the schema of the
   current recommended registry, as well as 3 or 4 (Rust `TypeRegistry::from_manifest`,
   Python `OpenedOptions(type_rules=...)`). Schema 5 adds one family field,
@@ -20,6 +44,65 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   under schema 3.
 
 ### Changed
+
+- **Breaking:** the report schema is `fdu.report/13`. `recent` is now a heuristic ranked
+  view for what you changed lately, rather than a preset of
+  `files --sort time --limit 20`: with no sort chosen, it ranks gitignored files last on
+  every route (the command line’s `--view recent`, Rust `query::report` and opened
+  `ReportProjection`, Python `fdu.report`, `Index.report`, and
+  `opened.ReportProjection`), as the engine architecture’s ranked-recency contract
+  requires: a bound is filled with files no rule ignores, newest first, before any
+  ignored one, and the rows chosen are shown newest first.
+  A dependency install newer than your own work no longer fills the page.
+  Where an ignored file is newer than the last row shown, output changes: a note says
+  `gitignored files rank last: 2 newer not shown`, and machine output counts them in the
+  section’s new `ignored_demoted` field, present only when nonzero (Rust
+  `Section::Files::ignored_demoted`, Python `FilesSection.ignored_demoted`). `--sort` is
+  strict: an explicit key gives exactly that order on every view, `recent` included, so
+  `--view recent --sort time` is time order alone, as is a report that reads no rules
+  (`--no-gitignore`, `read_controls=False`). Tests check the ranking against an
+  independent selection over one root and several, in both directions, and through
+  Python and an opened root, and check that an explicit time sort ranks nothing last.
+
+- A panic inside the native engine during an opened-root call in Python now raises
+  `fdu.opened.OpenedIndexPanicError`, a subclass of `OpenedIndexError`, with the panic’s
+  message and chained from PyO3’s `PanicException`, where it raised that
+  `PanicException`, a `BaseException` that neither `except Exception` nor
+  `except OpenedIndexError` caught.
+  The root still fails closed after a panic under its index write lock, so every later
+  call raises `OpenedIndexError` as before; only the first call’s exception type
+  changes. Code that caught `BaseException` to survive a panic still catches it.
+
+- A refresh over an opened root (Rust `OpenedIndex::refresh`, Python
+  `OpenedIndex.refresh`) that walks no directory and finds nothing changed moves the
+  version once, recording only that its paths were verified, where it moved it twice per
+  path: each path was bracketed by a commit marking it reconciling and one marking it
+  fresh again, which invalidated every version-keyed cache and pin downstream twice.
+  A refresh now closes all its paths in one commit and announces only a directory walk
+  as reconciling, because only a directory walk can commit in several steps: directories
+  the root holds in one commit at the start, and a new directory, or one that replaced a
+  file, once its walk finds it, unless a newer verification of it or an ancestor has
+  already finished. A refresh that finds a change still commits it first.
+  Journal followers see fewer commits and no `Freshness` transitions for a file refresh;
+  the opened-session goldens record the new sequences.
+
+- Three contracts that were unstated are now documented, and only a resumed tree page
+  changed behavior, to keep the one stated for it (under Fixed).
+  Ignore rules come from the `.gitignore` files at or below the root and none above it,
+  with no repository detection: a root outside any repository applies its files, where
+  git applies none; a repository subdirectory does not apply the files above it, where
+  git does; and a repository nested below the root still gets the rules above it, where
+  git in that repository applies none (the usage guide, `fdu --skill`, the
+  `fdu_core::control` documentation, and Python `ScanOptions.read_controls`). An opened
+  root’s work allowance, `max_work` on Rust `PageRequest`, `ReadProjection::Aggregate`,
+  and `ReportRequest` and on Python `Page`, `Aggregate`, and `ReportProjection`, is
+  inclusive: a projection that needs exactly its allowance answers whole.
+  A flat page, a count, or a report that needs more stops; a tree page, which never
+  stops before its first row, can read past its allowance, and a page with no
+  continuation omits nothing either way.
+  And each `OpenedIndex.prioritize` call replaces the priority set, of at most 64 paths,
+  so a longer list cannot be chunked across calls.
+  New tests pin the first two.
 
 - A selected flat page or count over an opened root (Rust `ReadProjection::Flat` and
   `ReadProjection::Aggregate`, Python `Flat` and `Aggregate`) no longer builds a row for
@@ -66,6 +149,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of 1,419,457,683 over 21,107 entries.
   No answer changed.
 
+- **Breaking (Rust):** `InvalidateReason` gains `WatchRegistrationFailed`, so an
+  exhaustive match over it needs the new arm.
+
 - **Build and packaging.** The minimum supported Rust is now 1.100 (`rust-version`), the
   release `rust-toolchain.toml` pins and every CI job builds with.
   The floor now moves with that pin, to each stable Rust release once it has been public
@@ -74,6 +160,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back.
 
 ### Fixed
+
+- A resumed tree page over an opened root (Rust `ReadProjection::Continue`, Python
+  `Continue`) no longer comes back with no rows and a continuation when the parents it
+  resumes at are empty or hold only ignored children it skips.
+  It reads on to its first row, or to the end of the tree, as a page that stops among
+  one parent’s children already did, so a tree page with a continuation always has a
+  row.
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python
   `ReportProjection`) is charged the rows it reads: its walk, then the rows each view
@@ -99,6 +192,47 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal, 2 for a path that vanished) and `filename` is that path.
   It used to name the root, carry no error number, and mention the refused path only in
   the message, as `about ["…"]`.
+
+- On Linux, one directory the process cannot read no longer refuses observation of the
+  whole tree. `fdu --watch --allow-partial`, Python `Index.watch()`, and an observing
+  opened root failed to start, because inotify registers every directory and notify
+  stops at the first it may not read, where a one-shot report skips that directory and
+  reports it. The watch now goes around it: the directory is reported as a permission
+  issue with partial coverage, as a walk reports it, everything else is observed, and
+  the directory is watched and relisted once it becomes readable.
+  The same holds for a directory created or moved in while the watch runs: notify
+  stopped there too but kept the error to itself, so everything its registration had not
+  reached, such as the rest of a moved-in tree, went unwatched, silently.
+  Two narrow cases are still missed, both refusals notify keeps to itself: a directory
+  made unreadable inside a newly created one before notify registers the new one, and a
+  directory created unreadable and made readable after the watch batched its creation
+  but before it checked it.
+  This applies to inotify where the scan scope follows no symbolic link; under a scope
+  that follows links, a refusal still fails the watch, as before.
+
+- The native watch behind `fdu --watch`, Python `Index.watch()`, and an observing opened
+  root follows a symbolic link only where the scan scope does.
+  It used to follow every link to a directory, so on Linux, where one watch serves every
+  path to a directory, that directory’s events could be reported under the link, which
+  the index does not read through.
+  Rust `Watcher::for_scope` makes such a watch for a library caller; `Watcher::new`
+  keeps notify’s default.
+
+- An observation gap leaves a watched answer’s tree status once the reconciliation it
+  requested has read its path again (`fdu --watch`, Python `Index.watch()`, and an
+  observing opened root).
+  Every directory created under observation added an `observation_gap` error
+  (`WatchSetupRace`) that never cleared, even after the relist that closed it and after
+  the directory was deleted, so a watched answer reported errors a cold run of the same
+  tree does not; and once 64 had accumulated, a later issue that explains a partial
+  answer, such as a permission refusal, was counted as omitted instead of shown.
+  The change stream still carries each gap as its `invalidate` record.
+  A gap whose cause a read does not repair stays: when a directory’s watch cannot be
+  registered, as at the system’s inotify watch limit, the new reason
+  `WatchRegistrationFailed` (Python `watch_registration_failed`) keeps its
+  `observation_gap` error, and its subtree `stale`, until the directory is watched or
+  removed. Such a failure was reported as `WatchOverflow`, and its subtree read fresh
+  again once it was reconciled.
 
 - **Build and packaging.** Source builds work on every stable Rust from the floor up.
   fdu 0.6.0’s Python source distribution failed to build on Rust 1.100, the first

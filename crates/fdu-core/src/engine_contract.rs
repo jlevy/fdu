@@ -777,10 +777,18 @@ pub const MAX_REPORT_VIEWS: usize = 16;
 pub const DEFAULT_COUNT_CAP: u64 = 10_000;
 /// Maximum caller-selected cap for an on-demand aggregate.
 pub const MAX_COUNT_CAP: u64 = 1_000_000;
+/// Maximum continuations one opened root retains at once.
+///
+/// Each page that stops early retains one record until it is resumed, which consumes it,
+/// or evicted. Issuing a record past this bound evicts the oldest, and resuming an
+/// evicted token refuses its projection with
+/// [`ProjectionRefusal::ContinuationUnavailable`], so a caller holding more page chains
+/// open at once than this loses the oldest.
+pub const MAX_CONTINUATIONS: usize = 128;
 /// Maximum retained payload for one handle-local continuation record.
 ///
-/// Together with the 128-record table bound, this caps retained continuation payload at
-/// eight MiB per opened root, excluding fixed map nodes and allocator bookkeeping.
+/// Together with [`MAX_CONTINUATIONS`], this caps retained continuation payload at eight
+/// MiB per opened root, excluding fixed map nodes and allocator bookkeeping.
 pub const MAX_CONTINUATION_RECORD_BYTES: usize = 64 * 1_024;
 
 /// Opaque identifier for resumable work retained by one opened root.
@@ -812,7 +820,20 @@ impl ContinuationId {
 pub struct PageRequest {
     /// Maximum variable rows to return, excluding the projection's fixed envelope.
     pub limit: usize,
-    /// Maximum retained-index rows to inspect.
+    /// Retained-index rows the page may inspect, from 1 to [`MAX_PAGE_WORK`].
+    ///
+    /// The bound is inclusive, and reaching it is not a refusal. A projection stays
+    /// complete until admissible work is actually refused, so one that needs exactly
+    /// `max_work` rows returns its whole answer. A flat page that needs a row more stops
+    /// short, with a continuation or a [`ProjectionResult::Limit`], and the same rule holds
+    /// for [`ReadProjection::Aggregate`]'s and [`ReportRequest`]'s `max_work`.
+    ///
+    /// A tree page's allowance says where it stops, not how much it reads. It never stops
+    /// before its first row, so every page makes progress; it counts the row it stops at;
+    /// and it finishes a search for the next parent before checking. So its
+    /// `work.rows_visited` can exceed `max_work`, and a tree that needed more than its
+    /// allowance can still answer whole. What holds for every page is the direction a
+    /// caller relies on: one that came back with no continuation omits nothing.
     pub max_work: u64,
 }
 
@@ -982,7 +1003,8 @@ pub enum ReadProjection {
         selection: crate::query::EntrySelection,
         /// Maximum matches counted before returning a lower bound.
         count_cap: u64,
-        /// Maximum portable index rows inspected.
+        /// Maximum portable index rows inspected, inclusive: a count that needs exactly
+        /// this many is exact, as [`PageRequest::max_work`] states.
         max_work: u64,
     },
     /// Evaluate the existing pure fdu query/report machinery at this read boundary.
@@ -1069,7 +1091,9 @@ pub struct ReportRequest {
     ///
     /// Caller-supplied, keeping the projection deterministic.
     pub now: std::time::SystemTime,
-    /// Maximum retained-index and maintained-index rows read by the report.
+    /// Maximum retained-index and maintained-index rows read by the report, inclusive: a
+    /// report that needs exactly this many is answered whole, as
+    /// [`PageRequest::max_work`] states.
     pub max_work: u64,
 }
 
@@ -1211,7 +1235,8 @@ pub enum ChangeOutcome {
         /// Bounded union of the commits' answer invalidations.
         impact: Impact,
     },
-    /// No newer commit arrived before the timeout.
+    /// No newer commit arrived before the timeout, or before the poll's
+    /// [`crate::ChangeCancel`] was cancelled.
     Idle,
     /// The requested version predates retained history and the consumer must reread.
     Reset {
@@ -1350,8 +1375,17 @@ pub enum InvalidateReason {
     /// the new side (kqueue), reconciles the whole root.
     UnpairedRename,
     /// A directory was created and its watch registered a moment later; anything created
-    /// inside that window produced no event at all.
+    /// inside that window produced no event at all. The observer also reports a directory
+    /// it watches at last this way, which ends a [`Self::WatchRegistrationFailed`] gap at or
+    /// below it.
     WatchSetupRace,
+    /// The observer could not register a watch for a directory: the system's watch limit,
+    /// or another backend failure. Nothing inside it produces an event, so reading it again
+    /// verifies what it holds now and does not keep it current. Its observation gap
+    /// therefore outlasts the reconciliation it requests, and its subtree stays `Stale`,
+    /// until the observer reports it watched ([`Self::WatchSetupRace`] at or above it) or
+    /// it is removed.
+    WatchRegistrationFailed,
     /// A periodic reconciliation sweep, for backends that cannot signal drops at all
     /// (kqueue).
     PeriodicSweep,

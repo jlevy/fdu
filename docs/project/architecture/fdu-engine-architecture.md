@@ -295,6 +295,17 @@ reconciliation that removes a stale `.gitignore` entry after a case-only rename 
 the variant’s rules in the same batch.
 The `crate::control` module documentation states the rule.
 
+The rules that apply are the `.gitignore` files at or below the root, and none above it.
+The engine never detects a repository: a root outside any repository applies its own
+files, where git would apply none; a root inside one does not apply the files above it,
+where git would; and a repository nested below the root still gets the rules above it,
+where git in that repository applies none.
+That is a contract rather than an approximation of git, because guessing a repository
+boundary would make the ignored set depend on where the root sits instead of on the tree
+under it, which
+[Ignore Rules Are Observed by Default, and Never Guessed](fdu-design-principles.md#ignore-rules-are-observed-by-default-and-never-guessed)
+forbids.
+
 A detached index may retain bounded exact history for a nonblocking `since` API. That
 history has no live session identity, waiter, worker, or continuation authority and is
 never persisted. A cloned `Index` is a separate value.
@@ -701,6 +712,8 @@ the retained set; the caller reopens with a larger budget.
 
 `prioritize(paths)` may reorder pending discovery.
 It never changes scope, retained facts, query semantics, or the engine version.
+Each call replaces the whole priority set, of at most `MAX_PRIORITY_PATHS` (64) paths,
+so a longer list cannot be chunked across calls, and an empty call clears it.
 Progress reports committed counters and coverage, not incidental queue order.
 
 #### Snapshot Reconciliation and Explicit Refresh
@@ -713,6 +726,25 @@ unknown or invalid ancestry must be verified.
 Refresh cannot bypass admission, control files, resource budgets, or commit truth.
 Its result reports accepted and rejected paths, terminal version and state, commit range
 or exact changes, bounded work, and issues.
+
+A refresh publishes what its walks find, then closes every pass in one commit that
+records each verified path.
+Every walk of a directory is announced, marking its scope reconciling, before it commits
+anything, because a directory walk can commit what it finds in several steps.
+A pass over a directory the root holds is announced at the start, and every such pass
+shares one announcing commit.
+A pass over a file, a symlink, or a path the root does not hold opens unannounced: a
+file or a missing path is verified in one step.
+If its walk finds a directory there instead, one made since or one that replaced a file,
+the pass announces itself then, at its own epoch and before its first commit, so a
+reader never sees that directory held but unlisted while the index reads fresh, and the
+refresh announces the walk as the observer announces its own.
+So a refresh that walks no directory and finds nothing changed moves the version once,
+and every version-keyed cache and pin downstream with it.
+A walk is not announced when a newer verification of its path or an ancestor has already
+superseded its pass, or the pass must be retried, because every fact it finds is then
+refused: the announcement would only move the version and read a verified path as
+reconciling again.
 
 #### Native Observation
 
@@ -736,12 +768,72 @@ After the baseline, the opened root reconciles buffered hints, overflow, and
 registration gaps, then enters watching only after the gap is closed.
 Hints arriving during verification remain queued for the next batch.
 
+A directory the process cannot read is skipped and reported by a walk, and observation
+treats it the same way.
+On Linux, inotify registers every directory of a recursive watch, and notify stops at
+the first one it cannot register: at the start it fails the whole watch, and for a
+directory created or moved in later it keeps the error to itself and leaves the rest
+unwatched. So the observer watches around such a directory: each directory between the
+start and the refusal is watched one level deep, and everything else as one recursive
+watch would have watched it.
+A one-level watch registers nothing created in it, and notify reports no refusal it
+meets later, so the consumer completes the plan before it verifies each batch.
+It registers each directory moved in, which finds a refusal below it, and each directory
+created in a one-level directory.
+A directory created anywhere else notify registers as it reads the create, before
+anything is made inside it, so the plan only checks that the process can read it and
+records it as refused if not.
+It registers such a directory itself when an attribute change named it in the same
+batch, since that change may have made readable a directory notify met unreadable.
+Two refusals notify keeps to itself are left unchecked: a directory made unreadable
+inside a new one before notify reads the create, a window the plan’s own registrations
+widen because they run on notify’s thread; and a directory created unreadable and made
+readable after the batch naming its create was cut but before the consumer checks it.
+The plan tries a refused directory again when an event names it (becoming readable is
+such an event), and after an escalation registers what a one-level directory gained,
+leaving watches in place.
+A directory gone before its turn is passed over, and the registration goes on to its
+siblings. Each directory the plan newly watches is relisted whatever `relist_new_dirs`
+says, because its watch came after the batch settled; a directory moved in is relisted
+as such already. The refused directory itself has no watch and no listing; discovery
+already reports it as a permission issue with partial coverage, so observation adds
+nothing to report. The native watch follows a symbolic link only where the scope does,
+because inotify gives every path to a directory one watch, and the plan applies only
+where it follows none; kqueue, which registers files too, and a scope that follows links
+keep failing on a refusal.
+`FSEvents` and Windows make one registration, which nothing below the root refuses.
+There nothing relists a directory made readable, so what it holds waits for a change
+inside it or a refresh.
+The rule is `watch::WatchPlan`.
+
 Provider loss and consumer lag are different recovery boundaries:
 
 - observer loss or ambiguity invalidates and reconciles affected filesystem scope
 - a consumer older than the retained commit floor receives a coherent consumer reset
 
 They never share one reset flag.
+
+Observer loss is an `observation_gap` issue only while its scope is unverified.
+The reconciliation that reads past it retires it, as that reconciliation retires any
+issue it disproves, so a watched answer’s tree status is the cold answer’s once its
+scope is read again; the `Invalidated` change in the history records that the gap
+happened. A gap opened while a reconciliation runs is not one it read past, and stays.
+
+A failed watch registration is the exception, because a read does not repair it: the
+read verifies what the directory holds, and nothing in it reports a change afterwards.
+The observer reports it as `WatchRegistrationFailed`, and its gap survives every
+reconciliation, with its scope `Stale`, until the observer reports the scope watched (a
+`WatchSetupRace` at or above it, which the reconciliation it requests then retires) or
+the scope is removed.
+The plan tries a directory whose registration failed again when an event names it or an
+escalation covers it, and reports it watched when that, or a registration of a directory
+above it, succeeds.
+A retry that fails again reports the failure again only over a create
+of the directory pending in the same batch, which verification would otherwise relist as
+a `WatchSetupRace`. notify’s own runtime registrations stop at the watch limit with an
+error that names only the directory where that walk stopped, and skip the rest of the
+walk and every other arrival read with it unnamed, so the worker reports the limit for
+the whole root, which then stays `Stale` for as long as the watch runs.
 
 ### Reads, Queries, and Paging
 
@@ -771,6 +863,15 @@ Repeated exact aggregates are maintained at commit time only when their read fre
 and measured cost justify mutation and memory overhead.
 An unmaintained compound total is `exact(n)` or `at_least(n)` under a request count cap,
 or `Limit` when it exhausts its work allowance before reaching either answer.
+A work allowance (`max_work`) is inclusive, and reaching it is not exhausting it: as
+with the discovery budget, a projection stays complete until admissible work is actually
+refused, so one that needs exactly its allowance answers whole.
+A tree page’s allowance says where it stops, not how much it reads: it never stops
+before its first row, so every page moves, and it counts the row it stops at and
+finishes a search for the next parent before checking, so it can read past its allowance
+and still answer whole.
+Every page keeps the direction a caller relies on: one with no continuation omits
+nothing.
 
 A flat page or a count decides whether its selection admits an entry from the entry’s
 portable path and retained facts, which are everything a selection reads, before it
@@ -814,8 +915,16 @@ The path is the final key in both, which is what makes each total.
 Ignored entries rank last during selection because installing dependencies writes
 thousands of files at once, and pure recency would answer “what changed recently” with a
 page of vendored output.
-The demotion must apply in every branch: applying it only when a page overflows gives
-one query name two ranking contracts.
+For the `recent` view with no sort chosen, the demotion must apply in every branch:
+applying it only when a page overflows gives one query name two ranking contracts.
+That view meets this contract on every route, one-shot, retained, and opened, through
+the one flat-row reader they share, and states what it costs: a section that passed over
+ignored files ordering ahead of its last row counts them (`ignored_demoted`), and the
+report notes it, as every bound states itself.
+A request that does not observe ignore rules has no ignored state to rank by, so it
+ranks by time alone.
+An explicit sort is strict on every view, `recent` included, so `--sort time` is time
+order alone, not ranked recency.
 
 Excluding ignored entries prunes the excluded directory’s whole subtree, not merely its
 row.
@@ -863,6 +972,11 @@ that same history; it does not copy commits into a second store.
 `changes(after, timeout)` returns newer commits immediately or waits until a commit,
 close, cancellation, or timeout.
 Timeout is an idle result and does not advance the cursor.
+Cancellation is a `ChangeCancel` handle passed to `changes_cancellable`: cancelling it
+from any thread ends that poll’s wait with the same idle result, and the root, its other
+waiters, and its later polls are unaffected.
+A cancel ends waiting, never an answer, so a poll still returns retained commits, and a
+handle stays cancelled, so a cancel issued before the poll begins is not lost.
 A cursor below the journal floor receives a coherent consumer reset; a foreign or future
 cursor is rejected. State-only commits are observable, and close wakes every waiter.
 
@@ -890,9 +1004,9 @@ An async application owns its bridge from blocking change polls to its event loo
 That bridge may own cancellation, host generations, root replacement, and application
 cache invalidation. It may not walk the filesystem, retain an entry replica, rebuild
 roll-ups, reproduce scope or fingerprint rules, or invent paging semantics.
-Cancelling an executor future does not itself cancel native work.
-`OpenedIndex.close()` shuts down the shared root for all aliases rather than cancelling
-one request.
+Cancelling an executor future does not itself cancel native work; the bridge cancels a
+blocked change poll through that poll’s `ChangeCancel`. `OpenedIndex.close()` shuts down
+the shared root for all aliases rather than cancelling one request.
 
 The command line presents engine capability and invents none.
 An additive embedded API does not need to become a default CLI mode before a client has
