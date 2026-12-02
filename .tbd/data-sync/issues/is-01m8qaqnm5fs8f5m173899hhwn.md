@@ -5,7 +5,7 @@ title: "Public types evolve per Q3: mark every extended exhaustive public type #
 kind: task
 status: closed
 priority: 1
-version: 24
+version: 25
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
 delegate: claude-code@vm
 labels: []
@@ -42,7 +42,7 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-01T21:03:51.178Z
+updated_at: 2026-12-02T00:23:54.793Z
 started_at: 2026-12-01T02:02:31.221Z
 closed_at: 2026-12-01T21:03:51.178Z
 close_reason: "Done in jlevy/fdu#242 (draft, base #235; head 19db3736, CI run 46742918771 green). Every Q3 type is #[non_exhaustive]: ChangeRequest::new, ReportRequest::new, Selection via Default; ReadProjection::lookup and ::continue_from for the Lookup and Continue variants; RowShape, ViewSpec, IssueKind, Section (and its named-field variants); RollUpSummary, EntryValue, FileRow, TreeNode, TreeDisplayLimits, Impact. IssueKind::as_str replaces three exhaustive label copies. Changelog entry written. make semver-check on a trial field in each request struct reports no new finding, check-release against the change's commit passes 196/196, and the same trial on #235's head fails constructible_struct_adds_field. The A6 note is confirmed: no cancel field on ChangeRequest. Open for a decision: ViewSpec::ALL is [Self; 14], so a new view still changes a public constant's type. Adding #242 to stack 228 failed (REST 422: missing key pull_requests)."
@@ -64,3 +64,13 @@ Done when every listed type follows the rule, the changelog entry is written, an
 ## Notes
 
 G7 and changes_cancellable at this step (PR #232 review A6, recorded 2026-12-01): #232 adds OpenedIndex::changes_cancellable(request, &ChangeCancel) beside changes(request) and leaves ChangeRequest alone. Once this bead makes ChangeRequest #[non_exhaustive], a cancel field would look additive and would give two ways to make one call. Recommendation: keep changes_cancellable as the single way and add no field. A ChangeCancel is shared state (an Arc'd flag and waiter list, Clone but not Copy or Eq), so a field would cost ChangeRequest its Copy and Eq derives, a break #[non_exhaustive] does not make additive. Whoever takes the Q3 step confirms or reverses this; the Python changes(..., cancel=) keyword is unaffected either way.
+
+Review A on jlevy/fdu#242 (round 1, recorded 2026-12-02), addressed in e7e744d5, 91085309, and 3c100e9b (pushed head 3c100e9b). The bead listed the types Q3 named; review A and a sweep of both plans (#223 at 48825b68) found more that planned items extend, now also #[non_exhaustive]: query::SummaryRow, query::TreeTotal, query::MetricGroup (A1: U8, G15); ReadProjection and ProjectionResult at the enum level (A2: G1 adds a list lookup and its result as new variants; the Python binding has one wildcard arm that raises OpenedIndexError); ChangeOutcome with its Changes and Reset variants, and ChangePoll (item 6); RollUp (U8, G16); query::TreeOmissionReason (the node budget); query::TreeOmission, query::TreeRemainder, query::IgnoredTally, query::EntryTotals (U8, U3); and Error (G1 path bound, U1 filter refusal). ViewSpec::ALL is &'static [Self] (A3). IssueKind::ALL feeds _native.contract()["issue_kinds"], which public_smoke holds to fdu.opened.IssueKind (A5). The changelog now says only these types are additive and any other change still breaks; Impact, RollUp, RollUpSummary, SummaryRow, IgnoredTally, and EntryTotals are built outside the engine only from Default, then by field (A6). The rule is in docs/project/architecture/fdu-surface-architecture.md, How Public Rust Types Evolve (A8).
+
+Left exhaustive, with reasons in the PR description: query::Query (options go on Selection or ReportRequest; U1 replaces its selection either way), PageRequest, ReadRequest, LimitedProjection, ProjectionRefusal, TreePage, FlatPage, the partition pairs, IndexState and its enums, InvalidateReason (its Python label is still an exhaustive match), TypeRow, MetricRow, ExtTally, Work, Commit, EffectiveChange, ImpactDomain, StateTransition. Breaks this step does not cover: U1 replacing EntrySelection and Selection's admission fields; G14's ignore base, which may extend OpenOptions, ScanConfig, query::Scope, ScanScope, or ControlObservation; G37's prioritize depth unless it is a new method.
+
+U4 (A4): its level goes on query::Selection, reported on Section::Extensions, not on the ViewSpec::Extensions unit variant, which callers build.
+
+A7, for whoever merges stack 228: land #235 only in the same stack merge as #242 (target #242), so no release carries Section::Files's change without the rest of Q3.
+
+CI at 3c100e9b: run 46776621350 success (21 check runs passed, 2 skipped by condition). Dispositions: https://github.com/jlevy/fdu/pull/242#issuecomment-7330497628
