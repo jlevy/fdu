@@ -217,7 +217,7 @@ component exercises it.
 | `aggregate-summary`, `rich-summary-report`, `rich-summary-open-pipeline`, `rich-summary-shared-openers`, `selected-allocated-total` | Summary view | `--view summary` |
 | `content-basic`, `code-sloc` | Code view | `--view code` with analysis, cold |
 | `markdown-prose`, `text-prose` | Documents view | `--view documents` with analysis, cold |
-| `content-cache-hit`, `code-sloc-cache-hit` | Warm-cache content: code | `--view code` with the content cache filled |
+| `content-cache-hit`, `code-sloc-cache-hit`, `all-units-cache-hit` | Warm-cache content: code | `--view code` with the content cache filled; the same restore, of three unit sets rather than two, for `--analyze all` |
 | `document-cache-hit` | Warm-cache content: documents | `--view documents` with the content cache filled |
 | `content-query` | Multi-view content report | Several content views from one scan |
 | `cold-snapshot-save`, `cold-open-save` | Warm metadata cache | The timed `cold-open-save` job, which scans and writes the snapshot |

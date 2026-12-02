@@ -37,6 +37,7 @@ pub(crate) use content_index::ContentTierState;
 pub use content_index::{AnalyzerTally, ContentIndex, ContentRollUp, MetricTally};
 pub(crate) use content_model::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentUnits, RestoreCandidate,
+    RestoreCandidates,
 };
 pub use content_model::{
     AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome, AnalyzerVersion, BasicMetrics,

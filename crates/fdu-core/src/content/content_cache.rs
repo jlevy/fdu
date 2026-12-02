@@ -9,7 +9,10 @@
 //! never evicts another unit's set, and a change to one unit's analyzers or options misses
 //! that unit's set alone.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -27,7 +30,8 @@ use crate::{Error, Fingerprint, Index, Result};
 use super::{
     AnalysisApplyOutcome, AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome,
     AnalyzerVersion, BasicMetrics, CodeMetrics, ContentDetection, ContentUnit, ContentUnits,
-    CoverageReason, FileAnalysis, LogicalWordStats, RestoreCandidate, WordMetrics,
+    CoverageReason, FileAnalysis, LogicalWordStats, RestoreCandidate, RestoreCandidates,
+    WordMetrics,
 };
 
 const MAGIC: &[u8; 8] = b"FDUCTNT\0";
@@ -375,7 +379,8 @@ pub fn load_content_cache(
     // identities without classifying (`restore_analysis_candidates`); the sidecar
     // already stores the classification that would have replaced the live result.
     let candidates_started = crate::counters::enabled().then(Instant::now);
-    let (mut slots, visited) = index.restore_analysis_candidates(wanted.analysis, Slot::new);
+    let RestoreCandidates { slots, by_path, visited } =
+        index.restore_analysis_candidates(wanted.analysis, Slot::new);
     crate::counters::add_elapsed(candidates_started, |counts, elapsed| {
         counts.content_sidecar_candidates_us =
             counts.content_sidecar_candidates_us.saturating_add(elapsed);
@@ -383,10 +388,11 @@ pub fn load_content_cache(
     // Completeness is files visited, not unique `PathBuf` keys. Trailing-separator
     // aliases collapse in the map and would otherwise shrink the denominator.
     let mut loaded = ContentCacheLoad { candidates: visited, ..ContentCacheLoad::default() };
+    let mut join = Join { slots, by_path, first: Vec::new() };
     let mut admitted = Vec::with_capacity(streams.len());
     for mut stream in streams {
         let unit = stream.admission.unit();
-        if let Some(stale) = restore_unit(&mut stream, &mut slots, &mut timings) {
+        if let Some(stale) = restore_unit(&mut stream, &mut join, &mut timings) {
             loaded.restored = loaded.restored.with(unit);
             if stale > 0 {
                 loaded.stale = loaded.stale.saturating_add(stale);
@@ -396,7 +402,7 @@ pub fn load_content_cache(
         } else {
             // A set that fails anywhere describes nothing, not the prefix before the
             // failure.
-            for slot in slots.values_mut() {
+            for slot in &mut join.slots {
                 slot.forget(unit);
             }
         }
@@ -414,7 +420,7 @@ pub fn load_content_cache(
         ..AnalysisRequest::default()
     });
     timed(&mut timings, false, || {
-        for (_, slot) in slots.drain() {
+        for slot in join.slots {
             let Some((candidate, record)) = slot.into_record() else { continue };
             if !record.matches_profile(wanted.analysis) {
                 // Some units' sets describe the file and some do not: the read joins the
@@ -473,16 +479,28 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
 ///
 /// A record whose path no candidate holds, whose fingerprint is not the file's, whose
 /// outcome is an operational failure, or that repeats a path is stale: it describes no
-/// file of this tree as it is.
-fn restore_unit(
-    stream: &mut UnitStream<'_, '_>,
-    slots: &mut HashMap<PathBuf, Slot>,
+/// file of this tree as it is. A record whose path leaves the root fails the set.
+fn restore_unit<'a>(
+    stream: &mut UnitStream<'a, '_>,
+    join: &mut Join<'a>,
     timings: &mut Option<RestoreTimings>,
 ) -> Option<u64> {
     let unit = stream.admission.unit();
+    let recording = join.first.is_empty();
     let mut stale = 0_u64;
-    for _ in 0..stream.remaining {
-        let (relative_path, fingerprint, part) = timed(timings, true, || read_unit_record(stream))?;
+    for position in 0..usize::try_from(stream.remaining).ok()? {
+        let (bytes, fingerprint, part) = timed(timings, true, || read_unit_record(stream))?;
+        let slot = match join.first.get(position) {
+            Some(&(first, slot)) if first == bytes => slot,
+            _ => {
+                let path = timed(timings, true, || record_path(bytes))?;
+                let slot = timed(timings, false, || join.by_path.get(path.as_ref()).copied());
+                if recording {
+                    join.first.push((bytes, slot));
+                }
+                slot
+            }
+        };
         // Apply includes the lookup and fingerprint compare so the restore timers cover
         // the whole load. Decode stays in parse. exp-109's apply 63.3% wrapped the whole
         // loop; exp-120 used the narrower apply-only bucket that arrived with e667b739,
@@ -490,20 +508,39 @@ fn restore_unit(
         // "post-H112" named the wrong change: H112 is exp-109, the measurement with the
         // wide bucket.
         // Failed analysis is never a reusable cache hit; leave it pending for retry.
-        let described = timed(timings, false, || match slots.get_mut(&relative_path) {
-            Some(slot)
-                if slot.candidate.attrs.fingerprint() == fingerprint
-                    && part.is_reusable()
-                    && !slot.holds(unit) =>
-            {
-                slot.fill(part);
-                true
-            }
-            Some(_) | None => false,
-        });
+        let described =
+            timed(timings, false, || match slot.and_then(|at| join.slots.get_mut(at)) {
+                Some(slot)
+                    if slot.candidate.attrs.fingerprint() == fingerprint
+                        && part.is_reusable()
+                        && !slot.holds(unit) =>
+                {
+                    slot.fill(part);
+                    true
+                }
+                Some(_) | None => false,
+            });
         stale = stale.saturating_add(u64::from(!described));
     }
     stream.reader.is_empty().then_some(stale)
+}
+
+/// The live files the unit sets restore into, and how each set's records find them.
+struct Join<'a> {
+    /// Each live file, with the outcomes the sets restored for it so far.
+    slots: Vec<Slot>,
+    /// The position in `slots` of the file at each relative path.
+    by_path: HashMap<PathBuf, usize>,
+    /// The path bytes of each record the first set restored, in its order, with the
+    /// position of the slot each names.
+    ///
+    /// One save writes every unit's set from one list of records, so the sets it wrote
+    /// hold the same paths at the same positions. A later set's record whose path bytes
+    /// equal the first set's at its position names the same slot: equal bytes decode to
+    /// the same path, which the first set already checked stays inside the root and
+    /// already looked up. A record that differs -- a set another save wrote, or one
+    /// past where the first set failed -- is decoded, checked, and looked up itself.
+    first: Vec<(&'a [u8], Option<usize>)>,
 }
 
 /// One unit's outcome for one file, as its set stores it.
@@ -907,13 +944,12 @@ fn parse_header<'a, 'identity>(
     Some(UnitStream { reader, remaining: count, admission })
 }
 
-/// Decode the next record of a unit's set: its path, its fingerprint, and the unit's
-/// outcome.
-fn read_unit_record(stream: &mut UnitStream<'_, '_>) -> Option<(PathBuf, Fingerprint, UnitPart)> {
-    let relative_path = PathBuf::from(stream.reader.os_string()?);
-    if !record_path_stays_inside_root(&relative_path) {
-        return None;
-    }
+/// Decode the next record of a unit's set: its path's encoded bytes, which
+/// [`record_path`] decodes and checks, its fingerprint, and the unit's outcome.
+fn read_unit_record<'a>(
+    stream: &mut UnitStream<'a, '_>,
+) -> Option<(&'a [u8], Fingerprint, UnitPart)> {
+    let relative_path = stream.reader.slice(MAX_PATH_BYTES)?;
     let fingerprint = read_fingerprint(&mut stream.reader)?;
     let reader = &mut stream.reader;
     let part = match stream.admission.unit() {
@@ -937,6 +973,23 @@ fn read_unit_record(stream: &mut UnitStream<'_, '_>) -> Option<(PathBuf, Fingerp
     };
     stream.remaining = stream.remaining.saturating_sub(1);
     Some((relative_path, fingerprint, part))
+}
+
+/// The relative path a record's encoded path bytes name, or `None` when they do not
+/// decode on this platform or name a path outside the root
+/// ([`record_path_stays_inside_root`]). Borrowed where the encoding is the platform's
+/// own bytes, as on Unix.
+#[cfg(unix)]
+fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(OsStr::from_bytes(bytes));
+    record_path_stays_inside_root(path).then_some(Cow::Borrowed(path))
+}
+
+#[cfg(not(unix))]
+fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
+    let path = PathBuf::from(decode_os_string(bytes)?);
+    record_path_stays_inside_root(&path).then_some(Cow::Owned(path))
 }
 
 /// Whether a sidecar record's path is relative and never ascends, so it names an entry
@@ -1273,20 +1326,26 @@ impl<'a> Reader<'a> {
         Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
-    fn bytes(&mut self, max: usize) -> Option<Vec<u8>> {
+    /// The next length-prefixed run of bytes, borrowed from the image, when its length is
+    /// at most `max`.
+    fn slice(&mut self, max: usize) -> Option<&'a [u8]> {
         let length = usize::try_from(self.u32()?).ok()?;
-        (length <= max).then(|| self.take(length).map(<[u8]>::to_vec)).flatten()
+        (length <= max).then(|| self.take(length)).flatten()
+    }
+
+    fn bytes(&mut self, max: usize) -> Option<Vec<u8>> {
+        self.slice(max).map(<[u8]>::to_vec)
     }
 
     fn os_string(&mut self) -> Option<OsString> {
-        let bytes = self.bytes(MAX_PATH_BYTES)?;
+        let bytes = self.slice(MAX_PATH_BYTES)?;
         #[cfg(unix)]
         {
-            Some(decode_os_string(&bytes))
+            Some(decode_os_string(bytes))
         }
         #[cfg(not(unix))]
         {
-            decode_os_string(&bytes)
+            decode_os_string(bytes)
         }
     }
 
@@ -2271,6 +2330,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Write `unit`'s set of `index`'s tier with its records in reverse order, as a save
+    /// that listed the files in another order would have written it.
+    fn write_reversed_set(index: &Index, cache: &Path, unit: ContentUnit) {
+        let content = index.content().expect("a content tier");
+        let identity = content.identity().expect("an identity").unit(unit);
+        let mut records = content.records().collect::<Vec<_>>();
+        records.reverse();
+        let image = encode_unit(index, &identity, unit, &records, SetLimits::SHIPPED)
+            .expect("encode")
+            .expect("within its bounds");
+        fs::write(sidecar(cache, unit), image).expect("write the set");
+    }
+
+    /// Load carries each path from the first set it reads to the next by position, since
+    /// one save lists every set's files in one order. A set that lists them in another
+    /// order still restores each file's outcome to that file: the carried path is taken
+    /// only where the bytes are the same.
+    #[test]
+    fn a_set_listing_its_files_in_another_order_still_joins_by_path() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        write_reversed_set(&index, &cache, CODE);
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        let loaded = load(&mut restored, all, &cache);
+        assert!(loaded.usable, "{loaded:?}");
+        assert_eq!((loaded.hits, loaded.stale), (2, 0), "{loaded:?}");
+        assert_eq!(records(&restored), cold(root.path(), all.profile));
+    }
+
+    /// A set read after one that failed part way finds its files by path past the failure
+    /// as well as before it, where the failed set carried no path.
+    #[test]
+    fn a_set_read_after_one_that_failed_part_way_joins_every_record() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::NONE.with_code());
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        // The lines set lists main.rs, then notes.md, which now leaves the root.
+        let image = fs::read(sidecar(&cache, LINES)).expect("read");
+        let malformed = readdress_record(&image, Path::new("notes.md"), Path::new("../out.md"));
+        fs::write(sidecar(&cache, LINES), malformed).expect("rewrite");
+
+        let code = request_for(AnalysisSet::NONE.with_code());
+        let mut restored = scanned(root.path());
+        let loaded = load(&mut restored, code, &cache);
+        assert_eq!(
+            (loaded.restored, loaded.stale),
+            (ContentUnits::NONE.with(CODE), 0),
+            "the code set describes both files: {loaded:?}"
+        );
     }
 
     #[test]

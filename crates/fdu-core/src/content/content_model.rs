@@ -1,5 +1,6 @@
 //! Versioned content-analysis contracts shared across the engine and report layers.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::classify::{
@@ -841,6 +842,19 @@ pub(crate) struct RestoreCandidate {
     pub relative_path: PathBuf,
     /// Last observed attributes.
     pub attrs: Attrs,
+}
+
+/// The files an analysis may read, as restore matches sidecar records against them
+/// ([`crate::Index::restore_analysis_candidates`]).
+pub(crate) struct RestoreCandidates<T> {
+    /// What the caller made of each file's [`RestoreCandidate`], in walk order.
+    pub slots: Vec<T>,
+    /// The position in `slots` of the file at each relative path. Trailing-separator
+    /// aliases collapse here: the file visited last holds the path, and an earlier one
+    /// stays in `slots`, reachable from no path.
+    pub by_path: HashMap<PathBuf, usize>,
+    /// Files visited, aliases included.
+    pub visited: u64,
 }
 
 /// Worker result submitted to the index's derived-data mutation boundary.
