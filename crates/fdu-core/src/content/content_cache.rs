@@ -2532,6 +2532,90 @@ mod tests {
         assert!(occupied.join("inside").is_file(), "the directory is left as it was");
     }
 
+    /// Two files, one of each family, that a test then edits between scan and read.
+    fn mixed_tree() -> tempfile::TempDir {
+        let tree = tempfile::tempdir().expect("tree");
+        fs::write(tree.path().join("a.rs"), b"fn a() {}\n// c\n").expect("a");
+        fs::write(tree.path().join("b.md"), b"# B\n\nwords here\n").expect("b");
+        tree
+    }
+
+    /// Change `a.rs` so a read after the scan finds it other than the scan did.
+    fn edit_after_scan(tree: &Path) {
+        fs::write(tree.join("a.rs"), b"fn a() {}\n// c\n// longer now\n").expect("edit");
+    }
+
+    /// A staged file whose read for its missing units fails, here because it changed
+    /// between the scan and the read, gives the record and roll-up a cold pass gives under
+    /// the same failure, whichever units were stored and which are wanted.
+    #[test]
+    fn a_staged_file_whose_read_fails_answers_as_a_cold_read_does() {
+        for (stored, wanted) in [
+            (AnalysisSet::CODE_ONLY, AnalysisSet::ALL),
+            (AnalysisSet::LINES_ONLY, AnalysisSet::CODE_ONLY),
+            (AnalysisSet::WORDS_ONLY, AnalysisSet::ALL),
+            (AnalysisSet::LINES_ONLY, AnalysisSet::ALL),
+        ] {
+            let tree = mixed_tree();
+            let cache_dir = tempfile::tempdir().expect("cache");
+            let cache = cache_dir.path().join("content.cache");
+            let mut first = scanned(tree.path());
+            super::super::analyze_index(&mut first, request_for(stored));
+            save_content_cache(&first, &cache).expect("save");
+
+            let mut warm = scanned(tree.path());
+            let loaded = load(&mut warm, request_for(wanted), &cache);
+            assert_eq!(loaded.hits, 0, "{stored:?}->{wanted:?}: every file is staged: {loaded:?}");
+            let mut cold = scanned(tree.path());
+            edit_after_scan(tree.path());
+            super::super::analyze_index(&mut warm, request_for(wanted));
+            super::super::analyze_index(&mut cold, request_for(wanted));
+            assert_eq!(records(&warm), records(&cold), "{stored:?}->{wanted:?}");
+            assert_eq!(
+                warm.content_rollup(Path::new("")),
+                cold.content_rollup(Path::new("")),
+                "{stored:?}->{wanted:?}"
+            );
+            let changed = records(&warm).into_iter().find(|(path, _)| path == Path::new("a.rs"));
+            let (_, changed) = changed.expect("a record of a.rs");
+            assert!(!changed.is_reusable(), "the failed read is not a hit: {changed:?}");
+        }
+    }
+
+    /// After a staged read fails and the run writes its sets, every request of every unit
+    /// answers as a cold run does: the failure is in no set the run wrote, and a set it did
+    /// not name keeps its own record.
+    #[test]
+    fn after_a_staged_read_fails_every_request_answers_as_a_cold_run() {
+        let tree = mixed_tree();
+        let cache_dir = tempfile::tempdir().expect("cache");
+        let cache = cache_dir.path().join("content.cache");
+        let mut first = scanned(tree.path());
+        super::super::analyze_index(&mut first, request_for(AnalysisSet::ALL));
+        save_content_cache(&first, &cache).expect("save all");
+        // Without its set, a code request stages every file.
+        fs::remove_file(sidecar(&cache, CODE)).expect("drop the code set");
+
+        let code = request_for(AnalysisSet::CODE_ONLY);
+        let mut warm = scanned(tree.path());
+        load(&mut warm, code, &cache);
+        edit_after_scan(tree.path());
+        super::super::analyze_index(&mut warm, code);
+        save_content_cache(&warm, &cache).expect("save code");
+
+        for profile in [
+            AnalysisSet::LINES_ONLY,
+            AnalysisSet::CODE_ONLY,
+            AnalysisSet::WORDS_ONLY,
+            AnalysisSet::ALL,
+        ] {
+            let mut next = scanned(tree.path());
+            load(&mut next, request_for(profile), &cache);
+            super::super::analyze_index(&mut next, request_for(profile));
+            assert_eq!(records(&next), cold(tree.path(), profile), "{profile:?}");
+        }
+    }
+
     #[test]
     fn sidecar_names_pair_with_the_metadata_snapshot_name() {
         for (unit, name) in [
