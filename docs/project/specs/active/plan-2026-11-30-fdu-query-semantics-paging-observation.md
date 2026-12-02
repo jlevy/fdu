@@ -8,17 +8,19 @@
 Phase 1 is strict improvements: what a read can select, what its rows and aggregates
 say, and how a follower rereads a change.
 Phase 2 holds the designs that change a stated rule.
-Every question both plans raised is decided, each as recommended: the maintainer decided
-Q1 to Q9 on 2026-11-30 and Q10 to Q23 on 2026-12-01, Q11 with the rule for symlinks it
-states.
-The same day, on an embedder’s review, the maintainer moved U9, U4, G11, and U3’s
-strict fix before the rebuild (Q24), kept symlinks out of type groups (Q25), and kept
-U10 parked (Q18). Of stack #228’s three correctness and observation fixes below, #218
-merged into `main` on 2026-12-01, and #219 and #220 are approved in review and marked
-ready for review. [Item States](#item-states) records where each item stood on
-2026-12-01, and the [pull request map](#pull-request-map) which pull request carries
-each decision. This plan also holds the
-[recommended order](#recommended-order-both-plans) and the
+Every question both plans raised is decided.
+The maintainer decided Q1 to Q9 on 2026-11-30 and Q10 to Q23 on 2026-12-01, each as
+recommended, Q11 with the rule for symlinks it states.
+The same day the maintainer chose, among options, which requests Q2’s ranking governs,
+and, on an embedder’s review, moved U9, U4, G11, and U3’s strict fix before the rebuild,
+as that review recommended (Q24), chose among options to keep symlinks out of type
+groups (Q25), and kept U10 parked (Q18). This plan reads Q24’s U4 as its view level,
+with maintained keys left to follow, and asks the maintainer to confirm that reading.
+Of stack #228’s three correctness and observation fixes below, #218 merged into `main`
+on 2026-12-01, and #219 and #220 are approved in review and marked ready for review.
+[Item States](#item-states) records where each item stood on 2026-12-01, and the
+[pull request map](#pull-request-map) which pull request carries each decision.
+This plan also holds the [recommended order](#recommended-order-both-plans) and the
 [decisions](#decisions-both-plans) for itself and the companion plan,
 [core efficiency and concurrency](plan-2026-11-30-fdu-core-efficiency-and-concurrency.md),
 which owns the changes that keep answers identical and make them cheaper.
@@ -136,7 +138,8 @@ Three pull requests in stack #228, verified against `main` at `9d6dba3`. #218, t
 stack’s bottom layer, merged into `main` with the companion plan’s five performance
 layers at `f7e82cf1` on 2026-12-01; #219 and #220, its lowest open layers, are approved
 in review and marked ready for review, as are the six layers above them (#230 to #235),
-and #242, the public-types step, is an open draft above #235:
+and #242, the public-types step, is an open draft above #235, with its review A
+addressed at `3c100e9b` and its review B in progress:
 
 - **#218** reads File Rollup registry schema 5, whose presentation field `chroma_ratio`
   stays outside the registry’s fingerprint (`fdu-qz8h`), and makes a refused watch name
@@ -400,9 +403,11 @@ report-schema bump and re-read goldens, and `--kind file,dir` reproduces today�
 exactly.
 
 **When, decided 2026-12-01 (Q24):** the strict fix lands before the rebuild, and the
-default listing can follow.
-A host whose filtered trees keep symlinks, as Metabrowser’s do under a filter that only
-hides ignored files, otherwise lists none of them.
+default listing can follow, because a host can name kinds explicitly, as Metabrowser’s
+fdu provider does (review A on jlevy/metabrowser#1003): its tree filter has no kinds
+field (`TreeFilter`, `tree_filter.py:16-26` at `f5cc74682`), so the provider chooses
+them. A host whose filtered trees keep symlinks, as Metabrowser’s do under a filter that
+only hides ignored files, otherwise lists none of them.
 
 **Type groups (Q25):** a classification filter admits no symlink (U2), so a tree under
 one lists none. A host that shows links beside its type groups lists them with a
@@ -447,10 +452,15 @@ knowledge at the read’s version, bounded by a documented maximum near 1,024 pa
 charged per path.
 It is a new variant of `ReadProjection`, such as `LookupMany`, with its
 own `ProjectionResult` variant, and single-path `Lookup` is unchanged.
-The public-types step (#242) marks both enums `#[non_exhaustive]`, as
-[review A2 on #242](https://github.com/jlevy/fdu/pull/242#issuecomment-7328900401) asks,
-so the new variants are additive; turning `Lookup`’s one `path` into a list would remove
-a field, which no marking makes additive.
+The public-types step (#242) marks both enums `#[non_exhaustive]` at `3c100e9b`,
+[review A2 on #242](https://github.com/jlevy/fdu/pull/242#issuecomment-7328900401)’s
+option (a), so the new variants are additive; turning `Lookup`’s one `path` into a list
+would remove a field, which no marking makes additive.
+G5 later adds a filter to the request and an `admitted` answer for each path, so the
+types G1 adds are `#[non_exhaustive]` from G1’s first release, as Q3 requires of every
+public type an item adds: the request variant is non-exhaustive and built through a
+constructor, as `Lookup` is, and the per-path result type is non-exhaustive and built
+only by the engine.
 
 **Python:** the same, as a list of paths.
 **Command line:** none.
@@ -759,15 +769,22 @@ would remove; G15 saves the walks.
 on the command line, a field in Python), answered at first by the walk, which is correct
 on every surface.
 The level is a field on `Selection`, which the public-types step (#242)
-makes additive, and the already non-exhaustive `Section::Extensions` reports it.
-It cannot be a field of `ViewSpec::Extensions`: that is a unit variant callers
-construct, so a field breaks every expression and pattern outside the crate that names
-it, and marking the variant `#[non_exhaustive]` would stop callers outside the crate
-from constructing it at all (review A4 on #242). Q15 also decided maintenance, by
-measurement: canonical keys are bounded by the registry, so they are maintained; logical
-keys would key the opened root’s per-directory tally by classifier key (kind id plus
-logical extension), so they are maintained only if their measured cardinality is
-bounded.
+makes additive, and `Section::Extensions`, which #242 marks `#[non_exhaustive]`, reports
+it (review A4 on #242). `Selection` keeps the per-report options (the size metric, the
+clock, the presentation bounds, the sort, and U4’s level) when U1’s filter takes over
+its admission fields, so the level stays on a type U1 does not replace.
+A field of `ViewSpec::Extensions` was the alternative.
+That unit variant could gain a field additively under Q3’s rule for caller-built
+variants: marked `#[non_exhaustive]` with a constructor, as `Lookup` and `Continue` are,
+it is still built through the constructor and matched as `Extensions { .. }`. The cost
+is that every `ViewSpec::Extensions` expression and pattern outside the crate breaks
+once, and one of the 14 `Copy` views becomes constructor-only, while the field on
+`Selection` breaks nothing; #242’s surface architecture puts every per-view option there
+for that reason.
+Q15 also decided maintenance, by measurement: canonical keys are bounded
+by the registry, so they are maintained; logical keys would key the opened root’s
+per-directory tally by classifier key (kind id plus logical extension), so they are
+maintained only if their measured cardinality is bounded.
 
 **Case against maintaining logical keys:** a logical extension is two free components
 (`frame.0001.png` is `.0001.png`), so the key set per directory and per ancestor is
@@ -775,12 +792,14 @@ unbounded; the architecture keeps per-directory tallies raw so detached and comm
 answers stay what they were; the opened-root plan admits a new maintained key only with
 measurement and an amendment.
 
-**When, decided 2026-12-01 (Q24):** the view level lands before the rebuild, answered by
-the walk; maintaining keys is a cost item and can follow.
+**When, decided 2026-12-01 (Q24):** U4 lands before the rebuild.
+This plan reads that as the view level, answered by the walk, with maintained keys a
+cost item that can follow, and asks the maintainer to confirm the reading (Q24).
 Metabrowser’s navigation tallies extensions at the logical and canonical levels, and its
-shell reads that navigation at startup, through the root `/api/tree`, `/api/index/meta`,
-and `/api/capabilities`; raw rows would disagree with its filter, which matches logical
-extensions.
+shell reads that navigation at startup through the root `/api/tree?depth=0`
+(`fetchRootSummary`, `app.js:1963` at `f5cc74682`); `/api/index/meta` and
+`/api/capabilities` also read it, for `metab --api` and the smoke probes.
+Raw rows would disagree with its filter, which matches logical extensions.
 
 #### A Tree Under a Node Budget
 
@@ -878,10 +897,11 @@ profile names exactly the fields it skips.
 **U10, a folder’s dominant key** (`fdu-v6cq`). A `RowShape` option on `Lookup` and tree
 rows would give a directory row its largest key by bytes at a requested level, with its
 share, read from the directory’s maintained tallies, retaining nothing new.
-It has one consumer, and it composes from one `extensions` report per row: the field
-saves round trips, not capability.
-**Comes back when** a second caller, or an fdu surface such as a terminal tree column,
-needs it, as Q18 decided on 2026-12-01.
+For a few rows it composes from one `extensions` report per row, and the field saves
+round trips; for a treemap, one report per node does not fit one read
+(`MAX_READ_PROJECTIONS`, 16), so there it is a capability (Q18), and its one caller
+declined that need. **Comes back when** a second caller, or an fdu surface such as a
+terminal tree column, needs it, as Q18 decided on 2026-12-01.
 
 **Its first caller, examined and declined (2026-12-01, Q18):** Metabrowser’s treemap
 colors each directory by its dominant extension, and
@@ -890,16 +910,20 @@ argued that for a treemap the field is a capability, since one `extensions` repo
 node does not fit one read.
 The maintainer chose to drop that coloring from Metabrowser under fdu rather than unpark
 U10, so U10 stays parked: a host need was examined and declined.
+The treemap also orders cells of equal value by type, a folder’s by `dominant_ext`
+(`treemap-layout.js:244` colors, `:257` orders, at `f5cc74682`), so equal-sized folders
+lose that order too.
 
 ## Item States
 
 A snapshot as of 2026-12-01, with `main` at `6f90fac0`. Stack #228’s lower six layers
 merged into `main` that day at `f7e82cf1`. Of its nine open layers, #219 (on `main`),
 #220, and #230 to #235 are approved in review and marked ready for review, and #242, the
-public-types step above #235, is an open draft under review.
+public-types step above #235, is an open draft; on 2026-12-02 its review A was addressed
+at `3c100e9b`, and its review B is in progress.
 Each bead carries the live state.
-The six small layers above #220 land when they are ready, ahead of larger items earlier
-in the [recommended order](#recommended-order-both-plans).
+The five small layers #230 to #234 land when they are ready, ahead of larger items
+earlier in the [recommended order](#recommended-order-both-plans); #235 lands with #242.
 
 | Item | Ledger | Bead | Branch or PR | State |
 | --- | --- | --- | --- | --- |
@@ -908,7 +932,7 @@ in the [recommended order](#recommended-order-both-plans).
 | Observe around an unreadable directory | G22, G23 | `fdu-idcf`; review fixes `fdu-u7q6`, `fdu-cj9i` | jlevy/fdu#219 | Open pull request, approved in review and marked ready for review; earlier review fixes in |
 | Retire reconciled gaps | — | `fdu-vcr1` | jlevy/fdu#220 | Open pull request above #219, approved in review and marked ready for review |
 | A directory arriving past the watch limit stays watched | G21 | `fdu-30of` | jlevy/fdu#220 (`c676f62d`) | Fixed on #220 |
-| How public types evolve, per Q3 | — | `fdu-o7xt` | jlevy/fdu#242 | Decided; open draft pull request above #235 in stack #228, under review; the stack merges through it, never #235 alone, so it ships with #235 |
+| How public types evolve, per Q3 | — | `fdu-o7xt` | jlevy/fdu#242 | Decided; open draft pull request above #235 in stack #228, review A addressed at `3c100e9b` and review B in progress; the stack merges through it, never #235 alone, so it ships with #235 |
 | U1, one selection model | G18 | `fdu-2lvx` | `claude/wip-wt-fdu-sem` (`20d36b8b`, an unreviewed snapshot built on `EntrySelection`) | Decided (Q1); not started on the decided design, which reworks that snapshot |
 | U2 | G18 | `fdu-ab6j` | `claude/fdu-classification-selection` | In progress: committed for `Flat` and `Aggregate` on `EntrySelection`, no pull request yet; moves to U1’s filter |
 | U6, subtree and prefix scope | G10 | `fdu-uan9` | None | Decided (Q1); not started; with U1 |
@@ -930,7 +954,7 @@ in the [recommended order](#recommended-order-both-plans).
 | G17, the work-budget edge | G17 | None | jlevy/fdu#230 | Decided (Q8); #230 states the rule |
 | G11, ignored-from field | G11 | `fdu-u5x5` | None | Decided (Q12); not started; lands before the rebuild (Q24) |
 | G15, groups tally | G15 | `fdu-xgkg` | None | Decided (Q19); not started; a cost item that can follow (Q24) |
-| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started; the view level lands before the rebuild (Q24) |
+| U4 | G29 | `fdu-dkrn` | None | Decided (Q15); not started; Q24 moves U4 before the rebuild, which this plan reads as the view level, with maintained keys to follow (for the maintainer to confirm) |
 | Tree node budget | G29 | `fdu-g27f` | None | Decided (Q16); not started |
 | Listed-directory registrations | — | `fdu-eru0` | None | Decided (Q17); not started; after #219 and #220 |
 | G25, remote filesystems | G25 | `fdu-njx8` | None | Decided (Q20); not started; polling a separate decision |
@@ -1016,21 +1040,26 @@ Public types break once, per Q3: the public-types step (#242) marks every exhaus
 public type the plans extend `#[non_exhaustive]`, with constructors for request structs
 and caller-built variants, in the minor release that carries #235, and that release’s
 changelog names the break once.
-After it, adding a field is additive in Rust, and each change below is named in the
-changelog of the minor release that carries it:
+After it, adding a field or variant to a type Q3 lists is additive in Rust, and a public
+type an item adds, such as U1’s filter, G1’s request variant and per-path result, or
+G2’s exact-path lists, is `#[non_exhaustive]` from its first release (Q3). Each change
+below is named in the changelog of the minor release that carries it:
 
 - U1 replaces `EntrySelection` with its filter and changes what `ReportRequest` takes,
   in Rust and as Python’s `ReportProjection`; per Q1 the one-shot `Selection` follows in
   the same minor release or the next.
   Replacing a type stays a breaking change.
-- U8 and G16 add fields to `RollUpSummary` and `TreeNode`, and to Python’s
+- U8 and G16 add fields to `RollUp`, `RollUpSummary`, and the rows and totals that
+  report them (`TreeNode`, `SummaryRow`, and `TreeTotal` among them), and to Python’s
   `RollUpSummary` dataclass.
 - G1 adds a batched lookup as new `ReadProjection` and `ProjectionResult` variants, G5
   extends the lookups, U9 extends `Continue`, G2 extends `Impact`, and G11 extends
   `RowShape` and the rows.
-- G15 adds a `groups` view and section, U4 a level on `Selection` that
-  `Section::Extensions` reports, and the node budget a tree bound; G19, G20, and G25 may
-  add issue causes.
+- G15 adds a `groups` view, section, and `MetricGroup` dimension, U4 a level on
+  `Selection` that `Section::Extensions` reports, and the node budget a tree bound; G19,
+  G20, and G25 may add issue causes.
+- G14’s ignore base and G37’s `prioritize` depth may change a type or signature that Q3
+  does not list, a break the release that makes it names.
 
 In Python, new dataclass fields are appended with defaults; the positional row tuple
 between the binding and `fdu.opened` is internal to the wheel.
@@ -1069,7 +1098,7 @@ a pull request comment, approves it, and “ready” that it is marked ready for
 | #233 | G8, a refresh that finds nothing changed commits once | — | `fdu-37a3` | Open, approved, ready |
 | #234 | G26, `OpenedIndexPanicError` | Q21 | `fdu-e0dm` | Open, approved, ready |
 | #235 | G9, ranked recency on every route; report schema 13 | Q2 | `fdu-lzxo` | Open, approved in review J, ready; its release needs the public-types step (Q3, #242) |
-| #242 | The public-types step: every type Q3 lists becomes `#[non_exhaustive]`, with constructors | Q3 | `fdu-o7xt` | Open draft above #235, under review |
+| #242 | The public-types step: every type Q3 lists becomes `#[non_exhaustive]`, with constructors; `ViewSpec::ALL` becomes a slice, and `IssueKind::ALL` lists every cause | Q3 | `fdu-o7xt` | Open draft above #235; review A addressed at `3c100e9b`, review B in progress |
 | #236 | G36’s sdist half; the pinned Rust 1.100 as the toolchain floor; let chains | — | `fdu-470s`, under `fdu-q81h`; `fdu-hs34`; follow-up `fdu-ytra` | Merged into `main` (`6deb48af`) |
 | #237 | CI: concurrency groups, a Rust build cache, and measured timeouts | — | `fdu-whpk` | Merged into `main` (`6f90fac0`) |
 | #238 | #236’s follow-ups: the build guard on cargo 1.100’s layout, and the toolchain setup steps in `AGENTS.md` | — | `fdu-u8r9`, `fdu-zsr4` | Merged into `main` (`1161690d`) |
@@ -1101,7 +1130,8 @@ request yet.
    adopts fdu’s rules instead of translating them.
    #230 states Q7’s and Q8’s rules.
 3. **Public types evolve per Q3** (`fdu-o7xt`), once, in the minor release that carries
-   #235: #242, the layer above #235 in stack #228, an open draft under review.
+   #235: #242, the layer above #235 in stack #228, an open draft whose review A is
+   addressed at `3c100e9b` and whose review B is in progress.
    The stack merges through #242, never #235 alone, so Q3’s break ships with #235’s
    change to `Section`. Every type Q3 lists becomes `#[non_exhaustive]`, with
    constructors for request structs and caller-built variants, before item 6, U1, U8,
@@ -1124,7 +1154,8 @@ request yet.
 12. **Paging that finishes on a live tree:** continuations that resume by position (U9)
     per Q5, implemented before the rebuild per Q24.
 13. **Tallies at the registry’s levels:** the `extensions` view’s level (U4) per Q15 and
-    Q24, answered by the walk.
+    Q24, answered by the walk; this plan reads Q24 as moving the view level, with
+    maintained keys to follow, for the maintainer to confirm.
 14. **Rows that say why they are ignored:** the ignored-from field (G11) per Q12 and
     Q24.
 
@@ -1139,7 +1170,8 @@ not a workaround.
   volumes capacity count (`fdu-5ao5`); memory A6, A5, and A4; pinned pages and shallow
   copies; the report maximum per Q10 (`fdu-9q1b`), once reads walk a pin; macOS opened
   discovery (`fdu-5ymf`); the groups tally (G15) per Q19, which saves the walks of one
-  `summary` report per group (Q24); maintained keys for U4’s levels per Q15.
+  `summary` report per group (Q24); maintained keys for U4’s levels per Q15, by this
+  plan’s reading of Q24.
 - **Semantics:** U3’s default listing per Q11, the node budget per Q16, lookups that
   evaluate a selection (G5), and caller-named ancestor ignore rules (G14) per Q7.
 - **Observation and platform:** relisting a directory made readable (`fdu-e5z2`),
@@ -1169,7 +1201,8 @@ As of 2026-12-01, these items have no pull request, in the order above:
   (`fdu-uat2`, `fdu-gz6f`); the volumes capacity count (`fdu-5ao5`); A6, A5, and A4
   (`fdu-5d6e`, `fdu-xp09`, `fdu-moka`, each in progress on a branch); pinned pages and
   shallow copies (`fdu-v19o`, `fdu-rztb`); the report maximum (`fdu-9q1b`); macOS opened
-  discovery (`fdu-5ymf`); G15 (`fdu-xgkg`); U4’s maintained keys (`fdu-dkrn`).
+  discovery (`fdu-5ymf`); G15 (`fdu-xgkg`); U4’s maintained keys (`fdu-dkrn`, by this
+  plan’s reading of Q24).
 - **Can follow, semantics:** U3’s default listing (`fdu-15ie`); G5 (`fdu-1hva`); G14
   (`fdu-qxjo`); the node budget (`fdu-g27f`).
 - **Can follow, observation and platform:** relisting a directory made readable
@@ -1277,21 +1310,32 @@ one, fdu changes (Q9).
    the stack top `43c0ae32`):
    - request structs callers build: `ChangeRequest` (`engine_contract.rs:1197`, item 6),
      `ReportRequest` (`engine_contract.rs:1065`, U1 and G11), and the one-shot
-     `Selection` (`query/query_selection.rs:309`, U1’s one-shot adoption under Q1, and
-     U4’s level);
+     `Selection` (`query/query_selection.rs:309`, U1’s one-shot adoption under Q1, U4’s
+     level, and the node budget);
    - caller-built enum variants: `ReadProjection::Lookup` (`engine_contract.rs:943`, G5)
      and `ReadProjection::Continue` (`engine_contract.rs:991`, U9);
-   - enums that gain variants or options: `ReadProjection` and `ProjectionResult` (G1’s
-     batched lookup), `RowShape` (`engine_contract.rs:1033`, G11), `ViewSpec`
-     (`query/query_report.rs:39`, G15’s `groups` view), `IssueKind`
-     (`engine_contract.rs:591`, wherever G19, G20, and G25 add a cause), and `Section`
+   - enums that gain variants or options: `ReadProjection` (`engine_contract.rs:941`)
+     and `ProjectionResult` (`engine_contract.rs:1159`), for G1’s batched lookup and its
+     answers; `Error` (`engine_contract.rs:1869`), for G1’s path bound and U1’s filter
+     refusal; `ChangeOutcome` (`engine_contract.rs:1206`) and its `Changes` and `Reset`
+     variants, for item 6’s impact poll; `RowShape` (`engine_contract.rs:1033`, G11);
+     `IssueKind` (`engine_contract.rs:591`, wherever G19, G20, and G25 add a cause);
+     `ViewSpec` (`query/query_report.rs:39`) and `MetricGroup`
+     (`query/query_report.rs:1027`), for G15’s `groups` view and dimension;
+     `TreeOmissionReason` (`query/query_report.rs:825`, the node budget); and `Section`
      (`query/query_report.rs:1417`), whose `Files` variant #235 extends with
-     `ignored_demoted` and which G15 extends with a groups section;
-   - returned values: `RollUpSummary` (`index.rs:216`, U8 and G16), `EntryValue`
-     (`engine_contract.rs:903`, G16 and G11), `FileRow` (`query/query_report.rs:1344`,
-     U1 and G11), `TreeNode` (`query/query_report.rs:761`, U1, U8, and G16),
-     `TreeDisplayLimits` (`query/query_report.rs:947`, the node budget), and `Impact`
-     (`engine_contract.rs:1709`, G2).
+     `ignored_demoted`, which G15 extends with a groups section, and whose `Extensions`
+     variant reports U4’s level;
+   - returned values: `RollUp` (`index.rs:187`) and `RollUpSummary` (`index.rs:216`),
+     for U8 and G16; `EntryValue` (`engine_contract.rs:903`, G16 and G11); `FileRow`
+     (`query/query_report.rs:1344`, U1 and G11); `TreeNode`
+     (`query/query_report.rs:761`, U1, U8, and G16); `SummaryRow`
+     (`query/query_report.rs:1399`) and `TreeTotal` (`query/query_report.rs:1507`), for
+     U8; `TreeOmission` (`query/query_report.rs:850`), `TreeRemainder`
+     (`query/query_report.rs:894`), `IgnoredTally` (`query/query_report.rs:980`), and
+     `EntryTotals` (`query/query_report.rs:1650`), for U8 and U3’s strict fix;
+     `TreeDisplayLimits` (`query/query_report.rs:947`, the node budget); `ChangePoll`
+     (`engine_contract.rs:1225`, item 6); and `Impact` (`engine_contract.rs:1709`, G2).
 
    Recommendation: take the break once, in one step of the recommended order that lands
    in the minor release carrying #235, before any item extends one of these types.
@@ -1306,13 +1350,38 @@ one, fdu changes (Q9).
    Documenting `Default` plus `..` as the way to build them would leave every addition a
    reported breaking change.
    **Decided 2026-11-30:** as recommended.
-   The decision named `ChangeRequest`, `ReportRequest`, and `RollUpSummary`; review B on
-   #223 found the other types above, the items decided on 2026-12-01 added `ViewSpec`,
-   `IssueKind`, and `TreeDisplayLimits`, and the same rule covers them all.
-   Review A on #242 placed two more: G1’s batched lookup needs `ReadProjection` and
-   `ProjectionResult` themselves `#[non_exhaustive]` (A2), and U4’s level goes on
-   `Selection` and is reported on `Section::Extensions`, since a field on the unit
-   variant `ViewSpec::Extensions` is not additive (A4).
+   The decision named `ChangeRequest`, `ReportRequest`, and `RollUpSummary`. Review B on
+   #223 found `Selection`, `Lookup`, `Continue`, `RowShape`, `Section`, `EntryValue`,
+   `FileRow`, `TreeNode`, and `Impact`, the items decided on 2026-12-01 added
+   `ViewSpec`, `IssueKind`, and `TreeDisplayLimits`, and
+   [review A on #242](https://github.com/jlevy/fdu/pull/242#issuecomment-7328900401)
+   found the rest: `ReadProjection` and `ProjectionResult` (A2), so that G1 adds its
+   lookup of many paths as new variants; `SummaryRow`, `TreeTotal`, and `MetricGroup`
+   (A1); and, from #242’s sweep of both plans (A9), `ChangeOutcome` with its `Changes`
+   and `Reset`, `ChangePoll`, `RollUp`, `TreeOmissionReason`, `TreeOmission`,
+   `TreeRemainder`, `IgnoredTally`, `EntryTotals`, and `Error`. The same rule covers
+   them all, and it covers every public type a later item adds, such as U1’s filter,
+   G1’s request variant and per-path result, and G2’s exact-path lists: each is
+   `#[non_exhaustive]` from its first release, with a constructor where callers build
+   it, as #242 records in the surface architecture (A8).
+   [#242](https://github.com/jlevy/fdu/pull/242) carries the decision out: its review A
+   was addressed at `3c100e9b`
+   ([dispositions](https://github.com/jlevy/fdu/pull/242#issuecomment-7330497628)), and
+   its review B is in progress.
+   At that head every type above is `#[non_exhaustive]`, `Lookup` and `Continue` are
+   built through `ReadProjection::lookup` and `ReadProjection::continue_from`, and the
+   request structs through `ChangeRequest::new`, `ReportRequest::new`, and
+   `Selection::default`. `ViewSpec::ALL` is a slice rather than an array, whose type a
+   later view would change in a break `make semver-check` does not report (A3), and
+   `IssueKind::ALL` lists every cause, so a test holds Python’s labels to the engine’s
+   (A5). U4’s level goes on `Selection` and is reported on `Section::Extensions` (A4;
+   see [U4](#u4-tallies-at-the-registrys-own-extension-level)). Types no planned item
+   extends stay exhaustive, `Query`, `PageRequest`, and `ReadRequest` among them.
+   Three planned breaks stay outside the step, each named by the release that makes it:
+   U1’s replacement of `EntrySelection`, of `Selection`’s admission fields, and of the
+   selection `Flat` and `Aggregate` take; G14’s caller-named ignore base, which may add
+   a field to an exhaustive open or scope type; and G37’s depth, which changes
+   `prioritize`’s signature unless it arrives as a new method.
 
 4. **Dirty-path semantics (G2; #215 decision 9).** Recommendation: jlevy/fdu#215’s
    preferred form, as G2 proposes, with kind changes recovered by reread rather than a
@@ -1399,12 +1468,12 @@ one, fdu changes (Q9).
     **Decided 2026-12-01:** as recommended; both stay parked until a second caller.
     The same day,
     [review A on jlevy/metabrowser#1003](https://github.com/jlevy/metabrowser/pull/1003#issuecomment-7325462255)
-    named U10’s first caller: Metabrowser’s treemap colors each directory by its
-    dominant extension (`dominant_ext`), and one `extensions` report per node does not
-    fit one read, so for a treemap the field is a capability, not saved round trips.
-    **Decided 2026-12-01 by the maintainer:** drop that per-directory coloring from
-    Metabrowser under fdu rather than unpark U10, so U10 stays parked: a host need was
-    examined and declined.
+    named U10’s first caller, Metabrowser’s treemap, which colors each directory by its
+    dominant extension (`dominant_ext`), and argued that one `extensions` report per
+    node does not fit one read, so for a treemap the field is a capability, not saved
+    round trips. **Decided 2026-12-01 by the maintainer:** drop that per-directory
+    coloring from Metabrowser under fdu rather than unpark U10, so U10 stays parked: a
+    host need was examined and declined.
 19. **A groups tally (G15).** Recommendation: adopt a `groups` view, so each of the
     registry’s three levels is both a selection (U2) and a tally.
     **Decided 2026-12-01:** as recommended.
@@ -1436,8 +1505,9 @@ maintainer decided what it raised on 2026-12-01, choosing among options put to t
     - **U9:** `/api/catalog` asks for pages of `budget.max_files` rows, more than
       `MAX_PAGE_ROWS`, so its listing spans pages, and a page chain fails on any commit.
     - **U4:** navigation, which tallies extensions at the logical and canonical levels,
-      is read at shell startup by the root `/api/tree`, `/api/index/meta`, and
-      `/api/capabilities`.
+      is read at shell startup through the root `/api/tree`; `/api/index/meta` and
+      `/api/capabilities` also read it, though the shell requests neither (review E on
+      #223).
     - **G11:** `/api/recent` includes ignored files by default, and the browser reads
       the ignored folders it returns (`gitignored_dirs`).
     - **U3:** filters that keep symlinks, such as one that only hides ignored files.
@@ -1449,9 +1519,16 @@ maintainer decided what it raised on 2026-12-01, choosing among options put to t
     **Decided 2026-12-01 by the maintainer:** as review A recommends.
     U9, U4, G11, and U3’s strict fix (a selection that names symlinks lists them) join
     [Must Land](#must-land-before-an-embedder-integration-is-rebuilt), and G15 stays a
-    cost item. U3’s default listing (Q11) can follow, as before.
-    U4 joins as the view level Q15 decided, which the walk answers; maintaining its keys
-    changes only cost, so by this order’s rule it can follow.
+    cost item. U3’s default listing (Q11) can follow, as before, because the provider
+    names kinds explicitly (review A). **This plan’s reading, for the maintainer to
+    confirm:** the decision moved U4 whole, and this plan reads U4 in it as Q15’s view
+    level, which the walk answers.
+    Maintaining its keys changes only cost, so by this order’s rule it stays under
+    [Can Follow](#can-follow).
+    Review E on #223 found the reading sound: Q15 leaves maintenance to measurement, the
+    walk gives the rows maintained keys would, and maintaining canonical keys alone
+    would not take Metabrowser’s navigation off a walk, since it tallies logical
+    extensions too.
 
 25. **Symlinks and type groups.** Metabrowser’s Python provider places every symlink in
     the `other` type group under Group by, while fdu’s classification places a symlink

@@ -497,6 +497,9 @@ callers build as struct literals, so adding a field is a breaking Rust change
 [recommended order](plan-2026-11-30-fdu-query-semantics-paging-observation.md#recommended-order-both-plans)
 makes `ChangeRequest` `#[non_exhaustive]` with a constructor before this item, so its
 two fields, and later ones, are additive.
+The same step marks what a poll returns, `ChangeOutcome` with its `Changes` and `Reset`
+variants and `ChangePoll` (#242 at `3c100e9b`), so an impact poll’s answer, whether a
+new outcome or a new field, is additive too.
 In Python the two keyword arguments with defaults are additive.
 
 **Verified:** concatenated bounded polls equal one unbounded poll; an impact poll’s
@@ -684,8 +687,9 @@ a faster route must give the cold answer.
 
 No public API is removed.
 Item 6 adds two fields to `ChangeRequest`. Per Q3, the public-types step makes it
-`#[non_exhaustive]` with a constructor first, in the minor release that carries #235,
-whose changelog names that break once; the two fields are then additive in Rust, and in
+`#[non_exhaustive]` with a constructor first, and marks `ChangeOutcome` and
+`ChangePoll`, in the minor release that carries #235, whose changelog names that break
+once; the two fields and an impact poll’s answer are then additive in Rust, and in
 Python its two keyword arguments with defaults are additive.
 `Work` values change meaning to match their documentation, which the changelog states.
 Retiring `recent_files` and `exact_name_by_directory` changes no public type.
@@ -695,7 +699,8 @@ The command line’s output is unchanged throughout.
 
 The decisions both plans depend on are numbered in one list, in the companion plan’s
 [Decisions (Both Plans)](plan-2026-11-30-fdu-query-semantics-paging-observation.md#decisions-both-plans),
-and every one is decided, each as recommended.
+and every one is decided: Q1 to Q23 each as recommended, Q24 as an embedder’s review
+recommended, and Q25 and Q2’s option A chosen among options.
 This plan’s items depend on these:
 
 - **Q2, recency ranking (2026-11-30; `--sort` strict, 2026-12-01):** A3’s descent serves
