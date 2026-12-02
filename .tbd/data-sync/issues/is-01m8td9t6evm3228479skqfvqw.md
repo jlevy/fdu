@@ -5,14 +5,14 @@ title: Prepare the 0.7.0 stability release before semantic analysis
 kind: task
 status: in_progress
 priority: 1
-version: 5
+version: 6
 delegate: claude-code@spud10
 labels: []
 dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-02T03:38:18.189Z
-updated_at: 2026-12-02T05:06:56.077Z
+updated_at: 2026-12-02T06:19:39.895Z
 started_at: 2026-12-02T03:46:09.599Z
 ---
 Start from the verified main merge of fdu #242 and #245, e2064e8dcaaad9303f46b27e73d371dbd236989c. Scope: opened-root correctness and performance, CI and toolchain, the Rust API transition and setup docs. Keep #229, #239, #241, #244 and later semantic scanners, symbols and graph work out of this release. Prepare the release commit and migration notes, run the full release-stability suite on the mounted scratch volume or an approved host with the QA trees, and complete preflight and rehearsal before seeking release-specific approval to tag or publish.
@@ -20,3 +20,5 @@ Start from the verified main merge of fdu #242 and #245, e2064e8dcaaad9303f46b27
 ## Notes
 
 Release prep #246 merged at 6a0d9af2815c22357b1f7f2f74c2fff927e4324b. Main CI 46806999646, final preflight, release body render, release-script unit tests, and packaging rehearsal 46807136333 passed. All eight rehearsal files were verified. Staged stability evidence: 11 installed-wheel QA/correctness steps passed, all five cross-lint targets passed, semver-check passed, and local release-rehearse passed. The first make check attempt timed out with no test failure reported; its log was retained. Retrying with the existing build cache and a longer timeout. The release remains untagged.
+
+The cached 60-minute make check rerun passed on the internal APFS volume using a 3 GB preflight floor, completing all 15 automated stability steps. The gate removed its own Cargo target and worktree and preserved the results. Final preflight passed again. Documentation PR #248 records the actual run and the two manual terminal checks as pending. A supplemental /Applications peer comparison matched all 13 readings, and the separately bounded home Library pass is in progress. No tag or publication.
