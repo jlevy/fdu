@@ -104,6 +104,10 @@ macro_rules! enum_with_declared_variants {
     };
 }
 
+/// For an enum declared elsewhere in the crate whose `ALL` a binding is held to, such as
+/// `content::ContentUnit`.
+pub(crate) use enum_with_declared_variants;
+
 enum_with_declared_variants! {
     /// Which clock a report reads an entry's time from.
     ///

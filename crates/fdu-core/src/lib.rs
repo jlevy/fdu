@@ -2277,7 +2277,7 @@ mod tests {
         assert!(
             paths.metadata.file_name().expect("name").to_string_lossy().ends_with(".metadata.bin")
         );
-        for unit in content::ContentUnit::ALL {
+        for &unit in content::ContentUnit::ALL {
             let sidecar = paths.analysis(unit);
             let name = sidecar.file_name().expect("name").to_string_lossy().into_owned();
             assert!(name.ends_with(&format!(".{}.analysis.bin", unit.label())), "{name}");

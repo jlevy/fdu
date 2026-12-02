@@ -142,7 +142,8 @@ impl CachePaths {
         unknown.sort();
         unknown.dedup();
         Ok(crate::content::ContentUnit::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .map(SidecarUnit::Known)
             .chain(unknown)
             .map(|unit| (self.sidecar(Some(&unit)), Some(unit)))
@@ -221,7 +222,14 @@ fn entry_names(entries: Option<fs::ReadDir>, directory: &Path) -> Result<Vec<std
 }
 
 /// The analyzer unit whose record set a content sidecar holds, from the label in its name.
+///
+/// Non-exhaustive, because the code-structure plan may change how a sidecar is named: if
+/// writing the structure set whole is too slow, the set splits into shards, each a sidecar
+/// of its own, and a shard is then an additive variant. A unit a later build adds is
+/// [`Self::Known`] in that build. A match outside this crate reads [`Self::label`] and
+/// [`Self::known`], or handles the variants it does not name as a group.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum SidecarUnit {
     /// A unit this build analyzes.
     Known(crate::content::ContentUnit),
@@ -1521,7 +1529,7 @@ mod tests {
     /// file that is not fdu's and never clears it.
     #[test]
     fn every_unit_label_has_the_shape_older_builds_recognize() {
-        for unit in ContentUnit::ALL {
+        for &unit in ContentUnit::ALL {
             assert!(is_unit_label(unit.label().as_bytes()), "{unit:?}: {:?}", unit.label());
             let paths = CachePaths::from_metadata(Path::new(&layout_name(1)));
             let name = paths.analysis(unit);
@@ -1634,7 +1642,8 @@ mod tests {
         };
         open(tree.path(), &config).expect("seed analyzed cache");
         let paths = CachePaths::from_metadata(&snapshot);
-        let sidecars = ContentUnit::ALL.map(|unit| paths.analysis(unit));
+        let sidecars =
+            ContentUnit::ALL.iter().map(|&unit| paths.analysis(unit)).collect::<Vec<_>>();
         assert!(sidecars.iter().all(|sidecar| sidecar.exists()), "every unit's set");
 
         let mode = |mode| {
@@ -1649,7 +1658,8 @@ mod tests {
         let status = status.expect("status");
         assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
         let units = status.content.iter().map(|content| content.unit.clone()).collect::<Vec<_>>();
-        assert_eq!(units, ContentUnit::ALL.map(|unit| Some(SidecarUnit::Known(unit))));
+        let known = ContentUnit::ALL.iter().map(|&unit| Some(SidecarUnit::Known(unit)));
+        assert_eq!(units, known.collect::<Vec<_>>());
         assert!(cleared.expect("clear"), "removed");
         assert!(!snapshot.exists());
         assert!(sidecars.iter().all(|sidecar| !sidecar.exists()), "with every unit's set");
@@ -1748,13 +1758,13 @@ mod tests {
         );
         let arbitrary = CachePaths::from_metadata(Path::new("cache/foo"));
         let conventional = CachePaths::from_metadata(Path::new("cache/foo.metadata.bin"));
-        for unit in ContentUnit::ALL {
+        for &unit in ContentUnit::ALL {
             assert_ne!(arbitrary.analysis(unit), conventional.analysis(unit));
         }
         // No two units, of one snapshot or of two, share a sidecar.
         let mut every = [&first, &second, &arbitrary, &conventional]
             .into_iter()
-            .flat_map(|paths| ContentUnit::ALL.map(|unit| paths.analysis(unit)))
+            .flat_map(|paths| ContentUnit::ALL.iter().map(move |&unit| paths.analysis(unit)))
             .collect::<Vec<_>>();
         let named = every.len();
         every.sort();

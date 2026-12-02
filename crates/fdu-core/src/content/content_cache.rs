@@ -2143,7 +2143,7 @@ mod tests {
         // Without a lines set, no other unit's record can be composed, so the warning says
         // the files are read again for every unit.
         assert!(error.to_string().contains("again for every unit"), "{error}");
-        for unit in ContentUnit::ALL {
+        for &unit in ContentUnit::ALL {
             assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
             let named = format!("{} set holds 2 records, over its limit of 1", unit.label());
             assert!(error.to_string().contains(&named), "{named} in {error}");
@@ -2155,14 +2155,15 @@ mod tests {
 
         save_content_cache(&index, &cache).expect("within the shipped bounds");
         let size = |unit| fs::metadata(sidecar(&cache, unit)).expect("written").len();
-        let smallest = ContentUnit::ALL.into_iter().min_by_key(|unit| size(*unit)).expect("one");
+        let smallest =
+            ContentUnit::ALL.iter().copied().min_by_key(|unit| size(*unit)).expect("one");
         let bound = SetLimits { bytes: size(smallest), ..SetLimits::SHIPPED };
-        for unit in ContentUnit::ALL {
+        for &unit in ContentUnit::ALL {
             fs::remove_file(sidecar(&cache, unit)).expect("start over");
         }
         let error = save_units_within(&index, &cache, every, bound).expect_err("bounded");
         assert!(sidecar(&cache, smallest).exists(), "the set within its bound is written");
-        for unit in ContentUnit::ALL.into_iter().filter(|unit| *unit != smallest) {
+        for unit in ContentUnit::ALL.iter().copied().filter(|unit| *unit != smallest) {
             assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
             let named = format!("{} set exceeds its limit of {} bytes", unit.label(), bound.bytes);
             assert!(error.to_string().contains(&named), "{named} in {error}");
