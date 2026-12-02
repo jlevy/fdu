@@ -371,6 +371,13 @@ pub struct Selection {
     pub reverse: bool,
     /// Which size metric the report answers in.
     pub size: SizeMetric,
+    /// How many file types a directory row of a list or tree breaks its files into, the
+    /// rest summed as one remainder, or `None` for no breakdown, the default.
+    ///
+    /// Shapes rows rather than choosing entries: a row's type mix partitions what it
+    /// counts ([`crate::query::TypeMix`]). Refused without a view whose rows are
+    /// directories.
+    pub type_mix: Option<Bound>,
 }
 
 /// The facts about one entry that selection examines.

@@ -415,6 +415,7 @@ def test_a_report_over_several_roots_decodes_its_roots_total_and_trees() -> None
         "complete": True,
         "age_ns": 3,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -509,6 +510,7 @@ def test_tree_parser_is_iterative_at_filesystem_depth() -> None:
         "complete": True,
         "age_ns": None,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -549,6 +551,7 @@ def test_native_json_fallback_parses_a_deep_rendered_report_end_to_end() -> None
         "complete": True,
         "age_ns": None,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -617,7 +620,7 @@ def _tree_section(tree: object) -> dict[str, object]:
 
 def _envelope(sections: list[dict[str, object]]) -> dict[str, object]:
     return {
-        "schema": "fdu.report/13",
+        "schema": "fdu.report/14",
         "generator": "fdu 0.1.0",
         "root": "/root",
         "request": {
@@ -685,6 +688,7 @@ def test_time_at_is_a_utc_datetime_derived_from_the_exact_time() -> None:
             "age_ns": None,
             # Deliberately not what the value is derived from.
             "time_at": "not consulted",
+            "classification": None,
             "truncated": False,
             "omissions": [],
             "children": [],
@@ -821,6 +825,7 @@ def test_every_row_parses_its_ignored_share_and_keeps_null_distinct_from_zero() 
         "complete": True,
         "age_ns": 9,
         "time_at": "1970-01-01T00:00:00.000000001Z",
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],

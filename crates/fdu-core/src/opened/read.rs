@@ -409,6 +409,9 @@ impl ReportWork {
 /// a million entries reads the thousand. Charging each view a full pass made the walk
 /// itself refuse a files listing above about 333,000 entries, or a tree with extensions
 /// above 250,000, at the largest allowance.
+///
+/// A type mix ([`crate::query::Selection::type_mix`]) is one pass more per view whose rows
+/// carry it, over every entry here and over the walk's counted files after a walk.
 fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork {
     let entries = index.len().saturating_sub(1);
     if query.needs_selection_walk() {
@@ -436,6 +439,10 @@ fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork 
     }
 
     query.views.iter().fold(ReportWork::default(), |mut work, view| {
+        // A type mix counts every file into the rows the view keeps: one pass more.
+        if query.mixes_types(*view) {
+            work.views = work.views.saturating_add(entries);
+        }
         match view {
             crate::query::ViewSpec::Summary => {
                 work.maintained = work.maintained.saturating_add(1);

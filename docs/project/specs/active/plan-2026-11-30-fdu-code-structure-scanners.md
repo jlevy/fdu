@@ -852,7 +852,7 @@ carries entity counts the way it carries code lines: `entities` in total,
 interface, trait, struct, enum, union, type alias), `callables` (function, method,
 constructor), and `documented` (entities with attached doc text), and
 `doc_comment_lines`. Names use underscores, never dots, so each is one key in any path
-or projection (`metrics.entities_class`). They are additive, so they roll up by
+or projection (`metrics.all.entities_class`). They are additive, so they roll up by
 directory and partition by population like every other metric, and each is a `--sort`
 key. The command line shows a compact tally beside the line counts (`entities`, `types`,
 `callables`, and `documented`) in the list, tree, and languages views.
@@ -908,6 +908,77 @@ directory, appears beside them.
   replaces one file’s chunk when one file changes.
 - **Adapters** (`fdu-gjdc`): CodeCharta, flat `id`/`parent`, and node-link JSON, as
   small converters over the export unless a plan review decides one is a format.
+
+#### Row Metrics (Layer 3)
+
+The decisions `fdu-ew7q` builds on, recorded before its code:
+
+- **Schema.** `fdu.report/14`. Release 0.7.0 carries `/13`, and this layer lands after
+  it.
+- **Measure objects.** A row’s `metrics` maps each population to a measure object, as
+  [File Rollup Format v0.1](https://github.com/jlevy/metabrowser/blob/main/docs/project/architecture/file-rollup-format/file-rollup-format.md)
+  does. The populations are `all`, every regular file the row counts under the selection,
+  and `unignored`, the part no `.gitignore` rule ignores, which is null where a row’s
+  `ignored` share is: when no rule was read, or a counted file’s classification is
+  unknown. They are the names of the engine’s maintained partitions (`PartitionRollUp`)
+  and of Metabrowser’s rollups.
+  Each measure object holds `files`, `bytes`, and `allocated_bytes`, then every additive
+  metric the request’s analyzers own, under its registry name: `physical_lines`,
+  `blank_lines`, `nonblank_lines`, `raw_words`, `code_lines`, `comment_lines`,
+  `code_blank_lines`, `paragraphs`, and `visible_words`. A metric that no file of the
+  population measured is null, never zero, as `sort_value` is.
+- **Pooled estimates beside them.** `estimates` maps the same populations to
+  `logical_words`, `visible_logical_words`, and `document_words` under words analysis.
+  They do not partition, so they are not measures.
+  The registry says which metric is which (`MetricDef::rollup`, `sum` or `pooled`), so
+  no reader keeps its own list.
+  `pages` is `document_words` over the words per page, which grouped rows already give;
+  rows do not repeat it.
+- **Which rows.** Every list row (`list`, `files`, `largest`, and `recent`) and every
+  tree node carries `metrics` when the request enables content analysis, and `estimates`
+  under words; a symlink or other row has null, since it counts no regular file.
+  A metadata-only report’s rows are unchanged: they already carry files, bytes, and
+  allocated bytes, a tree row its `ignored` share, and a list directory row’s ignored
+  share would be a pass a metadata report must not pay for.
+  The total row of a tree over several roots, and tree omissions and remainders, carry
+  no content measures in this layer.
+- **Classification on tree file nodes.** Every tree node has `classification`, the
+  object a list row carries (file type, family, detection source and confidence, and
+  flags), null on a directory, from the same source: the content record’s detection
+  where one is held, else the type rules.
+- **Type mix.** A directory row can carry `type_mix`, its files broken down by the file
+  type its file nodes’ classification names, over every file the row counts, so the mix
+  partitions the row. A new Selection value enables it: `--type-mix N` or `all`, Python
+  `Selection(type_mix=N)`, off by default and refused without a list, files, or tree
+  view. Each entry is `{file_type, family, metrics}` with the row’s populations.
+  Entries are ranked by File Rollup Format’s bounded-fallback rule (greatest file or
+  byte share in any population, then byte share, then file share, then the type), and
+  past N one `others` carries the exact sum and `omitted_distinct_values`. The request
+  echoes `type_mix` when it is set, null for `all`.
+- **Rust and Python.** `FileRow` and `TreeNode` gain one `measures` field, an
+  `Option<Box<RowMeasures>>` read through `metrics()`, `estimates()`, and `type_mix()`
+  methods, and `TreeNode` gains `classification`. One box rather than three keeps a flat
+  row at the 192 bytes its size test pins, so a listing that measures nothing pays no
+  memory for the fields.
+  The new types (`RowMeasures`, `RowMetrics`, `Measure`, `RowEstimates`, `Estimate`,
+  `TypeMix`, `TypeShare`, `TypeOthers`) are `#[non_exhaustive]` and built only by the
+  engine, since layer 4 adds entity tallies to them.
+  `MetricDef` gains `rollup` and becomes non-exhaustive.
+  `Selection::type_mix` and `ReadSpec::type_mix` are new.
+  Python mirrors each as a frozen dataclass, a `Measure`’s content metrics in a `values`
+  mapping, so a later metric needs no new attribute.
+- **`sort_value`.** Unchanged: the same field on list rows only, with the same value and
+  null rule. Under an additive `--sort` metric it equals `metrics.all.<metric>`, under a
+  pooled one `estimates.all.<metric>`. Tree nodes gain no `sort_value`, since their
+  measures carry the value.
+- **Cost.** Nothing runs unless the request enables content analysis or a type mix: then
+  one pass over the files the selection counts adds each into the displayed rows among
+  its ancestors, and nothing else.
+  The one addition every tree pays is a type-rule lookup per displayed file node, which
+  every list row already pays.
+- **Human output.** Unchanged.
+  Row measures and the type mix are in machine output and the Python models;
+  [open question 13](#open-questions) asks whether text should show them.
 
 ### API Changes
 
@@ -1384,6 +1455,51 @@ when requested. Release notes call out:
     scc agrees with fdu on 9,341 of the 9,356 files, and its 15 are among the 17 that
     the comment-close split leaves.
     The bead’s acceptance is met as written, as review B on #239 confirmed.
+13. **Row metrics in human output.** Layer 3 leaves text unchanged: a tree or list shows
+    its size columns, and a row’s content measures and type mix are in machine output
+    and the Python models only.
+    (a) Keep it so, as layer 3 does.
+    (b) Show requested content metrics as tree and list columns, as layer 4 plans for
+    the entity tallies. Recommendation: (a) until layer 4 designs the tally columns, so
+    the columns arrive once.
+14. **Measure objects in metadata-only reports.** Layer 3 adds `metrics` to rows only
+    when the request enables content analysis.
+    (a) Keep it so. Every metadata row already carries files, bytes, and allocated bytes,
+    the object would repeat them on every row of every report (the size cost
+    [A3](https://github.com/jlevy/fdu/pull/229) measured), and a list directory row’s
+    `unignored` share would need a pass that a metadata report does not take today.
+    (b) Add it to every row, so a consumer reads one shape.
+    Recommendation: (a). The case against: a treemap consumer of a metadata report reads
+    two shapes, top-level fields there and measure objects under analysis.
+15. **Names.** (a) `all` and `unignored` for the populations, as the engine’s partitions
+    and Metabrowser name them; the alternative is `selected`, which says that every row
+    counts only what the selection admits.
+    (b) `type_mix` for the per-directory breakdown the bead calls a language mix, keyed
+    by file type over every file.
+    A mix of the code languages alone, as `--view languages` counts, would leave most of
+    a documentation or data directory in its remainder, and a consumer can drop the
+    other families by each entry’s `family`. The case against: “language” is the bead’s
+    word, and `--type-mix` is one more flag.
+    Recommendation: as built, reviewed with the flag spelling.
+16. **Null inside a measure object.** File Rollup Format requires each measure to be a
+    nonnegative integer; layer 3 writes null for a requested metric that no file of the
+    population measured, because the principles forbid presenting an unmeasured value as
+    zero. (a) Keep null, the `sort_value` rule.
+    (b) Write zero and give each measure object analyzed-file counts per unit.
+    Recommendation: (a), raised with File Rollup Format’s next revision.
+17. **Measures on totals and omissions.** The several-roots tree `total` and the tree’s
+    omissions and remainder carry files and bytes but no content measures in layer 3.
+    (a) Add them with the compact export (`fdu-1blp`). (b) Add them now, which makes
+    `TreeTotal` lose `Copy`, a breaking change for no consumer yet.
+    Recommendation: (a).
+18. **Measures nobody shows.** A report is built before it is rendered, and Python reads
+    its models whatever the format, so a content report rendered as text still measures
+    its rows, one pass over the counted files into the displayed rows, and `--type-mix`
+    is accepted with text output, which shows none of it.
+    (a) Keep it so: one answer for every format and surface.
+    (b) Skip row measures when the command line renders text, and refuse `--type-mix`
+    there. Recommendation: (a), unless the paired timings in `fdu-fxnx` show the pass
+    costs a warm-cache content report more than noise.
 
 ## References
 

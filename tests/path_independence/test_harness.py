@@ -35,7 +35,7 @@ from runner import (
 
 def answer(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "schema": "fdu.report/13",
+        "schema": "fdu.report/14",
         "request": {
             "scope": {"read_controls": True},
             "analyze": [],

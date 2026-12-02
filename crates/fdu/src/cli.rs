@@ -363,7 +363,7 @@ SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
              --since, --before, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
-             --size
+             --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
              documents,largest,recent,files,full
   Format     --format text|tree|paths|long|json|jsonl|yaml, --tree, --long
@@ -434,7 +434,7 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/13; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -739,6 +739,13 @@ pub struct Cli {
     /// Maximum children per directory. Accepts `all` [default: all].
     #[arg(long, value_name = "N", help_heading = "SELECTION")]
     pub breadth: Option<String>,
+
+    /// Break each directory row down by file type, N ranked by share and the rest summed; machine output only. Accepts `all` [default: off].
+    ///
+    /// Shapes rows rather than choosing entries, so it belongs to the selection, as
+    /// `--breadth` does. Text, tree, paths, and long output show rows as they are.
+    #[arg(long, value_name = "N", help_heading = "SELECTION")]
+    pub type_mix: Option<String>,
 
     /// Minimum percentage of the selected root measure [tree default: 1%].
     #[arg(long, value_name = "PERCENT", help_heading = "SELECTION")]
@@ -1798,6 +1805,7 @@ impl Cli {
                 sort: self.sort.as_deref(),
                 reverse: self.reverse,
                 size: Some(&self.size),
+                type_mix: self.type_mix.as_deref(),
             },
         })
     }
@@ -2877,6 +2885,7 @@ mod tests {
             depth: None,
             limit: None,
             breadth: None,
+            type_mix: None,
             min_share: None,
             full: false,
             sort: None,
@@ -3703,7 +3712,7 @@ mod tests {
             .expect("run content report");
         assert_eq!(outcome, RunOutcome::Complete);
         let output = String::from_utf8(output).expect("UTF-8 JSON");
-        assert!(output.contains("\"schema\": \"fdu.report/13\""), "{output}");
+        assert!(output.contains("\"schema\": \"fdu.report/14\""), "{output}");
         assert!(output.contains("\"physical_lines\": 3"), "{output}");
         assert!(output.contains("\"raw_words\": 3"), "{output}");
         assert!(output.contains("\"words_per_page\": 250"), "{output}");
@@ -3826,7 +3835,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&json_diagnostic), "");
         let json = String::from_utf8(json_out).expect("UTF-8 JSON");
         assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
-        assert!(json.contains("\"schema\": \"fdu.report/13\""));
+        assert!(json.contains("\"schema\": \"fdu.report/14\""));
         assert!(json.contains("\"view\": \"summary\""));
     }
 

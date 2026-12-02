@@ -22,11 +22,14 @@ use std::path::{Path, PathBuf};
 use crate::classify::{Classification, ContentFamily, DetectionConfidence, DetectionSource};
 use crate::content::{
     AnalysisSet, CodeMetrics, ContentDetection, ContentProvenance, CoverageReason, FileAnalysis,
-    LogicalWordStats, MetricDef,
+    LogicalWordStats, MetricDef, MetricRollup,
 };
 use crate::control::ControlCoverage;
 use crate::engine_contract::{EntryKind, ScanScope, TimeBasis, Times};
 use crate::index::{EntryId, ExtTally, Index, RollUpScalars};
+use crate::query::query_measures::{
+    RowEstimates, RowMeasures, RowMeasuring, RowMetrics, RowTallies, TypeMix,
+};
 use crate::query::query_request::{Basis, NamedRoot, Request, RequestError, Roots};
 use crate::query::query_selection::{
     Bound, IgnoredEntries, NameIdentity, Selection, ShareThreshold, SizeMetric, SortKey, TimeWindow,
@@ -559,6 +562,8 @@ pub struct AxisNames {
     pub min_share: &'static str,
     /// Maximum child rows per directory.
     pub breadth: &'static str,
+    /// File types per directory row's type mix.
+    pub type_mix: &'static str,
     /// How many rows a view keeps.
     pub limit: &'static str,
     /// The ordering key.
@@ -608,6 +613,7 @@ impl AxisNames {
         depth: "--depth",
         min_share: "--min-share",
         breadth: "--breadth",
+        type_mix: "--type-mix",
         limit: "--limit",
         sort: "--sort",
         size: "--size",
@@ -650,6 +656,7 @@ impl AxisNames {
         depth: "depth",
         min_share: "min_share",
         breadth: "breadth",
+        type_mix: "type_mix",
         limit: "limit",
         sort: "sort",
         size: "size",
@@ -714,6 +721,13 @@ impl Query {
             ViewSpec::Files => self.format == Format::Tree,
             _ => false,
         }
+    }
+
+    /// Whether `view`'s rows carry the requested type mix: a view with directory rows, a
+    /// list's, a files listing's, or a tree's.
+    pub(crate) fn mixes_types(&self, view: ViewSpec) -> bool {
+        self.selection.type_mix.is_some()
+            && (matches!(view, ViewSpec::List | ViewSpec::Files) || self.tree_for(view))
     }
 
     /// Whether this read needs directory candidates and their subtree measurements.
@@ -842,12 +856,40 @@ pub struct TreeNode {
     /// counts nothing, when its subtree is incomplete, since a lower-bound maximum is not
     /// an age, or when the reference cannot be represented.
     pub age_ns: Option<i128>,
+    /// A file node's type and detection evidence, as a list row carries it, so a tree
+    /// consumer colors a file by its type; `None` for a directory.
+    pub classification: Option<ContentDetection>,
+    /// What the request asked this node to measure, on the terms of
+    /// [`FileRow::measures`]: its measure objects' `unignored` is `None` exactly where
+    /// [`Self::ignored`] is. Read through [`Self::metrics`], [`Self::estimates`], and
+    /// [`Self::type_mix`].
+    pub measures: Option<Box<RowMeasures>>,
     /// Children reported beneath this node.
     pub children: Vec<TreeNode>,
     /// Disjoint child subtrees first excluded at this node's display boundary.
     pub omissions: Vec<TreeOmission>,
     /// Whether children were withheld by the depth or limit bound.
     pub truncated: bool,
+}
+
+impl TreeNode {
+    /// The node's measure object per population, when the request enabled content
+    /// analysis ([`FileRow::metrics`]).
+    pub fn metrics(&self) -> Option<&RowMetrics> {
+        self.measures.as_deref().and_then(|measures| measures.metrics.as_ref())
+    }
+
+    /// The node's pooled estimates per population, when the request enabled words
+    /// analysis.
+    pub fn estimates(&self) -> Option<&RowEstimates> {
+        self.measures.as_deref().and_then(|measures| measures.estimates.as_ref())
+    }
+
+    /// A directory node's files by type, when the request asked for a type mix
+    /// ([`Selection::type_mix`]).
+    pub fn type_mix(&self) -> Option<&TypeMix> {
+        self.measures.as_deref().and_then(|measures| measures.type_mix.as_ref())
+    }
 }
 
 /// Which independent display bound first removed a tree subtree.
@@ -1440,12 +1482,39 @@ pub struct FileRow {
     /// were unobserved or could not be verified.
     pub ignored: Option<bool>,
     /// Value of the requested numeric metric used for sorting, when measured.
+    ///
+    /// Unchanged by the row's measure objects, and equal to them: under an additive sort
+    /// metric it is `metrics.all`'s value of it, under a pooled one `estimates.all`'s.
     pub sort_value: Option<u64>,
     /// Existing type and heuristic evidence for regular files.
     pub classification: Option<ContentDetection>,
+    /// What the request asked this row to measure beyond the fields above, or `None`
+    /// when it asked for nothing: no content analysis and no type mix. One box, so a
+    /// row of a report that measures nothing is no larger for it. Read through
+    /// [`Self::metrics`], [`Self::estimates`], and [`Self::type_mix`].
+    pub measures: Option<Box<RowMeasures>>,
 }
 
 impl FileRow {
+    /// The row's measure object per population, when the request enabled content
+    /// analysis; `None` otherwise, and for a symlink or other entry, which counts no
+    /// regular file.
+    pub fn metrics(&self) -> Option<&RowMetrics> {
+        self.measures.as_deref().and_then(|measures| measures.metrics.as_ref())
+    }
+
+    /// The row's pooled estimates per population, when the request enabled words
+    /// analysis, on the terms of [`Self::metrics`].
+    pub fn estimates(&self) -> Option<&RowEstimates> {
+        self.measures.as_deref().and_then(|measures| measures.estimates.as_ref())
+    }
+
+    /// A directory row's files by type, when the request asked for a type mix
+    /// ([`Selection::type_mix`]); `None` for every other row.
+    pub fn type_mix(&self) -> Option<&TypeMix> {
+        self.measures.as_deref().and_then(|measures| measures.type_mix.as_ref())
+    }
+
     /// The entry's observed change time, or `None` when its status change was not
     /// observed and `times.changed` stands in with its modification time; machine
     /// output's `changed_ns`.
@@ -1693,6 +1762,9 @@ pub struct Report {
     pub time: TimeBasis,
     /// Registered numeric metric used for sorting, when selected.
     pub sort_metric: Option<&'static str>,
+    /// The requested type mix's bound ([`Selection::type_mix`]), serialised in the request
+    /// when set.
+    pub type_mix: Option<Bound>,
     /// Analyzer identity when sparse content records are present.
     pub analysis: Option<ContentReportMetadata>,
     /// Which entries the rows count by `.gitignore` classification.
@@ -2701,6 +2773,7 @@ fn report_of(
             Some(SortKey::Metric(name)) => Some(name),
             _ => None,
         },
+        type_mix: query.selection.type_mix,
         analysis: merge_analysis(reads.iter().map(|read| {
             read.content(content).map(|projected| ContentReportMetadata {
                 profile: projected.identity().analysis,
@@ -2929,6 +3002,7 @@ pub(crate) fn report_summary(
             Some(SortKey::Metric(name)) => Some(name),
             _ => None,
         },
+        type_mix: query.selection.type_mix,
         // The planner only selects this tier when no analysis was requested, so there is
         // no analyzer provenance to report.
         analysis: None,
@@ -3006,7 +3080,9 @@ impl Walked {
             | ViewSpec::Largest
             | ViewSpec::Recent => self.rows.len(),
         };
-        u64::try_from(rows).unwrap_or(u64::MAX)
+        // A type mix counts every file the walk counted into the rows the view keeps.
+        let mixed = if query.mixes_types(view) { self.members.len() } else { 0 };
+        u64::try_from(rows.saturating_add(mixed)).unwrap_or(u64::MAX)
     }
 
     /// The most children a tree over this walk can examine in `index`: those of the root
@@ -3342,6 +3418,7 @@ fn walk(
                 ignored: classification,
                 sort_value: None,
                 classification: None,
+                measures: None,
             });
             if matches {
                 walked.rows.push(row.clone().expect("a listed entry has a row"));
@@ -4199,8 +4276,9 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
     for row in &mut overview.languages {
         row.share = MetricShare { numerator: row.selected.metrics.code_lines, denominator };
     }
-    let normalized =
-        matches!(sort_metric, Some("logical_words" | "visible_logical_words" | "document_words"));
+    let normalized = sort_metric
+        .and_then(crate::content::metric_def)
+        .is_some_and(|metric| metric.rollup == MetricRollup::Pooled);
     overview.languages.sort_by(|left, right| {
         let left_facts = &sort_facts[&left.language];
         let right_facts = &sort_facts[&right.language];
@@ -4584,20 +4662,70 @@ fn root_file_rows(
                 .collect()
         }
     };
-    let held = index.content().and_then(|tier| tier.admit(&index.content_identity(content)));
+    let held = read.content(content);
     for row in &mut rows {
         if row.kind == EntryKind::File {
-            row.classification = Some(held.and_then(|tier| tier.file(&row.path)).map_or_else(
-                || index.classify(&row.path).into(),
-                |record| record.detection.clone(),
-            ));
+            row.classification = Some(file_detection(index, held, &row.path));
+        }
+    }
+    // Only a request with content analysis or a type mix measures rows, and then only the
+    // rows this view keeps, from the files its selection counts.
+    if let Some(measuring) = RowMeasuring::for_request(
+        content,
+        query.selection.type_mix.filter(|_| query.mixes_types(view)),
+    ) {
+        let members = walked.map_or(source, |walked| walked.members.as_slice());
+        // A symlink or other entry counts no regular file, so it carries no measure.
+        let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
+        let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
+        let held = held.filter(|_| content.is_enabled());
+        let mut measures = count_members(index, held, measuring, members, paths);
+        for row in rows.iter_mut().filter(|row| counts(row.kind)) {
+            // A list row's own ignored state does not bound what it counts; a file of
+            // unknown state below it makes its unignored part unknown.
+            row.measures = measures.finish(&row.path, true, row.kind == EntryKind::Dir);
         }
     }
     (rows, total)
 }
 
+/// A regular file's type and detection evidence: its content record's when one is held,
+/// its type rules' otherwise.
+fn file_detection(
+    index: &Index,
+    held: Option<crate::stored_state::ContentProjection<'_>>,
+    path: &Path,
+) -> ContentDetection {
+    held.and_then(|tier| tier.file(path))
+        .map_or_else(|| index.classify(path).into(), |record| record.detection.clone())
+}
+
+/// Count `members`, the files one root's selection counts, into the displayed rows at
+/// `paths` ([`RowTallies`]). `held` holds the content records, `None` when the request
+/// enabled no content analysis.
+fn count_members<'p>(
+    index: &Index,
+    held: Option<crate::stored_state::ContentProjection<'_>>,
+    measuring: RowMeasuring,
+    members: &[FileRow],
+    paths: impl Iterator<Item = &'p Path>,
+) -> RowTallies {
+    let mut measures = RowTallies::new(measuring, paths);
+    for file in members.iter().filter(|row| row.kind == EntryKind::File) {
+        measures.add_file(
+            &file.path,
+            file.bytes,
+            file.allocated,
+            file.ignored,
+            held.and_then(|tier| tier.file(&file.path)),
+            || index.classify(&file.path),
+        );
+    }
+    measures
+}
+
 #[derive(Clone, Copy)]
-enum MetricMeasure {
+pub(super) enum MetricMeasure {
     Additive(u64),
     Normalized(LogicalWordStats),
 }
@@ -4629,7 +4757,7 @@ impl MetricAggregate {
     }
 }
 
-fn measured_file_metric(
+pub(super) fn measured_file_metric(
     record: &crate::content::FileAnalysis,
     file_type: &str,
     metric_name: &str,
@@ -4688,8 +4816,8 @@ fn metric_sort_values(
             path = current.parent();
         }
     }
-    let normalized =
-        matches!(metric_name, "logical_words" | "visible_logical_words" | "document_words");
+    let normalized = crate::content::metric_def(metric_name)
+        .is_some_and(|metric| metric.rollup == MetricRollup::Pooled);
     aggregate
         .into_iter()
         .filter_map(|(path, values)| values.value(normalized).map(|value| (path, value)))
@@ -4727,6 +4855,7 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
                 ignored: if children_known { index.entry_ignored(child) } else { None },
                 sort_value: None,
                 classification: None,
+                measures: None,
             });
             if kind == EntryKind::Dir {
                 stack.push((child, child_path));
@@ -4759,7 +4888,9 @@ fn tree_section(
         SizeMetric::Apparent => root.bytes,
         SizeMetric::Allocated => root.allocated,
     };
-    let metric_values = tree_metric_values(read, query, content);
+    let measuring = RowMeasuring::for_request(content, query.selection.type_mix);
+    let members = tree_members(read, query, measuring);
+    let metric_values = tree_metric_values(read.index, query, content, members.as_deref());
     let walked = read.walked.as_ref();
     let children = expand(read.index, query, walked, &metric_values, recency, grand, &mut root);
     *examined = examined.saturating_add(children);
@@ -4768,6 +4899,7 @@ fn tree_section(
             .pop()
             .expect("a positive row cap keeps the root");
     }
+    finish_tree_rows(read, content, measuring, members.as_deref(), &mut root);
     (Some(root), top)
 }
 
@@ -4802,11 +4934,15 @@ fn root_trees(
             let label = labels[read.root].label.to_string_lossy().into_owned();
             let mut node = tree_root(read, recency, label);
             if limit != Bound::Limit(0) {
-                let metric_values = tree_metric_values(read, query, content);
+                let measuring = RowMeasuring::for_request(content, query.selection.type_mix);
+                let members = tree_members(read, query, measuring);
+                let metric_values =
+                    tree_metric_values(read.index, query, content, members.as_deref());
                 let walked = read.walked.as_ref();
                 let children =
                     expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
                 *examined = examined.saturating_add(children);
+                finish_tree_rows(read, content, measuring, members.as_deref(), &mut node);
             }
             (node, read.root)
         })
@@ -4873,24 +5009,71 @@ fn tree_root(read: &RootRead<'_>, recency: TreeRecency<'_>, name: String) -> Tre
         time: recency.activity(EntryId::ROOT),
         complete: Some(recency.complete(EntryId::ROOT)),
         age_ns: None,
+        classification: None,
+        measures: None,
         children: Vec::new(),
         omissions: Vec::new(),
         truncated: false,
     }
 }
 
+/// The files one root's tree rows count, read once when a metric sort or a measure needs
+/// them: the walk's members, or every entry of an unfiltered root.
+fn tree_members<'r>(
+    read: &'r RootRead<'_>,
+    query: &Query,
+    measuring: Option<RowMeasuring>,
+) -> Option<Cow<'r, [FileRow]>> {
+    let sorted = matches!(query.selection.sort, Some(SortKey::Metric(_)));
+    (sorted || measuring.is_some()).then(|| read.members())
+}
+
 /// The values a metric sort ranks one root's tree rows by, keyed by root-relative path.
 fn tree_metric_values(
-    read: &RootRead<'_>,
+    index: &Index,
     query: &Query,
     content: AnalysisSet,
+    members: Option<&[FileRow]>,
 ) -> BTreeMap<PathBuf, u64> {
-    let Some(SortKey::Metric(name)) = query.selection.sort else {
-        return BTreeMap::new();
-    };
-    match &read.walked {
-        Some(walked) => metric_sort_values(read.index, content, &walked.members, name),
-        None => metric_sort_values(read.index, content, &every_entry(read.index), name),
+    match (query.selection.sort, members) {
+        (Some(SortKey::Metric(name)), Some(members)) => {
+            metric_sort_values(index, content, members, name)
+        }
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Finish one root's tree rows: each file row's classification, as a list row carries it,
+/// and the measures the request asked for, counted from `members` into these rows alone.
+fn finish_tree_rows(
+    read: &RootRead<'_>,
+    content: AnalysisSet,
+    measuring: Option<RowMeasuring>,
+    members: Option<&[FileRow]>,
+    root: &mut TreeNode,
+) {
+    let held = read.content(content);
+    let mut measures = measuring.zip(members).map(|(measuring, members)| {
+        let mut paths = Vec::new();
+        let mut pending = vec![&*root];
+        while let Some(node) = pending.pop() {
+            paths.push(node.path.as_path());
+            pending.extend(node.children.iter());
+        }
+        let held = held.filter(|_| content.is_enabled());
+        count_members(read.index, held, measuring, members, paths.into_iter())
+    });
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind == EntryKind::File {
+            node.classification = Some(file_detection(read.index, held, &node.path));
+        }
+        if let Some(measures) = &mut measures {
+            // A row's unignored part is unknown exactly where its ignored tally is.
+            let known = node.ignored.is_some();
+            node.measures = measures.finish(&node.path, known, node.kind == EntryKind::Dir);
+        }
+        pending.extend(node.children.iter_mut());
     }
 }
 
@@ -5146,6 +5329,8 @@ fn expand(
             time: node.time,
             complete: node.complete,
             age_ns: node.age_ns,
+            classification: None,
+            measures: None,
             children: Vec::new(),
             omissions: Vec::new(),
             truncated: false,
@@ -5363,6 +5548,8 @@ fn child_rows(
                 time,
                 complete,
                 age_ns: None,
+                classification: None,
+                measures: None,
                 children: Vec::new(),
                 omissions: Vec::new(),
                 truncated: false,
@@ -5657,6 +5844,8 @@ mod tests {
             time: None,
             complete: Some(true),
             age_ns: None,
+            classification: None,
+            measures: None,
             children,
             omissions: Vec::new(),
             truncated: false,
@@ -9089,6 +9278,223 @@ mod tests {
         assert_eq!((rows[1].path.as_path(), rows[1].sort_value), (Path::new("generated"), Some(1)));
     }
 
+    /// A fixture with one ignored directory and five file types, which every analyzer
+    /// reads when `analyzed`.
+    fn measured_fixture(analyzed: bool) -> (tempfile::TempDir, Index) {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir_all(root.path().join("generated")).expect("generated");
+        fs::create_dir_all(root.path().join("src/deep")).expect("src");
+        fs::write(root.path().join(".gitignore"), "generated/\n").expect("ignore rules");
+        fs::write(root.path().join("src/main.rs"), "fn main() {\n}\n// comment\n").expect("rust");
+        fs::write(root.path().join("src/deep/lib.rs"), "pub fn f() {}\n\n").expect("rust");
+        fs::write(root.path().join("generated/app.js"), "const answer = 42;\n").expect("js");
+        fs::write(root.path().join("README.md"), "# Guide\n\nSome words here.\n").expect("md");
+        fs::write(root.path().join("notes.txt"), "plain words\n").expect("text");
+        let (mut index, _) =
+            crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
+        if analyzed {
+            crate::content::analyze_index(
+                &mut index,
+                crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+            );
+        }
+        (root, index)
+    }
+
+    /// Every tree node of `tree`, the root included, in pre-order.
+    fn nodes(tree: &TreeNode) -> Vec<&TreeNode> {
+        let mut found = Vec::new();
+        let mut pending = vec![tree];
+        while let Some(node) = pending.pop() {
+            found.push(node);
+            pending.extend(node.children.iter().rev());
+        }
+        found
+    }
+
+    #[test]
+    fn row_measures_equal_the_sort_value_under_every_metric_sort() {
+        let (_root, index) = measured_fixture(true);
+        for metric in crate::content::METRICS {
+            let mut listed = query(
+                &[ViewSpec::List],
+                Selection { sort: Some(SortKey::Metric(metric.name)), ..Selection::default() },
+            );
+            listed.format = crate::report_format::Format::Json;
+            let answer = run(&index, &listed);
+            let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+            assert!(rows.iter().any(|row| row.sort_value.is_some()), "{} sorts", metric.name);
+            for row in rows {
+                let measured = match metric.rollup {
+                    MetricRollup::Sum => row.metrics().and_then(|m| m.all.metric(metric.name)),
+                    MetricRollup::Pooled => row.estimates().and_then(|e| e.all.metric(metric.name)),
+                };
+                assert_eq!(measured, row.sort_value, "{} on {}", metric.name, row.path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn list_rows_measure_what_they_count_in_each_population() {
+        let (_root, index) = measured_fixture(true);
+        let mut listed = query(&[ViewSpec::List], Selection::default());
+        listed.format = crate::report_format::Format::Json;
+        let answer = run(&index, &listed);
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        let row = |path: &str| rows.iter().find(|row| row.path == Path::new(path)).expect(path);
+
+        let generated = row("generated").metrics().expect("measured");
+        assert_eq!((generated.all.files, generated.all.metric("code_lines")), (1, Some(1)));
+        let unignored = generated.unignored.expect("rules were read");
+        assert_eq!(
+            (unignored.files, unignored.bytes, unignored.metric("code_lines")),
+            (0, 0, None)
+        );
+
+        let src = row("src").metrics().expect("measured");
+        assert_eq!((src.all.files, src.all.metric("code_lines")), (2, Some(3)));
+        assert_eq!(src.unignored, Some(src.all), "nothing under src is ignored");
+        let main = row("src/main.rs").metrics().expect("measured");
+        assert_eq!(main.all.bytes, row("src/main.rs").bytes);
+        assert_eq!(main.all.metric("comment_lines"), Some(1));
+        // Prose has no code metric, and a pooled metric is not a measure.
+        let readme = row("README.md").metrics().expect("measured");
+        assert_eq!(
+            (readme.all.metric("code_lines"), readme.all.metric("logical_words")),
+            (None, None)
+        );
+        let estimates = row("README.md").estimates().expect("words were requested");
+        assert!(estimates.all.metric("document_words").is_some());
+        // No type mix was asked for, and a file row never carries one.
+        assert!(rows.iter().all(|row| row.type_mix().is_none()));
+    }
+
+    #[test]
+    fn tree_rows_carry_measures_classification_and_a_conserving_type_mix() {
+        let (_root, index) = measured_fixture(true);
+        let answer = run(
+            &index,
+            &query(
+                &[ViewSpec::Tree],
+                Selection {
+                    type_mix: Some(Bound::Limit(1)),
+                    min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                    ..Selection::default()
+                },
+            ),
+        );
+        let Section::Tree { root: Some(tree), .. } = &answer.sections[0] else { panic!("tree") };
+        for node in nodes(tree) {
+            let metrics = node.metrics().expect("every node is measured");
+            assert_eq!(
+                (metrics.all.files, metrics.all.bytes, metrics.all.allocated_bytes),
+                (node.files, node.bytes, node.allocated),
+                "{} measures what it counts",
+                node.path.display()
+            );
+            let ignored = node.ignored.expect("rules were read");
+            let unignored = metrics.unignored.expect("known where the ignored share is");
+            assert_eq!(unignored.files, node.files - ignored.files);
+            assert_eq!(unignored.bytes, node.bytes - ignored.bytes);
+            assert!(node.estimates().is_some(), "words were requested");
+            if node.kind == EntryKind::File {
+                let detection = node.classification.as_ref().expect("a file is classified");
+                assert_eq!(detection.file_type, index.classify(&node.path).file_type);
+                assert!(node.type_mix().is_none(), "a file is its own type");
+            } else {
+                assert!(node.classification.is_none());
+                let mix = node.type_mix().expect("a directory has a type mix");
+                let mut sum = (0, 0);
+                for part in mix
+                    .types
+                    .iter()
+                    .map(|share| share.metrics)
+                    .chain(mix.others.iter().map(|others| others.metrics))
+                {
+                    sum = (sum.0 + part.all.files, sum.1 + part.all.bytes);
+                }
+                assert_eq!(sum, (node.files, node.bytes), "the mix partitions the row");
+                assert!(mix.types.len() <= 1);
+            }
+        }
+        let mix = tree.type_mix().expect("root mix");
+        // .gitignore, rust, javascript, markdown, and text: five types, one kept.
+        let others = mix.others.expect("four left out");
+        assert_eq!(others.omitted_distinct_values, 4);
+        assert_eq!(mix.types[0].file_type.as_str(), "rust");
+        let code = tree.metrics().expect("root").all.metric("code_lines");
+        assert_eq!(code, Some(4), "every rust and javascript code line");
+    }
+
+    #[test]
+    fn a_report_that_asks_for_no_measure_carries_none() {
+        let (_root, index) = measured_fixture(false);
+        let mut listed = query(&[ViewSpec::List], Selection::default());
+        listed.format = crate::report_format::Format::Json;
+        let tree = query(&[ViewSpec::Tree], Selection::default());
+        for answer in [run(&index, &listed), run(&index, &tree)] {
+            match &answer.sections[0] {
+                Section::Files { rows, .. } => {
+                    assert!(rows.iter().all(|row| row.metrics().is_none()
+                        && row.estimates().is_none()
+                        && row.type_mix().is_none()));
+                }
+                Section::Tree { root: Some(tree), .. } => {
+                    for node in nodes(tree) {
+                        assert!(node.metrics().is_none() && node.estimates().is_none());
+                        assert!(node.type_mix().is_none());
+                        assert_eq!(node.classification.is_some(), node.kind == EntryKind::File);
+                    }
+                }
+                other => panic!("unexpected section {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_mix_alone_measures_files_and_bytes_and_no_content() {
+        let (_root, index) = measured_fixture(false);
+        let mut listed = query(
+            &[ViewSpec::List],
+            Selection { type_mix: Some(Bound::All), ..Selection::default() },
+        );
+        listed.format = crate::report_format::Format::Json;
+        let answer = run(&index, &listed);
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        for row in rows {
+            assert!(row.metrics().is_none() && row.estimates().is_none(), "no analysis ran");
+            assert_eq!(row.type_mix().is_some(), row.kind == EntryKind::Dir);
+        }
+        let src = rows.iter().find(|row| row.path == Path::new("src")).expect("src");
+        let mix = src.type_mix().expect("a directory row");
+        assert!(mix.others.is_none(), "an unbounded mix leaves nothing out");
+        let [rust] = mix.types.as_slice() else { panic!("one type under src: {mix:?}") };
+        assert_eq!((rust.file_type.as_str(), rust.metrics.all.files), ("rust", 2));
+        assert_eq!(rust.metrics.all.metrics().count(), 0, "no content metric was requested");
+    }
+
+    #[test]
+    fn a_type_mix_needs_a_view_with_directory_rows() {
+        let (_root, index) = measured_fixture(true);
+        let mixed = |views: &[ViewSpec]| {
+            let query =
+                query(views, Selection { type_mix: Some(Bound::All), ..Selection::default() });
+            report(&index, &crate::test_support::read_of(&index, query), generated_at(), None)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        for views in [&[ViewSpec::Summary][..], &[ViewSpec::Largest], &[ViewSpec::Types]] {
+            let refused = mixed(views).expect_err("no directory rows");
+            assert!(refused.contains("type_mix"), "{refused}");
+            assert!(refused.contains("list, files, or tree"), "{refused}");
+        }
+        for views in
+            [&[ViewSpec::Tree][..], &[ViewSpec::List], &[ViewSpec::Files, ViewSpec::Summary]]
+        {
+            mixed(views).expect("a view with directory rows");
+        }
+    }
+
     #[test]
     fn code_overview_counts_selected_directory_members_once() {
         let root = tempfile::tempdir().expect("root");
@@ -9397,6 +9803,8 @@ mod tests {
                 time: None,
                 complete: Some(complete),
                 age_ns: None,
+                classification: None,
+                measures: None,
                 children: Vec::new(),
                 omissions: Vec::new(),
                 truncated: false,

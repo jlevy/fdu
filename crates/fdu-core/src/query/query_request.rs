@@ -990,6 +990,8 @@ pub struct ReadSpec<'a> {
     pub reverse: bool,
     /// Size metric: `allocated` or `apparent`.
     pub size: Option<&'a str>,
+    /// File types per directory row's type mix: a whole number or `all`.
+    pub type_mix: Option<&'a str>,
 }
 
 impl ReadSpec<'_> {
@@ -1014,6 +1016,7 @@ impl ReadSpec<'_> {
             sort: None,
             reverse: false,
             size: None,
+            type_mix: None,
         }
     }
 }
@@ -1465,6 +1468,16 @@ impl Request {
         if matches!(self.query.selection.breadth, Some(Bound::Limit(_))) && !hierarchy {
             return Err(invalid(self.query.axes.breadth, "", "requires a hierarchical view"));
         }
+        // A type mix breaks a directory row down, so a report must have directory rows.
+        if self.query.selection.type_mix.is_some()
+            && !self.query.views.iter().any(|view| self.query.mixes_types(*view))
+        {
+            return Err(invalid(
+                self.query.axes.type_mix,
+                "",
+                "requires a view with directory rows: list, files, or tree",
+            ));
+        }
         let additive = self.query.views.iter().any(|view| {
             self.query.tree_for(*view)
                 || matches!(
@@ -1598,6 +1611,7 @@ fn build_query(
             })
             .transpose()?,
         breadth: spec.breadth.map(|value| parse_bound(value, axes.breadth)).transpose()?,
+        type_mix: spec.type_mix.map(|value| parse_bound(value, axes.type_mix)).transpose()?,
         limit: spec.limit.map(|value| parse_bound(value, axes.limit)).transpose()?,
         reverse: spec.reverse,
         size: spec
@@ -3036,6 +3050,7 @@ mod tests {
                 sort: Some("name"),
                 reverse: true,
                 size: Some("apparent"),
+                type_mix: Some("4"),
             },
             ..RequestSpec::new(root())
         };
@@ -3063,6 +3078,7 @@ mod tests {
         assert_eq!(selection.sort, Some(SortKey::Name));
         assert!(selection.reverse);
         assert_eq!(selection.size, SizeMetric::Apparent);
+        assert_eq!(selection.type_mix, Some(Bound::Limit(4)));
     }
 
     /// Every tree, list, and code row carries the time its column shows, on the request's

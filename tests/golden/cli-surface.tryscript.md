@@ -850,7 +850,7 @@ Use a retained index and reconciliation when maintaining an inventory.
 
 Check the process exit status and these fields:
 
-- `schema` before parsing anything else: reports carry `fdu.report/13`, watch change
+- `schema` before parsing anything else: reports carry `fdu.report/14`, watch change
   records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/4`. A Files
   watch first emits an ordinary report, then change records; aggregate views repaint
   reports. An `invalidate` change requires rebuilding or resynchronizing the inventory.
@@ -1282,7 +1282,7 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/13; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.

@@ -25,7 +25,7 @@ patterns:
 ```console
 $ fdu --cache off --format json --size apparent --limit 10 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -301,7 +301,7 @@ $ fdu --cache off --format json --size apparent --limit 10 project
 ```console
 $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -423,7 +423,7 @@ age.
 ```console
 $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --depth 2 --limit 10 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -627,7 +627,7 @@ not just legal but required to work — formats are serializations, not features
 ```console
 $ fdu --cache off --view types --format json --size apparent project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
