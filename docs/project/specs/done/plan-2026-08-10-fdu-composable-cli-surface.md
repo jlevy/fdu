@@ -14,9 +14,9 @@ the view vocabulary under
 [the view vocabulary plan](plan-2026-08-21-fdu-view-vocabulary-and-output-contract.md).
 Later work changed parts of the surface this plan specifies: `.gitignore` observation on
 by default with its scope and selection flags (PRs #63 and #65), report schemas
-`fdu.report/5` and `/6`, and cache states with stale-snapshot clearing (PR #67). Where a
-section below states the shipped behavior, it has been corrected to match `origin/main`
-on 2026-09-16; checked implementation items record what each PR did.
+`fdu.report/5` and `fdu.report/6`, and cache states with stale-snapshot clearing (PR
+#67). Where a section below states the shipped behavior, it has been corrected to match
+`origin/main` on 2026-09-16; checked implementation items record what each PR did.
 `fdu --help` and `fdu --docs` are the live reference.
 The implementation epic `fdu-ktyl` is closed.
 The remaining work under `fdu-pxeb` is tracked in the
@@ -838,7 +838,7 @@ shared process boundary, as today.
   status carries `fdu.cache/1` (`REPORT_SCHEMA`, `CONTENT_REPORT_SCHEMA`,
   `STREAM_SCHEMA`, and `CACHE_SCHEMA` in `crates/fdu-core/src/report_format.rs`). The
   report envelope moved with it: it now carries `errors`, `ignore_rules`, and, under
-  `/6`, `analysis`, and it has no `cache`, `scope`, or `selection` field.
+  `fdu.report/6`, `analysis`, and it has no `cache`, `scope`, or `selection` field.
   [The surface architecture’s Machine Output Schemas section](../../architecture/fdu-surface-architecture.md#machine-output-schemas)
   owns these identities now; this bullet records what the plan specified.
 - The interface remains pre-release; no aliases for replaced flags.
@@ -984,8 +984,8 @@ lands last.
   rolled-up descendants below the display depth, and no spurious omission marker.
   Focused sessions retain the actual limit-marker boundary and other combinatorial edges
   instead of inflating this product example.
-- Schema tests: report (`fdu.report/1` when this plan landed, `/5` and `/6` now) and
-  `fdu.stream/1` fixtures that fail on unversioned change.
+- Schema tests: report (`fdu.report/1` when this plan landed, `fdu.report/5` and
+  `fdu.report/6` now) and `fdu.stream/1` fixtures that fail on unversioned change.
   `--view full` and the analyzer-set rename must *not* bump either schema; a test pins
   that the `reports` array alone communicates which views were produced.
 - Content-axis tests: every analyzer set round-trips through the sidecar bitmask; an
