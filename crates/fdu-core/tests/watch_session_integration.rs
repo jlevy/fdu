@@ -260,8 +260,9 @@ fn a_file_that_leaves_attribute_selection_arrives_as_a_remove() {
     let warm = dir.path().join("warm.txt");
     fs::write(&path, b"12345678").expect("seed");
     fs::write(&warm, b"ready").expect("warm-up seed");
-    let selection =
-        Selection { min_size: Some(4), size: SizeMetric::Apparent, ..Selection::default() };
+    let mut selection = Selection::default();
+    selection.min_size = Some(4);
+    selection.size = SizeMetric::Apparent;
     let mut session = session(dir.path(), selection, vec![ViewSpec::Files]);
     establish_watch(&mut session, &warm, b"ready");
 
@@ -290,10 +291,8 @@ fn the_run_selection_filters_the_stream() {
     // Watch is the same query repeated: the filter that shapes a one-shot listing shapes
     // the live stream too, with no separate watch grammar.
     let dir = tempfile::tempdir().expect("tempdir");
-    let selection = Selection {
-        include: vec![fdu_core::query::Pattern::parse("*.rs").expect("pattern")],
-        ..Selection::default()
-    };
+    let mut selection = Selection::default();
+    selection.include = vec![fdu_core::query::Pattern::parse("*.rs").expect("pattern")];
     let mut session = session(dir.path(), selection, vec![ViewSpec::Files]);
     // The selection admits only `*.rs`, so the warm-up has to be one or it is filtered
     // out of the stream and proves nothing about delivery.

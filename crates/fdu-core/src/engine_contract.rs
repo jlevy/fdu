@@ -78,39 +78,70 @@ impl EntryKind {
     }
 }
 
-/// Which clock a report reads an entry's time from.
+/// Declares a public fieldless enum, and a private `DECLARED` array of its variants in
+/// declaration order, from one list of variants.
 ///
-/// One report reads one clock everywhere: its time windows, its time sort, the tree's age
-/// column, `recent`, `ages`, and every row's age.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum TimeBasis {
-    /// When the entry last changed in any way, its content or its metadata, arriving by
-    /// copy or extraction included: the newer of its modification and status-change times
-    /// ([`Attrs::times`]).
+/// An enum whose `ALL` a binding or test is held to builds `ALL` from `DECLARED`, so a
+/// variant added to the enum is in `ALL` by construction. A test can check a list's order
+/// and labels but not that nothing is missing from it, and an exhaustive match that names
+/// a new variant does not put it in the list (review B3 on #242).
+macro_rules! enum_with_declared_variants {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident,)+
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order: the one list the enum is declared from.
+            const DECLARED: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+        }
+    };
+}
+
+enum_with_declared_variants! {
+    /// Which clock a report reads an entry's time from.
     ///
-    /// The default, because its errors point the safe way for both questions a time
-    /// answers: asked what is new, it over-includes (a `chmod` looks new) rather than
-    /// omits a copy that kept old times; asked what is old, it holds back a just-restored
-    /// backup rather than calling it stale.
-    ///
-    /// A link count is the file's own metadata, so making or removing a hard link to a
-    /// file anywhere moves the status change of every other name it has: a package store
-    /// that installs by linking (`uv`, `pnpm`), `cp -l`, and `git clone --local` move it
-    /// in every tree sharing the files. A watch or an observing opened root reads a name
-    /// again only where an event names it, so another name keeps its old status change
-    /// until it is next read (review G3 on #209).
-    #[default]
-    Changed,
-    /// When the entry's content was last written, as `ls -l` shows: for content age, or
-    /// when a bulk `chmod`, `chown`, or relabel moved every status-change time at once, or
-    /// in a tree whose files are hard-linked from elsewhere, which no link moves.
-    Modified,
+    /// One report reads one clock everywhere: its time windows, its time sort, the tree's age
+    /// column, `recent`, `ages`, and every row's age.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+    pub enum TimeBasis {
+        /// When the entry last changed in any way, its content or its metadata, arriving by
+        /// copy or extraction included: the newer of its modification and status-change times
+        /// ([`Attrs::times`]).
+        ///
+        /// The default, because its errors point the safe way for both questions a time
+        /// answers: asked what is new, it over-includes (a `chmod` looks new) rather than
+        /// omits a copy that kept old times; asked what is old, it holds back a just-restored
+        /// backup rather than calling it stale.
+        ///
+        /// A link count is the file's own metadata, so making or removing a hard link to a
+        /// file anywhere moves the status change of every other name it has: a package store
+        /// that installs by linking (`uv`, `pnpm`), `cp -l`, and `git clone --local` move it
+        /// in every tree sharing the files. A watch or an observing opened root reads a name
+        /// again only where an event names it, so another name keeps its old status change
+        /// until it is next read (review G3 on #209).
+        #[default]
+        Changed,
+        /// When the entry's content was last written, as `ls -l` shows: for content age, or
+        /// when a bulk `chmod`, `chown`, or relabel moved every status-change time at once, or
+        /// in a tree whose files are hard-linked from elsewhere, which no link moves.
+        Modified,
+    }
 }
 
 impl TimeBasis {
     /// Every basis, in declaration order: the vocabulary each surface states, and the one
     /// the Python package is held to (`contract()["time_bases"]`).
-    pub const ALL: [Self; 2] = [Self::Changed, Self::Modified];
+    ///
+    /// Built from the enum's own declaration, so a basis added there is listed here, and
+    /// this array's length fails to compile until it is updated.
+    pub const ALL: [Self; 2] = Self::DECLARED;
 
     /// Parse the library's spelling: `changed` or `modified`.
     ///
@@ -586,21 +617,53 @@ pub const MAX_ISSUE_MESSAGE_BYTES: usize = 512;
 /// Maximum native encoded bytes retained for one issue path.
 pub const MAX_ISSUE_PATH_BYTES: usize = 4_096;
 
-/// Stable category for one non-fatal condition or terminal provider failure.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum IssueKind {
-    /// The operating system refused access to a path.
-    Permission,
-    /// A path disappeared during verification.
-    Disappeared,
-    /// Filesystem metadata could not be interpreted.
-    InvalidMetadata,
-    /// A configured discovery resource bound refused work.
-    ResourceBudget,
-    /// The filesystem observer lost precision and required verified recovery.
-    ObservationGap,
-    /// The provider failed for another reason.
-    ProviderFailure,
+enum_with_declared_variants! {
+    /// Stable category for one non-fatal condition or terminal provider failure.
+    ///
+    /// Non-exhaustive, so a later cause is an additive change: a match outside this crate
+    /// names the causes it acts on and handles the rest as a group, and labels any with
+    /// [`Self::as_str`].
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+    #[non_exhaustive]
+    pub enum IssueKind {
+        /// The operating system refused access to a path.
+        Permission,
+        /// A path disappeared during verification.
+        Disappeared,
+        /// Filesystem metadata could not be interpreted.
+        InvalidMetadata,
+        /// A configured discovery resource bound refused work.
+        ResourceBudget,
+        /// The filesystem observer lost precision and required verified recovery.
+        ObservationGap,
+        /// The provider failed for another reason.
+        ProviderFailure,
+    }
+}
+
+impl IssueKind {
+    /// Every cause, in declaration order: the labels the Python package's `IssueKind` is
+    /// held to (`contract()["issue_kinds"]`), so a cause added here fails that check until
+    /// Python decodes it, rather than failing a caller's read of a root that reports it.
+    ///
+    /// Built from the enum's own declaration, so a cause added there is listed here. A
+    /// slice, so a later cause changes its length and not its type.
+    pub const ALL: &'static [Self] = &Self::DECLARED;
+
+    /// Stable label for wire adapters.
+    ///
+    /// Here rather than in each adapter, so a cause added later has its label where it is
+    /// defined and every surface spells it the same way.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Disappeared => "disappeared",
+            Self::InvalidMetadata => "invalid_metadata",
+            Self::ResourceBudget => "resource_budget",
+            Self::ObservationGap => "observation_gap",
+            Self::ProviderFailure => "provider_failure",
+        }
+    }
 }
 
 /// Bounded diagnostic evidence retained with an index state.
@@ -920,7 +983,11 @@ impl std::fmt::Debug for PortablePath {
 }
 
 /// One immutable retained entry returned by an opened-root read.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct EntryValue {
     /// Native path relative to the opened root.
     pub path: PathBuf,
@@ -958,9 +1025,22 @@ pub enum Knowledge<T> {
 }
 
 /// One fdu-native projection requested under a coherent read boundary.
+///
+/// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
+/// change: a match outside this crate carries a wildcard arm, and every variant is still
+/// built as written. [`Self::Lookup`], [`Self::Tree`], and [`Self::Continue`] are
+/// non-exhaustive too, so a field one gains later, such as a tree page's row shape, is an
+/// additive change: code outside the engine builds them with [`Self::lookup`],
+/// [`Self::tree`], and [`Self::continue_from`], and matches them with `..`. A later field
+/// is set through a new constructor that takes it: outside this crate a built variant's
+/// field is reached only through a pattern (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ReadProjection {
     /// Look up one relative path with three-valued, portable-safe absence.
+    ///
+    /// Built outside the engine with [`Self::lookup`].
+    #[non_exhaustive]
     Lookup {
         /// Native path relative to the opened root.
         path: PathBuf,
@@ -971,6 +1051,9 @@ pub enum ReadProjection {
         path: PathBuf,
     },
     /// Return one page of portable descendants, level by level to `depth`.
+    ///
+    /// Built outside the engine with [`Self::tree`].
+    #[non_exhaustive]
     Tree {
         /// Directory relative to the opened root.
         path: PathBuf,
@@ -1010,6 +1093,9 @@ pub enum ReadProjection {
     /// Evaluate the existing pure fdu query/report machinery at this read boundary.
     Report(ReportRequest),
     /// Resume a tree or flat page from handle-local retained traversal state.
+    ///
+    /// Built outside the engine with [`Self::continue_from`].
+    #[non_exhaustive]
     Continue {
         /// Opaque continuation returned by a prior page.
         continuation: ContinuationId,
@@ -1018,6 +1104,29 @@ pub enum ReadProjection {
     },
     /// Return fixed-size owner, scope, and retained-issue diagnostics.
     Diagnostics,
+}
+
+impl ReadProjection {
+    /// Look up one path relative to the opened root ([`Self::Lookup`]).
+    pub fn lookup(path: impl Into<PathBuf>) -> Self {
+        Self::Lookup { path: path.into() }
+    }
+
+    /// One page of `path`'s descendants to `depth` levels, bounded by `page`, traversing
+    /// the ignored partition only when `include_ignored` is set ([`Self::Tree`]).
+    pub fn tree(
+        path: impl Into<PathBuf>,
+        depth: crate::query::Bound,
+        include_ignored: bool,
+        page: PageRequest,
+    ) -> Self {
+        Self::Tree { path: path.into(), depth, include_ignored, page }
+    }
+
+    /// Resume the page chain `continuation` names, bounded by `page` ([`Self::Continue`]).
+    pub const fn continue_from(continuation: ContinuationId, page: PageRequest) -> Self {
+        Self::Continue { continuation, page }
+    }
 }
 
 /// Fixed-size diagnostics captured with a coherent read.
@@ -1037,7 +1146,11 @@ pub struct ReadDiagnostics {
 }
 
 /// One structural page of a directory's descendants, to the requested depth.
+///
+/// Non-exhaustive, so a later field, such as the version the page was read at, is an
+/// additive change: code outside the engine reads its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct TreePage {
     /// Directory whose descendants are listed.
     pub directory: EntryValue,
@@ -1051,7 +1164,11 @@ pub struct TreePage {
 }
 
 /// Retained fields copied into portable page rows.
+///
+/// Non-exhaustive, so a later shape is an additive change: a match outside this crate
+/// carries a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
 pub enum RowShape {
     /// Path, kind, attributes, and classification without directory roll-ups.
     #[default]
@@ -1061,7 +1178,11 @@ pub enum RowShape {
 }
 
 /// One portable flat-entry page.
+///
+/// Non-exhaustive, so a later field, such as the version the page was read at, is an
+/// additive change: code outside the engine reads its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct FlatPage {
     /// Rows in complete canonical POSIX-relative UTF-8 byte order.
     pub rows: Vec<EntryValue>,
@@ -1083,7 +1204,11 @@ pub enum CountResult {
 /// The basis is the opened root's own and is never supplied here: a caller names what each
 /// read asks -- the query and the instant it is asked at -- and [`crate::query::Request`]
 /// composes the two for validation.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine builds
+/// one with [`Self::new`] and sets any other public field it needs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ReportRequest {
     /// Existing selection and view vocabulary shared by one-shot surfaces.
     pub query: crate::query::Query,
@@ -1095,6 +1220,17 @@ pub struct ReportRequest {
     /// report that needs exactly this many is answered whole, as
     /// [`PageRequest::max_work`] states.
     pub max_work: u64,
+}
+
+impl ReportRequest {
+    /// A report of `query` resolved against `now`, reading at most `max_work` rows.
+    pub const fn new(
+        query: crate::query::Query,
+        now: std::time::SystemTime,
+        max_work: u64,
+    ) -> Self {
+        Self { query, now, max_work }
+    }
 }
 
 /// Projection whose deterministic work allowance was exhausted.
@@ -1176,10 +1312,15 @@ pub enum ProjectionRefusal {
 }
 
 /// One projection result, in the same position as its request.
+///
+/// Non-exhaustive, so the result of a later projection is an additive change: a match
+/// outside this crate carries a wildcard arm. A new result answers only a new
+/// [`ReadProjection`], so a caller meets it only after asking for that projection.
 // One result per projection, built once and matched once; boxing the report would change
 // the payload of a public variant every caller matches on.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ProjectionResult {
     /// Three-valued retained-entry lookup.
     Lookup(Knowledge<EntryValue>),
@@ -1217,7 +1358,15 @@ pub struct ReadResponse {
 }
 
 /// Input to one blocking opened-root journal poll.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine builds
+/// one with [`Self::new`] and sets any other public field it needs.
+///
+/// A cancel is not a field. [`crate::OpenedIndex::changes_cancellable`] takes a
+/// [`crate::ChangeCancel`], which is shared state, neither `Copy` nor `Eq`, so as a field
+/// it would cost this request both derives and give one call two spellings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ChangeRequest {
     /// Exact live version after which commits are requested.
     pub after: EngineVersion,
@@ -1225,10 +1374,24 @@ pub struct ChangeRequest {
     pub timeout: std::time::Duration,
 }
 
+impl ChangeRequest {
+    /// A poll for commits after `after`, waiting at most `timeout` for one.
+    pub const fn new(after: EngineVersion, timeout: std::time::Duration) -> Self {
+        Self { after, timeout }
+    }
+}
+
 /// Journal outcome at one coherent terminal version and state.
+///
+/// Non-exhaustive, and so is each variant with named fields, so a later outcome or field,
+/// such as a bounded or impact-only poll's, is an additive change: a match outside this
+/// crate carries a wildcard arm and reads a variant's fields with `..`; only the engine
+/// builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum ChangeOutcome {
     /// Every retained exact commit after the requested version, oldest first.
+    #[non_exhaustive]
     Changes {
         /// Exact engine commits; consumers invalidate and coherently reread projections.
         commits: Vec<Commit>,
@@ -1239,6 +1402,7 @@ pub enum ChangeOutcome {
     /// [`crate::ChangeCancel`] was cancelled.
     Idle,
     /// The requested version predates retained history and the consumer must reread.
+    #[non_exhaustive]
     Reset {
         /// Complete invalidation guidance; lost paths are never presented as enumerable.
         impact: Impact,
@@ -1246,7 +1410,12 @@ pub enum ChangeOutcome {
 }
 
 /// Result of one opened-root journal poll.
+///
+/// Non-exhaustive, so a later field, such as the start of an impact poll's version range,
+/// is an additive change: code outside the engine reads its fields; only the engine builds
+/// one.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ChangePoll {
     /// Cursor to use for the next poll; unchanged for [`ChangeOutcome::Idle`].
     pub cursor: EngineVersion,
@@ -1730,7 +1899,11 @@ pub enum ImpactDomain {
 pub const MAX_DIRTY_PATHS: usize = 256;
 
 /// Bounded invalidation guidance derived from exact effective changes.
+///
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields, and builds one only from [`Default`], then by field, as a test oracle does.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct Impact {
     /// Answer domains that may have changed, in stable enum order without duplicates.
     pub domains: Vec<ImpactDomain>,
@@ -1890,7 +2063,13 @@ impl Commit {
 }
 
 /// Errors the engine can report.
+///
+/// Non-exhaustive, so a later error, such as a new request bound's refusal, is an additive
+/// change: a match outside this crate carries a wildcard arm. A surface that maps errors to
+/// classes of its own asks the engine's classification first, [`Self::is_request_bound`],
+/// so a later bound reaches the class every bound has rather than the wildcard's.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A filesystem operation failed at a specific path.
     #[error("I/O error at {path}: {source}")]
@@ -2270,6 +2449,68 @@ impl Error {
     pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io { path: path.into(), source }
     }
+
+    /// Whether this error refuses a request outside one of the engine's public per-request
+    /// bounds, the `MAX_*` constants a caller sizes its requests from. The whole request is
+    /// refused and nothing is truncated; one within the limit the error names is not
+    /// refused for it.
+    ///
+    /// The engine classifies its own errors, in a match with no wildcard, so a bound added
+    /// later does not compile until it is classified here, and a surface that maps by this
+    /// class, as the Python binding's `OpenedIndexLimitError` does, maps it without naming
+    /// it (review B2 on #242). A tree page of zero levels and a journal budget below its
+    /// minimum are argument errors instead: neither has a `MAX_*` bound to size from.
+    pub const fn is_request_bound(&self) -> bool {
+        match self {
+            Self::PriorityPathLimit { .. }
+            | Self::RefreshPathLimit { .. }
+            | Self::ReadProjectionLimit { .. }
+            | Self::PageRowLimit { .. }
+            | Self::PageWorkLimit { .. }
+            | Self::CountCapLimit { .. }
+            | Self::ReportViewLimit { .. } => true,
+            Self::Io { .. }
+            | Self::PathEscapesRoot(_)
+            | Self::UnknownAncestry { .. }
+            | Self::InvalidControlPath(_)
+            | Self::Snapshot(_)
+            | Self::UnsupportedScanConfig(_)
+            | Self::ControlStateNotObserved
+            | Self::ControlLimitsOutsideScope { .. }
+            | Self::JournalCapacityTooSmall { .. }
+            | Self::ScanScopeMismatch { .. }
+            | Self::SubtreeOutsideScanScope { .. }
+            | Self::IndexLockPoisoned
+            | Self::ClockExhausted
+            | Self::UnrepresentableTotal { .. }
+            | Self::OpenedIdentityExhausted
+            | Self::OpenedIndexClosed
+            | Self::OpenedIndexStopped
+            | Self::VersionUnavailable { .. }
+            | Self::TreeDepthZero
+            | Self::UnsupportedFlatSelection
+            | Self::InvalidRequest(_)
+            | Self::ContinuationUnavailable
+            | Self::ContinuationIdentityExhausted
+            | Self::ContinuationStale { .. }
+            | Self::ChangeCursorUnavailable { .. }
+            | Self::OpenedJournalPoisoned
+            | Self::InvalidDirectoryCompletion(_)
+            | Self::OpenedLifecyclePoisoned
+            | Self::OpenedWorkerPanicked { .. }
+            | Self::OpenedWorkerFailed { .. }
+            | Self::OpenedWorkerSpawn { .. }
+            | Self::WatchStopped
+            | Self::WatchWorkerPanicked
+            | Self::ObservationHandoffIncomplete
+            | Self::InvalidValue { .. }
+            | Self::WatchRootMismatch { .. } => false,
+            #[cfg(all(feature = "watch", test))]
+            Self::WatchScript(_) => false,
+            #[cfg(test)]
+            Self::CommitRejected(_) => false,
+        }
+    }
 }
 
 /// Result alias for engine operations.
@@ -2279,20 +2520,74 @@ pub type Result<T> = std::result::Result<T, Error>;
 mod tests {
     use super::*;
 
-    /// Every basis is listed once, and its label parses back to it: the list is what the
-    /// Python package's `TimeBasis` is held to, so a basis missing from it would leave
-    /// Python behind with every test green (review F6 on #209).
+    /// Every basis's label parses back to it, and the labels are the ones each surface
+    /// states. `ALL` is what the Python package's `TimeBasis` is held to, and it lists every
+    /// basis by construction, since it is the list the enum is declared from: a basis added
+    /// there is listed, and `ALL`'s length fails to compile until it is updated (review F6
+    /// on #209, review B3 on #242).
     #[test]
-    fn every_time_basis_is_listed_and_round_trips_through_its_label() {
+    fn every_time_basis_round_trips_through_its_label() {
         for basis in TimeBasis::ALL {
             assert_eq!(TimeBasis::parse(basis.label()), Ok(basis));
-            match basis {
-                // An arm per basis: a new one fails to compile here until it is listed.
-                TimeBasis::Changed | TimeBasis::Modified => {}
-            }
         }
         assert_eq!(TimeBasis::ALL.map(TimeBasis::label), ["changed", "modified"]);
         assert_eq!(TimeBasis::ALL[0], TimeBasis::default());
+    }
+
+    /// Every issue cause has a distinct label, and the labels are the ones every surface
+    /// prints. `ALL` is what the Python package's `IssueKind` is held to, so a cause missing
+    /// from it would leave Python raising `ValueError` on a root that reports it (review A5
+    /// on #242); it lists every cause by construction, since it is the list the enum is
+    /// declared from, so a cause added there is in it and fails Python's check until Python
+    /// decodes it (review B3 on #242).
+    #[test]
+    fn every_issue_kind_has_a_distinct_stable_label() {
+        let labels: Vec<&str> = IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "permission",
+                "disappeared",
+                "invalid_metadata",
+                "resource_budget",
+                "observation_gap",
+                "provider_failure",
+            ]
+        );
+    }
+
+    /// Every projection result and change outcome, matched without a wildcard, as only this
+    /// crate can match them. The Python binding must match both with one, and its wildcard
+    /// arms raise `OpenedIndexError`, so a variant added here would compile there and fail
+    /// a caller's read or poll at run time. It fails to compile here instead, until its
+    /// author adds its arm below and teaches `projection_result_dict` and `change_poll_dict`
+    /// (`crates/fdu-py/src/opened_binding.rs`) to decode it (review B4 on #242).
+    #[test]
+    fn every_result_and_outcome_is_one_the_python_binding_decodes() {
+        fn projection_result(result: &ProjectionResult) {
+            match result {
+                // Each is decoded by the binding's `projection_result_dict`.
+                ProjectionResult::Lookup(_)
+                | ProjectionResult::RollUp(_)
+                | ProjectionResult::Tree(_)
+                | ProjectionResult::Flat(_)
+                | ProjectionResult::Aggregate(_)
+                | ProjectionResult::Report(_)
+                | ProjectionResult::Diagnostics(_)
+                | ProjectionResult::Limit(_)
+                | ProjectionResult::Refused(_) => {}
+            }
+        }
+        fn change_outcome(outcome: &ChangeOutcome) {
+            match outcome {
+                // Each is decoded by the binding's `change_poll_dict`.
+                ChangeOutcome::Changes { .. }
+                | ChangeOutcome::Idle
+                | ChangeOutcome::Reset { .. } => {}
+            }
+        }
+        projection_result(&ProjectionResult::Refused(ProjectionRefusal::ContinuationUnavailable));
+        change_outcome(&ChangeOutcome::Idle);
     }
 
     #[test]

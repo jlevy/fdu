@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use fdu_core::query::{EntrySelection, Selection};
+use fdu_core::query::EntrySelection;
 use fdu_core::{
     CountResult, EntryKind, LifecyclePhase, OpenOptions, OpenedIndex, PageRequest,
     ProjectionResult, ReadProjection, ReadRequest, RowShape,
@@ -76,7 +76,9 @@ fn open_settled(root: &Path) -> OpenedIndex {
 }
 
 fn files_only() -> EntrySelection {
-    EntrySelection::from(Selection { kinds: vec![EntryKind::File], ..Selection::default() })
+    let mut selection = EntrySelection::default();
+    selection.query.kinds = vec![EntryKind::File];
+    selection
 }
 
 /// Allocations and reallocations one read makes on this thread, beside what it returned.

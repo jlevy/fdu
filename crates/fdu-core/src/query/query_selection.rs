@@ -311,7 +311,12 @@ impl ShareThreshold {
 }
 
 /// Which retained entries a query considers, and how its results are shaped.
+///
+/// Non-exhaustive, so a later field is an additive change. Every field is optional: code
+/// outside the engine starts from [`Self::default`], which selects everything, and sets
+/// the public fields it needs.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Selection {
     /// Patterns an entry must match at least one of, when non-empty.
     pub include: Vec<Pattern>,
