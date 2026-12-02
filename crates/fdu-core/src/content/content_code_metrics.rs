@@ -91,9 +91,9 @@ struct LineScan {
     /// backslash, which the whole-line classifier read when the string opened and a
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
-    /// The last character scanned in normal state was part of a Lean identifier, so a
-    /// `'` here is a prime, as in `h'`, and an `r` cannot open a raw string. Only Lean's
-    /// instance of the scan reads or writes it.
+    /// The last character scanned in normal state was part of a Lean identifier, or a
+    /// `.` that continues one, so a `'` here is a prime, as in `h'`, and an `r` cannot
+    /// open a raw string. Only Lean's instance of the scan reads or writes it.
     identifier: bool,
     /// The terminator probe while the line is a heredoc body.
     heredoc: Option<HeredocProbe>,
@@ -904,19 +904,24 @@ fn scan_piece<const LEAN: bool>(
                 if let Some(block) = syntax.block {
                     if rest.starts_with(block.open) {
                         // Lean's `/--` and `/-!` are one token, so the dash after the
-                        // opener cannot begin a close: `/--/` opens a comment.
+                        // opener cannot begin a close: `/--/` opens a comment. A plain
+                        // `/-` steps over the character after it too, as Lean's
+                        // `whitespace` starts `finishCommentBlock` past it, so in `/-/-`
+                        // the second `/` opens no nested comment. Of the characters a
+                        // plain opener could step over, only a `/` changes a count, and
+                        // stepping over a line end would lose a line.
                         if LEAN && short(index, block.open.len() + 1) {
                             break;
                         }
-                        let documentation =
-                            LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!'));
+                        let skipped =
+                            LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!' | b'/'));
                         line.comment = true;
                         line.whitespace_boundary = false;
                         if LEAN {
                             line.identifier = false;
                         }
                         *state = State::BlockComment { depth: 1 };
-                        index += block.open.len() + usize::from(documentation);
+                        index += block.open.len() + usize::from(skipped);
                         continue;
                     }
                     if !final_piece && prefix_of(rest, block.open) {
@@ -1140,7 +1145,21 @@ fn scan_piece<const LEAN: bool>(
                     );
                 }
                 if LEAN {
-                    line.identifier = lean_identifier_byte(byte, line.identifier);
+                    if byte == b'.' && line.identifier {
+                        // A name continues through a `.` that a letter or `_` follows
+                        // (Lean's `isIdCont`), so in `x.r"` the `r` is the name's and
+                        // opens no raw string. Any other character after the `.` ends
+                        // the name, as in `x.'a'`; one that is not ASCII and continues
+                        // it, such as `α`, begins a name of its own anyway.
+                        if short(index, 2) {
+                            break;
+                        }
+                        line.identifier = rest
+                            .get(1)
+                            .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_');
+                    } else {
+                        line.identifier = lean_identifier_byte(byte, line.identifier);
+                    }
                 }
                 line.code = true;
                 line.whitespace_boundary = syntax.language == Language::Shell
@@ -1746,9 +1765,10 @@ mod tests {
                             identifier = false;
                             *state = State::BlockComment { depth: 1 };
                             index += block.open.len();
-                            // Lean: `/--` and `/-!` are one token.
+                            // Lean: `/--` and `/-!` are one token, and a plain `/-`
+                            // steps over the character after it.
                             if syntax.language == Language::Lean
-                                && matches!(line.get(index), Some(b'-' | b'!'))
+                                && matches!(line.get(index), Some(b'-' | b'!' | b'/'))
                             {
                                 index += 1;
                             }
@@ -1945,7 +1965,13 @@ mod tests {
                         code = true;
                         whitespace_boundary = syntax.language == Language::Shell
                             && matches!(byte, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>');
-                        identifier = lean_identifier_byte(byte, identifier);
+                        // Lean: a name continues through a `.` a letter or `_` follows.
+                        identifier = if byte == b'.' && identifier {
+                            line.get(index + 1)
+                                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_')
+                        } else {
+                            lean_identifier_byte(byte, identifier)
+                        };
                         index += 1;
                     }
                 }
@@ -2503,8 +2529,31 @@ mod tests {
         // After a character that is not an identifier's, the same bytes are a literal: a
         // digit, `!`, or a subscript begins no identifier, and `λ`, `Σ`, and `×` are
         // notation, not letters.
-        for prefix in ["", "(", " ", "1", "!", "₁", "¹", "→", "·", "λ", "Σ", "×", "«x»"]
-        {
+        // Each of the last seven ends an identifier on its own: whitespace after a name,
+        // an escape literal that a misread would leave open, a string or block comment
+        // after a name, and a `.` that no name character follows.
+        for prefix in [
+            "",
+            "(",
+            " ",
+            "1",
+            "!",
+            "₁",
+            "¹",
+            "→",
+            "·",
+            "λ",
+            "Σ",
+            "×",
+            "«x»",
+            "f ",
+            "f\t",
+            "'\\x22'",
+            "'\\u0041'",
+            "x\"a\"",
+            "x/- c -/",
+            "x.",
+        ] {
             cases.push((
                 format!("a quote after `{prefix}` opens a character literal"),
                 format!("def y := {prefix}'\"'\n-- comment\n").into_bytes(),
@@ -2528,6 +2577,12 @@ mod tests {
                 b"/--/ still doc\n-/\ndef x := 1\n",
                 (1, 2, 0),
             ),
+            (
+                "a plain opener skips the byte after it, so `/-/-` opens one level",
+                b"/-/- x -/\ndef y := 1\n",
+                (1, 1, 0),
+            ),
+            ("`/-/-/` opens and closes a comment", b"/-/-/\ndef y := 1\n", (1, 1, 0)),
             (
                 "code beside a block comment on one line",
                 b"/- c -/ def x := 1\ndef y := 2 /- c -/\n",
@@ -2612,6 +2667,11 @@ mod tests {
                 "`r` inside an identifier opens no raw string",
                 b"def s := ctor\"\\\"\n-- text\n\"\n",
                 (3, 0, 0),
+            ),
+            (
+                "a name continues through `.`, so `x.r` opens no raw string",
+                b"def s := x.r\"\\\" -- c\n-- d\"\n",
+                (2, 0, 0),
             ),
             (
                 "blank lines and a final line without a newline",
