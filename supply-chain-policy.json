@@ -28,6 +28,12 @@
       "approvedBy": "Repository maintainers in AGENTS.md"
     },
     {
+      "ecosystem": "npm",
+      "name": "vidtk",
+      "reason": "Verified first-party: published from github.com/jlevy, the same authorship as this repository. AGENTS.md exempts first-party tooling from the cool-off, which exists so a compromised upstream release is noticed by somebody else first — not an argument that applies here. Waives release age only; integrity, tarball or artifact hashes, and publication-time provenance are still verified every run. Source: github.com/jlevy/vidtk.",
+      "approvedBy": "Repository maintainers in AGENTS.md"
+    },
+    {
       "ecosystem": "pypi",
       "name": "softschema",
       "reason": "Verified first-party: published from github.com/jlevy, the same authorship as this repository. AGENTS.md exempts first-party tooling from the cool-off, which exists so a compromised upstream release is noticed by somebody else first \u2014 not an argument that applies here. Waives release age only; integrity, tarball or artifact hashes, and publication-time provenance are still verified every run. Source: github.com/jlevy/softschema.",
