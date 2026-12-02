@@ -1554,6 +1554,9 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     contract.set_item("cache_scopes", fdu_core::CacheScope::LABELS)?;
     contract.set_item("cache_states", fdu_core::CacheState::LABELS)?;
     contract.set_item("content_states", fdu_core::ContentState::LABELS)?;
+    // Derived like the issue kinds: `fdu.ContentUnit` decodes each label by value, and
+    // reads one it lacks as a later build's plain label, so a unit the engine adds fails
+    // public_smoke until Python lists it, rather than reaching a caller as a `str`.
     let content_units: Vec<&str> =
         fdu_core::content::ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
     contract.set_item("content_units", content_units)?;

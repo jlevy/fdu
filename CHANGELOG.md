@@ -117,6 +117,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ContentStatus` or `None`; `ContentUnit` (`LINES`, `CODE`, `WORDS`) is new.
   In Rust, `CacheStatus::content` is a `Vec<ContentStatus>`, `ContentStatus` gains
   `unit: Option<SidecarUnit>`, and `ContentUnit` and `SidecarUnit` are public.
+  Both enums are `#[non_exhaustive]` from this first release, so the code-structure
+  plan’s `structure` unit, and a shard should a unit’s set be split, are additive; a
+  match over either outside the engine needs a wildcard arm, and each variant is still
+  built as written. `ContentUnit::label` is each unit’s stable label, and
+  `ContentUnit::ALL`, a `&'static [ContentUnit]`, lists every unit and is the list
+  Python’s `ContentUnit` is held to.
   `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
   take the metadata snapshot path where they took the sidecar path, and
   `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as

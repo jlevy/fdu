@@ -923,9 +923,10 @@ directory, appears beside them.
   `unit: Option<SidecarUnit>`, `ContentUnit` and `SidecarUnit` are public,
   `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
   take the metadata snapshot path, and `CachePaths::analysis` is a method taking the
-  unit. In Python, `CacheStatus.content` is a tuple of `ContentStatus`, each with a
-  `unit` (`ContentUnit | str | None`), and `ContentUnit` (`LINES`, `CODE`, `WORDS`) is
-  new.
+  unit. Both enums are `#[non_exhaustive]` and `ContentUnit::ALL` is a slice, so layer
+  4’s unit, and a shard should a set be split, are additive.
+  In Python, `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
+  (`ContentUnit | str | None`), and `ContentUnit` (`LINES`, `CODE`, `WORDS`) is new.
 - **Engine, layers 3 to 11:** every requested metric on every row (layer 3);
   `AnalysisSet::STRUCTURE` and `ContentUnit::STRUCTURE`, analyzer `code-structure-v1`
   with its declared input, and the structure sidecar; `METRICS` entries for the

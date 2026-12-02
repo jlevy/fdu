@@ -7,6 +7,7 @@ use crate::classify::{
     Classification, ClassificationFlags, ContentFamily, DetectionConfidence, DetectionSource,
     FileTypeId,
 };
+use crate::engine_contract::enum_with_declared_variants;
 use crate::query::Rejection;
 use crate::{Attrs, EntryId, Fingerprint};
 
@@ -314,7 +315,7 @@ impl AnalysisSet {
     /// The analyzer units this set requests, in canonical order: `lines` for every
     /// non-empty set, then `code` and `words` when requested.
     pub fn units(self) -> impl Iterator<Item = ContentUnit> {
-        ContentUnit::ALL.into_iter().filter(move |unit| self.0 & unit.bit() != 0)
+        ContentUnit::ALL.iter().copied().filter(move |unit| self.0 & unit.bit() != 0)
     }
 
     /// Requested analyzers in canonical order, as the CLI and reports spell them.
@@ -333,26 +334,38 @@ impl AnalysisSet {
     }
 }
 
-/// One analyzer unit: the outcomes a content record holds for one analyzer of an
-/// [`AnalysisSet`], and the unit a content sidecar keeps one record set for.
-///
-/// `lines` is the shared pass every other unit runs on top of, so its set also holds what
-/// every unit shares: a record's apparent bytes and its content detection. A record of a
-/// request is the composition of one record per unit it requests, joined on path and
-/// fingerprint.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum ContentUnit {
-    /// Physical, blank, and nonblank lines and raw words, with the shared detection.
-    Lines,
-    /// Common-language standard SLOC.
-    Code,
-    /// Logical and reader-visible words.
-    Words,
+enum_with_declared_variants! {
+    /// One analyzer unit: the outcomes a content record holds for one analyzer of an
+    /// [`AnalysisSet`], and the unit a content sidecar keeps one record set for.
+    ///
+    /// `lines` is the shared pass every other unit runs on top of, so its set also holds what
+    /// every unit shares: a record's apparent bytes and its content detection. A record of a
+    /// request is the composition of one record per unit it requests, joined on path and
+    /// fingerprint.
+    ///
+    /// Non-exhaustive, because the code-structure plan adds units (`structure`, then entity
+    /// metrics), so each is an additive change: a match outside this crate names the units
+    /// it acts on and handles the rest as a group, and labels any with [`Self::label`].
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    #[non_exhaustive]
+    pub enum ContentUnit {
+        /// Physical, blank, and nonblank lines and raw words, with the shared detection.
+        Lines,
+        /// Common-language standard SLOC.
+        Code,
+        /// Logical and reader-visible words.
+        Words,
+    }
 }
 
 impl ContentUnit {
-    /// Every unit, in canonical order.
-    pub const ALL: [Self; 3] = [Self::Lines, Self::Code, Self::Words];
+    /// Every unit, in canonical order: the vocabulary the Python package is held to
+    /// (`contract()["content_units"]`), so a unit added here fails that check until Python
+    /// decodes it, rather than reaching a caller as a later build's plain label.
+    ///
+    /// Built from the enum's own declaration, so a unit added there is listed here. A
+    /// slice, so a later unit changes its length and not its type.
+    pub const ALL: &'static [Self] = &Self::DECLARED;
 
     /// The label a request, a report, and a sidecar's name give this unit.
     ///
@@ -370,7 +383,7 @@ impl ContentUnit {
 
     /// The unit a label names, or `None` for a label this build does not know.
     pub fn from_label(label: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|unit| unit.label() == label)
+        Self::ALL.iter().copied().find(|unit| unit.label() == label)
     }
 
     /// The analyzer set a run of this unit alone requests: the unit with the shared lines
@@ -435,7 +448,7 @@ impl ContentUnits {
 
     /// The units, in canonical order.
     pub(crate) fn iter(self) -> impl Iterator<Item = ContentUnit> {
-        ContentUnit::ALL.into_iter().filter(move |unit| self.contains(*unit))
+        ContentUnit::ALL.iter().copied().filter(move |unit| self.contains(*unit))
     }
 
     /// The analyzer set a run of these units requests: these units, with the shared lines
@@ -887,8 +900,24 @@ mod tests {
 
     use super::{
         AnalysisRequest, AnalysisSet, AnalyzerOutcome, AnalyzerVersion, CODE_SLOC,
-        ContentProvenance, CoverageReason, LogicalWordStats, METRICS,
+        ContentProvenance, ContentUnit, CoverageReason, LogicalWordStats, METRICS,
     };
+
+    /// Every unit's label parses back to it, and the labels are the ones a request, a
+    /// report, and a sidecar's name carry. `ALL` is what the Python package's `ContentUnit`
+    /// is held to, and it lists every unit by construction, since it is the list the enum
+    /// is declared from: a unit added there is in it and fails Python's check until Python
+    /// decodes it.
+    #[test]
+    fn every_content_unit_round_trips_through_its_stable_label() {
+        for &unit in ContentUnit::ALL {
+            assert_eq!(ContentUnit::from_label(unit.label()), Some(unit));
+            assert!(unit.set().units().any(|requested| requested == unit), "{unit:?}");
+        }
+        let labels: Vec<&str> = ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
+        assert_eq!(labels, ["lines", "code", "words"]);
+        assert_eq!(ContentUnit::from_label("structure"), None, "a later build's unit");
+    }
 
     #[test]
     #[should_panic(expected = "an outcome with a value must carry one")]
