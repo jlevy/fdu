@@ -99,12 +99,11 @@ permission denials, and omitted 451 further errors.
 Those runs confirm the permission-limited behavior in both versions.
 The Library peer discrepancies remain open under `fdu-wo7c`.
 
-A focused follow-up alternated four read brackets on 0.6.0 and 0.7.0 around dust, pdu,
-and dua.
-Applying the same counting corrections from the full comparison, all three peers
+A focused follow-up alternated four fdu endpoint readings per version around the three
+peers. Applying the same counting corrections from the full comparison, all three peers
 still fell outside the expected apparent-size range for both fdu versions.
-The largest difference between the two fdu versions in matching brackets was 12,654
-bytes. Neither reported an interruption in this follow-up.
+The largest absolute difference between paired endpoint readings was 12,654 bytes.
+Neither reported an interruption in this follow-up.
 The follow-up reused the earlier counting corrections on a live tree, so it leaves the
 cause unresolved.
 
