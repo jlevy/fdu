@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/scripts/tbd-session.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/tbd-session.sh"
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/scripts/tbd-session.sh --brief"
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/tbd-session.sh --brief"
           }
         ]
       }
