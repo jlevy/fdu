@@ -1652,10 +1652,11 @@ impl Cli {
                 }
                 (CacheScope::Root, _) => {
                     let path = default_cache_path_in(root, self.cache_dir.as_deref())?;
-                    let removed = match &path {
-                        Some(path) => fdu_core::clear_cache(path)?,
-                        None => false,
+                    let cleared = match &path {
+                        Some(path) => fdu_core::clear_snapshot(path)?,
+                        None => fdu_core::SnapshotClear::default(),
                     };
+                    let removed = cleared.removed;
                     if let Some(path) = &path {
                         writeln!(out, "Cache file: {}", path.display())?;
                     }
@@ -1670,6 +1671,14 @@ impl Cli {
                     };
                     if left == CacheState::Unrecognized {
                         writeln!(out, "Left in place: the file is not an fdu snapshot.")?;
+                    }
+                    // What a clear cannot read it cannot tell is fdu's, so it stays, named.
+                    for sidecar in &cleared.left {
+                        writeln!(
+                            out,
+                            "Left in place: {}, which fdu may not read to tell it is its own.",
+                            sidecar.display()
+                        )?;
                     }
                 }
                 (CacheScope::All, None) => writeln!(out, "Cache already empty.")?,

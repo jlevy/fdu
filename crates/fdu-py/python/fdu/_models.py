@@ -295,7 +295,11 @@ class ContentUnit(StrEnum):
 
 
 class StaleReason(StrEnum):
-    """Why a snapshot fdu wrote cannot be served by this build."""
+    """Why a snapshot fdu wrote cannot be served by this build.
+
+    `UNREADABLE` covers a header that cannot be read and, for a content sidecar, a file
+    this process may not read at all.
+    """
 
     OLDER_FORMAT = "older_format"
     NEWER_FORMAT = "newer_format"

@@ -55,10 +55,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Every unit’s record is composed onto the file’s lines record, so a lines change reads
   each file again for every unit.
   Each set has its own bound of 512 MiB and 5,000,000 records, and a run reads the sets
-  it needs one at a time, so it holds one set’s image at most. A set over its bound is
-  not written, and the warning names its unit and says that the next run reads those
-  files again for that unit or, when the set is lines, for every unit.
-  No answer changed: cached and cold reports are identical for every combination of
+  it needs one at a time, so it holds one set’s image at most.
+  A set over its bound is not written, and the warning names its unit and says that the
+  next run reads those files again for that unit or, when the set is lines, for every
+  unit. No answer changed: cached and cold reports are identical for every combination of
   units and history, which the path-independence harness now checks in its `units`
   phase. The first analyzed run after upgrading reads every file once; it removes the
   earlier format’s single `<key>.analysis.bin`, which cache status reports as stale
@@ -154,6 +154,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back.
 
 ### Fixed
+
+- A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
+  or `--cache-clear`, and a directory or other special file at a sidecar’s name no
+  longer fails the run.
+  The run takes either as a miss for that unit alone and analyzes the unit’s files
+  again; the set it then writes replaces an unreadable file, and a directory, which
+  nothing replaces, gets the warning any failed cache write gets.
+  Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
+  `unreadable`. A clear removes everything else, names each file it left (Rust
+  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
+  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
+  is its own.
 
 - A filtered report over an opened root (Rust `ReadProjection::Report`, Python
   `ReportProjection`) is charged the rows it reads: its walk, then the rows each view

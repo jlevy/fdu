@@ -453,20 +453,32 @@ pub fn load_content_cache(
     Ok(loaded)
 }
 
-/// The bytes of one unit's sidecar, or `None` when there is none or it exceeds the bound
-/// no writer crosses.
+/// The bytes of one unit's sidecar, or `None` when there is none, it exceeds the bound no
+/// writer crosses, or nothing there is a file this process may read: a directory or other
+/// special file, or a file it is not permitted to read.
+///
+/// Each of those is a miss for this unit alone, as a corrupt set is, rather than a failed
+/// request: the run analyzes the unit's files instead and owes its set, and that write
+/// replaces a file it could not read, or fails and says so where it cannot replace what
+/// is there. Only a regular file is read, so a FIFO at the name never blocks the load.
 fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
+    let no_set = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
+        )
+    };
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if no_set(&error) => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
-    if metadata.len() > MAX_CACHE_BYTES {
+    if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES {
         return Ok(None);
     }
     match fs::read(path) {
         Ok(image) => Ok(Some(image)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if no_set(&error) => Ok(None),
         Err(error) => Err(Error::io(path, error)),
     }
 }
@@ -629,15 +641,32 @@ impl Slot {
 ///
 /// Decided by the magic alone, deliberately not by the integrity check: a truncated or
 /// older-format sidecar is still fdu's, and it goes when its snapshot goes. Only a regular
-/// file is opened, so a symbolic link is never followed out of the cache directory.
+/// file is opened, so a symbolic link is never followed out of the cache directory. A file
+/// this process may not read cannot be told to be fdu's, so it is not.
 pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
-    Ok(sidecar_prologue(path)?.map(|(bytes, _)| bytes))
+    Ok(match sidecar_prologue(path)? {
+        Some(SidecarPrologue::Sidecar { bytes, .. }) => Some(bytes),
+        Some(SidecarPrologue::Denied { .. }) | None => None,
+    })
 }
 
 /// The size of the content sidecar at `path` when a snapshot pairs with it under the name
-/// of `unit`'s set: any of fdu's sidecars at a unit this build knows, only one of format 9
-/// or later at a unit it does not know, and only one of format 8 or earlier at the
-/// unlabelled name (`None`).
+/// of `unit`'s set ([`paired_sidecar`]).
+pub(crate) fn paired_sidecar_bytes(
+    path: &Path,
+    unit: Option<&crate::cache::SidecarUnit>,
+) -> Result<Option<u64>> {
+    Ok(match paired_sidecar(path, unit)? {
+        Some(SidecarPrologue::Sidecar { bytes, .. }) => Some(bytes),
+        Some(SidecarPrologue::Denied { .. }) | None => None,
+    })
+}
+
+/// The content sidecar at `path` when a snapshot pairs with it under the name of `unit`'s
+/// set: any of fdu's sidecars at a unit this build knows, only one of format 9 or later at
+/// a unit it does not know, and only one of format 8 or earlier at the unlabelled name
+/// (`None`). A file there that this process may not read pairs as one whose format nothing
+/// can tell ([`SidecarPrologue::Denied`]), so a caller neither reads nor removes it.
 ///
 /// Format 8 and earlier wrote only unlabelled names and every later format only labelled
 /// ones, and two snapshots' names can meet. The unlabelled name of one metadata path can be
@@ -648,25 +677,38 @@ pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
 /// the other snapshot's, since a later build's unit is never an earlier format. The status,
 /// save, and clear of this snapshot leave either alone. A file that ends before its version
 /// is fdu's and serves no one, so it is claimed either way.
-pub(crate) fn paired_sidecar_bytes(
+pub(crate) fn paired_sidecar(
     path: &Path,
     unit: Option<&crate::cache::SidecarUnit>,
-) -> Result<Option<u64>> {
+) -> Result<Option<SidecarPrologue>> {
     use crate::cache::SidecarUnit;
 
-    Ok(sidecar_prologue(path)?.and_then(|(bytes, version)| {
-        let paired = match (unit, version) {
-            (_, None) | (Some(SidecarUnit::Known(_)), _) => true,
-            (Some(SidecarUnit::Unknown(_)), Some(version)) => version >= FIRST_UNIT_SET_FORMAT,
-            (None, Some(version)) => version < FIRST_UNIT_SET_FORMAT,
-        };
-        paired.then_some(bytes)
+    Ok(sidecar_prologue(path)?.filter(|prologue| match (unit, prologue) {
+        (_, SidecarPrologue::Denied { .. } | SidecarPrologue::Sidecar { version: None, .. })
+        | (Some(SidecarUnit::Known(_)), _) => true,
+        (
+            Some(SidecarUnit::Unknown(_)),
+            SidecarPrologue::Sidecar { version: Some(version), .. },
+        ) => *version >= FIRST_UNIT_SET_FORMAT,
+        (None, SidecarPrologue::Sidecar { version: Some(version), .. }) => {
+            *version < FIRST_UNIT_SET_FORMAT
+        }
     }))
 }
 
-/// The size of the content sidecar at `path` and its format version, when fdu wrote the
-/// file there; the version is `None` when the file ends before it.
-fn sidecar_prologue(path: &Path) -> Result<Option<(u64, Option<u32>)>> {
+/// What a regular file under a content sidecar's name is, as far as its first bytes tell.
+pub(crate) enum SidecarPrologue {
+    /// One of fdu's sidecars: its size, and its format version, `None` when the file ends
+    /// before it.
+    Sidecar { bytes: u64, version: Option<u32> },
+    /// A file of this size that this process may not read, so whose it is and what it holds
+    /// cannot be told.
+    Denied { bytes: u64 },
+}
+
+/// What the regular file at `path` is, or `None` when there is none or it is not fdu's
+/// sidecar.
+fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -678,6 +720,9 @@ fn sidecar_prologue(path: &Path) -> Result<Option<(u64, Option<u32>)>> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(Some(SidecarPrologue::Denied { bytes: metadata.len() }));
+        }
         Err(error) => return Err(Error::io(path, error)),
     };
     let mut prologue = Vec::new();
@@ -689,7 +734,7 @@ fn sidecar_prologue(path: &Path) -> Result<Option<(u64, Option<u32>)>> {
     let version = read_more(&mut file, &mut prologue, 4)
         .map_err(|error| Error::io(path, error))?
         .then(|| u32::from_le_bytes(prologue[MAGIC.len()..].try_into().expect("four bytes")));
-    Ok(Some((metadata.len(), version)))
+    Ok(Some(SidecarPrologue::Sidecar { bytes: metadata.len(), version }))
 }
 
 /// Identify the content sidecar at `path`, which holds `unit`'s set or, for `None`, every
@@ -698,25 +743,33 @@ fn sidecar_prologue(path: &Path) -> Result<Option<(u64, Option<u32>)>> {
 ///
 /// Mirrors [`crate::snapshot::identify`]. The magic decides whether the file is fdu's
 /// sidecar and its version whether it is the kind its name pairs with, as
-/// [`paired_sidecar_bytes`] decides both for clearing; the rest of the header decides
+/// [`paired_sidecar`] decides both for clearing; the rest of the header decides
 /// whether this build can serve it. Every sidecar format puts its version after the magic,
 /// and format 5 put the engine fingerprint after the version, so a sidecar from another
 /// release is recognized as stale rather than mistaken for a foreign file. A unit this
 /// build does not know is stale whatever its header says, since this build never reads its
-/// set. Only the bounded header and the trailer are read, never the records, and only a
-/// regular file is opened, so a symbolic link is never followed out of the cache
-/// directory.
+/// set, and so is a file under the name that this process may not read, whose header
+/// nothing can read: status reports what is there rather than failing on it. Only the
+/// bounded header and the trailer are read, never the records, and only a regular file is
+/// opened, so a symbolic link is never followed out of the cache directory.
 pub(crate) fn identify_sidecar(
     path: &Path,
     unit: Option<crate::cache::SidecarUnit>,
 ) -> Result<Option<crate::cache::ContentStatus>> {
+    use crate::cache::{ContentState, ContentStatus, SidecarUnit, StaleReason};
+
+    let denied = |unit, bytes| {
+        Ok(Some(ContentStatus { unit, bytes, state: ContentState::Stale(StaleReason::Unreadable) }))
+    };
     // A known unit's name pairs with any of fdu's sidecars, which the read below
     // recognizes by its magic, so only the other names open the file twice: they pair by
     // the format version, which the prologue reads.
-    if !matches!(unit, Some(crate::cache::SidecarUnit::Known(_)))
-        && paired_sidecar_bytes(path, unit.as_ref())?.is_none()
-    {
-        return Ok(None);
+    if !matches!(unit, Some(SidecarUnit::Known(_))) {
+        match paired_sidecar(path, unit.as_ref())? {
+            None => return Ok(None),
+            Some(SidecarPrologue::Denied { bytes }) => return denied(unit, bytes),
+            Some(SidecarPrologue::Sidecar { .. }) => {}
+        }
     }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -729,16 +782,19 @@ pub(crate) fn identify_sidecar(
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return denied(unit, metadata.len());
+        }
         Err(error) => return Err(Error::io(path, error)),
     };
     let state = identify_sidecar_contents(&mut file).map_err(|error| Error::io(path, error))?;
     let state = state.map(|state| match (&unit, state) {
-        (Some(crate::cache::SidecarUnit::Unknown(_)), crate::cache::ContentState::Current(_)) => {
-            crate::cache::ContentState::Stale(crate::cache::StaleReason::Unreadable)
+        (Some(SidecarUnit::Unknown(_)), ContentState::Current(_)) => {
+            ContentState::Stale(StaleReason::Unreadable)
         }
         (_, state) => state,
     });
-    Ok(state.map(|state| crate::cache::ContentStatus { unit, bytes: metadata.len(), state }))
+    Ok(state.map(|state| ContentStatus { unit, bytes: metadata.len(), state }))
 }
 
 /// Classify a sidecar from its header and trailer, or `None` when it lacks the sidecar
@@ -2415,6 +2471,65 @@ mod tests {
             (ContentUnits::NONE.with(CODE), 0),
             "the code set describes both files: {loaded:?}"
         );
+    }
+
+    /// A unit's set this process may not read is a miss for that unit alone, not a failed
+    /// request, and the write of the unit it then owes replaces the file it could not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_set_this_process_may_not_read_is_a_miss_for_its_unit_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let denied = sidecar(&cache, CODE);
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        let wanted = restored.content_identity(all.profile);
+        let loaded = load_content_cache(&mut restored, &wanted, &cache)
+            .expect("an unreadable set is a miss, not an error");
+        assert_eq!(loaded.restored, ContentUnits::NONE.with(LINES).with(WORDS), "{loaded:?}");
+        assert!(!loaded.usable, "{loaded:?}");
+
+        super::super::analyze_index(&mut restored, all);
+        assert_eq!(records(&restored), cold(root.path(), all.profile));
+        save_content_units(&restored, &cache, loaded.rewrite(all.profile)).expect("rewrite");
+        let mut again = scanned(root.path());
+        let reloaded = load(&mut again, all, &cache);
+        assert!(reloaded.usable && reloaded.hits == 2, "the rewrite replaced it: {reloaded:?}");
+    }
+
+    /// Anything but a regular file at a unit's sidecar name, here a directory, is a miss
+    /// for that unit alone; the write the unit then owes says it could not replace it.
+    #[test]
+    fn a_directory_at_a_sets_name_is_a_miss_for_its_unit_alone() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let occupied = sidecar(&cache, CODE);
+        fs::remove_file(&occupied).expect("remove the code set");
+        fs::create_dir(&occupied).expect("a directory in its place");
+        fs::write(occupied.join("inside"), b"kept").expect("a file inside");
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        let wanted = restored.content_identity(all.profile);
+        let loaded = load_content_cache(&mut restored, &wanted, &cache)
+            .expect("a directory at a set's name is a miss, not an error");
+        assert_eq!(loaded.restored, ContentUnits::NONE.with(LINES).with(WORDS), "{loaded:?}");
+
+        super::super::analyze_index(&mut restored, all);
+        assert_eq!(records(&restored), cold(root.path(), all.profile));
+        let saved = save_content_units(&restored, &cache, loaded.rewrite(all.profile));
+        let message = saved.expect_err("a directory cannot be replaced").to_string();
+        assert!(message.contains(&*occupied.to_string_lossy()), "{message}");
+        assert!(occupied.join("inside").is_file(), "the directory is left as it was");
     }
 
     #[test]

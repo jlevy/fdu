@@ -30,7 +30,7 @@ pub use content_cache::{
     ContentCacheLoad, content_cache_path, load_content_cache, save_content_cache,
 };
 pub(crate) use content_cache::{
-    content_sidecar_bytes, identify_sidecar, paired_sidecar_bytes, save_content_units,
+    SidecarPrologue, content_sidecar_bytes, identify_sidecar, paired_sidecar, save_content_units,
 };
 pub use content_code_metrics::CodeAccumulator;
 pub(crate) use content_index::ContentTierState;

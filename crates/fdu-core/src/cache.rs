@@ -87,7 +87,7 @@ impl CachePaths {
             // segment before the suffix, and no label holds a dot, so two metadata paths
             // never name one unit's sidecar. The unlabelled legacy name is the exception:
             // that of `foo.lines` is the lines set of `foo`, and the format version tells
-            // the two apart (`crate::content::paired_sidecar_bytes`).
+            // the two apart (`crate::content::paired_sidecar`).
             None => (metadata.to_path_buf(), DERIVED_NAME_SUFFIX),
         };
         Self { metadata: metadata.to_path_buf(), analysis_prefix, analysis_suffix }
@@ -114,7 +114,7 @@ impl CachePaths {
     /// This name can be another metadata path's unit sidecar: that of `foo.lines` is the
     /// lines set of `foo`. So a file here is taken for the legacy sidecar only when its
     /// format version is an earlier format's, which
-    /// `crate::content::paired_sidecar_bytes` decides.
+    /// `crate::content::paired_sidecar` decides.
     pub(crate) fn legacy_analysis(&self) -> PathBuf {
         let mut name = self.analysis_prefix.as_os_str().to_os_string();
         name.push(self.analysis_suffix);
@@ -300,7 +300,7 @@ impl CacheStatus {
 /// Whether a sidecar is there is decided by its magic, as for a snapshot, so a sidecar this
 /// build cannot serve is still reported and cleared with its snapshot; at the unlabelled
 /// name, only one of format 8 or earlier is, and at a unit this build does not know, only
-/// one of format 9 or later (see `paired_sidecar_bytes`). Whether it is current is decided
+/// one of format 9 or later (see `paired_sidecar`). Whether it is current is decided
 /// by its own header: its format version and engine fingerprint.
 /// Whether it pairs with the snapshot beside it is a question of identity equality, which
 /// loading asks and status reports by carrying both identities.
@@ -461,8 +461,9 @@ pub enum StaleReason {
     /// The format matches but the engine fingerprint does not: another fdu version, or
     /// other classification rules.
     OtherEngine,
-    /// The format and engine match but the header cannot be read: a truncated or corrupt
-    /// file, or one written with another platform's path encoding.
+    /// The header cannot be read: a truncated or corrupt file, one written with another
+    /// platform's path encoding, or, for a content sidecar, a file this process may not
+    /// read at all, whose format and engine nothing can tell.
     Unreadable,
 }
 
@@ -848,31 +849,58 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
 /// and so does clearing one another process removed first. A file that is not one of
 /// fdu's snapshots is left in place and reported as not removed.
 pub fn clear_cache(path: &Path) -> Result<bool> {
+    clear_snapshot(path).map(|clear| clear.removed)
+}
+
+/// What clearing one snapshot did: whether it went, and which files under its sidecars'
+/// names stayed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotClear {
+    /// Whether this call removed the snapshot. Every content sidecar of it that fdu can
+    /// identify as its own goes with it.
+    pub removed: bool,
+    /// Files under the names of the snapshot's content sidecars that this process may not
+    /// read, and so cannot identify as fdu's, left in place. A status lists each as stale
+    /// beside its snapshot, and as unrecognized once the snapshot is gone.
+    pub left: Vec<PathBuf>,
+}
+
+/// [`clear_cache`], saying also which files under the snapshot's sidecar names it left,
+/// because it could not read them to tell they are fdu's.
+pub fn clear_snapshot(path: &Path) -> Result<SnapshotClear> {
     clear_cache_among(path, None)
 }
 
-/// [`clear_cache`], given the names in `path`'s directory when the caller already listed
-/// it. Every sidecar is still identified again immediately before it is removed.
-fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<bool> {
+/// [`clear_snapshot`], given the names in `path`'s directory when the caller already
+/// listed it. Every sidecar is still identified again immediately before it is removed.
+fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<SnapshotClear> {
     let paths = CachePaths::from_metadata(path);
     let names = names_or_listed(names, paths.directory())?;
-    let Some(status) = status_among(path, Some(&names))? else { return Ok(false) };
+    let Some(status) = status_among(path, Some(&names))? else {
+        return Ok(SnapshotClear::default());
+    };
     if !status.is_fdu_snapshot() {
         // Refusing to delete what this code cannot identify is the whole safety property:
         // the cache directory may hold files fdu did not write.
-        return Ok(false);
+        return Ok(SnapshotClear::default());
     }
     // `remove_file` unlinks a symbolic link rather than its target, so a link swapped in
     // after the check above can cost that link and never the file it points at.
     if !remove_present(path)? {
-        return Ok(false);
+        return Ok(SnapshotClear::default());
     }
+    let mut left = Vec::new();
     for (content_path, unit) in paths.sidecars(Some(&names))? {
-        if crate::content::paired_sidecar_bytes(&content_path, unit.as_ref())?.is_some() {
-            remove_present(&content_path)?;
+        match crate::content::paired_sidecar(&content_path, unit.as_ref())? {
+            Some(crate::content::SidecarPrologue::Sidecar { .. }) => {
+                remove_present(&content_path)?;
+            }
+            // Not removed: a file this process may not read cannot be told to be fdu's.
+            Some(crate::content::SidecarPrologue::Denied { .. }) => left.push(content_path),
+            None => {}
         }
     }
-    Ok(true)
+    Ok(SnapshotClear { removed: true, left })
 }
 
 /// Remove a file, returning whether this call removed it.
@@ -893,7 +921,7 @@ pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
     let names = directory_names(cache_dir)?;
     let mut summary = ClearSummary::default();
     for status in &listed {
-        if status.is_fdu_snapshot() && clear_cache_among(&status.path, Some(&names))? {
+        if status.is_fdu_snapshot() && clear_cache_among(&status.path, Some(&names))?.removed {
             summary.snapshots += 1;
         }
     }
@@ -1191,6 +1219,64 @@ mod tests {
         assert!(clear_cache(&path).expect("clear"));
         assert!(!path.exists());
         assert!(!sidecar.exists(), "the stale sidecar goes with its snapshot");
+    }
+
+    /// A sidecar this process may not read beside a snapshot fails neither a status nor a
+    /// clear: status labels it stale and unreadable, a clear removes everything else and
+    /// names what it left, since what it cannot read it cannot identify as fdu's, and
+    /// afterwards it is listed as a file fdu does not recognize.
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_this_process_may_not_read_is_stale_and_left_by_a_clear() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let path = cache.path().join(layout_name(1));
+        std::fs::write(tree.path().join("notes.md"), b"one two\n").expect("write");
+        let config = OpenFixture {
+            cache_path: Some(path.clone()),
+            policy: CachePolicy::Auto,
+            analysis: crate::content::AnalysisRequest {
+                profile: crate::content::AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+            ..OpenFixture::default()
+        };
+        open(tree.path(), &config).expect("seed analyzed cache");
+        let sidecar = |unit| crate::content::content_cache_path(&path, unit);
+        let denied = sidecar(ContentUnit::Code);
+        let bytes = std::fs::metadata(&denied).expect("a code sidecar").len();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let status = cache_status(&path).expect("status of an unreadable sidecar");
+        assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
+        let code = status
+            .content
+            .iter()
+            .find(|content| content.unit == Some(SidecarUnit::Known(ContentUnit::Code)))
+            .expect("the code sidecar is reported");
+        assert_eq!(
+            (code.bytes, &code.state),
+            (bytes, &ContentState::Stale(StaleReason::Unreadable))
+        );
+        assert_eq!(status.content.len(), 3, "{status:?}");
+        let listed = list_caches(cache.path()).expect("list");
+        assert_eq!(listed, vec![status], "grouped with its snapshot");
+
+        let cleared = clear_snapshot(&path).expect("clear");
+        assert_eq!(cleared, SnapshotClear { removed: true, left: vec![denied.clone()] });
+        assert!(!path.exists());
+        assert!(!sidecar(ContentUnit::Lines).exists() && !sidecar(ContentUnit::Words).exists());
+        assert!(denied.exists(), "what fdu cannot identify stays");
+        let listed = list_caches(cache.path()).expect("list after the clear");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((&listed[0].path, &listed[0].state), (&denied, &CacheState::Unrecognized));
+        assert!(clear_all_caches(cache.path()).expect("clear all").is_empty());
+        assert!(denied.exists());
     }
 
     #[test]

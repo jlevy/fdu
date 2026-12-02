@@ -223,10 +223,15 @@ version is 8 or earlier.
 The name of a unit this build does not know can be another snapshot’s unlabelled one
 (that of `tree.backup` is the unit `backup` of `tree`), so a file there is grouped only
 when its format version is 9 or later, as every later build’s is.
-Every fingerprint in either identity is a full 64-bit integer, written as a JSON number,
-and a consumer has to parse it exactly: a reader that converts numbers to IEEE doubles —
-JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and a rounded
-identity field makes two different stores compare equal.
+A file under a sidecar’s name that this process may not read shows no magic, so it is
+listed beside its snapshot as `stale` with the reason `unreadable`, and a clear removes
+everything else and leaves it, naming it; once its snapshot is gone it is
+`unrecognized`. A run that wants its unit takes it, like a directory at that name, as a
+miss for that unit alone, and the set the run then writes replaces it or, where nothing
+can, warns. Every fingerprint in either identity is a full 64-bit integer, written as a
+JSON number, and a consumer has to parse it exactly: a reader that converts numbers to
+IEEE doubles — JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and
+a rounded identity field makes two different stores compare equal.
 One encoding rule for fingerprints across `fdu.report`, `fdu.stream`, and `fdu.cache` is
 decided once, with the answer model’s field schema (`fdu-cggg`), rather than per
 document. An empty cache directory is an empty sequence in every machine format, never a
