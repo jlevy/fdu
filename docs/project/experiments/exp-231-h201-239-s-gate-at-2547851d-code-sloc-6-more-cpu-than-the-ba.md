@@ -559,8 +559,18 @@ bound reaches +3.09%. Wall time on this host decides nothing.
 `code-sloc` is inferior: 6% more CPU than the base, all of it user time, on a tree with
 no Lean.
 
-**The profiling pass.** `sample` for 10 seconds on the profiling build of each arm,
-`code-sloc` on the same subject, with counters on:
+**The profiling pass.** This run’s inferior result did not trigger it: the pass came
+first. This run started at 00:52:28Z on 2026-12-02, after the fix the pass led to
+(`a36ccf9a`, 00:51:40Z) and after H202’s registration (`5559d0ac`, 00:52:00Z), so its
+result confirms what the profile had found.
+The last timed result before the fix was exp-230 (00:45:17Z to 00:48:10Z), which found
+half of H200’s predicted saving.
+No earlier timed attempt at this gate is among the committed artifacts, and none was
+found on the host. (Corrected, review B3 on
+[#239](https://github.com/jlevy/fdu/pull/239): this section first read as the pass the
+registered rule gives an inferior result.)
+`sample` ran for 10 seconds on the profiling build of each arm, `code-sloc` on the same
+subject, with counters on:
 
 | Symbol (share of samples) | Base `6f90fac0` | #239’s head `d08f3713` | `2547851d` |
 | --- | ---: | ---: | ---: |
