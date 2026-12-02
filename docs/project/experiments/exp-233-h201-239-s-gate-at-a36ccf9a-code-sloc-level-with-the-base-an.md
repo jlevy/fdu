@@ -1,5 +1,5 @@
 ---
-title: "H201: #239's gate at a36ccf9a, code-sloc level with the base and code-off user CPU flat"
+title: "H201: #239's gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive"
 softschema:
   contract: fdu.performance:Experiment/v1
   schema: experiment.schema.yaml
@@ -7,7 +7,7 @@ softschema:
   status: enforced
 experiment:
   id: exp-233
-  title: "H201: #239's gate at a36ccf9a, code-sloc level with the base and code-off user CPU flat"
+  title: "H201: #239's gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive"
   date: "2026-12-02"
   hypotheses:
     - H201
@@ -522,7 +522,7 @@ experiment:
     primary_job: code-sloc
     primary_metric: cpu_ns
     change_pct: 0.403
-    reason: "not a speed decision: #239's gate rerun on the shipped commit; code-sloc cpu +0.40% [-2.06%, +1.50%], non-inferior at +3%, user -3.30% [-4.37%, -2.36%]; text-prose cpu +1.31% [-2.45%, +1.76%], non-inferior; content-basic user +0.00% [-0.58%, +0.30%] but cpu +6.78% [-1.51%, +14.53%] inconclusive on system time; default-tree cpu -1.46% [-14.85%, +7.87%] and user +0.43% [-2.84%, +4.84%], inconclusive; the registered rerun of the two inconclusive cells on a quieter host is open"
+    reason: "not a speed decision: #239's gate rerun on the shipped commit; code-sloc cpu +0.40% [-2.06%, +1.50%], non-inferior at +3%, user -3.30% [-4.37%, -2.36%]; text-prose cpu +1.31% [-2.45%, +1.76%], non-inferior, but wall +9.66% [-4.89%, +24.01%] inconclusive; content-basic user +0.00% [-0.58%, +0.30%] and wall non-inferior, but cpu +6.78% [-1.51%, +14.53%] inconclusive on system time; default-tree cpu -1.46% [-14.85%, +7.87%], user +0.43% [-2.84%, +4.84%], and wall +0.47% [-3.35%, +5.51%], inconclusive; with code analysis off the head executes the base's instructions (review B on #239), and the rerun of the three code-off jobs on cpu and wall is open as fdu-h6c4"
     commit: a36ccf9a
     kept: candidate
 ---
@@ -554,6 +554,7 @@ The tree was verified unchanged across the run.
   cheaper than the base’s, which cloned per byte too, inlined.
 - **Words (`text-prose`):** non-inferior on CPU and on user CPU. exp-231’s +1.27%
   user-CPU shift on this job does not reproduce.
+  Wall, which H201 registered too, is inconclusive: +9.66% [−4.89%, +24.01%].
 - **Lines (`content-basic`):** user CPU +0.00% [−0.58%, +0.30%], non-inferior.
   Total CPU is inconclusive because system time spread by ±10% across pairs; the same
   job’s system time moved −2.54% in exp-231 with the same code on the path.
@@ -567,8 +568,23 @@ and it moved by up to ±10% between pairs with the load between 20 and 41.
 
 Not a speed decision: the layer ships regardless.
 On the maintainer’s bar, Lean costs non-Lean files nothing: `code-sloc` CPU +0.40%
-[−2.06%, +1.50%], user −3.30%. Code analysis off costs nothing measurable in user CPU:
-lines +0.00%, words +0.57%, and no analysis +0.43%, all centered at zero.
-By H201’s registered rule, `default-tree` and `content-basic`’s total CPU are
-inconclusive and are to be rerun on a quieter host.
-That rerun was not done: the work was checkpointed for handoff first.
+[−2.06%, +1.50%], user −3.30%. With code analysis off, this run’s timing does not settle
+the bar. By H201’s registered rule, non-inferior at +3% on CPU and wall:
+
+- `content-basic` is non-inferior on wall and user CPU, and inconclusive on total CPU.
+- `text-prose` is non-inferior on CPU, and inconclusive on wall.
+- `default-tree` is inconclusive on CPU, user CPU, and wall.
+
+**Corrected** (review B1 on [#239](https://github.com/jlevy/fdu/pull/239)): this section
+said code analysis off costs nothing measurable in user CPU, all centered at zero, but
+`default-tree`’s user CPU, +0.43% [−2.84%, +4.84%], is inconclusive, and the wall cells
+were left out. What answers the bar with code analysis off is not this timing: the head
+executes the same instructions as the base.
+In the code, the counter, and every Lean site with it, is reachable only when code is
+analyzed. Review B’s callgrind counts on Linux x86-64 agree: lines at one worker, base
+17,289,878,440 and head 17,290,529,094 (+0.004%); no analysis, head 117.85 M, between
+the base’s two runs, 117.38 M and 118.13 M. CPU time on that host was +1.8% to +2.4% for
+lines in three cells and +1.2% and +3.7% for no analysis in two, with those identical
+instructions: code placement, not work.
+The rerun of the three code-off jobs on CPU and wall, with an instruction-count arm, is
+open as `fdu-h6c4`.
