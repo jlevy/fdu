@@ -63,22 +63,56 @@ On these four files, the published wheel returned the CLI’s totals for all thr
 languages. The cache check held with ignore processing on and off, and `--analyze=all`
 kept the code totals.
 These were individual source files.
-The recorded four-corpus study still needs the branch build and tokei 15.0.0.
+
+## First Recorded Four-Corpus Run
+
+[Hosted run 46946047698](https://github.com/jlevy/fdu/actions/runs/46946047698) built
+candidate `7d479b834` on Linux and exported the four pinned trees.
+The artifact holds executable versions and hashes, the corpus revisions, raw reports,
+per-tool attribution tables, the cache checks, and the wheel parity result.
+The references are tokei 14.0.0, tokei 15.0.0, and scc 4.1.0.
+
+| Corpus | Tracked files | Language measures inside at least one peer margin | Measures outside every peer’s margin |
+| --- | ---: | ---: | --- |
+| fdu | 1,305 | 42/48 | Code, comments, and blanks for JavaScript and shell |
+| Metabrowser | 2,642 | 16/18 | JavaScript comments and blanks |
+| tbd | 788 | 9/9 | None |
+| Mathlib | 9,531 | 8/9 | Shell blanks |
+
+Every cached code report matched its cold report, and `--analyze=all` kept the code
+totals. The wheel and CLI agreed on all 16 languages in the fdu corpus.
+The cache test still exited unsuccessfully.
+Both ignore modes shared one directory and the second mode reused validated content
+where the harness expected a fresh scan.
+The harness now starts each mode in its own empty directory.
+A local four-file rerun passed every cache action with this fix.
+
+Three additional reference conventions explain recorded differences.
+In the fdu detection fixture, the Rust editor modeline in `script.inc` puts the file in
+fdu’s Rust population, while scc omits it.
+In Mathlib’s `scripts/grind_unused_lemmas.sh` line 56, a hash-prefixed line belongs to a
+shell here-document.
+The peers count it as a comment.
+A minimal here-document confirmed that scc counts the hash line as a comment and a blank
+body line as blank where fdu counts both as heredoc code.
+In fdu’s `scripts/check-uv-version.test.mjs` line 15, Oxc confirms a blank outside a
+template. The preceding return contains a quoted string inside a nested template.
+
+The Metabrowser run also found a defect in fdu itself.
+On line 39 of the pinned Mermaid `chunk-SVHOGJPR.mjs`, the apparent block comment is raw
+text in a nested template.
+The three-line reduction has three code lines according to the Oxc parse.
+Published fdu 0.7.0 reports two code lines and one comment (`fdu-x189`). The other
+vendor windows still need individual attribution before this corpus passes.
 
 ## Still to Do
 
-- [ ] Build fdu in release from this branch and record its commit.
-- [ ] Run `collect`, `firstdiff` against tokei 15 and scc, and `compare` on all four
-  corpora: fdu at that commit, Metabrowser at `0047ed0a`, tbd at `0006467f`, and Mathlib
-  at `90d586a3`.
-- [x] Resolve the TypeScript lead at `watch-beads-shortcut.test.ts:142` against a parser
-  oracle and add a reduced counter test.
-- [x] Confirm `doc-comment-markdown` on fdu’s Rust and `docstring-as-comment` on fdu and
-  Metabrowser Python files with spot checks.
-- [ ] Confirm those classes on the full exports with the pinned tool versions.
-- [ ] Run `cache` on every corpus, both arms, and `python` on at least one.
-- [ ] Replace this file’s smoke run with the recorded tables, every class’s count and
-  example, and the margins met or missed; then fill in the runbook’s Last Recorded Run.
+- [x] Build the exact candidate and run the peer, cache, and wheel comparisons on the
+  pinned trees. Retain the first run’s results.
+- [ ] Rerun the full check with isolated cache histories and the additional attribution
+  rules.
+- [ ] Correct nested-template lexing and investigate the other unexplained JavaScript
+  vendor windows. Confirm or revise the proposed margins against the next recorded runs.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

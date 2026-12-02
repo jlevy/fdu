@@ -8,11 +8,10 @@ It also checks the two other ways the same answer reaches a user: a cached run m
 equal a cold one, and the Python package must return the command line’s per-language
 totals.
 
-**Status: draft, not yet run end to end.** The script and its self-test are in place,
-and a smoke run on one corpus exercised every subcommand
-([evidence](../research/evidence/code-analysis-differential-2026-12-01.md)). The first
-recorded run on all four corpora is still to do; the margins below are proposed and
-become binding once that run confirms or revises them.
+**Status: draft, with a recorded four-corpus run.** The first run found a cache-test
+assumption and remaining line-count differences
+([evidence](../research/evidence/code-analysis-differential-2026-12-01.md)). The margins
+below remain proposed until the follow-up checks complete.
 
 The method extends two earlier studies rather than repeating them: the
 [source-line counter survey](../research/research-2026-09-29-sloc-tools-survey.md) (the
@@ -117,7 +116,7 @@ python3 -I "$script" firstdiff "$work/out/$c" --corpus "$work/corpora/$c" --tool
 python3 -I "$script" compare "$work/out/$c" --corpus "$work/corpora/$c" \
   --json "$work/out/$c/result.json" --markdown "$work/out/$c/tables.md"
 
-# 4. Cached equals cold, in a fresh cache directory. Exits 1 on a failure.
+# 4. Cached equals cold, with a fresh cache per ignore mode. Exits 1 on a failure.
 python3 -I "$script" cache "$work/corpora/$c" --fdu "$fdu" \
   --cache-dir "$work/cache-$c" --json "$work/out/$c/cache.json"
 
@@ -176,6 +175,7 @@ bisection.
 | Class | Kind | Whose reading departs | What it is | First recorded |
 | --- | --- | --- | --- | --- |
 | `shebang-script` | population | the tool | A file without a recognized extension that fdu classifies by its `#!` line | this runbook |
+| `modeline` | population | the tool | An editor modeline lets fdu identify a file the tool omits | this runbook |
 | `extension-unknown-to-tool` | population | the tool | An extension fdu maps to the language that the tool does not know | this runbook |
 | `extension-unknown-to-fdu` | population | fdu | An extension the tool maps to the language that fdu does not know, such as `.inl` | survey |
 | `tool-other-language` | population | convention | An extension the tools assign to different languages, such as a `.h` file read as C++ | survey |
@@ -184,6 +184,8 @@ bisection.
 | `code-between-comments` | lines | tokei | A line that starts with a closed block comment and ends with another counts as comment | survey |
 | `marker-in-string` | lines | the tool | A comment marker inside a string opens a comment in a tool that does not read the strings | Lean evidence |
 | `quote-in-regex` | lines | the tool | A quote inside a JavaScript or TypeScript regular expression literal opens a string | this runbook |
+| `quote-in-nested-template` | lines | the tool | A quote in a nested JavaScript template keeps a peer’s string open past its end | this runbook |
+| `comment-in-heredoc` | lines | the tool | A hash-prefixed line in shell here-document body text counts as a comment | this runbook |
 | `blank-in-string` | lines | convention | A blank line inside a multi-line string: fdu counts code, the tool counts blank | Lean evidence |
 | `doc-comment-markdown` | lines | convention | tokei reads Rust doc comments as Markdown. It may count an empty marker as blank or omit it | this runbook |
 | `form-feed` | lines | scc | scc counts a line holding only a form feed as code | survey |
@@ -216,7 +218,9 @@ corpus.
 
 ### Last Recorded Run
 
-None yet. The 2026-12-01 evidence holds a smoke run only; see its TODO list.
+The first recorded four-corpus comparison used `7d479b834`. See the
+[recorded results](../research/evidence/code-analysis-differential-2026-12-01.md#first-recorded-four-corpus-run)
+for the measured margins, wheel parity, and open discrepancies.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
