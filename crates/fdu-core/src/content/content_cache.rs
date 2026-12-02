@@ -706,7 +706,12 @@ pub(crate) fn identify_sidecar(
     path: &Path,
     unit: Option<crate::cache::SidecarUnit>,
 ) -> Result<Option<crate::cache::ContentStatus>> {
-    if paired_sidecar_bytes(path, unit.as_ref())?.is_none() {
+    // A known unit's name pairs with any of fdu's sidecars, which the read below
+    // recognizes by its magic, so only the other names open the file twice: they pair by
+    // the format version, which the prologue reads.
+    if !matches!(unit, Some(crate::cache::SidecarUnit::Known(_)))
+        && paired_sidecar_bytes(path, unit.as_ref())?.is_none()
+    {
         return Ok(None);
     }
     let metadata = match fs::symlink_metadata(path) {
