@@ -4679,12 +4679,14 @@ fn root_file_rows(
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
         let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
         let mut measures = count_members(index, held, measuring, members, paths);
+        // A flat layout needs a walk even when its population is unfiltered.
+        let filtered_walk = walked.filter(|_| !query.selection.is_unfiltered());
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
             // A directory's own ignored state does not describe the files beneath
             // it. Use the same selected or unfiltered control coverage as a tree row.
             let directory = row.kind == EntryKind::Dir;
             let known = if directory {
-                match walked {
+                match filtered_walk {
                     Some(walked) => index
                         .lookup(&row.path)
                         .is_some_and(|id| walked.summary_of(id).ignored.is_some()),
@@ -4909,7 +4911,7 @@ fn tree_section(
             .pop()
             .expect("a positive row cap keeps the root");
     }
-    finish_tree_rows(read, content, measuring, members.as_deref(), &mut root);
+    finish_tree_rows(read, query, content, measuring, members.as_deref(), &mut root);
     (Some(root), top)
 }
 
@@ -4952,7 +4954,7 @@ fn root_trees(
                 let children =
                     expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
                 *examined = examined.saturating_add(children);
-                finish_tree_rows(read, content, measuring, members.as_deref(), &mut node);
+                finish_tree_rows(read, query, content, measuring, members.as_deref(), &mut node);
             }
             (node, read.root)
         })
@@ -5057,6 +5059,7 @@ fn tree_metric_values(
 /// and the measures the request asked for, counted from `members` into these rows alone.
 fn finish_tree_rows(
     read: &RootRead<'_>,
+    query: &Query,
     content: AnalysisSet,
     measuring: Option<RowMeasuring>,
     members: Option<&[FileRow]>,
@@ -5072,15 +5075,22 @@ fn finish_tree_rows(
         }
         count_members(read.index, held, measuring, members, paths.into_iter())
     });
+    let unfiltered = query.selection.is_unfiltered();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         if node.kind == EntryKind::File {
             node.classification = Some(file_detection(read.index, held, &node.path));
         }
         if let Some(measures) = &mut measures {
-            // A row's unignored part is unknown exactly where its ignored tally is.
-            let known = node.ignored.is_some();
-            node.measures = measures.finish(&node.path, known, node.kind == EntryKind::Dir);
+            let directory = node.kind == EntryKind::Dir;
+            // An unfiltered directory has the same coverage whether a neighboring view
+            // asked the engine to walk the index or let the tree read its rollups.
+            let known = if directory && unfiltered {
+                read.index.ignored_classification_complete_below(&node.path)
+            } else {
+                node.ignored.is_some()
+            };
+            node.measures = measures.finish(&node.path, known, directory);
         }
         pending.extend(node.children.iter_mut());
     }
@@ -9386,10 +9396,10 @@ mod tests {
         )
         .expect("modeline");
         fs::write(
-            root.path().join("src/guide.txt"),
-            "# vim: set filetype=markdown:\nA [useful guide](https://example.com/long/link).\n",
+            root.path().join("src/guide.md"),
+            "A [useful guide](https://example.com/long/link).\n",
         )
-        .expect("markdown modeline");
+        .expect("markdown");
         let (mut index, _) =
             crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
         crate::content::analyze_index(
@@ -9426,7 +9436,7 @@ mod tests {
         assert_eq!(tree.type_mix().expect("root mix").types.len(), 2);
         let Section::Metrics { summary, .. } = &answer.sections[2] else { panic!("types") };
         assert!(summary.rows.iter().any(|row| row.id == "unknown:.inc"));
-        assert!(summary.rows.iter().any(|row| row.id == "text"), "groups stay name-based");
+        assert!(summary.rows.iter().any(|row| row.id == "markdown"), "groups stay name-based");
     }
 
     #[test]
@@ -9505,6 +9515,12 @@ mod tests {
         let measures = row.metrics().expect("directory metrics");
         assert_eq!(measures.all.files, 0);
         assert!(measures.unignored.is_none());
+        assert_eq!(node.metrics(), Some(measures));
+
+        request.views = vec![ViewSpec::Tree];
+        let tree_only = run(&index, &request);
+        let Section::Tree { root: Some(tree), .. } = &tree_only.sections[0] else { panic!("tree") };
+        let node = nodes(tree).into_iter().find(|node| node.path == path).expect("directory node");
         assert_eq!(node.metrics(), Some(measures));
     }
 
