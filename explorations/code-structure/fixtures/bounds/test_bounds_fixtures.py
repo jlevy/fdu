@@ -31,9 +31,10 @@ def has_verified_module_dedent(tokens: list[tokenize.TokenInfo], line: int) -> b
         if token.type == tokenize.OP:
             if token.string in ("(", "[", "{"):
                 brackets.append(token.string)
-            elif token.string in closers:
-                if not brackets or brackets.pop() != closers[token.string]:
-                    return False
+            elif token.string in closers and (
+                not brackets or brackets.pop() != closers[token.string]
+            ):
+                return False
         elif token.type == tokenize.INDENT:
             depth += 1
         elif token.type == tokenize.DEDENT:
@@ -54,9 +55,16 @@ class BoundsFixtureTests(unittest.TestCase):
         self.assertEqual(MANIFEST["status"], "pending_production_scanner")
         groups = {
             ("truncated", "exact"): {
-                "symbol_records", "reference_records", "signature_bytes", "doc_bytes"
+                "symbol_records",
+                "reference_records",
+                "signature_bytes",
+                "doc_bytes",
             },
-            ("capped", "lower_bound"): {"identity_entries", "indentation_levels", "pending_header_bytes"},
+            ("capped", "lower_bound"): {
+                "identity_entries",
+                "indentation_levels",
+                "pending_header_bytes",
+            },
             ("unreliable", "trusted_prefix"): {"lost_string_context", "missing_closer"},
             ("unreliable", "trusted_regions"): {"verified_dedent"},
         }
@@ -126,7 +134,9 @@ class BoundsFixtureTests(unittest.TestCase):
             elif token.type == tokenize.DEDENT:
                 depth -= 1
         self.assertEqual(max_depth, nesting["limit"] + 1)
-        self.assertEqual(nesting["tally"], {"facet": "entities", "precision": "lower_bound", "count": 1})
+        self.assertEqual(
+            nesting["tally"], {"facet": "entities", "precision": "lower_bound", "count": 1}
+        )
 
         lookahead = CASES["pending_header_bytes"]
         source = source_for("pending_header_bytes")
@@ -136,7 +146,9 @@ class BoundsFixtureTests(unittest.TestCase):
         self.assertIn(b"const longArrow = ", source[:start])
         self.assertIn(b"const after = 2;", source[arrow:])
         self.assertEqual(lookahead["excluded_names"], ["longArrow"])
-        self.assertEqual(lookahead["tally"], {"facet": "functions", "precision": "lower_bound", "count": 0})
+        self.assertEqual(
+            lookahead["tally"], {"facet": "functions", "precision": "lower_bound", "count": 0}
+        )
 
     def test_unclosed_string_hides_the_apparent_declaration(self):
         case = CASES["lost_string_context"]
@@ -151,7 +163,9 @@ class BoundsFixtureTests(unittest.TestCase):
         self.assertEqual(case["excluded_names"], ["apparent"])
         self.assertEqual(names, ["def", "before", "pass", "text"])
         self.assertIn(b"def apparent():", source)
-        self.assertEqual(case["tally"], {"facet": "functions", "precision": "trusted_prefix", "count": 1})
+        self.assertEqual(
+            case["tally"], {"facet": "functions", "precision": "trusted_prefix", "count": 1}
+        )
 
     def test_missing_closer_has_no_verified_recovery_boundary(self):
         case = CASES["missing_closer"]
