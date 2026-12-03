@@ -76,7 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability cli-animate-check cli-animate-e2e portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -97,8 +97,8 @@ help:
 	@echo "make test-performance  Test the performance harness and every fdu probe job"
 	@echo "make golden-update  Regenerate intentional golden changes, then compare"
 	@echo "make check      Handoff gate: tests, audits, docs, and installed-wheel smoke"
-	@echo "make cli-animate-check  Typecheck and unit-test the terminal-recording tool"
-	@echo "make cli-animate-e2e    End-to-end cli-animate test (needs asciinema, Chromium, ffmpeg)"
+	@echo "make demo-check  Validate the demo scenarios with vidtk and test their helper"
+	@echo "make demo       Remake the README demo with vidtk (needs asciinema, Chrome, ffmpeg)"
 	@echo "make supply-chain  Verify release age, provenance, pins, and CI trust controls"
 	@echo "make target-owner-check  Check the target-directory guard against the pinned cargo"
 	@echo "make rust-module-names  Check Rust source filenames for ambiguity"
@@ -236,11 +236,37 @@ golden-update: build $(NODE_INSTALL_STAMP)
 	$(NODE) scripts/golden-restore-patterns.mjs
 	$(NPM) run test:golden
 
-$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
+# vidtk, the demo-video tool, is vendored as the vendor/vidtk submodule until its first npm
+# release, and built here from source: its dependencies from its own package-lock.json,
+# which `make supply-chain` verifies, without lifecycle scripts. package.json installs it
+# with `file:` and .npmrc's install-links, so node_modules holds a copy of the build, as a
+# registry install would; the stamp below reinstalls it after each rebuild. An existing
+# checkout of the submodule is never reset, so a fix made inside it is what gets built.
+# docs/project/guides/demo-videos.md#the-vidtk-transition has the working loop and its end.
+VIDTK_DIR := vendor/vidtk
+VIDTK_BUILD := $(VIDTK_DIR)/dist/.fdu-built
+# Include directories so adding or removing a file also invalidates the copy npm installs.
+# A first checkout may have no submodule yet; its missing build stamp then starts the build.
+VIDTK_CODE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,src scripts))
+VIDTK_CODE := $(if $(VIDTK_CODE_DIRS),$(shell find $(VIDTK_CODE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/tsconfig*.json)
+VIDTK_RESOURCE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,stage skills schemas docs/guide macos-host/Sources))
+VIDTK_RESOURCES := $(if $(VIDTK_RESOURCE_DIRS),$(shell find $(VIDTK_RESOURCE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/LICENSE* $(VIDTK_DIR)/README* $(VIDTK_DIR)/docs/macos-host.md $(VIDTK_DIR)/macos-host/Package.swift)
+
+$(VIDTK_DIR)/package-lock.json:
+	git submodule update --init $(VIDTK_DIR)
+
+$(VIDTK_DIR)/node_modules/.package-lock.json: $(VIDTK_DIR)/package-lock.json $(wildcard $(VIDTK_DIR)/package.json $(VIDTK_DIR)/.npmrc)
+	cd $(VIDTK_DIR) && $(NPM) ci --ignore-scripts
+
+$(VIDTK_BUILD): $(VIDTK_DIR)/node_modules/.package-lock.json $(VIDTK_CODE)
+	cd $(VIDTK_DIR) && $(NPM) run build && test -f "$$($(NODE) -p 'require("./package.json").bin.vidtk')"
+	@touch "$@"
+
+$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc $(VIDTK_BUILD) $(VIDTK_RESOURCES)
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
-check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability cli-animate-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
+check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability demo-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
 
 # The uv.toml files express the supply-chain cool-off as a relative `exclude-newer`
 # ("14 days"). uv releases older than this cannot parse that form: they abort with
@@ -333,14 +359,26 @@ golden-invocations:
 golden-observability: $(NODE_INSTALL_STAMP)
 	$(NPM) run check:golden-observability
 
-# cli-animate (packages/cli-animate), the terminal-recording tool: typecheck and unit tests,
-# which need no external programs. Its end-to-end test drives asciinema, Chromium, and
-# ffmpeg, so it is opt-in: `make cli-animate-e2e`.
-cli-animate-check: $(NODE_INSTALL_STAMP)
-	$(NPM) run test --workspace cli-animate
+# The demo videos are made by vidtk (github.com/jlevy/vidtk), as package.json installs it
+# (above); scripts/demo/ holds fdu's scenarios and the helper that dates a demo tree.
+# demo-check needs no external programs: it validates every scenario as `vidtk make` reads
+# it, without running anything, and tests the helper. FDU_DEMO_TREES is only expanded
+# there, never read, so a placeholder stands in when it is unset.
+VIDTK := node_modules/.bin/vidtk
+DEMO_SCENARIO ?= scripts/demo/linux.yaml
+DEMO_OUT ?= $(HOME)/fdu-demo
 
-cli-animate-e2e: $(NODE_INSTALL_STAMP)
-	$(NPM) run e2e --workspace cli-animate
+demo-check: uv-version $(NODE_INSTALL_STAMP)
+	@for scenario in scripts/demo/*.yaml; do \
+	  FDU_DEMO_TREES="$${FDU_DEMO_TREES:-/fdu-demo-trees}" $(VIDTK) make "$$scenario" --dry-run >/dev/null || exit 1; \
+	done
+	$(UV) run --no-project --python 3.12 python -B -I -m unittest discover -s scripts/demo -p "test_*.py"
+
+# Remake a demo for real, by default the README's, into DEMO_OUT, outside the checkout.
+# The scenario's header names what it needs, and `node_modules/.bin/vidtk doctor` checks
+# the programs. The release build goes first on PATH, wherever cargo puts it.
+demo: release $(NODE_INSTALL_STAMP)
+	PATH="$(CARGO_TARGET)/release:$$PATH" $(VIDTK) make "$(DEMO_SCENARIO)" --out "$(DEMO_OUT)" --gif
 
 # Committed test data must not name the machine that recorded it. `tryscript run --update`
 # writes what it saw, so it expands named patterns into literals -- which passes forever
@@ -516,8 +554,13 @@ fix:
 audit:
 	$(CARGO) deny --locked check
 
+# The vendored vidtk's runtime dependencies are already in the root lock and audited with
+# it; its own lock is audited for what it ships. Its development tools (the TypeScript
+# compiler, linters, test runner) are installed only to build it, and their advisories
+# are vidtk's to fix in its own repository, whose CI reports them as a warning.
 npm-audit: $(NODE_INSTALL_STAMP)
 	$(NPM) audit --audit-level=moderate
+	cd $(VIDTK_DIR) && $(NPM) audit --omit=dev --audit-level=moderate
 
 python-concurrency:
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \
