@@ -1,19 +1,20 @@
 ---
 type: is
 id: is-01m8w2mvbq6xxs25jyb0vjbvb9
-title: Switch the demo tooling to vidtk from npm and remove the vendor/vidtk submodule
+title: Switch the demo tooling to vidtk-cli from npm and remove vendor/vidtk
 kind: chore
-status: in_progress
+status: open
 priority: 2
-version: 2
-delegate: codex@spud10
+version: 3
+assignee: null
+delegate: null
 labels:
   - demo
 dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-02T19:10:34.358Z
-updated_at: 2026-12-03T06:14:37.967Z
+updated_at: 2026-12-03T06:14:42.383Z
 started_at: 2026-12-03T06:14:37.966Z
 ---
-fdu#249 vendors vidtk (github.com/jlevy/vidtk) as the vendor/vidtk submodule, built from source, until vidtk's first npm release. Once vidtk is published and its CI is green, end the transition as docs/project/guides/demo-videos.md#ending-the-transition lists: pin "vidtk": "<version>" in package.json and drop install-links from .npmrc; regenerate package-lock.json; remove the submodule and the vendored/source fields of vidtk's firstParty entry; remove the Makefile's VIDTK_DIR rules and vendored audit and CI's submodule checkouts and build steps; run make supply-chain npm-audit demo-check and make demo; delete the transition section.
+FDU builds the vidtk-cli package from the pinned vendor/vidtk submodule and runs the vidtk executable. Once the package has a verified public npm release and its CI is green, follow docs/project/guides/demo-videos.md#ending-the-transition. Pin "vidtk-cli": "<version>" in package.json, drop install-links, regenerate the lock, remove the submodule and the vendored/source fields of the vidtk-cli firstParty entry, and remove the vendored build and audit rules. Run make supply-chain npm-audit demo-check and make demo. Remove the completed transition section.
