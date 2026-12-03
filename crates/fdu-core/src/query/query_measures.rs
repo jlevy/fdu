@@ -22,6 +22,7 @@ use crate::content::{
     AnalysisSet, ContentUnit, CoverageReason, FileAnalysis, LogicalWordStats, METRICS, MetricDef,
     MetricRollup,
 };
+use crate::engine_contract::EntryKind;
 use crate::query::Bound;
 
 use super::query_report::{MetricMeasure, measured_file_metric};
@@ -356,9 +357,9 @@ impl RowMeasuring {
         })
     }
 
-    /// Whether files need their type, which only a type mix and a words analysis read.
-    fn needs_type(self) -> bool {
-        self.type_mix.is_some() || self.analysis.includes_words()
+    /// Whether a reached row needs a file's type, for its mix or words analysis.
+    fn needs_type(self, mixes_types: bool) -> bool {
+        mixes_types || self.analysis.includes_words()
     }
 }
 
@@ -446,6 +447,7 @@ struct RowTally {
     estimates: Option<Box<(Estimate, Estimate)>>,
     /// Whether a counted file's ignored classification is unknown.
     unknown: bool,
+    /// Only directory slots carry a mix; a file's classification already names its type.
     types: Option<BTreeMap<FileTypeId, (ContentFamily, Populations)>>,
 }
 
@@ -457,23 +459,34 @@ pub(super) struct RowTallies {
 }
 
 impl RowTallies {
-    /// An empty tally for each of `paths`, the displayed rows of one root.
-    pub(super) fn new<'p>(measuring: RowMeasuring, paths: impl Iterator<Item = &'p Path>) -> Self {
+    /// Empty tallies for the displayed rows that can carry a requested measure.
+    pub(super) fn new<'p>(
+        measuring: RowMeasuring,
+        rows: impl Iterator<Item = (&'p Path, EntryKind)>,
+    ) -> Self {
         let analysis = measuring.analysis;
-        let slots = paths
-            .map(|path| {
+        let slots = rows
+            // A type mix alone has no value on a non-directory row, so it must not
+            // allocate a tally there or send files through discarded accumulation.
+            .filter(|(_, kind)| measuring.metrics || *kind == EntryKind::Dir)
+            .map(|(path, kind)| {
                 let tally = RowTally {
                     measures: Populations::empty(analysis),
                     estimates: analysis
                         .includes_words()
                         .then(|| Box::new((Estimate::empty(analysis), Estimate::empty(analysis)))),
                     unknown: false,
-                    types: measuring.type_mix.map(|_| BTreeMap::new()),
+                    types: (kind == EntryKind::Dir && measuring.type_mix.is_some())
+                        .then(BTreeMap::new),
                 };
                 (path.as_os_str().as_encoded_bytes().to_vec(), tally)
             })
             .collect();
         Self { measuring, slots }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
     }
 
     /// Add one counted regular file into every displayed row among its ancestors, itself
@@ -491,24 +504,22 @@ impl RowTallies {
         let mut classify = Some(classify);
         // Computed at the first displayed ancestor, so a file no row counts costs only the
         // lookups that find none.
-        let mut found: Option<(FileValues, Option<(FileTypeId, ContentFamily)>)> = None;
+        let mut found: Option<FileValues> = None;
+        let mut classification = None;
         let unignored = ignored == Some(false);
         for ancestor in path.ancestors() {
             let Some(tally) = self.slots.get_mut(bytes_of(ancestor)) else { continue };
-            let (values, classification) = found.get_or_insert_with(|| {
-                let classification =
-                    classify.take().filter(|_| measuring.needs_type()).map(|f| f());
+            // Words need the name-based type before values are computed. A later
+            // directory can request a mix without recomputing those values.
+            if measuring.needs_type(tally.types.is_some()) {
+                classification.get_or_insert_with(|| {
+                    classify.take().expect("a counted file is classified at most once")()
+                });
+            }
+            let values = found.get_or_insert_with(|| {
                 let file_type =
                     classification.as_ref().map_or("", |found| found.file_type.as_str());
-                // Document-word projection and metric sorting remain name-based. Only
-                // the new mix follows the file row's retained detection and fallback.
-                let mix_type = classification.as_ref().map(|named| {
-                    record.map_or_else(
-                        || (named.file_type.clone(), named.family),
-                        |record| (record.detection.file_type.clone(), record.detection.family),
-                    )
-                });
-                (FileValues::of(measuring.analysis, bytes, allocated, record, file_type), mix_type)
+                FileValues::of(measuring.analysis, bytes, allocated, record, file_type)
             });
             tally.measures.add(values, unignored);
             if let Some(estimates) = &mut tally.estimates {
@@ -518,10 +529,17 @@ impl RowTallies {
                 }
             }
             tally.unknown |= ignored.is_none();
-            if let (Some(types), Some((file_type, family))) = (&mut tally.types, &*classification) {
+            if let Some(types) = &mut tally.types {
+                // Document-word projection and metric sorting remain name-based. Only
+                // the mix follows the file row's retained detection and fallback.
+                let named = classification.as_ref().expect("a type mix classifies its files");
+                let (file_type, family) = record.map_or_else(
+                    || (&named.file_type, named.family),
+                    |record| (&record.detection.file_type, record.detection.family),
+                );
                 types
                     .entry(file_type.clone())
-                    .or_insert_with(|| (*family, Populations::empty(measuring.analysis)))
+                    .or_insert_with(|| (family, Populations::empty(measuring.analysis)))
                     .1
                     .add(values, unignored);
             }
@@ -533,19 +551,12 @@ impl RowTallies {
     /// row states itself; a file whose classification is unknown makes it unknown too.
     /// A file row carries no type mix: its classification is its type. `None` when the
     /// row has nothing the request asked for: a file row under a type mix alone.
-    pub(super) fn finish(
-        &mut self,
-        path: &Path,
-        known: bool,
-        directory: bool,
-    ) -> Option<Box<RowMeasures>> {
+    pub(super) fn finish(&mut self, path: &Path, known: bool) -> Option<Box<RowMeasures>> {
         let tally = self.slots.remove(bytes_of(path))?;
         let known = known && !tally.unknown;
         let measures = tally.measures.finish(known);
         let type_mix = match (self.measuring.type_mix, tally.types) {
-            (Some(bound), Some(types)) if directory => {
-                Some(type_mix(types, bound, &measures, known))
-            }
+            (Some(bound), Some(types)) => Some(type_mix(types, bound, &measures, known)),
             _ => None,
         };
         let row = RowMeasures {
@@ -646,23 +657,68 @@ fn type_mix(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
 
     use super::{Ordering, RowMeasuring, RowTallies, Share};
     use crate::content::{AnalysisSet, ContentUnit};
+    use crate::engine_contract::EntryKind;
     use crate::query::Bound;
+
+    #[test]
+    fn type_mixes_allocate_only_directory_tallies_and_keep_the_exact_remainder() {
+        let root = Path::new("");
+        let path = Path::new("main.rs");
+        for analysis in [AnalysisSet::NONE, AnalysisSet::LINES_ONLY] {
+            let measuring = RowMeasuring::for_request(analysis, Some(Bound::Limit(0)))
+                .expect("type mix requested");
+            let mut file_only = RowTallies::new(measuring, [(path, EntryKind::File)].into_iter());
+            assert_eq!(file_only.is_empty(), !analysis.is_enabled());
+            assert!(file_only.slots.values().all(|slot| slot.types.is_none()));
+            file_only.add_file(path, 12, 4096, Some(false), None, || {
+                panic!("file metrics without words need no type classification")
+            });
+            let file = file_only.finish(path, true);
+            assert_eq!(file.is_some(), analysis.is_enabled());
+            if let Some(file) = file {
+                let metrics = file.metrics.expect("content metrics");
+                assert_eq!((metrics.all.files, metrics.all.bytes), (1, 12));
+                assert_eq!(metrics.unignored, Some(metrics.all));
+                assert!(file.type_mix.is_none());
+            }
+
+            let mut mixed = RowTallies::new(
+                measuring,
+                [(root, EntryKind::Dir), (path, EntryKind::File)].into_iter(),
+            );
+            assert_eq!(mixed.slots.len(), if analysis.is_enabled() { 2 } else { 1 });
+            let classified = Cell::new(0);
+            mixed.add_file(path, 12, 4096, Some(false), None, || {
+                classified.set(classified.get() + 1);
+                crate::classify::classify_path(path)
+            });
+            assert_eq!(classified.get(), 1, "one classification serves every displayed ancestor");
+            let directory = mixed.finish(root, true).expect("directory mix");
+            let mix = directory.type_mix.expect("type mix");
+            assert!(mix.types.is_empty(), "zero types requested");
+            let remainder = mix.others.expect("the exact remainder");
+            assert_eq!(remainder.omitted_distinct_values, 1);
+            assert_eq!((remainder.metrics.all.files, remainder.metrics.all.bytes), (1, 12));
+            assert_eq!(remainder.metrics.unignored, Some(remainder.metrics.all));
+        }
+    }
 
     #[test]
     fn missing_records_count_toward_every_enabled_units_coverage_and_the_type_remainder() {
         let root = Path::new("");
         let mut tallies = RowTallies::new(
             RowMeasuring::for_request(AnalysisSet::ALL, Some(Bound::Limit(0))).expect("measuring"),
-            [root].into_iter(),
+            [(root, EntryKind::Dir)].into_iter(),
         );
         let path = Path::new("unread.rs");
         tallies
             .add_file(path, 12, 4096, Some(false), None, || crate::classify::classify_path(path));
-        let row = tallies.finish(root, true, true).expect("row");
+        let row = tallies.finish(root, true).expect("row");
         let metrics = row.metrics.expect("metrics");
         for unit in ContentUnit::ALL {
             let coverage = metrics.all.coverage(*unit).expect("requested unit");
