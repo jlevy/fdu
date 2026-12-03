@@ -3,18 +3,22 @@ type: is
 id: is-01m8ywy0f7zvxjfchx1pqe49xt
 title: Preserve Python short strings across escaped physical newlines
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
   - type: blocks
     target: is-01m8yffqk35b52fx94drgjgccw
 parent_id: is-01m8yffqk35b52fx94drgjgccw
+hold: null
+hold_until: null
 created_at: 2026-12-03T21:28:26.342Z
-updated_at: 2026-12-03T21:28:27.315Z
+updated_at: 2026-12-03T21:32:17.890Z
+started_at: 2026-12-03T21:32:17.889Z
 ---
 A valid short Python string with a backslash followed by a physical newline stays in string context. CPython 3.12.13 parses and tokenizes the following as one string and reports no comment token.
 
