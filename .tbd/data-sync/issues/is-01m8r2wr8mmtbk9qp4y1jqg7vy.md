@@ -3,11 +3,11 @@ type: is
 id: is-01m8r2wr8mmtbk9qp4y1jqg7vy
 title: "Graph view and symbols preset: nodes, containment, in-file edges"
 kind: task
-status: open
+status: in_progress
 priority: 3
-version: 15
+version: 16
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
-delegate: null
+delegate: claude-code@spud10
 labels:
   - structure
 dependencies:
@@ -21,7 +21,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-12-01T05:57:55.603Z
-updated_at: 2026-12-03T03:25:57.713Z
+updated_at: 2026-12-03T03:28:16.009Z
 started_at: 2026-12-03T03:22:58.168Z
 ---
 Implement layer 9 from the code-structure scanner plan. Use The Graph View, Bounds and Defaults, Selection Axes, and the layer 9 delivery checklist as the source of truth. The graph shares Q16 node admission and has separate edge and text budgets. Entry kinds and entity kinds are separate axes.
