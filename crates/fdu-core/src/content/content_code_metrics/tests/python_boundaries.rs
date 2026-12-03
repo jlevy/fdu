@@ -1,5 +1,6 @@
 use super::{
-    LINE_WINDOW_BYTES, UTF8_BOM, assert_same_lines, python, recorded_by_line, streaming_by_line,
+    LINE_WINDOW_BYTES, UTF8_BOM, assert_python_splits, assert_same_lines, python, recorded_by_line,
+    streaming_by_line,
 };
 
 fn assert_python_boundaries(parts: &[(&[u8], Option<python::Boundary>)]) {
@@ -93,21 +94,20 @@ fn python_boundaries_keep_adjacent_quotes_distinct() {
 }
 
 #[test]
-fn python_observer_does_not_certify_an_escaped_triple_quote() {
-    use python::Boundary::{LiteralEnd, QuoteContextLost, QuoteStart};
+fn python_escaped_triple_quotes_stay_inside_the_literal() {
+    use python::Boundary::{LiteralEnd, QuoteStart};
     let source = include_bytes!("../../../../tests/fixtures/python-escaped-triple-quote.py");
-    for split in 0..=source.len() {
-        let chunks = [&source[..split], &source[split..]];
-        for window in [1, 3, LINE_WINDOW_BYTES] {
-            let (_, sink) = recorded_by_line("python", window, &chunks);
-            let prefix: Vec<_> = sink.python_boundaries.into_iter().take(2).collect();
-            assert_eq!(prefix, [(QuoteStart, 4..7), (QuoteContextLost, 13..13)]);
-        }
-    }
+    assert_python_boundary_splits(source, &[(QuoteStart, 4..7), (LiteralEnd, 33..36)], |_| true);
+    assert_python_splits(source, b"ccc#");
     assert_python_boundaries(&[
         (b"\"\"\"", Some(QuoteStart)),
         (b"two backslashes \\\\", None),
         (b"\"\"\"", Some(LiteralEnd)),
+    ]);
+    assert_python_boundaries(&[
+        (b"'''", Some(QuoteStart)),
+        (b"escaped quote \\'", None),
+        (b"'''", Some(LiteralEnd)),
     ]);
 }
 
@@ -167,19 +167,59 @@ fn python_boundaries_report_quotes_whose_end_was_never_verified() {
     use python::Boundary::{QuoteContextLost, QuoteStart};
     assert_python_boundaries(&[
         (b"'", Some(QuoteStart)),
-        (b"not closed", None),
+        (b"not closed\\\\", None),
         (b"", Some(QuoteContextLost)),
         (b"\r\n", None),
         (b"\"\"\"", Some(QuoteStart)),
         (b"also not closed\r\n", None),
         (b"", Some(QuoteContextLost)),
     ]);
-    // The ordinary short-string counter drops its mode at the physical newline.
-    // A continued Python literal needs explicit loss until the counter models it.
     assert_python_boundaries(&[
         (b"'", Some(QuoteStart)),
         (b"continued\\", None),
         (b"", Some(QuoteContextLost)),
-        (b"\r\n# still literal in Python'", None),
     ]);
+}
+
+#[test]
+fn python_continued_short_literal_reports_loss_at_eof() {
+    use python::Boundary::{QuoteContextLost, QuoteStart};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for quote in [b"'".as_slice(), b"\""] {
+            let parts = [
+                (quote, Some(QuoteStart)),
+                (b"before\\".as_slice(), None),
+                (ending, None),
+                (b"".as_slice(), Some(QuoteContextLost)),
+            ];
+            assert_python_boundaries(&parts);
+            let source: Vec<_> =
+                parts.iter().flat_map(|&(bytes, _)| bytes.iter().copied()).collect();
+            assert_python_splits(&source, b"c");
+        }
+    }
+}
+
+#[test]
+fn python_continued_short_literals_preserve_quotes_and_code_counts() {
+    use python::Boundary::{LiteralEnd, QuoteStart};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for prefix in [b"".as_slice(), b"r", b"b", b"br", b"rb", b"u"] {
+            let parts = [
+                (prefix, None),
+                (b"'", Some(QuoteStart)),
+                (b"before\\", None),
+                (ending, None),
+                (b"# literal", None),
+                (b"'", Some(LiteralEnd)),
+                (ending, None),
+                (b"# real comment", None),
+                (ending, None),
+            ];
+            assert_python_boundaries(&parts);
+            let source: Vec<_> =
+                parts.iter().flat_map(|&(bytes, _)| bytes.iter().copied()).collect();
+            assert_python_splits(&source, b"cc#");
+        }
+    }
 }

@@ -10,3 +10,5 @@ literal_end	64	65
 raw_bytes_start	79	82
 literal_end	85	86
 literal_end	87	90
+quote_start	103	104
+literal_end	121	122

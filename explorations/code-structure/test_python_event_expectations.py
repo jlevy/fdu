@@ -114,6 +114,12 @@ class PythonEventExpectations(unittest.TestCase):
             native_literal_boundaries(source), [("quote_start", 4, 7), ("literal_end", 33, 36)]
         )
 
+    def test_continued_short_literal_without_a_close_is_unterminated(self):
+        for quote in (b"'", b'"'):
+            for ending in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(quote=quote, ending=ending), self.assertRaises(SyntaxError):
+                    ast.parse(quote + b"before\\" + ending)
+
     def test_continuations_and_suite_boundaries(self):
         events = tokens(CONTINUATIONS.encode())
         self.assertEqual([event.start[0] for event in events if event.type == tokenize.NL], [2, 3])

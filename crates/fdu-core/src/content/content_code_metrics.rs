@@ -11,7 +11,7 @@ mod python;
 /// longest token a piece cannot yet decide, never the line (fdu-1zb6).
 const LINE_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 5).
+/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 6).
 ///
 /// The counter retains parser state, the per-line facts the classifier reads, and a
 /// bounded window of the current line: a line is classified in pieces as it arrives,
@@ -176,8 +176,8 @@ struct LineScan {
     /// backslash, which the whole-line classifier read when the string opened and a
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
-    /// The Python observer cannot certify a triple-quote close after an odd run of
-    /// backslashes. The parity survives compaction and resets at the next line.
+    /// An odd run of backslashes protects the next byte in a Python triple-quoted
+    /// literal. This survives compaction and resets at the next line.
     python_triple_escape: bool,
     /// The last character scanned in normal state was part of a Lean identifier, or a
     /// `.` that continues one, so a `'` here is a prime, as in `h'`, and an `r` cannot
@@ -452,7 +452,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
         }
         if S::ENABLED
             && self.syntax.language == Language::Python
-            && matches!(self.state, State::TripleQuoted { .. })
+            && matches!(self.state, State::Quoted { .. } | State::TripleQuoted { .. })
         {
             self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
         }
@@ -479,6 +479,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
             {
                 self.state =
                     State::Quoted { quote: b'"', escaped: false, multiline: false, doubled: false };
+            }
+            State::Quoted { multiline: false, escaped, .. }
+                if self.syntax.language == Language::Python && has_line_ending && *escaped =>
+            {
+                // The backslash protects the physical newline. The next byte still
+                // belongs to the literal, and it has no pending escape.
+                *escaped = false;
             }
             State::Quoted { multiline: false, .. } | State::Regex { .. } => {
                 if S::ENABLED && self.syntax.language == Language::Python {
@@ -839,13 +846,16 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             State::TripleQuoted { quote, width } => {
                 line.code = true;
+                if (line.python_triple_escape || rest[0] == b'\\')
+                    && syntax.language == Language::Python
+                {
+                    line.python_triple_escape = !line.python_triple_escape;
+                    index += 1;
+                    continue;
+                }
                 if rest.len() >= width && rest[..width].iter().all(|b| *b == quote) {
                     if S::ENABLED && syntax.language == Language::Python {
-                        if line.python_triple_escape {
-                            sink.python_boundary(python::Boundary::QuoteContextLost, 0);
-                        } else {
-                            sink.python_boundary(python::Boundary::LiteralEnd, width);
-                        }
+                        sink.python_boundary(python::Boundary::LiteralEnd, width);
                     }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
@@ -855,9 +865,6 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 } else if !final_piece && rest.len() < width && rest.iter().all(|b| *b == quote) {
                     break;
                 } else {
-                    if S::ENABLED && syntax.language == Language::Python {
-                        line.python_triple_escape = rest[0] == b'\\' && !line.python_triple_escape;
-                    }
                     index += 1;
                 }
             }
@@ -1266,7 +1273,6 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                     }
                     if rest.starts_with(&[byte, byte, byte]) {
                         if S::ENABLED && syntax.language == Language::Python {
-                            line.python_triple_escape = false;
                             sink.python_boundary(python::Boundary::QuoteStart, 3);
                         }
                         line.code = true;
@@ -2321,6 +2327,32 @@ mod tests {
         by_line
     }
 
+    const MIXED_CONTINUED_QUOTE: &[u8] = b"const char *t = \"open\\\n\n";
+
+    fn mixed_corpus_reference(language: &str, source: &[u8]) -> Vec<MetricValues> {
+        let mut expected = whole_by_line(language, source);
+        if language == "python"
+            && let Some(at) = source
+                .windows(MIXED_CONTINUED_QUOTE.len())
+                .position(|bytes| bytes == MIXED_CONTINUED_QUOTE)
+        {
+            // The first terminator is escaped. The old reference counts the next
+            // empty physical line as blank, but it begins inside the literal.
+            // Its unescaped terminator loses context, so later line classes agree.
+            let blank_start = at + MIXED_CONTINUED_QUOTE.len() - 1;
+            let blank_index = whole_by_line(language, &source[..blank_start]).len();
+            assert_eq!(
+                expected[blank_index].code_blank_lines,
+                expected[blank_index - 1].code_blank_lines + 1
+            );
+            for line in &mut expected[blank_index..] {
+                line.code_blank_lines -= 1;
+                line.code_lines += 1;
+            }
+        }
+        expected
+    }
+
     /// The streaming and the reference metrics agree after every line, not only in total:
     /// the metrics are cumulative, so a code line counted as a comment cannot be hidden by
     /// a comment line counted as code later. A disagreement names its first line.
@@ -2559,7 +2591,7 @@ mod tests {
         let sources = [everything(), long_tokens(), Vec::new(), UTF8_BOM.to_vec()];
         for language in LANGUAGES {
             for source in &sources {
-                let baseline = whole_by_line(language, source);
+                let baseline = mixed_corpus_reference(language, source);
                 let (_, expected) = recorded_by_line(language, LINE_WINDOW_BYTES, &[source]);
                 assert_eq!(expected.source, *source, "{language}: source bytes");
                 for window in [1, 3, LINE_WINDOW_BYTES] {
@@ -2833,8 +2865,7 @@ mod tests {
             b"let ch = 'a'; // char\n",
             b"const char *s = \"spliced \\\n",
             b"// continued\";\n",
-            b"const char *t = \"open\\\n",
-            b"\n",
+            MIXED_CONTINUED_QUOTE,
             b"/-- doc -/ def h' (x'' : Nat) := '\"' -- c\n",
             b"/- outer /- inner -/ still -/ /--/ doc\n",
             b"-/ def s := s!\"{x} -- not\n",
@@ -2899,7 +2930,7 @@ mod tests {
         let sources = [everything(), long_tokens(), both];
         for language in LANGUAGES {
             for source in &sources {
-                let expected = whole_by_line(language, source);
+                let expected = mixed_corpus_reference(language, source);
                 for window in [1, 2, 3, 5, 7, 16, 61, 4096, LINE_WINDOW_BYTES] {
                     let (actual, _) = streaming_by_line(language, window, &[source]);
                     assert_same_lines(&actual, &expected, &format!("{language}: window {window}"));
