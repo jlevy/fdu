@@ -31,22 +31,23 @@ This is a transition step, not the end state.
 
 - `vendor/vidtk` is a Git submodule of `https://github.com/jlevy/vidtk.git`. Its
   committed revision selects the source fdu builds.
-- `package.json` depends on `file:vendor/vidtk`, and `.npmrc` sets `install-links`, so
-  `npm ci` copies the build into `node_modules` as a registry install would, and
-  `package-lock.json` records vidtk and the same runtime dependencies the published
-  package will have.
+- `package.json` installs `vidtk-cli` from `file:vendor/vidtk`, and `.npmrc` sets
+  `install-links`, so `npm ci` copies the build into `node_modules` as a registry
+  install would, and `package-lock.json` records `vidtk-cli` and the same runtime
+  dependencies the published package will have.
 - The Makefile builds the submodule before installing: `npm ci --ignore-scripts` from
   vidtk’s own `package-lock.json`, then `npm run build`. It checks the submodule out if
   it is missing, and never resets one that is checked out.
   Changes to TypeScript sources rebuild the CLI. Changes to packaged files, including
   schemas, guides, and stage pages, refresh the installed copy.
   CI builds the submodule before running the demo checks.
-- `supply-chain-policy.json` lists vidtk under `firstParty` with `vendored` and
+- `supply-chain-policy.json` lists `vidtk-cli` under `firstParty` with `vendored` and
   `source`, and `make supply-chain` accepts a `file:` source only for such an entry
-  whose submodule `.gitmodules` declares at that path and URL. It then verifies the
-  submodule’s own lockfile as strictly as fdu’s: integrity, tarball, and release age for
-  every package. `make npm-audit` audits vidtk’s runtime dependencies; its development
-  tools are installed only to build it, and their advisories are fixed in vidtk.
+  whose submodule `.gitmodules` declares at that path and URL and whose checkout matches
+  the staged gitlink. It then verifies the submodule’s own lockfile as strictly as fdu’s:
+  integrity, tarball, and release age for every package.
+  `make npm-audit` audits vidtk’s runtime dependencies; its development tools are
+  installed only to build it, and their advisories are fixed in vidtk.
 
 ### The Working Loop
 
@@ -54,9 +55,10 @@ Test vidtk fixes in the submodule, then pin the reviewed upstream commit in fdu:
 
 1. Make and test the fix in vidtk and merge its pull request in `jlevy/vidtk`.
 2. In fdu, fetch that commit in `vendor/vidtk` and check it out there.
+   Stage the pin with `git add vendor/vidtk` before validating it.
 3. If the new package changes its bin entry, dependencies, or Node requirement, refresh
    fdu’s lock with
-   `npm install --package-lock-only --ignore-scripts --save-dev vidtk@file:vendor/vidtk`.
+   `npm install --package-lock-only --ignore-scripts --save-dev vidtk-cli@file:vendor/vidtk`.
 4. Run `make supply-chain demo-check npm-audit`, remake the affected demos with
    `make demo`, then commit the gitlink and any lockfile change together.
 
@@ -64,12 +66,12 @@ Test vidtk fixes in the submodule, then pin the reviewed upstream commit in fdu:
 
 Once vidtk is published to npm and its CI is green (bead `fdu-zt2x`):
 
-1. Replace the `vidtk` file dependency with `"vidtk-cli": "<version>"` in
+1. Replace the `vidtk-cli` file dependency with `"vidtk-cli": "<version>"` in
    `package.json`. The installed command is still `vidtk`. Delete the `install-links`
    line from `.npmrc`, then run `npm install --package-lock-only --ignore-scripts`.
 2. Remove the submodule (`git submodule deinit -f vendor/vidtk`, then
-   `git rm vendor/vidtk`). Rename the npm `firstParty` entry to `vidtk-cli` and remove
-   `vendored` and `source` from that entry.
+   `git rm vendor/vidtk`). Remove `vendored` and `source` from the `vidtk-cli` npm
+   `firstParty` entry.
 3. Remove the Makefile’s `VIDTK_DIR` rules and its vendored audit, and CI’s
    `submodules: true` and build steps.
 4. Run `make supply-chain npm-audit demo-check` and `make demo`, and delete this
