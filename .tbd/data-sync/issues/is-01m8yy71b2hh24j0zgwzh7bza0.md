@@ -5,7 +5,7 @@ title: Stream scanner-ready Python names and punctuation
 kind: task
 status: in_progress
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -19,7 +19,7 @@ parent_id: is-01m8yffqk35b52fx94drgjgccw
 hold: null
 hold_until: null
 created_at: 2026-12-03T21:50:50.720Z
-updated_at: 2026-12-03T22:23:03.429Z
+updated_at: 2026-12-03T23:20:00.082Z
 started_at: 2026-12-03T22:12:38.197Z
 ---
 Produce bounded Python names and punctuation from the shared classifier’s committed code fragments and literal transitions. Keep half-open offsets in the original bytes and distinguish statement code from replacement expressions. Combine ordinary-string prefixes with their following quote only at a verified token boundary. Keep soft keywords as names until the scanner has statement context.
@@ -35,3 +35,5 @@ Tentative Unicode policy for that slice: pin identifier classification to the sa
 Use numeric states to avoid false operators inside .125e-2 and false names inside 0xCA_FE. Preserve the second dot in 12..real as the attribute operator. A bounded spelling cap must retain the full span and indicate incomplete identification.
 
 The external-scratch Rust interval prototype matched the pinned CPython start and continuation classifications at all 1,114,112 code-point positions. Classification bitmap SHA-256 9f40c2d1d6da73889efd15982c55dc4ede677584a07bf0aa8908c9124c7fdb72. This confirms the representation can match. It leaves scanner integration and paired performance open.
+
+Draft #279 at ca4f32f593dec4e19a561ff3be907d23b3510100 assembles bounded Python token spans over committed lexer fragments. Native checks cover the 99-span boundary fixture and 238 spans from a byte-identical FDU rollup example. Astra A1 and A2 were corrected and follow-up review passed. The observer is instantiated by tests until the structure analyzer adopts it. Hosted Rust and CI verification are underway. https://github.com/jlevy/fdu/pull/279

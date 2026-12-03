@@ -5,14 +5,14 @@ title: Diagnose intermittent macOS handoff failures on external scratch
 kind: bug
 status: in_progress
 priority: 3
-version: 4
+version: 5
 delegate: codex@spud10
 labels: []
 dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-12-03T22:38:31.270Z
-updated_at: 2026-12-03T22:44:41.501Z
+updated_at: 2026-12-03T23:20:03.131Z
 started_at: 2026-12-03T22:43:14.921Z
 ---
 On the reviewed #277 commit 1edb68662f2979915e89ec15f29208467a497c39, the macOS local handoff passed the all-build-features test suite, CLI goldens, docs and performance evidence checks. The library-only test build hit an incremental-object copy error. Disabling incremental compilation recovered the compile.
@@ -30,3 +30,5 @@ A separate seven-byte temporary-file probe on the same external scratch used the
 The local continuation passed dependency audit, structure fixtures, Ruff, BasedPyright and 117 Python tests with one expected skip. It was stopped at the Python concurrency build after the storage diagnosis and restored the original checkout. Keep the integrated local handoff open until it can run on healthy scratch. Hosted CI passed all 21 jobs on #277 and #278.
 
 The all-build-features test binary which had passed the same FIFO test inside the original exact-pin suite also reproduced the timeout in isolation under the same scratch conditions. The trial took 21.91 seconds. This confirms the late failure is observable with both compile configurations.
+
+A focused compilation of the new Python replay reproduced a low-CPU uninterruptible rustc wait on the same external scratch, observed at 3m55s. The local run was stopped. Hosted builds and local lightweight native checks continued.

@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 9
+version: 10
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,7 @@ parent_id: is-01m8x2g7xndnecanw9j1yazjq7
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-03T22:44:41.226Z
+updated_at: 2026-12-03T23:20:04.134Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -32,3 +32,5 @@ Full local make check on ba3fd283 completed. Before retrying, a second host chec
 After the full local make check passed at 9a1e8795, the two steady host intervals still showed 52.81% and 38.55% CPU busy, above the 25% preflight limit, with backup and background build activity. AC power and no thermal warning were observed. No timed samples were taken in this preflight. The same registered binaries and corpus are available for a quiet retry.
 
 After the exact-pin local build was stopped for the reproducible scratch storage stalls in fdu-at80, a fresh bare-metal preflight reported 32.17% and 32.41% busy in steady intervals, with backupd active. The 25% threshold was exceeded. No FDU performance samples were taken and the registered probes, corpus and acceptance criterion still apply.
+
+A fresh preflight after the focused local compiler was stopped showed steady intervals of 38.09% and 19.62% CPU busy, with the first displayed sample at 23.05%. The steady interval above 25% and the recurring scratch stall precluded quiet measurement. No performance samples taken.
