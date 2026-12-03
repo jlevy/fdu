@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -25,7 +25,9 @@ import {
   validateExceptions,
   validateFirstParty,
   validateRustToolchainPins,
+  validatePolicy,
   validateVendoredNpm,
+  verifyVendoredGitlink,
   selectShellFiles,
   shellFilesUnder,
   validateSupplyChainTestLists,
@@ -1310,6 +1312,47 @@ test("a vendored first-party entry names its submodule and repository", () => {
   validateFirstParty([VENDORED]);
   assert.throws(() => validateFirstParty([{ ...VENDORED, vendored: "elsewhere/kit" }]), /must be vendor\/kit/);
   assert.throws(() => validateFirstParty([{ ...VENDORED, source: "git@github.com:owner/kit" }]), /https URL/);
+});
+
+test("the checked-in first-party policy matches its npm lock and declared submodules", async () => {
+  const root = new URL("../", import.meta.url);
+  const read = (file) => readFile(new URL(file, root), "utf8");
+  const policy = JSON.parse(await read("supply-chain-policy.json"));
+  validatePolicy(policy);
+  const badPolicy = { ...policy, firstParty: [{ ...VENDORED, vendored: "vendor/wrong" }] };
+  assert.throws(() => validatePolicy(badPolicy), /must be vendor\/kit/);
+  const entries = parseNpmVendored(await read("package-lock.json"));
+  const paths = validateVendoredNpm(entries, policy.firstParty, await read(".gitmodules"));
+  assert.deepEqual(paths, policy.firstParty.filter((entry) => entry.vendored).map((entry) => entry.vendored));
+});
+
+test("approved package and repository names may differ, but the vendored path uses the repository name", () => {
+  const renamed = { ...VENDORED, name: "kit-cli" };
+  validateFirstParty([renamed]);
+  for (const vendored of ["vendor/kit-cli", "vendor/../kit", "vendor/kit/subdir"]) {
+    assert.throws(() => validateFirstParty([{ ...renamed, vendored }]), /must be vendor\/kit/);
+  }
+});
+
+test("a vendored checkout must match the commit actually pinned in the index", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "fdu-pinned-submodule-"));
+  const directory = "vendor/kit";
+  const checkout = path.join(root, directory);
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+  try {
+    git(root, "init", "--quiet");
+    await mkdir(checkout, { recursive: true });
+    git(checkout, "init", "--quiet");
+    git(checkout, "commit", "--quiet", "--allow-empty", "-m", "pinned");
+    assert.throws(() => verifyVendoredGitlink(root, directory), /pinned Git submodule/);
+    const pinned = git(checkout, "rev-parse", "HEAD").trim();
+    git(root, "update-index", "--add", "--cacheinfo", `160000,${pinned},${directory}`);
+    verifyVendoredGitlink(root, directory);
+    git(checkout, "commit", "--quiet", "--allow-empty", "-m", "different");
+    assert.throws(() => verifyVendoredGitlink(root, directory), /differs from its pinned gitlink/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("an npm source outside the registry fails unless it is a vendored first-party submodule", () => {

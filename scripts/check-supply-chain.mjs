@@ -87,11 +87,15 @@ export function validateFirstParty(firstParty) {
     // a release is pending. It names the submodule and the repository it comes from, which
     // .gitmodules must match, and its own lockfile is then verified like this one.
     if ("vendored" in entry || "source" in entry) {
-      if (entry.ecosystem !== "npm" || entry.vendored !== `vendor/${entry.name}`) {
-        fail(`firstParty ${entry.name}.vendored must be vendor/${entry.name}, for an npm package`);
-      }
-      if (typeof entry.source !== "string" || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\.git$/.test(entry.source)) {
+      const repository = typeof entry.source === "string" &&
+        /^https:\/\/github\.com\/[a-zA-Z0-9-]+\/([a-zA-Z0-9_-][a-zA-Z0-9._-]*)\.git$/.exec(entry.source);
+      if (!repository) {
         fail(`firstParty ${entry.name}.source must be the https URL of its GitHub repository`);
+      }
+      // npm package names can differ from repository names. The GitHub repository
+      // basename determines the single permitted direct child of vendor/.
+      if (entry.ecosystem !== "npm" || entry.vendored !== `vendor/${repository[1]}`) {
+        fail(`firstParty ${entry.name}.vendored must be vendor/${repository[1]}, for an npm package`);
       }
     }
   }
@@ -143,6 +147,20 @@ export function validateVendoredNpm(vendored, firstParty, gitmodulesText) {
     }
     return entry.vendored;
   });
+}
+
+//: Read the index, including a newly staged submodule update. A .gitmodules
+// declaration on its own does not pin a Git object.
+export function verifyVendoredGitlink(root, directory) {
+  const record = execFileSync("git", ["ls-files", "--stage", "-z", "--", directory], { cwd: root, encoding: "utf8" });
+  const [mode, revision, stageAndPath] = record.split(" ");
+  if (mode !== "160000" || !/^[0-9a-f]{40}$/.test(revision) || stageAndPath !== `0\t${directory}\0`) {
+    fail(`${directory} must be a pinned Git submodule in the index`);
+  }
+  const checkout = execFileSync("git", ["rev-parse", "HEAD"], { cwd: path.join(root, directory), encoding: "utf8" }).trim();
+  if (revision !== checkout) {
+    fail(`${directory} checkout ${checkout} differs from its pinned gitlink ${revision}`);
+  }
 }
 
 export function assertAged(item, now, minimumAgeDays, exceptions, firstParty = []) {
@@ -1467,11 +1485,12 @@ async function verifyBootstrap(policy, root, context) {
   }
 }
 
-function validatePolicy(policy) {
+export function validatePolicy(policy) {
   if (policy.schema !== 1 || !Number.isInteger(policy.minimumAgeDays) || policy.minimumAgeDays < 14) {
     fail("supply-chain policy must use schema 1 and a minimum age of at least 14 days");
   }
   validateExceptions(policy.exceptions);
+  validateFirstParty(policy.firstParty ?? []);
   if (
     !Array.isArray(policy.bootstrap?.npm) ||
     !Array.isArray(policy.bootstrap?.githubReleases) ||
@@ -1510,6 +1529,7 @@ async function main() {
     throw error;
   });
   for (const directory of validateVendoredNpm(parseNpmVendored(npmText), context.firstParty, gitmodulesText)) {
+    verifyVendoredGitlink(ROOT, directory);
     const lockPath = path.join(ROOT, directory, "package-lock.json");
     const vendoredText = await readFile(lockPath, "utf8").catch((error) => {
       throw new Error(`${directory}/package-lock.json is missing; check out submodules first`, { cause: error });
