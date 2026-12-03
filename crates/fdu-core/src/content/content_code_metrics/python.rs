@@ -3,7 +3,7 @@
 use super::{LexicalContext, leading_utf8_character};
 
 /// The Python 3.12 tokenizer's f-string mode-stack bound (`MAXFSTRINGLEVEL`).
-/// See CPython v3.12.13, `Parser/tokenizer.h` and `Parser/tokenizer.c`.
+/// See `CPython` v3.12.13, `Parser/tokenizer.h` and `Parser/tokenizer.c`.
 const FSTRING_LEVELS: usize = 150;
 /// The same tokenizer's global grouping bound (`MAXLEVEL`), including field braces.
 const GROUPING_LEVELS: usize = 200;
