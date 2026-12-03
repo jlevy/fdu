@@ -1,0 +1,109 @@
+{
+  "status": "pending_production_scanner",
+  "source": "typescript.ts",
+  "language": "typescript",
+  "case": "overload_folding_and_named_function_nesting",
+  "evidence_source": "handwritten_from_scanner_plan",
+  "syntax_evidence": "oxc_parser_0.95.0",
+  "entities": [
+    {
+      "id": "overloaded",
+      "kind": "function",
+      "name": "𐐀name",
+      "parent": null,
+      "span": [
+        77,
+        313
+      ],
+      "lines": [
+        2,
+        10
+      ],
+      "name_at": [
+        2,
+        16
+      ],
+      "overloads": 2
+    },
+    {
+      "id": "inner",
+      "kind": "function",
+      "name": "inner",
+      "parent": "overloaded",
+      "span": [
+        228,
+        264
+      ],
+      "lines": [
+        5,
+        7
+      ],
+      "name_at": [
+        5,
+        11
+      ]
+    },
+    {
+      "id": "arrow",
+      "kind": "function",
+      "name": "arrow",
+      "parent": null,
+      "span": [
+        315,
+        361
+      ],
+      "lines": [
+        12,
+        12
+      ],
+      "name_at": [
+        12,
+        13
+      ]
+    },
+    {
+      "id": "count",
+      "kind": "variable",
+      "name": "count",
+      "parent": null,
+      "span": [
+        362,
+        385
+      ],
+      "lines": [
+        13,
+        13
+      ],
+      "name_at": [
+        13,
+        13
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "text": "𐐀name",
+      "at": [
+        3,
+        16
+      ],
+      "reason": "The second overload signature folds into the first function entity."
+    },
+    {
+      "text": "𐐀name",
+      "at": [
+        4,
+        16
+      ],
+      "reason": "The implementation folds into the same entity; overloads counts the two signatures."
+    },
+    {
+      "text": "local",
+      "at": [
+        8,
+        8
+      ],
+      "reason": "A local value bound to an arrow function is outside the entity model."
+    }
+  ]
+}
