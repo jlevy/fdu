@@ -1,0 +1,174 @@
+{
+  "status": "pending_production_scanner",
+  "source": "python-hazards.py",
+  "language": "python",
+  "case": "pep701_continuation_match_and_type_checking",
+  "evidence_source": "handwritten_from_scanner_plan",
+  "syntax_evidence": "stdlib_ast_python_3.12_or_newer",
+  "entities": [
+    {
+      "id": "text",
+      "kind": "variable",
+      "name": "text",
+      "parent": null,
+      "span": [
+        146,
+        183
+      ],
+      "lines": [
+        5,
+        5
+      ],
+      "name_at": [
+        5,
+        0
+      ]
+    },
+    {
+      "id": "rendered",
+      "kind": "variable",
+      "name": "rendered",
+      "parent": null,
+      "span": [
+        184,
+        248
+      ],
+      "lines": [
+        6,
+        6
+      ],
+      "name_at": [
+        6,
+        0
+      ]
+    },
+    {
+      "id": "continued",
+      "kind": "variable",
+      "name": "continued",
+      "parent": null,
+      "span": [
+        249,
+        272
+      ],
+      "lines": [
+        7,
+        8
+      ],
+      "name_at": [
+        7,
+        0
+      ]
+    },
+    {
+      "id": "match",
+      "kind": "variable",
+      "name": "match",
+      "parent": null,
+      "span": [
+        273,
+        282
+      ],
+      "lines": [
+        9,
+        9
+      ],
+      "name_at": [
+        9,
+        0
+      ]
+    },
+    {
+      "id": "type_only",
+      "kind": "class",
+      "name": "TypeOnly",
+      "parent": null,
+      "span": [
+        306,
+        334
+      ],
+      "lines": [
+        12,
+        13
+      ],
+      "name_at": [
+        12,
+        10
+      ]
+    },
+    {
+      "id": "inspect",
+      "kind": "function",
+      "name": "inspect_match",
+      "parent": null,
+      "span": [
+        337,
+        556
+      ],
+      "lines": [
+        16,
+        23
+      ],
+      "name_at": [
+        16,
+        4
+      ]
+    },
+    {
+      "id": "actual",
+      "kind": "function",
+      "name": "actual_in_case",
+      "parent": "inspect",
+      "span": [
+        448,
+        502
+      ],
+      "lines": [
+        19,
+        20
+      ],
+      "name_at": [
+        19,
+        16
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "text": "FakePythonComment",
+      "at": [
+        4,
+        6
+      ],
+      "lexical_context": "comment",
+      "reason": "A comment contains a fake def statement."
+    },
+    {
+      "text": "FakePythonString",
+      "at": [
+        5,
+        14
+      ],
+      "lexical_context": "string",
+      "reason": "A string contains a fake class statement."
+    },
+    {
+      "text": "FakePythonFString",
+      "at": [
+        6,
+        28
+      ],
+      "lexical_context": "string",
+      "reason": "A PEP 701 same-quote f-string expression contains a string, not a def."
+    },
+    {
+      "text": "FakePythonPattern",
+      "at": [
+        18,
+        27
+      ],
+      "lexical_context": "string",
+      "reason": "A match pattern string contains a fake def statement."
+    }
+  ]
+}
