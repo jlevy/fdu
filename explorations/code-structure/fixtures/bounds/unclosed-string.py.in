@@ -1,0 +1,7 @@
+# The apparent second declaration remains inside an unterminated string.
+def before():
+    pass
+
+text = """
+def apparent():
+    pass

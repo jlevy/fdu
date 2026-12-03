@@ -1,0 +1,61 @@
+{
+  "status": "pending_production_scanner",
+  "cases": {
+    "symbol_records": {
+      "source": "identities.py",
+      "limit": 2,
+      "outcome": "truncated",
+      "tally": {"facet": "entities", "precision": "exact", "count": 3},
+      "retained_names": ["alpha", "beta"]
+    },
+    "reference_records": {
+      "source": "annotations.py",
+      "limit": 2,
+      "outcome": "truncated",
+      "tally": {"facet": "distinct_type_references", "precision": "exact", "count": 3},
+      "retained_references": {"Alpha": 2, "Beta": 1}
+    },
+    "signature_bytes": {
+      "source": "text.py",
+      "limit": 8,
+      "outcome": "truncated",
+      "tally": {"facet": "entities", "precision": "exact", "count": 1},
+      "retained_names": ["decode"]
+    },
+    "doc_bytes": {
+      "source": "text.py",
+      "limit": 3,
+      "outcome": "truncated",
+      "tally": {"facet": "entities", "precision": "exact", "count": 1},
+      "retained_names": ["decode"]
+    },
+    "identity_entries": {
+      "source": "identities.py",
+      "limit": 2,
+      "outcome": "capped",
+      "tally": {"facet": "entities", "precision": "lower_bound", "count": 2},
+      "retained_names": ["alpha", "beta"]
+    },
+    "indentation_levels": {
+      "source": "nesting.py",
+      "limit": 2,
+      "outcome": "capped",
+      "tally": {"facet": "entities", "precision": "lower_bound", "count": 1},
+      "retained_names": ["before"]
+    },
+    "pending_header_bytes": {
+      "source": "arrow-header.ts",
+      "limit": 24,
+      "outcome": "capped",
+      "tally": {"facet": "functions", "precision": "lower_bound", "count": 0},
+      "excluded_names": ["longArrow"]
+    },
+    "lost_string_context": {
+      "source": "unclosed-string.py.in",
+      "outcome": "unreliable",
+      "tally": {"facet": "functions", "precision": "trusted_prefix", "count": 1},
+      "trusted_names": ["before"],
+      "excluded_names": ["apparent"]
+    }
+  }
+}
