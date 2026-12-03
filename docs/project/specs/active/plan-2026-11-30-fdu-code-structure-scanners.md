@@ -1677,6 +1677,8 @@ or relationship kind need a separate composition contract.
 | Register two declaration owners or two owners for the same dialect and relationship kind | Return a registration error before extraction starts. |
 | Emit an unclaimed record or repeat an admitted entity key or occurrence identity | Refuse the producer result and preserve incomplete dependent coverage. Counts never include the duplicate. |
 | Shuffle concurrent file completion while crossing a per-file record cap | Keep the same records, tallies and coverage. The result agrees with the serial order. |
+| Give a file an entity cap of one. The outer declaration starts first and closes last, after a nested declaration. Repeat with enough nested declarations to reach the separate protective limits. | Retain the outer declaration in the fully recognized case. Both entities count and coverage records omitted detail. In the protective-limit case, return the applicable lower bound without exceeding the pending-state limits. |
+| Give a file an edge cap of one and configure two owners of distinct relationship kinds. Vary which finishes first, including finishing the second registered owner first. | Retain the first occurrence in canonical producer and source order. Both occurrences count on complete recognition, coverage records omitted detail, and pending records stay within the working limits. |
 | Restore a warm cache result and repeat the request | Retain one copy of the producer’s facts and occurrence counts. |
 | Change an owner, a relevant target declaration table or its configuration | Invalidate the affected dependent results. Check that unrelated line and word sets still hit. |
 
