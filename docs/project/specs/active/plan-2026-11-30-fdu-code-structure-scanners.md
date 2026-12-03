@@ -1432,8 +1432,8 @@ The standard check regenerates the labels from the committed evidence and checks
 against the generated table without fetching or rerunning the corpora.
 Replay the identity-mismatch cases from
 `explorations/code-structure/test_accuracy_identity.py` through the production label
-generator when it is built (`fdu-sx04`). The accuracy target fails when a threshold is
-missed:
+generator in the accuracy harness (`fdu-mxr2`). The accuracy target fails when a
+threshold is missed:
 
 - 99% recall and precision for every type and callable kind (`class`, `interface`,
   `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`,
