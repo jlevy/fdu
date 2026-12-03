@@ -960,6 +960,11 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   `blank_lines`, `nonblank_lines`, `raw_words`, `code_lines`, `comment_lines`,
   `code_blank_lines`, `paragraphs`, and `visible_words`. A metric that no file of the
   population measured is null, never zero, as `sort_value` is.
+- **Measurement coverage.** An analyzed measure carries `coverage` by enabled analyzer
+  unit. Each unit records `measured_files`, `missing_records`, and its sparse outcome
+  counts. This applies to both populations, type shares, and the exact type remainder.
+  Partial sums and pooled word estimates describe their measured subset.
+  Metadata-only type mixtures omit the coverage map.
 - **Pooled estimates beside them.** `estimates` maps the same populations to
   `logical_words`, `visible_logical_words`, and `document_words` under words analysis.
   They do not partition, so they are not measures.
@@ -993,10 +998,10 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   methods, and `TreeNode` gains `classification`. One box rather than three keeps a flat
   row at the 192 bytes its size test pins, so a listing that measures nothing pays no
   memory for the fields.
-  The new types (`RowMeasures`, `RowMetrics`, `Measure`, `RowEstimates`, `Estimate`,
-  `TypeMix`, `TypeShare`, `TypeOthers`) are `#[non_exhaustive]` and built only by the
-  engine, since layer 4 adds entity tallies to them.
-  `MetricDef` gains `rollup` and becomes non-exhaustive.
+  The new types (`RowMeasures`, `RowMetrics`, `Measure`, `MeasureCoverage`,
+  `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, `TypeOthers`) are
+  `#[non_exhaustive]` and built only by the engine, since layer 4 adds entity tallies to
+  them. `MetricDef` gains `rollup` and becomes non-exhaustive.
   `Selection::type_mix` and `ReadSpec::type_mix` are new.
   Python mirrors each as a frozen dataclass, a `Measure`’s content metrics in a `values`
   mapping, so a later metric needs no new attribute.

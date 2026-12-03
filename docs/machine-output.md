@@ -202,9 +202,9 @@ Outcomes plus missing records account for every regular file in that population;
 measured files include `analyzed` and `text_only`. A file with no current record counts
 as missing for each enabled unit.
 For example, two source files, only one valid UTF-8, can have `code_lines: 7` with
-`coverage.code: {measured_files: 1, missing_records: 0, outcomes: {analyzed: 1,
-invalid_utf8: 1}}`. The sum remains useful, and its coverage shows the omitted
-contribution even when display bounds hide that file.
+`coverage.code: {measured_files: 1, missing_records: 0, outcomes: {analyzed: 1, invalid_utf8: 1}}`.
+The sum remains useful, and its coverage shows the omitted contribution even when
+display bounds hide that file.
 Metadata-only type mixes omit `coverage`.
 
 `estimates` maps the same populations to `logical_words`, `visible_logical_words`, and
