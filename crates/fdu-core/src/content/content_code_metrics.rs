@@ -19,6 +19,73 @@ const LINE_WINDOW_BYTES: usize = 64 * 1024;
 /// and unterminated-final-line contract as the basic analyzer.
 #[derive(Debug)]
 pub struct CodeAccumulator {
+    machine: CodeMachine<EmptySink>,
+}
+
+/// The classifier owns all lexical decisions; a sink only observes committed bytes.
+///
+/// This is a fragment seam, not a complete token API: identifiers and operators in
+/// normal code are not tokenized, heredoc headers include their unscanned tail, and
+/// fragments can be split by line windows. A consumer must not feed state back into
+/// the classifier. Scanner-ready token boundaries are a separate change (fdu-xwit).
+/// Each source byte is delivered once, in order, by the time the machine finishes;
+/// undecided bytes remain buffered until their existing classifier decision commits.
+trait ClassifierSink {
+    /// Keep observation-only work out of the empty-sink instantiation.
+    const ENABLED: bool;
+
+    fn fragment(&mut self, context: LexicalContext, bytes: &[u8]);
+}
+
+#[derive(Debug)]
+struct EmptySink;
+
+impl ClassifierSink for EmptySink {
+    const ENABLED: bool = false;
+
+    fn fragment(&mut self, _context: LexicalContext, _bytes: &[u8]) {}
+}
+
+/// Context assigned by an existing classifier decision, including its delimiters.
+///
+/// Adjacent fragments with the same context can be coalesced without changing their
+/// meaning. Line-ending fragments preserve the original CR, LF, or CRLF bytes (a
+/// CRLF may arrive as two fragments); they do not describe the surrounding state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LexicalContext {
+    Code,
+    Whitespace,
+    Comment,
+    String,
+    EscapedIdentifier,
+    Regex,
+    HeredocHeader,
+    HeredocBody,
+    Bom,
+    LineEnding,
+}
+
+impl LexicalContext {
+    fn for_state(state: &State, language: Language) -> Self {
+        match state {
+            State::Normal => Self::Code,
+            State::BlockComment { .. } | State::RubyBlock => Self::Comment,
+            State::Delimited { .. } if language == Language::Lean => Self::EscapedIdentifier,
+            State::Quoted { .. }
+            | State::TripleQuoted { .. }
+            | State::RustRaw { .. }
+            | State::Delimited { .. }
+            | State::RubyPercent { .. } => Self::String,
+            State::Regex { .. } => Self::Regex,
+            State::Heredoc { .. } => Self::HeredocBody,
+        }
+    }
+}
+
+/// The private sink-hosting machine keeps the public counter concrete.
+#[derive(Debug)]
+struct CodeMachine<S> {
+    sink: S,
     syntax: Syntax,
     state: State,
     /// Bytes of the current line not yet classified.
@@ -263,14 +330,43 @@ impl CodeAccumulator {
     /// Create a counter for one stable file-type ID, or return `None` when
     /// `code-sloc-v1` does not claim that language.
     pub fn for_type(file_type: &str) -> Option<Self> {
-        Self::with_window_bytes(file_type, LINE_WINDOW_BYTES)
+        Some(Self { machine: CodeMachine::new(file_type, LINE_WINDOW_BYTES, EmptySink)? })
     }
 
-    /// [`Self::for_type`] with the window a line grows to before a piece is classified.
+    /// Consume an arbitrary byte chunk.
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.machine.push(chunk);
+    }
+
+    /// Finish an unterminated final line and return its additive metrics.
+    pub fn finish(mut self) -> MetricValues {
+        self.machine.finish_unterminated();
+        self.machine.metrics
+    }
+
+    #[cfg(test)]
     fn with_window_bytes(file_type: &str, window_bytes: usize) -> Option<Self> {
+        Some(Self { machine: CodeMachine::new(file_type, window_bytes, EmptySink)? })
+    }
+
+    #[cfg(test)]
+    fn peak_window(&self) -> usize {
+        self.machine.peak_window
+    }
+
+    #[cfg(test)]
+    fn finish_by_line(mut self) -> (MetricValues, Vec<MetricValues>) {
+        self.machine.finish_unterminated();
+        (self.machine.metrics, self.machine.by_line)
+    }
+}
+
+impl<S: ClassifierSink> CodeMachine<S> {
+    fn new(file_type: &str, window_bytes: usize, sink: S) -> Option<Self> {
         let syntax = Syntax::for_type(file_type)?;
         let window_bytes = window_bytes.max(1);
         Some(Self {
+            sink,
             syntax,
             state: State::Normal,
             window: Vec::new(),
@@ -290,21 +386,25 @@ impl CodeAccumulator {
         })
     }
 
-    /// Consume an arbitrary byte chunk.
-    pub fn push(&mut self, chunk: &[u8]) {
+    fn push(&mut self, chunk: &[u8]) {
         for &byte in chunk {
             if self.previous_cr {
                 self.previous_cr = false;
                 if byte == b'\n' {
+                    self.fragment(LexicalContext::LineEnding, b"\n");
                     continue;
                 }
             }
             match byte {
                 b'\r' => {
                     self.finish_line();
+                    self.fragment(LexicalContext::LineEnding, b"\r");
                     self.previous_cr = true;
                 }
-                b'\n' => self.finish_line(),
+                b'\n' => {
+                    self.finish_line();
+                    self.fragment(LexicalContext::LineEnding, b"\n");
+                }
                 _ => {
                     self.window.push(byte);
                     if self.window.len() >= self.next_scan_at {
@@ -315,30 +415,19 @@ impl CodeAccumulator {
         }
     }
 
-    /// Finish an unterminated final line and return its additive metrics.
-    pub fn finish(mut self) -> MetricValues {
-        self.finish_unterminated();
-        self.metrics
-    }
-
     fn finish_unterminated(&mut self) {
         let bom_only = self.consumed == 0 && self.window == UTF8_BOM;
         if self.consumed + self.window.len() > 0 && !bom_only {
             self.finish_line();
+        } else if bom_only && S::ENABLED {
+            self.sink.fragment(LexicalContext::Bom, &self.window);
         }
     }
 
-    /// The largest window the accumulator has held, in bytes.
-    #[cfg(test)]
-    fn peak_window(&self) -> usize {
-        self.peak_window
-    }
-
-    /// [`Self::finish`], with the metrics as they stood after each line finished.
-    #[cfg(test)]
-    fn finish_by_line(mut self) -> (MetricValues, Vec<MetricValues>) {
-        self.finish_unterminated();
-        (self.metrics, self.by_line)
+    fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
+        if S::ENABLED {
+            self.sink.fragment(context, bytes);
+        }
     }
 
     fn finish_line(&mut self) {
@@ -395,6 +484,14 @@ impl CodeAccumulator {
             return;
         }
         if self.line.rest_ignored {
+            if S::ENABLED {
+                let context = if matches!(self.state, State::Heredoc { .. }) {
+                    LexicalContext::HeredocHeader
+                } else {
+                    LexicalContext::Comment
+                };
+                self.sink.fragment(context, &self.window);
+            }
             self.drop_window();
         } else if self.line.heredoc.is_some() {
             self.probe_heredoc(final_piece);
@@ -402,25 +499,9 @@ impl CodeAccumulator {
             // Lean's scan is its own instance of the loop, so no other language pays for
             // the identifier tracking only Lean reads.
             let piece = if self.syntax.language == Language::Lean {
-                scan_piece::<true>(
-                    self.syntax,
-                    &mut self.state,
-                    &mut self.javascript,
-                    &mut self.shell,
-                    &mut self.line,
-                    &self.window,
-                    final_piece,
-                )
+                scan_piece::<true, S>(self, final_piece)
             } else {
-                scan_piece::<false>(
-                    self.syntax,
-                    &mut self.state,
-                    &mut self.javascript,
-                    &mut self.shell,
-                    &mut self.line,
-                    &self.window,
-                    final_piece,
-                )
+                scan_piece::<false, S>(self, final_piece)
             };
             let stalled = piece.consumed == 0 && !final_piece;
             self.drop_consumed(piece.consumed);
@@ -483,6 +564,7 @@ impl CodeAccumulator {
         }
         if self.window.starts_with(UTF8_BOM) {
             self.line.bom = true;
+            self.fragment(LexicalContext::Bom, UTF8_BOM);
             self.drop_consumed(UTF8_BOM.len());
         }
         true
@@ -522,6 +604,9 @@ impl CodeAccumulator {
                 || (php && probe.candidate.strip_suffix(b";") == Some(terminator.as_slice())))
         {
             self.state = State::Normal;
+        }
+        if S::ENABLED {
+            self.sink.fragment(LexicalContext::HeredocBody, &self.window);
         }
         self.drop_window();
     }
@@ -606,24 +691,31 @@ fn heredoc_could_continue(language: Language, rest: &[u8]) -> bool {
 /// `LEAN` is whether `syntax` is Lean's. Its sites, and the identifier flag only they
 /// read, are compiled out of every other language's instance: a language's counter pays
 /// for its own lexer and no other's.
-fn scan_piece<const LEAN: bool>(
-    syntax: Syntax,
-    state: &mut State,
-    javascript: &mut JavaScriptContext,
-    shell: &mut ShellContext,
-    line: &mut LineScan,
-    window: &[u8],
+fn scan_piece<const LEAN: bool, S: ClassifierSink>(
+    machine: &mut CodeMachine<S>,
     final_piece: bool,
 ) -> PieceScan {
-    // Only the dispatch in `CodeAccumulator::scan` keeps these equal; a caller that
+    let CodeMachine { syntax, state, javascript, shell, line, window, sink, .. } = machine;
+    let syntax = *syntax;
+    let window = window.as_slice();
+    // Only the dispatch in `CodeMachine::scan` keeps these equal; a caller that
     // paired them wrongly would run one language's file through another's lexer.
     debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     let mut index = 0;
     let mut rest_ignored = false;
+    let mut fragment_start = 0;
+    let mut context = LexicalContext::Code;
     // Whether a site needing `need` bytes must wait for them.
     let short = |index: usize, need: usize| !final_piece && window.len() - index < need;
 
     'scan: while index < window.len() {
+        if S::ENABLED {
+            if index > fragment_start {
+                sink.fragment(context, &window[fragment_start..index]);
+                fragment_start = index;
+            }
+            context = LexicalContext::for_state(state, syntax.language);
+        }
         let rest = &window[index..];
         if let State::Delimited { close } = state {
             line.code = true;
@@ -771,6 +863,7 @@ fn scan_piece<const LEAN: bool>(
             State::Normal => {
                 let byte = rest[0];
                 if byte.is_ascii_whitespace() {
+                    context = LexicalContext::Whitespace;
                     line.whitespace_boundary = true;
                     if LEAN {
                         line.identifier = false;
@@ -791,6 +884,7 @@ fn scan_piece<const LEAN: bool>(
                     if let Some((character, width)) = leading_utf8_character(rest)
                         && super::content_basic_metrics::is_content_whitespace(character)
                     {
+                        context = LexicalContext::Whitespace;
                         line.whitespace_boundary = true;
                         if LEAN {
                             line.identifier = false;
@@ -805,6 +899,7 @@ fn scan_piece<const LEAN: bool>(
                         line.code = true;
                         if rest.starts_with(LEAN_ESCAPE_OPEN) {
                             line.identifier = false;
+                            context = LexicalContext::EscapedIdentifier;
                             *state = State::Delimited { close: LEAN_ESCAPE_CLOSE.to_vec() };
                             index += LEAN_ESCAPE_OPEN.len();
                             continue;
@@ -825,6 +920,7 @@ fn scan_piece<const LEAN: bool>(
                                 break;
                             }
                             if let Some(width) = lean_character_literal(rest) {
+                                context = LexicalContext::String;
                                 line.code = true;
                                 index += width;
                                 continue;
@@ -892,6 +988,7 @@ fn scan_piece<const LEAN: bool>(
                     if !rest.starts_with(b"//") && !rest.starts_with(b"/*") {
                         line.code = true;
                         line.whitespace_boundary = false;
+                        context = LexicalContext::Regex;
                         *state = State::Regex { escaped: false, in_class: false };
                         index += 1;
                         continue;
@@ -903,6 +1000,7 @@ fn scan_piece<const LEAN: bool>(
                     .iter()
                     .any(|marker| rest.starts_with(marker) && marker_admitted)
                 {
+                    context = LexicalContext::Comment;
                     line.comment = true;
                     rest_ignored = true;
                     index = window.len();
@@ -935,6 +1033,7 @@ fn scan_piece<const LEAN: bool>(
                         if LEAN {
                             line.identifier = false;
                         }
+                        context = LexicalContext::Comment;
                         *state = State::BlockComment { depth: 1 };
                         index += block.open.len() + usize::from(skipped);
                         continue;
@@ -949,6 +1048,7 @@ fn scan_piece<const LEAN: bool>(
                     if let Some((hashes, consumed)) = rust_raw_open(rest) {
                         line.code = true;
                         line.whitespace_boundary = false;
+                        context = LexicalContext::String;
                         *state = State::RustRaw { hashes };
                         index += consumed;
                         continue;
@@ -960,6 +1060,7 @@ fn scan_piece<const LEAN: bool>(
                 if syntax.language == Language::Cpp {
                     if let Some((close, consumed)) = cpp_raw_open(rest) {
                         line.code = true;
+                        context = LexicalContext::String;
                         *state = State::Delimited { close };
                         index += consumed;
                         continue;
@@ -971,6 +1072,7 @@ fn scan_piece<const LEAN: bool>(
                 if syntax.language == Language::Sql {
                     if let Some((close, consumed)) = sql_dollar_open(rest) {
                         line.code = true;
+                        context = LexicalContext::String;
                         *state = State::Delimited { close };
                         index += consumed;
                         continue;
@@ -982,6 +1084,7 @@ fn scan_piece<const LEAN: bool>(
                 if syntax.language == Language::Ruby {
                     if let Some((open, close, consumed)) = ruby_percent_open(rest) {
                         line.code = true;
+                        context = LexicalContext::String;
                         *state = State::RubyPercent { open, close, depth: 1 };
                         index += consumed;
                         continue;
@@ -998,6 +1101,7 @@ fn scan_piece<const LEAN: bool>(
                     }
                     if let Some((terminator, indent, php)) = heredoc_open(syntax.language, rest) {
                         line.code = true;
+                        context = LexicalContext::HeredocHeader;
                         *state = State::Heredoc { terminator, indent, php };
                         rest_ignored = true;
                         index = window.len();
@@ -1007,6 +1111,7 @@ fn scan_piece<const LEAN: bool>(
                 if syntax.language == Language::CSharp {
                     if rest.starts_with(b"@\"") {
                         line.code = true;
+                        context = LexicalContext::String;
                         *state = State::Quoted {
                             quote: b'"',
                             escaped: false,
@@ -1032,6 +1137,7 @@ fn scan_piece<const LEAN: bool>(
                         }
                         line.code = true;
                         let width = if syntax.language == Language::CSharp { run } else { 3 };
+                        context = LexicalContext::String;
                         *state = State::TripleQuoted { quote: b'"', width };
                         index += width;
                         continue;
@@ -1044,6 +1150,7 @@ fn scan_piece<const LEAN: bool>(
                     if rest.starts_with(&[byte, byte, byte]) {
                         line.code = true;
                         line.whitespace_boundary = false;
+                        context = LexicalContext::String;
                         *state = State::TripleQuoted { quote: byte, width: 3 };
                         index += 3;
                         continue;
@@ -1075,6 +1182,7 @@ fn scan_piece<const LEAN: bool>(
                             syntax.language,
                             Language::Ruby | Language::Shell | Language::Sql
                         );
+                    context = LexicalContext::String;
                     *state = State::Quoted {
                         quote: byte,
                         escaped: false,
@@ -1184,6 +1292,9 @@ fn scan_piece<const LEAN: bool>(
         }
     }
 
+    if S::ENABLED && index > fragment_start {
+        sink.fragment(context, &window[fragment_start..index]);
+    }
     PieceScan { consumed: index, rest_ignored }
 }
 
@@ -2099,6 +2210,200 @@ mod tests {
         "sql",
         "lean",
     ];
+
+    /// An observing consumer assigns offsets by counting the original bytes, including
+    /// BOMs and line endings, without the empty machine carrying an offset counter.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct RecordingSink {
+        source: Vec<u8>,
+        fragments: Vec<(LexicalContext, std::ops::Range<usize>)>,
+    }
+
+    impl ClassifierSink for RecordingSink {
+        const ENABLED: bool = true;
+
+        fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
+            if bytes.is_empty() {
+                return;
+            }
+            let start = self.source.len();
+            self.source.extend_from_slice(bytes);
+            let end = self.source.len();
+            if let Some((previous, span)) = self.fragments.last_mut()
+                && *previous == context
+            {
+                span.end = end;
+            } else {
+                self.fragments.push((context, start..end));
+            }
+        }
+    }
+
+    fn recorded_by_line(
+        language: &str,
+        window: usize,
+        chunks: &[&[u8]],
+    ) -> (Vec<MetricValues>, RecordingSink) {
+        let mut machine = CodeMachine::new(language, window, RecordingSink::default())
+            .expect("supported language");
+        for chunk in chunks {
+            machine.push(chunk);
+        }
+        machine.finish_unterminated();
+        assert_eq!(machine.by_line.last().copied().unwrap_or_default(), machine.metrics);
+        (machine.by_line, machine.sink)
+    }
+
+    #[test]
+    fn committed_fragments_keep_context_delimiters_and_original_byte_offsets() {
+        use LexicalContext::{
+            Bom, Code, Comment, EscapedIdentifier, HeredocBody, HeredocHeader, LineEnding, Regex,
+            String, Whitespace,
+        };
+        assert_fragments(
+            "rust",
+            &[
+                (Bom, UTF8_BOM),
+                (Code, b"let"),
+                (Whitespace, b" "),
+                (Code, b"s="),
+                (String, b"r#\"/* literal */\"#"),
+                (Code, b";"),
+                (Whitespace, b" "),
+                (Comment, b"/* outer /* inner */ end */"),
+                (LineEnding, b"\r\n"),
+                (Comment, b"// tail"),
+                (LineEnding, b"\r"),
+                (Whitespace, "　".as_bytes()),
+                (Code, b"x"),
+            ],
+        );
+        assert_fragments(
+            "javascript",
+            &[
+                (Code, b"return"),
+                (Whitespace, b" "),
+                (Regex, b"/[/*]/"),
+                (Code, b";"),
+                (LineEnding, b"\n"),
+            ],
+        );
+        assert_fragments(
+            "shell",
+            &[
+                (Code, b"cat"),
+                (Whitespace, b" "),
+                (HeredocHeader, b"<<-'END' # tail"),
+                (LineEnding, b"\n"),
+                (HeredocBody, b"\tbody"),
+                (LineEnding, b"\r\n"),
+                (HeredocBody, b"\tEND"),
+                (LineEnding, b"\n"),
+                (Comment, b"# end"),
+            ],
+        );
+        assert_fragments(
+            "lean",
+            &[
+                (Code, b"def"),
+                (Whitespace, b" "),
+                (EscapedIdentifier, "«a -- b»".as_bytes()),
+                (Whitespace, b" "),
+                (Code, b":="),
+                (Whitespace, b" "),
+                (String, "'α'".as_bytes()),
+                (LineEnding, b"\n"),
+            ],
+        );
+        assert_fragments(
+            "ruby",
+            &[
+                (Comment, b"=begin"),
+                (LineEnding, b"\n"),
+                (Comment, b"body"),
+                (LineEnding, b"\n"),
+                (Comment, b"=end"),
+                (LineEnding, b"\n"),
+                (Code, b"x"),
+            ],
+        );
+    }
+
+    fn assert_fragments(language: &str, parts: &[(LexicalContext, &[u8])]) {
+        let mut expected = RecordingSink::default();
+        for &(context, bytes) in parts {
+            expected.fragment(context, bytes);
+        }
+        let baseline = whole_by_line(language, &expected.source);
+        for split in 0..=expected.source.len() {
+            let chunks = [&expected.source[..split], &expected.source[split..]];
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (lines, actual) = recorded_by_line(language, window, &chunks);
+                assert_same_lines(&lines, &baseline, "hand-classified fragments");
+                assert_eq!(actual, expected, "{language}: split {split}, window {window}");
+            }
+        }
+    }
+
+    /// Each built-in language uses its existing whole-line classifier as the count
+    /// oracle. The observing and empty machines also agree after every line, and
+    /// coalesced contexts and their source-byte offsets survive every two-way split.
+    #[test]
+    fn observing_and_empty_sinks_preserve_built_in_lexing_at_every_byte_split() {
+        let cases: [(&str, &[u8]); 16] = [
+            ("rust", b"/* a /* b */ c */ r##\"// raw\"##; 'a; '\\'';\n// end"),
+            ("javascript", b"if (x) /[/*]/.test(x); x / y; `a\n// b`; // end\r\n"),
+            ("typescript", b"return /\\/x[/*]/; x.foo / y; \"//\"; // end\n"),
+            ("go", b"`raw\n// body` // end\n/* c */ 'x'\n"),
+            ("c", b"\"splice\\\n// body\"; // end\n'\\'' /* c */\r"),
+            ("cpp", b"R\"tag(// raw\n)tag\"; /* c */ '\\'' // end\n"),
+            ("csharp", b"@\"a\"\"// body\n\"; \"\"\"\"raw\n// body\n\"\"\"\"; // end\n"),
+            ("java", b"\"\"\"raw\n// body\n\"\"\"; '\\''; // end\n"),
+            ("kotlin", b"/* a /* b */ c */ \"\"\"raw\n// body\"\"\"; // end\n"),
+            ("swift", b"/* a /* b */ c */ \"\"\"raw\n// body\"\"\"; // end\n"),
+            ("php", b"$s = <<<END // header\n// body\nEND;\n# end\n"),
+            ("python", b"x = '''raw\n# body''' # end\r\n\"escaped\\\"\"\n"),
+            ("ruby", b"=begin\nbody\n=end\nx=%q{a{b}#c}; x <<~END # header\n END\n"),
+            ("shell", b"x=$((1<<2)); foo#bar;# end\ncat <<-'END' # header\n\tbody\n\tEND\n"),
+            ("sql", b"$tag$-- body\n$tag$; 'it''s'; -- end\n"),
+            ("lean", "def «a -- b» := 'α' ++ r#\"/- body\"# /- c /- d -/ -/\n-- end".as_bytes()),
+        ];
+        assert_eq!(cases.map(|(language, _)| language), LANGUAGES);
+        for (language, source) in cases {
+            let baseline = whole_by_line(language, source);
+            let (_, expected) = recorded_by_line(language, LINE_WINDOW_BYTES, &[source]);
+            assert_eq!(expected.source, source, "{language}: every source byte is delivered");
+            for split in 0..=source.len() {
+                let chunks = [&source[..split], &source[split..]];
+                for window in [1, 3, LINE_WINDOW_BYTES] {
+                    let label = format!("{language}: split {split}, window {window}");
+                    let (empty, _) = streaming_by_line(language, window, &chunks);
+                    let (observed, actual) = recorded_by_line(language, window, &chunks);
+                    assert_same_lines(&empty, &baseline, &label);
+                    assert_same_lines(&observed, &baseline, &label);
+                    assert_eq!(actual, expected, "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn observing_sink_preserves_the_complete_counter_corpus_and_eof_bytes() {
+        let sources = [everything(), long_tokens(), Vec::new(), UTF8_BOM.to_vec()];
+        for language in LANGUAGES {
+            for source in &sources {
+                let baseline = whole_by_line(language, source);
+                let (_, expected) = recorded_by_line(language, LINE_WINDOW_BYTES, &[source]);
+                assert_eq!(expected.source, *source, "{language}: source bytes");
+                for window in [1, 3, LINE_WINDOW_BYTES] {
+                    let chunks: Vec<&[u8]> = source.chunks(17).collect();
+                    let (observed, actual) = recorded_by_line(language, window, &chunks);
+                    assert_same_lines(&observed, &baseline, language);
+                    assert_eq!(actual, expected, "{language}: window {window}");
+                }
+            }
+        }
+    }
 
     /// Every construct the classifier knows, in one source fed to every language: what a
     /// construct means to a language the reference decides, and the streaming scan has
