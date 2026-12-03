@@ -3,10 +3,11 @@ type: is
 id: is-01m8q1w3b40gpyej8z0r9htgzd
 title: Structure accuracy harness (tier 3) and speed budget (tier 4)
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 17
+version: 18
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: claude-code@spud10
 labels:
   - structure
 dependencies:
@@ -17,8 +18,11 @@ dependencies:
   - type: blocks
     target: is-01m8q1v9mm7d15kzg61f3rfs1s
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
+hold: null
+hold_until: null
 created_at: 2026-11-30T20:20:51.167Z
-updated_at: 2026-12-02T00:29:06.821Z
+updated_at: 2026-12-03T03:22:58.189Z
+started_at: 2026-12-03T03:22:58.189Z
 ---
 Layer 5 of the plan: tiers 3 and 4 of its Testing Strategy (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md). It grades the Python scanner from fdu-7osi, whose accuracy facets read unmeasured until this lands, and each later scanner. Its results become the accuracy table compiled into code-structure-v1's analyzer entry: per language and facet (entities, in_file_edges, imports, cross_file_edges), complete at target, partial below it, unmeasured where no oracle has graded it.
 

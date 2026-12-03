@@ -3,10 +3,11 @@ type: is
 id: is-01m8r2wr8mmtbk9qp4y1jqg7vy
 title: "Graph view and symbols preset: nodes, containment, in-file edges"
 kind: task
-status: open
+status: in_progress
 priority: 3
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: claude-code@spud10
 labels:
   - structure
 dependencies:
@@ -17,8 +18,11 @@ dependencies:
   - type: blocks
     target: is-01m8qbdbgeqndxjz34yt7wa2eg
 parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
+hold: null
+hold_until: null
 created_at: 2026-12-01T05:57:55.603Z
-updated_at: 2026-12-02T00:29:09.203Z
+updated_at: 2026-12-03T03:22:58.168Z
+started_at: 2026-12-03T03:22:58.168Z
 ---
 Layer 9 of the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, sections The Graph View, Coverage and Accuracy, Bounds and Defaults, and Requesting the Graph).
 
