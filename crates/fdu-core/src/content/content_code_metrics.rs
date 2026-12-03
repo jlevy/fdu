@@ -41,6 +41,8 @@ trait ClassifierSink {
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
     /// Zero width marks a line or input boundary, rather than a source delimiter.
+    /// `QuoteContextLost` marks an uncertain offset. Later transitions cannot
+    /// confirm new literals until the consumer independently regains context.
     fn python_boundary(&mut self, _boundary: python::Boundary, _width: usize) {}
 
     /// Subsequent context is opaque; an observer may retain only independently
@@ -174,6 +176,9 @@ struct LineScan {
     /// backslash, which the whole-line classifier read when the string opened and a
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
+    /// The Python observer cannot certify a triple-quote close after an odd run of
+    /// backslashes. The parity survives compaction and resets at the next line.
+    python_triple_escape: bool,
     /// The last character scanned in normal state was part of a Lean identifier, or a
     /// `.` that continues one, so a `'` here is a prime, as in `h'`, and an `r` cannot
     /// open a raw string. Only Lean's instance of the scan reads or writes it.
@@ -843,7 +848,11 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 line.code = true;
                 if rest.len() >= width && rest[..width].iter().all(|b| *b == quote) {
                     if S::ENABLED && syntax.language == Language::Python {
-                        sink.python_boundary(python::Boundary::LiteralEnd, width);
+                        if line.python_triple_escape {
+                            sink.python_boundary(python::Boundary::QuoteContextLost, 0);
+                        } else {
+                            sink.python_boundary(python::Boundary::LiteralEnd, width);
+                        }
                     }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
@@ -853,6 +862,9 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 } else if !final_piece && rest.len() < width && rest.iter().all(|b| *b == quote) {
                     break;
                 } else {
+                    if S::ENABLED && syntax.language == Language::Python {
+                        line.python_triple_escape = rest[0] == b'\\' && !line.python_triple_escape;
+                    }
                     index += 1;
                 }
             }
@@ -1261,6 +1273,7 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                     }
                     if rest.starts_with(&[byte, byte, byte]) {
                         if S::ENABLED && syntax.language == Language::Python {
+                            line.python_triple_escape = false;
                             sink.python_boundary(python::Boundary::QuoteStart, 3);
                         }
                         line.code = true;

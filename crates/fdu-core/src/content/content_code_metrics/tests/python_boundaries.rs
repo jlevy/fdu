@@ -94,6 +94,25 @@ fn python_boundaries_keep_adjacent_quotes_distinct() {
 }
 
 #[test]
+fn python_observer_does_not_certify_an_escaped_triple_quote() {
+    use python::Boundary::{LiteralEnd, QuoteContextLost, QuoteStart};
+    let source = include_bytes!("../../../../tests/fixtures/python-escaped-triple-quote.py");
+    for split in 0..=source.len() {
+        let chunks = [&source[..split], &source[split..]];
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let (_, sink) = recorded_by_line("python", window, &chunks);
+            let prefix: Vec<_> = sink.python_boundaries.into_iter().take(2).collect();
+            assert_eq!(prefix, [(QuoteStart, 4..7), (QuoteContextLost, 13..13)]);
+        }
+    }
+    assert_python_boundaries(&[
+        (b"\"\"\"", Some(QuoteStart)),
+        (b"two backslashes \\\\", None),
+        (b"\"\"\"", Some(LiteralEnd)),
+    ]);
+}
+
+#[test]
 fn python_boundaries_keep_nested_fstring_fields_and_literals() {
     use python::Boundary::{FieldEnd, FieldStart, FormatStart, LiteralEnd, LiteralStart};
     use python::StringKind::{Bytes, Formatted, RawFormatted};
