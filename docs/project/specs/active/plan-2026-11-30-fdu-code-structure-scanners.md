@@ -1124,19 +1124,21 @@ The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 
 ### Delivery Map
 
-Start with the lowest unfinished dependency in the table.
-The layer checklist below defines each implementation’s tests.
-The bead tracker records current status and ownership, and the
-[stack guide](https://github.com/jlevy/fdu/pull/247) carries the review order and
+The rows identify the work that can proceed independently and the dependencies that must
+be satisfied before building the next layer.
+The layer checklist below defines implementation tests.
+The semantic work is tracked under `fdu-0dc4`, with current status and ownership in its
+beads. The [stack guide](https://github.com/jlevy/fdu/pull/247) carries review order and
 evidence.
 
 | Work | PR boundary and status | Tracking |
 | --- | --- | --- |
 | Foundations | Research, Lean line counts, per-analyzer caching, differential validation, and report rows are implemented in open PRs #229, #239, #241, #244, and #247. Rust API extensibility is in draft #254. Finish the measurements and corpus checks below before making release claims. | `fdu-e1nf`, `fdu-l3eo`, `fdu-mla0`, `fdu-54v2`, `fdu-ew7q`, `fdu-m4ox` |
 | Draft graph acceptance | Draft #255 checks that an export can be joined and reconciled internally. The writer has its own delivery item. | `fdu-m0td`, `fdu-ijee` |
-| Scanner feasibility | Compare the isolated TypeScript prototype with oxc. Record the four languages’ fixture expectations and measure the empty-sink refactor before freezing the shared framework. Each experiment can be reviewed before the framework PR. | `fdu-s5dg`, `fdu-plbz`, `fdu-xwit`, `fdu-zhcm` |
-| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge, accuracy evidence keyed to actual input identities, and declaration and edge ownership. Record the reviewed scope and remaining later gates in a small approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n` |
-| Scanner implementation and measurement | Stack the isolated token sink and the Python scanner with retained structure records. Define qualification by kind and facet before building the accuracy harness, then use that harness to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-g7ua` |
+| Scanner feasibility evidence | The TypeScript probe has an oxc comparison in #258. Candidate fixture expectations are in #259, #262, #263 and #265. Carry the same expectations into production replay, byte-split and cross-surface tests. | `fdu-s5dg`, `fdu-plbz`, `fdu-7osi` |
+| Empty sink and shared lexer events | Isolate the private counting machine first. Verify scanner-facing boundaries and run the preregistered paired timing matrix before freezing the framework. The mechanical refactor, interface acceptance and timing have separate beads so one accepted result cannot stand in for the others. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
+| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge and ownership for declarations and edges. Draft #266 defines how effective analyzer inputs qualify accuracy evidence. The Rust content API and the empty-sink checks are also prerequisites for the small design approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
+| Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-rfl4` |
 | Batch export and adapters | Decide shared capture identity, inventory evidence, producer ownership, and the explicit export request. Then deliver the document and stream writer, followed by field projection and adapters. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee`, `fdu-1blp`, `fdu-gjdc` |
 | Metabrowser and later analysis | First evaluate row totals, type classification and partial coverage against the provider contract. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
@@ -1154,6 +1156,10 @@ The foundation evidence can move in parallel with the design:
   the hardened four-corpus gate.
   Keep evidence about file paths distinct from evidence that includes every directory in
   an inventory. `fdu-x189`, `fdu-54v2`, `fdu-c0hf`
+
+Run the paired timing work on a quiet host after builds and other local gates drain.
+The scanner approval, graph-export decisions, and corpus and performance evidence use
+their own beads even when one pull request carries related changes.
 
 ### Phase 1: Rows, Lean Lines, and Per-Analyzer Cache
 
@@ -1619,16 +1625,62 @@ revision that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
 The graph’s separate output contract can evolve independently of report rows.
 
-**Extractor registration.** Register built-in Rust extractors by supported inputs,
-producer identity and version, and output kinds.
-A producer receives bounded file input and writes entities, references and outcomes
-through the core record sink.
-Core owns file keys, record limits, merging, serialization and linking against the
-current inventory. Producers can emit distinct relationships for the same file, with
-their provenance preserved.
-Cache identity includes the producer version and declared inputs.
-Use the first language scanner to exercise the registration contract and keep runtime
-plugin loading for a later design.
+**Extractor registration.** The proposed contract (`fdu-jx8n`) gives each supported
+source dialect one declaration owner and each `(source dialect, relationship kind)` at
+most one relationship owner.
+Register built-in Rust extractors by their effective identity, declared inputs and
+ownership claims. Core validates missing or overlapping declaration claims and
+overlapping relationship claims before invoking an extractor.
+A dialect without a declaration scanner is unsupported by that analysis.
+An unclaimed relationship kind cannot yield a measured zero.
+
+The declaration owner supplies entity identity, parentage and counts.
+It also folds language-specific declarations such as TypeScript overloads.
+A relationship owner may refer to declarations, and it cannot add to or replace their
+inventory or counts.
+It supplies distinct source occurrences to the core record sink.
+An occurrence identity is scoped to the file, owner and relationship kind.
+It uses the source anchor and a stable within-anchor discriminator when the syntax
+admits more than one occurrence there.
+Core validates file and producer ownership, and it rejects conflicting entity records or
+a repeated occurrence identity in an admitted producer result.
+A repeated emission cannot add to a count.
+Restoring the already accepted result from cache installs one result for that file and
+producer. A failed owner records its failure and leaves dependent evidence incomplete.
+
+Core owns file keys, retention limits, output order and linking against the inventory.
+Apply limits in a fixed producer order and use stable source order within each owner’s
+logical record stream.
+A worker’s completion order cannot decide which records survive.
+Admission must remain bounded when a declaration needs a later closing token to finish
+its span.
+Reserve or rank by its stable source position before choosing the retained set.
+Sort retained records by the graph order for output, and spend link work in canonical
+file and reference order.
+Keeping these orders explicit gives the same bounded result when file workers are
+reordered or an accepted record set is restored.
+
+A declaration summary depends on its owner’s effective identity and declared inputs.
+A linked relationship also depends on its relationship owner, relevant target
+declaration evidence and configuration.
+Use those dependencies when accepting cached records or linked results.
+A changed owner invalidates the results it supplies and their consumers.
+Unrelated line and word records remain independently usable.
+
+Per-dialect ownership keeps counts attributable when multiple extractors handle the same
+file. Use the first language scanner to exercise registration.
+Runtime plugin loading and combining different interpretations of the same declaration
+or relationship kind need a separate composition contract.
+
+| Ownership test | Required result |
+| --- | --- |
+| Register two declaration owners or two owners for the same dialect and relationship kind | Return a registration error before extraction starts. |
+| Emit an unclaimed record or repeat an admitted entity key or occurrence identity | Refuse the producer result and preserve incomplete dependent coverage. Counts never include the duplicate. |
+| Shuffle concurrent file completion while crossing a per-file record cap | Keep the same records, tallies and coverage. The result agrees with the serial order. |
+| Give a file an entity cap of one. The outer declaration starts first and closes last, after a nested declaration. Repeat with enough nested declarations to reach the separate protective limits. | Retain the outer declaration in the fully recognized case. Both entities count and coverage records omitted detail. In the protective-limit case, return the applicable lower bound without exceeding the pending-state limits. |
+| Give a file an edge cap of one and configure two owners of distinct relationship kinds. Vary which finishes first, including finishing the second registered owner first. | Retain the first occurrence in canonical producer and source order. Both occurrences count on complete recognition, coverage records omitted detail, and pending records stay within the working limits. |
+| Restore a warm cache result and repeat the request | Retain one copy of the producer’s facts and occurrence counts. |
+| Change an owner, a relevant target declaration table or its configuration | Invalidate the affected dependent results. Check that unrelated line and word sets still hit. |
 
 Before freezing the interface, test report/extract parity across Rust, Python and CLI,
 including a small project with two same-name functions in different files, an ignored
