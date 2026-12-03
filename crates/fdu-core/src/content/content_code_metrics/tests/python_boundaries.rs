@@ -1,0 +1,166 @@
+use super::{
+    LINE_WINDOW_BYTES, UTF8_BOM, assert_same_lines, python, recorded_by_line, streaming_by_line,
+};
+
+fn assert_python_boundaries(parts: &[(&[u8], Option<python::Boundary>)]) {
+    let mut source = Vec::new();
+    let mut expected = Vec::new();
+    for &(bytes, boundary) in parts {
+        let start = source.len();
+        source.extend_from_slice(bytes);
+        if let Some(boundary) = boundary {
+            expected.push((boundary, start..source.len()));
+        }
+    }
+    assert_python_boundary_splits(&source, &expected, |_| true);
+}
+
+fn assert_python_boundary_splits(
+    source: &[u8],
+    expected: &[(python::Boundary, std::ops::Range<usize>)],
+    keep: impl Fn(python::Boundary) -> bool,
+) {
+    for split in 0..=source.len() {
+        let chunks = [&source[..split], &source[split..]];
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let (empty, _) = streaming_by_line("python", window, &chunks);
+            let (observed, sink) = recorded_by_line("python", window, &chunks);
+            let label = format!("Python boundaries: split {split}, window {window}");
+            assert_eq!(sink.source, source, "{label}");
+            let boundaries: Vec<_> = sink
+                .python_boundaries
+                .into_iter()
+                .filter(|&(boundary, _)| keep(boundary))
+                .collect();
+            assert_eq!(boundaries, expected, "{label}");
+            assert_same_lines(&observed, &empty, &label);
+        }
+    }
+}
+
+#[test]
+fn python_literal_boundaries_match_the_cpython_fixture() {
+    use python::Boundary::{LiteralEnd, LiteralStart, QuoteStart};
+    use python::StringKind::{Formatted, RawBytes, RawFormatted};
+    let source = include_bytes!("../../../../tests/fixtures/python-literal-boundaries.py");
+    let native = include_str!("../../../../tests/fixtures/python-literal-boundaries.tsv");
+    let expected: Vec<_> = native
+        .lines()
+        .map(|line| {
+            let mut columns = line.split('\t');
+            let boundary = match columns.next().expect("boundary kind") {
+                "quote_start" => QuoteStart,
+                "literal_end" => LiteralEnd,
+                "formatted_start" => LiteralStart(Formatted),
+                "raw_formatted_start" => LiteralStart(RawFormatted),
+                "raw_bytes_start" => LiteralStart(RawBytes),
+                kind => panic!("unexpected boundary kind {kind}"),
+            };
+            let start = columns.next().expect("start column").parse().expect("byte offset");
+            let end = columns.next().expect("end column").parse().expect("byte offset");
+            assert!(columns.next().is_none());
+            (boundary, start..end)
+        })
+        .collect();
+    assert_python_boundary_splits(source, &expected, |boundary| {
+        matches!(boundary, QuoteStart | LiteralStart(_) | LiteralEnd)
+    });
+}
+
+#[test]
+fn python_boundaries_keep_adjacent_quotes_distinct() {
+    use python::Boundary::{LiteralEnd, QuoteStart};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        assert_python_boundaries(&[
+            (UTF8_BOM, None),
+            ("café = ".as_bytes(), None),
+            (b"'", Some(QuoteStart)),
+            (b"text", None),
+            (b"'", Some(LiteralEnd)),
+            (b"'", Some(QuoteStart)),
+            (b"extra", None),
+            (b"'", Some(LiteralEnd)),
+            (b" r", None),
+            (b"\"\"\"", Some(QuoteStart)),
+            (ending, None),
+            (b"# literal", None),
+            (ending, None),
+            (b"\"\"\"", Some(LiteralEnd)),
+            (b" # real comment", None),
+            (ending, None),
+        ]);
+    }
+}
+
+#[test]
+fn python_boundaries_keep_nested_fstring_fields_and_literals() {
+    use python::Boundary::{FieldEnd, FieldStart, FormatStart, LiteralEnd, LiteralStart};
+    use python::StringKind::{Bytes, Formatted, RawFormatted};
+    assert_python_boundaries(&[
+        (UTF8_BOM, None),
+        ("café = ".as_bytes(), None),
+        (b"rf\"\"\"", Some(LiteralStart(RawFormatted))),
+        (b"{{literal}} ", None),
+        (b"{", Some(FieldStart)),
+        (b"f\"", Some(LiteralStart(Formatted))),
+        (b"{", Some(FieldStart)),
+        (b"value", None),
+        (b"}", Some(FieldEnd)),
+        (b"\"", Some(LiteralEnd)),
+        (b"!s", None),
+        (b":", Some(FormatStart)),
+        (b">", None),
+        (b"{", Some(FieldStart)),
+        (b"width", None),
+        (b"}", Some(FieldEnd)),
+        (b"}", Some(FieldEnd)),
+        (b" ", None),
+        (b"{", Some(FieldStart)),
+        (b"b'", Some(LiteralStart(Bytes))),
+        (b"\\N{", None),
+        (b"'", Some(LiteralEnd)),
+        (b"}", Some(FieldEnd)),
+        (b"\"\"\"", Some(LiteralEnd)),
+    ]);
+}
+
+#[test]
+fn python_boundaries_mark_when_short_format_text_resumes_the_expression() {
+    use python::Boundary::{
+        FieldEnd, FieldStart, FormatResume, FormatStart, LiteralEnd, LiteralStart,
+    };
+    use python::StringKind::Formatted;
+    assert_python_boundaries(&[
+        (b"f\"", Some(LiteralStart(Formatted))),
+        (b"{", Some(FieldStart)),
+        (b"value", None),
+        (b":", Some(FormatStart)),
+        (b"fmt", None),
+        (b"", Some(FormatResume)),
+        (b"\r\n# comment\r\n", None),
+        (b"}", Some(FieldEnd)),
+        (b"\"", Some(LiteralEnd)),
+    ]);
+}
+
+#[test]
+fn python_boundaries_report_quotes_whose_end_was_never_verified() {
+    use python::Boundary::{QuoteContextLost, QuoteStart};
+    assert_python_boundaries(&[
+        (b"'", Some(QuoteStart)),
+        (b"not closed", None),
+        (b"", Some(QuoteContextLost)),
+        (b"\r\n", None),
+        (b"\"\"\"", Some(QuoteStart)),
+        (b"also not closed\r\n", None),
+        (b"", Some(QuoteContextLost)),
+    ]);
+    // The ordinary short-string counter drops its mode at the physical newline.
+    // A continued Python literal needs explicit loss until the counter models it.
+    assert_python_boundaries(&[
+        (b"'", Some(QuoteStart)),
+        (b"continued\\", None),
+        (b"", Some(QuoteContextLost)),
+        (b"\r\n# still literal in Python'", None),
+    ]);
+}
