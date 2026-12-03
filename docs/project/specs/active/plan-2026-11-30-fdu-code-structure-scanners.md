@@ -1254,8 +1254,8 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   `inputs` and `accuracy` ([coverage and accuracy](#coverage-and-accuracy)). The report
   compatibility decision for each released shape follows the
   [version rubric](../../guides/release-process.md#machine-output-schema-versions).
-- **Command line.** Retain `--analyze=all` for lines, code and words; add
-  `--analyze=metrics` as an alias for the same normalized request and default views.
+- **Command line.** Retain `--analyze=all` for lines, code and words.
+  Add `--analyze=metrics` as an alias for the same normalized request and default views.
   `--analyze=graph` selects structure, which `symbols` and `imports` also imply.
   A bare `--view=graph` uses the metadata index.
   Selection gains `--entity-kind`, `--edges`, `--resolution`, and `--entity-depth`. The
@@ -1787,11 +1787,10 @@ Acceptance (`fdu-25n3`) requires equal normalized requests, default views, rende
 answers, cache identities and work counters through Rust, the command line and Python,
 before and after an explicit graph request.
 
-The isolated empty-sink comparison (`fdu-7oxa`) does not establish ordinary-path
-noninferiority for the full delivery, which needs its own comparison.
-The historical warm-cache regression was measured on an earlier implementation; current
-paired evidence under `fdu-j5jh` must establish the present sidecar cost before claiming
-no ordinary-path regressions for the full delivery.
+The registered empty-sink comparison (`fdu-7oxa`) isolates the observer seam.
+Measure the full delivery separately (`fdu-i15j`). The initial warm-cache regression
+predates the positional join.
+The current sidecar implementation needs paired evidence (`fdu-j5jh`).
 
 - A warm `--analyze=graph` run reads no file, and touching one file rescans exactly that
   file. Compared by `key`, not by `id` (ids are positions, so a changed entity count
@@ -1905,7 +1904,7 @@ when each choice affects users.
 | 4. Scanner caps | Fix record and protective caps by scanner version. Report a per-file outcome when a cap is hit. | A cap can limit retained detail or stop recognition. The outcome lets consumers distinguish exact counts from lower bounds. User-adjustable limits would also change cache identity and retained-index behavior. |
 | 5. Relationships | Start with imports, inheritance, implementation and type edges. Defer call edges and Lean body references. | Those first edges come from declaration or import syntax. Calls and body references would need their own oracle, work and storage limits, and cache identity. |
 | 8. Metabrowser | Share a graph shape between one-shot reports and retained Python indexes. Use Q16 for metadata treemaps. | Both report paths have analyzed content available. An opened root needs a separate design for live retention and stays under `fdu-77wc`. |
-| 9. Analysis presets | Keep `--analyze=all` fixed to lines, code and words; add `--analyze=metrics` as an equivalent alias. Select structure explicitly with `--analyze=graph`. | Existing requests retain their meaning and defaults. New analyzers are enabled explicitly. Acceptance is tracked in `fdu-25n3`. See [Reports and Extraction](#reports-and-extraction). |
+| 9. Analysis presets | Keep `--analyze=all` fixed to lines, code and words. Add `--analyze=metrics` as an equivalent alias. Select structure explicitly with `--analyze=graph`. | Existing requests retain their meaning and defaults. New analyzers are enabled explicitly. Acceptance is tracked in `fdu-25n3`. See [Reports and Extraction](#reports-and-extraction). |
 
 ### Open Decisions
 
@@ -1936,7 +1935,7 @@ Keep the released `--analyze=all` preset fixed to lines, code and words.
 Add `--analyze=metrics` as an alias with identical normalized requests, default views,
 answers, cache identities and work counters.
 Both spellings reuse the same cache records before and after explicit graph requests.
-New analyzers do not join either preset automatically; structure stays explicit.
+New analyzers require explicit selection.
 Bare `--view=graph` still produces a metadata projection.
 
 | Stage | Preset handling and defaults |
