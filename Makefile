@@ -569,7 +569,8 @@ python-concurrency:
 
 # The explicit --config keeps one lint standard for the package, its examples, and the
 # repository-level release scripts and tests, which have no pyproject of their own.
-PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-structure/graph_verify.py ../../explorations/code-structure/test_graph_verify.py
+PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-structure/graph_verify.py ../../explorations/code-structure/test_graph_verify.py \
+	../../explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py ../../explorations/code-structure/test_accuracy_identity.py
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test
