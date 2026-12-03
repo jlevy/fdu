@@ -5,7 +5,7 @@ title: Verify scanner-ready lexer events before framework approval
 kind: task
 status: in_progress
 priority: 2
-version: 10
+version: 12
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -19,10 +19,12 @@ child_order_hints:
   - is-01m8yhpphyndr05qr5gqhsapzm
   - is-01m8ywy0f7zvxjfchx1pqe49xt
   - is-01m8yxebvffkfdzz86132xpeh3
+  - is-01m8yy71b2hh24j0zgwzh7bza0
+  - is-01m8yy71s6mk0ptdf61wqky5f5
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:27.009Z
-updated_at: 2026-12-03T21:41:29.097Z
+updated_at: 2026-12-03T21:50:51.172Z
 started_at: 2026-12-03T17:50:29.347Z
 ---
 Specify which shared lexer events the first Python scanner will consume, including declaration boundaries, logical newlines, indentation and lexical modes. Establish a bounded handoff, source byte offsets and chunk-invariant replay. Committed lexical fragments are a mechanical starting point; show the scanner-facing events can support the initial language fixtures without reconstructing independent string/comment lexing. Keep production entity recognition in fdu-7osi.
