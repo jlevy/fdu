@@ -19,7 +19,8 @@ use std::path::Path;
 
 use crate::classify::{ContentFamily, FileTypeId};
 use crate::content::{
-    AnalysisSet, FileAnalysis, LogicalWordStats, METRICS, MetricDef, MetricRollup,
+    AnalysisSet, ContentUnit, CoverageReason, FileAnalysis, LogicalWordStats, METRICS, MetricDef,
+    MetricRollup,
 };
 use crate::query::Bound;
 
@@ -27,6 +28,74 @@ use super::query_report::{MetricMeasure, measured_file_metric};
 
 /// One slot per registry metric, so a value's position is its metric's.
 const SLOTS: usize = METRICS.len();
+
+const OUTCOMES: [CoverageReason; 8] = [
+    CoverageReason::Analyzed,
+    CoverageReason::Binary,
+    CoverageReason::InvalidUtf8,
+    CoverageReason::UnsupportedEncoding,
+    CoverageReason::Unsupported,
+    CoverageReason::IoError,
+    CoverageReason::ChangedDuringRead,
+    CoverageReason::TextOnly,
+];
+
+fn unit_slot(unit: ContentUnit) -> usize {
+    ContentUnit::ALL.iter().position(|candidate| *candidate == unit).expect("registered unit")
+}
+
+/// One requested analyzer unit's coverage of a measure's counted files.
+///
+/// Successful partial sums and pooled estimates describe the measured subset. Outcomes
+/// plus missing records account for every counted file, even when display bounds hide it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct MeasureCoverage {
+    /// Files whose unit produced a value, including a plain-text fallback.
+    pub measured_files: u64,
+    /// Counted files with no current outcome for this unit.
+    pub missing_records: u64,
+    outcomes: [u64; OUTCOMES.len()],
+}
+
+impl MeasureCoverage {
+    const EMPTY: Self =
+        Self { measured_files: 0, missing_records: 0, outcomes: [0; OUTCOMES.len()] };
+
+    /// Nonzero known outcome counts, in coverage-reason order.
+    pub fn outcomes(&self) -> impl Iterator<Item = (CoverageReason, u64)> + '_ {
+        OUTCOMES.into_iter().zip(self.outcomes).filter(|(_, count)| *count != 0)
+    }
+
+    fn add(&mut self, outcome: Option<CoverageReason>) {
+        let Some(reason) = outcome else {
+            self.missing_records = self.missing_records.saturating_add(1);
+            return;
+        };
+        let slot = match reason {
+            CoverageReason::Analyzed => 0,
+            CoverageReason::Binary => 1,
+            CoverageReason::InvalidUtf8 => 2,
+            CoverageReason::UnsupportedEncoding => 3,
+            CoverageReason::Unsupported => 4,
+            CoverageReason::IoError => 5,
+            CoverageReason::ChangedDuringRead => 6,
+            CoverageReason::TextOnly => 7,
+        };
+        self.outcomes[slot] = self.outcomes[slot].saturating_add(1);
+        if matches!(reason, CoverageReason::Analyzed | CoverageReason::TextOnly) {
+            self.measured_files = self.measured_files.saturating_add(1);
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.measured_files = self.measured_files.saturating_add(other.measured_files);
+        self.missing_records = self.missing_records.saturating_add(other.missing_records);
+        for (total, count) in self.outcomes.iter_mut().zip(other.outcomes) {
+            *total = total.saturating_add(count);
+        }
+    }
+}
 
 /// One population's additive measures: File Rollup Format's measure object.
 ///
@@ -46,15 +115,24 @@ pub struct Measure {
     /// Each additive metric's sum over the files that measured it, by registry slot;
     /// `None` where no file did.
     values: [Option<u64>; SLOTS],
+    coverage: [MeasureCoverage; ContentUnit::ALL.len()],
 }
 
 impl Measure {
     const fn empty(analysis: AnalysisSet) -> Self {
-        Self { files: 0, bytes: 0, allocated_bytes: 0, analysis, values: [None; SLOTS] }
+        Self {
+            files: 0,
+            bytes: 0,
+            allocated_bytes: 0,
+            analysis,
+            values: [None; SLOTS],
+            coverage: [MeasureCoverage::EMPTY; ContentUnit::ALL.len()],
+        }
     }
 
     /// An additive metric's value: `None` when no file of the population measured it, when
     /// the request did not enable its analyzer, or when it is pooled ([`Estimate`]).
+    /// A value sums the measured subset identified by [`Self::coverage`].
     pub fn metric(&self, name: &str) -> Option<u64> {
         let slot = METRICS.iter().position(|metric| metric.name == name)?;
         self.owns(&METRICS[slot]).then_some(self.values[slot]).flatten()
@@ -70,6 +148,17 @@ impl Measure {
             .map(|(slot, metric)| (metric, self.values[slot]))
     }
 
+    /// Coverage of a requested analyzer unit, or `None` when it was not requested.
+    pub fn coverage(&self, unit: ContentUnit) -> Option<&MeasureCoverage> {
+        self.analysis.contains(unit.set()).then(|| &self.coverage[unit_slot(unit)])
+    }
+
+    /// Coverage of every requested unit, in registry order. Pooled estimates use the
+    /// same population's words coverage rather than claiming the whole was measured.
+    pub fn coverages(&self) -> impl Iterator<Item = (ContentUnit, &MeasureCoverage)> + '_ {
+        self.analysis.units().map(|unit| (unit, &self.coverage[unit_slot(unit)]))
+    }
+
     fn owns(&self, metric: &MetricDef) -> bool {
         metric.rollup == MetricRollup::Sum && self.analysis.contains(metric.owner)
     }
@@ -78,6 +167,10 @@ impl Measure {
         self.files = self.files.saturating_add(1);
         self.bytes = self.bytes.saturating_add(file.bytes);
         self.allocated_bytes = self.allocated_bytes.saturating_add(file.allocated);
+        for unit in self.analysis.units() {
+            let slot = unit_slot(unit);
+            self.coverage[slot].add(file.outcomes[slot]);
+        }
         for (slot, value) in file.sums.iter().enumerate() {
             if let Some(value) = value {
                 let total = self.values[slot].get_or_insert(0);
@@ -90,6 +183,9 @@ impl Measure {
         self.files = self.files.saturating_add(other.files);
         self.bytes = self.bytes.saturating_add(other.bytes);
         self.allocated_bytes = self.allocated_bytes.saturating_add(other.allocated_bytes);
+        for (coverage, part) in self.coverage.iter_mut().zip(&other.coverage) {
+            coverage.merge(part);
+        }
         for (slot, value) in other.values.iter().enumerate() {
             if let Some(value) = value {
                 let total = self.values[slot].get_or_insert(0);
@@ -116,7 +212,7 @@ impl Estimate {
         Self { analysis, stats: [None; SLOTS] }
     }
 
-    /// A pooled metric's estimate over the population, `None` when no file of it measured
+    /// A pooled metric's estimate over the measured subset, `None` when no file of it measured
     /// the metric, when the request did not enable its analyzer, or when it is additive.
     pub fn metric(&self, name: &str) -> Option<u64> {
         let slot = METRICS.iter().position(|metric| metric.name == name)?;
@@ -159,7 +255,7 @@ pub struct RowMetrics {
     /// Every regular file the row counts under the selection.
     pub all: Measure,
     /// The part no `.gitignore` rule ignores, or `None` where the row's ignored share is
-    /// unknown: no rule was read, or a counted file's classification could not be
+    /// unknown: controls were not observed, or a counted file's classification could not be
     /// established.
     pub unignored: Option<Measure>,
 }
@@ -273,6 +369,7 @@ struct FileValues {
     allocated: u64,
     sums: [Option<u64>; SLOTS],
     pooled: [Option<LogicalWordStats>; SLOTS],
+    outcomes: [Option<CoverageReason>; ContentUnit::ALL.len()],
 }
 
 impl FileValues {
@@ -283,8 +380,21 @@ impl FileValues {
         record: Option<&FileAnalysis>,
         file_type: &str,
     ) -> Self {
-        let mut values = Self { bytes, allocated, sums: [None; SLOTS], pooled: [None; SLOTS] };
+        let mut values = Self {
+            bytes,
+            allocated,
+            sums: [None; SLOTS],
+            pooled: [None; SLOTS],
+            outcomes: [None; ContentUnit::ALL.len()],
+        };
         let Some(record) = record else { return values };
+        for unit in analysis.units() {
+            values.outcomes[unit_slot(unit)] = match unit {
+                ContentUnit::Lines => Some(record.lines.coverage()),
+                ContentUnit::Code => record.code.map(|outcome| outcome.coverage()),
+                ContentUnit::Words => record.words.map(|outcome| outcome.coverage()),
+            };
+        }
         for (slot, metric) in METRICS.iter().enumerate() {
             if !analysis.contains(metric.owner) {
                 continue;
@@ -381,7 +491,7 @@ impl RowTallies {
         let mut classify = Some(classify);
         // Computed at the first displayed ancestor, so a file no row counts costs only the
         // lookups that find none.
-        let mut found: Option<(FileValues, Option<crate::classify::Classification>)> = None;
+        let mut found: Option<(FileValues, Option<(FileTypeId, ContentFamily)>)> = None;
         let unignored = ignored == Some(false);
         for ancestor in path.ancestors() {
             let Some(tally) = self.slots.get_mut(bytes_of(ancestor)) else { continue };
@@ -390,10 +500,15 @@ impl RowTallies {
                     classify.take().filter(|_| measuring.needs_type()).map(|f| f());
                 let file_type =
                     classification.as_ref().map_or("", |found| found.file_type.as_str());
-                (
-                    FileValues::of(measuring.analysis, bytes, allocated, record, file_type),
-                    classification,
-                )
+                // Document-word projection and metric sorting remain name-based. Only
+                // the new mix follows the file row's retained detection and fallback.
+                let mix_type = classification.as_ref().map(|named| {
+                    record.map_or_else(
+                        || (named.file_type.clone(), named.family),
+                        |record| (record.detection.file_type.clone(), record.detection.family),
+                    )
+                });
+                (FileValues::of(measuring.analysis, bytes, allocated, record, file_type), mix_type)
             });
             tally.measures.add(values, unignored);
             if let Some(estimates) = &mut tally.estimates {
@@ -403,10 +518,10 @@ impl RowTallies {
                 }
             }
             tally.unknown |= ignored.is_none();
-            if let (Some(types), Some(found)) = (&mut tally.types, &*classification) {
+            if let (Some(types), Some((file_type, family))) = (&mut tally.types, &*classification) {
                 types
-                    .entry(found.file_type.clone())
-                    .or_insert_with(|| (found.family, Populations::empty(measuring.analysis)))
+                    .entry(file_type.clone())
+                    .or_insert_with(|| (*family, Populations::empty(measuring.analysis)))
                     .1
                     .add(values, unignored);
             }
@@ -531,7 +646,36 @@ fn type_mix(
 
 #[cfg(test)]
 mod tests {
-    use super::{Ordering, Share};
+    use std::path::Path;
+
+    use super::{Ordering, RowMeasuring, RowTallies, Share};
+    use crate::content::{AnalysisSet, ContentUnit};
+    use crate::query::Bound;
+
+    #[test]
+    fn missing_records_count_toward_every_enabled_units_coverage_and_the_type_remainder() {
+        let root = Path::new("");
+        let mut tallies = RowTallies::new(
+            RowMeasuring::for_request(AnalysisSet::ALL, Some(Bound::Limit(0))).expect("measuring"),
+            [root].into_iter(),
+        );
+        let path = Path::new("unread.rs");
+        tallies
+            .add_file(path, 12, 4096, Some(false), None, || crate::classify::classify_path(path));
+        let row = tallies.finish(root, true, true).expect("row");
+        let metrics = row.metrics.expect("metrics");
+        for unit in ContentUnit::ALL {
+            let coverage = metrics.all.coverage(*unit).expect("requested unit");
+            assert_eq!((coverage.measured_files, coverage.missing_records), (0, 1));
+            assert_eq!(coverage.outcomes().count(), 0);
+        }
+        assert_eq!(metrics.all.files, 1);
+        assert_eq!(metrics.all.metric("physical_lines"), None);
+        assert_eq!(metrics.unignored, Some(metrics.all));
+        assert_eq!(row.estimates.expect("estimates").all.metric("logical_words"), None);
+        let others = row.type_mix.expect("mix").others.expect("omitted type");
+        assert_eq!(others.metrics, metrics);
+    }
 
     #[test]
     fn shares_compare_exactly_and_an_empty_whole_is_zero() {

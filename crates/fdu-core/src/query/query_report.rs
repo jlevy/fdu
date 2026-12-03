@@ -4678,12 +4678,13 @@ fn root_file_rows(
         // A symlink or other entry counts no regular file, so it carries no measure.
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
         let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
-        let held = held.filter(|_| content.is_enabled());
         let mut measures = count_members(index, held, measuring, members, paths);
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
             // A list row's own ignored state does not bound what it counts; a file of
-            // unknown state below it makes its unignored part unknown.
-            row.measures = measures.finish(&row.path, true, row.kind == EntryKind::Dir);
+            // unknown state below it makes its unignored part unknown. Empty counts
+            // still need observed controls before their unignored part is known.
+            row.measures =
+                measures.finish(&row.path, index.observes_controls(), row.kind == EntryKind::Dir);
         }
     }
     (rows, total)
@@ -4701,8 +4702,8 @@ fn file_detection(
 }
 
 /// Count `members`, the files one root's selection counts, into the displayed rows at
-/// `paths` ([`RowTallies`]). `held` holds the content records, `None` when the request
-/// enabled no content analysis.
+/// `paths` ([`RowTallies`]). `held` holds the admitted records whose detection also
+/// classifies file rows, even when only a type mix was requested.
 fn count_members<'p>(
     index: &Index,
     held: Option<crate::stored_state::ContentProjection<'_>>,
@@ -5060,7 +5061,6 @@ fn finish_tree_rows(
             paths.push(node.path.as_path());
             pending.extend(node.children.iter());
         }
-        let held = held.filter(|_| content.is_enabled());
         count_members(read.index, held, measuring, members, paths.into_iter())
     });
     let mut pending = vec![root];
@@ -9310,6 +9310,152 @@ mod tests {
             pending.extend(node.children.iter().rev());
         }
         found
+    }
+
+    #[test]
+    fn row_coverage_survives_hidden_children_and_an_exact_type_remainder() {
+        use crate::content::{ContentUnit, CoverageReason};
+
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir_all(root.path().join("src/hidden")).expect("directories");
+        fs::write(root.path().join("src/good.rs"), "fn main() {}\n").expect("valid source");
+        fs::write(root.path().join("src/hidden/bad.rs"), b"invalid \xff\n")
+            .expect("invalid source");
+        let (mut index, _) =
+            crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+        let mut request = query(
+            &[ViewSpec::List, ViewSpec::Tree],
+            Selection {
+                depth: Some(Bound::Limit(1)),
+                type_mix: Some(Bound::Limit(0)),
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                ..Selection::default()
+            },
+        );
+        request.format = crate::report_format::Format::Json;
+        let answer = run(&index, &request);
+        assert!(answer.status.complete, "expected analyzer omissions are not scan failures");
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        let src = rows.iter().find(|row| row.path == Path::new("src")).expect("src");
+        let metrics = src.metrics().expect("metrics");
+        assert_eq!((metrics.all.files, metrics.all.metric("code_lines")), (2, Some(1)));
+        assert_eq!(metrics.unignored, Some(metrics.all));
+        for unit in ContentUnit::ALL {
+            let coverage = metrics.all.coverage(*unit).expect("enabled unit");
+            assert_eq!((coverage.measured_files, coverage.missing_records), (1, 0));
+            assert_eq!(
+                coverage.outcomes().collect::<BTreeMap<_, _>>(),
+                BTreeMap::from([(CoverageReason::Analyzed, 1), (CoverageReason::InvalidUtf8, 1)])
+            );
+        }
+        assert!(src.estimates().expect("words").all.metric("logical_words").is_some());
+        assert_eq!(src.type_mix().expect("mix").others.expect("remainder").metrics, *metrics);
+        let Section::Tree { root: Some(tree), .. } = &answer.sections[1] else { panic!("tree") };
+        let src_node =
+            nodes(tree).into_iter().find(|node| node.path == Path::new("src")).expect("src");
+        assert!(src_node.children.is_empty(), "the files contributing coverage are hidden");
+        assert_eq!(src_node.metrics(), Some(metrics));
+        assert_eq!(src_node.type_mix(), src.type_mix());
+
+        let wire: serde_json::Value = serde_json::from_str(
+            &crate::report_format::render(&answer, crate::report_format::Format::Json, false)
+                .expect("render"),
+        )
+        .expect("json");
+        let coverage = &wire["sections"][0]["files"][0]["metrics"]["all"]["coverage"]["code"];
+        assert_eq!(coverage["measured_files"], 1);
+        assert_eq!(coverage["outcomes"]["invalid_utf8"], 1);
+    }
+
+    #[test]
+    fn type_mixes_follow_file_detection_without_changing_name_groups_or_metric_sorting() {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir(root.path().join("src")).expect("src");
+        fs::write(
+            root.path().join("src/script.inc"),
+            "# vim: set filetype=rust:\n// comment\nfn main() {}\n",
+        )
+        .expect("modeline");
+        fs::write(
+            root.path().join("src/guide.txt"),
+            "# vim: set filetype=markdown:\nA [useful guide](https://example.com/long/link).\n",
+        )
+        .expect("markdown modeline");
+        let (mut index, _) =
+            crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+        let mut request = query(
+            &[ViewSpec::List, ViewSpec::Tree, ViewSpec::Types],
+            Selection {
+                type_mix: Some(Bound::All),
+                sort: Some(SortKey::Metric("document_words")),
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                ..Selection::default()
+            },
+        );
+        request.format = crate::report_format::Format::Json;
+        let answer = run(&index, &request);
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        let file = rows.iter().find(|row| row.path == Path::new("src/script.inc")).expect("file");
+        assert_eq!(file.classification.as_ref().expect("detection").file_type.as_str(), "rust");
+        for row in rows {
+            assert_eq!(
+                row.estimates().expect("words").all.metric("document_words"),
+                row.sort_value
+            );
+            if let Some(mix) = row.type_mix() {
+                assert_eq!(
+                    mix.types.iter().map(|part| part.file_type.as_str()).collect::<BTreeSet<_>>(),
+                    BTreeSet::from(["markdown", "rust"])
+                );
+            }
+        }
+        let Section::Tree { root: Some(tree), .. } = &answer.sections[1] else { panic!("tree") };
+        assert_eq!(tree.type_mix().expect("root mix").types.len(), 2);
+        let Section::Metrics { summary, .. } = &answer.sections[2] else { panic!("types") };
+        assert!(summary.rows.iter().any(|row| row.id == "unknown:.inc"));
+        assert!(summary.rows.iter().any(|row| row.id == "text"), "groups stay name-based");
+    }
+
+    #[test]
+    fn empty_flat_directories_keep_unobserved_unignored_populations_unknown() {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir(root.path().join("empty")).expect("empty directory");
+        fs::create_dir(root.path().join("links")).expect("symlink-only directory");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../empty", root.path().join("links/link")).expect("symlink");
+        let (mut index, _) = crate::scan::scan_into_index(
+            root.path(),
+            &crate::ScanConfig { read_controls: false, ..crate::ScanConfig::default() },
+        )
+        .expect("scan");
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+        let mut request = query(&[ViewSpec::List, ViewSpec::Tree], Selection::default());
+        request.format = crate::report_format::Format::Json;
+        let answer = run(&index, &request);
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        let Section::Tree { root: Some(tree), .. } = &answer.sections[1] else { panic!("tree") };
+        assert_eq!(rows.iter().filter(|row| row.kind == EntryKind::Dir).count(), 2);
+        for row in rows.iter().filter(|row| row.kind == EntryKind::Dir) {
+            let node =
+                nodes(tree).into_iter().find(|node| node.path == row.path).expect("same node");
+            assert_eq!(row.ignored, None);
+            assert_eq!(row.metrics().expect("metrics").all.files, 0);
+            assert_eq!(row.metrics().expect("metrics").unignored, None);
+            assert_eq!(row.estimates().expect("estimates").unignored, None);
+            assert_eq!(row.metrics(), node.metrics());
+            assert_eq!(row.estimates(), node.estimates());
+        }
     }
 
     #[test]
