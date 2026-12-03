@@ -56,6 +56,24 @@
       "tally": {"facet": "functions", "precision": "trusted_prefix", "count": 1},
       "trusted_names": ["before"],
       "excluded_names": ["apparent"]
+    },
+    "missing_closer": {
+      "source": "missing-closer.py.in",
+      "outcome": "unreliable",
+      "tally": {"facet": "functions", "precision": "trusted_prefix", "count": 1},
+      "trusted_names": ["before"],
+      "excluded_names": ["after"],
+      "forced_context_loss": {"line": 5, "reason": "unclosed_call"},
+      "recovery_boundary": {"line": 7, "kind": "none"}
+    },
+    "verified_dedent": {
+      "source": "verified-dedent.py.in",
+      "outcome": "unreliable",
+      "tally": {"facet": "functions", "precision": "trusted_regions", "count": 2},
+      "trusted_names": ["before"],
+      "recovered_names": ["after"],
+      "forced_context_loss": {"line": 4, "reason": "missing_colon"},
+      "recovery_boundary": {"line": 7, "kind": "top_level_dedent"}
     }
   }
 }
