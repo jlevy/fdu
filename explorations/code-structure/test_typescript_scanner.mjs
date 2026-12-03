@@ -205,11 +205,15 @@ if (sourcePaths.length > 0) {
   console.log("Project replay compares the prototype’s supported scanner events with Oxc.");
 }
 for (const sourcePath of sourcePaths) {
-  const bytes = readFileSync(sourcePath);
-  assert.ok(isUtf8(bytes), `${sourcePath}: source must be valid UTF-8`);
-  const source = bytes.toString("utf8");
-  const records = scan(source);
-  compare(source, records, sourcePath);
-  const digest = createHash("sha256").update(bytes).digest("hex");
-  console.log(`${sourcePath}  sha256=${digest}  ${bytes.length} bytes  ${records.length - 1} supported events match Oxc ${manifest.version}`);
+  try {
+    const bytes = readFileSync(sourcePath);
+    assert.ok(isUtf8(bytes), `${sourcePath}: source must be valid UTF-8`);
+    const source = bytes.toString("utf8");
+    const records = scan(source);
+    compare(source, records, sourcePath);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    console.log(`${sourcePath}  sha256=${digest}  ${bytes.length} bytes  ${records.length - 1} supported events match Oxc ${manifest.version}`);
+  } catch (cause) {
+    throw new Error(`Project replay failed for ${sourcePath}`, { cause });
+  }
 }
