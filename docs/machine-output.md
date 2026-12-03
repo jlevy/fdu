@@ -181,8 +181,9 @@ A list row and a tree node carry every metric the request asked for, in the shap
 gives a rollup. `metrics` maps two populations to a measure object each: `all`, every
 regular file the row counts under the selection, and `unignored`, the part no
 `.gitignore` rule ignores.
-`unignored` is null where the row’s ignored share is unknown: when no rule was read, or
-when a file it counts has an unknown classification.
+`unignored` is null where the row’s ignored share is unknown: when control state was not
+observed, or when a file it counts has an unknown classification.
+An empty directory keeps that null when controls were not observed.
 On a tree node it is null exactly where `ignored` is.
 
 A measure object holds `files`, `bytes`, and `allocated_bytes`, then every additive
@@ -193,9 +194,24 @@ under words. A metric no file of the population measured is null, never zero, so
 directory of prose has null `code_lines`. Measures add up: a directory’s `all` is the
 sum of its files’, and its `unignored` the sum of its unignored files’.
 
+Under content analysis, each measure also holds `coverage`, keyed by enabled analyzer
+unit (`lines`, `code`, and `words` as requested).
+Each unit has `measured_files`, `missing_records`, and `outcomes`, a sparse map of known
+reasons such as `analyzed`, `text_only`, `invalid_utf8`, `binary`, and `unsupported`.
+Outcomes plus missing records account for every regular file in that population;
+measured files include `analyzed` and `text_only`. A file with no current record counts
+as missing for each enabled unit.
+For example, two source files, only one valid UTF-8, can have `code_lines: 7` with
+`coverage.code: {measured_files: 1, missing_records: 0, outcomes: {analyzed: 1,
+invalid_utf8: 1}}`. The sum remains useful, and its coverage shows the omitted
+contribution even when display bounds hide that file.
+Metadata-only type mixes omit `coverage`.
+
 `estimates` maps the same populations to `logical_words`, `visible_logical_words`, and
 `document_words`. They come from pooled statistics, which do not add up across files, so
 they are kept apart from the measures.
+They describe the subset identified by that population’s `metrics` words coverage, not
+necessarily a numerical lower bound on the whole population’s estimate.
 A grouped row’s `pages` is `document_words` over `words_per_page`; rows do not repeat
 it.
 
@@ -207,11 +223,16 @@ additive `--sort` metric it is `metrics.all`’s value of it, and under a pooled
 files, or tree view down by the file type its files are classified as, over every file
 the row counts, and the request echoes it as `type_mix`, null for `all`. It is off by
 default and refused without such a view.
-`type_mix.types` lists `{file_type, family, metrics}`, ranked by the greatest file or
-byte share in any population, then by byte share, then file share, then type.
+The type and family match the file row’s retained content detection, falling back to
+name rules when no record is held.
+Existing grouped type views and document-word projection retain their name-based
+semantics. `type_mix.types` lists `{file_type, family, metrics}`, ranked by the greatest
+file or byte share in any population, then by byte share, then file share, then type.
 Past N, `others` holds the exact sum of the rest and their number as
 `omitted_distinct_values`; it is null when nothing was left out.
 The types and `others` add up to the row.
+Their measures carry the same per-population coverage, including missing records, so the
+remainder preserves analyzer omissions as well as partial sums.
 
 Text, tree, paths, and long output show none of these fields.
 A report that enables no content analysis and no type mix computes none of them, and its

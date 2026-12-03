@@ -25,7 +25,8 @@ pub use crate::engine_contract::{TimeBasis, Times};
 pub use query_ages::{AgeBand, AgeProfile, AgeTally};
 pub use query_glob::Pattern;
 pub use query_measures::{
-    Estimate, Measure, RowEstimates, RowMeasures, RowMetrics, TypeMix, TypeOthers, TypeShare,
+    Estimate, Measure, MeasureCoverage, RowEstimates, RowMeasures, RowMetrics, TypeMix, TypeOthers,
+    TypeShare,
 };
 pub use query_report::{
     AxisNames, CodeLanguageRow, CodeOverview, CodeTally, ContentReportMetadata, EntryTotals,
