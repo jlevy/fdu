@@ -3,11 +3,11 @@ type: is
 id: is-01m8r2wr8mmtbk9qp4y1jqg7vy
 title: "Graph view and symbols preset: nodes, containment, in-file edges"
 kind: task
-status: in_progress
+status: open
 priority: 3
-version: 16
+version: 17
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
-delegate: claude-code@spud10
+delegate: null
 labels:
   - structure
 dependencies:
@@ -21,7 +21,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-12-01T05:57:55.603Z
-updated_at: 2026-12-03T03:28:16.009Z
+updated_at: 2026-12-03T03:28:20.179Z
 started_at: 2026-12-03T03:22:58.168Z
 ---
 Implement layer 9 from the code-structure scanner plan. Use The Graph View, Bounds and Defaults, Selection Axes, and the layer 9 delivery checklist as the source of truth. The graph shares Q16 node admission and has separate edge and text budgets. Entry kinds and entity kinds are separate axes.
@@ -30,4 +30,4 @@ Build the symbols list section, the bounded graph projection and the staged, opt
 
 ## Notes
 
-Testing: tests/golden/cli-structure.tryscript.md over the whole structure-project fixture tree (tallies in list, tree, and languages views; symbols; graph JSON without structure and with it, with and without each selection: --kind with its admitted: false containers, --edges, --resolution, --entity-depth, --include; bounds, omissions, and omitted counts; the text and --format tree outline; per-row structure coverage and the analyzer's accuracy), Python parity over the same requests, and schema validation of every graph golden. Invariants: one null-parent node per root; admitted: false nodes have an admitted descendant; with bounds lifted, admitted entity nodes per kind equal the tally except in capped files, where a capped fixture asserts the difference. Cross-file edges join the goldens with fdu-qkpq.
+Testing: tests/golden/cli-structure.tryscript.md over the whole structure-project fixture tree (tallies in list, tree, and languages views; symbols; graph JSON without structure and with it, with and without each selection: --kind with its admitted: false containers, --edges, --resolution, --entity-depth, --include; bounds, omissions, and omitted counts; the text and --format tree outline; per-row structure coverage and the analyzer's accuracy), Python parity over the same requests, and schema validation of every graph golden. Invariants: one null-parent node per root; admitted: false nodes have an admitted descendant; with bounds lifted, admitted entity nodes per kind equal the tally for complete, reliably measured records. A truncated fixture asserts an exact tally larger than the retained nodes. Capped and unreliable fixtures assert the reported lower-bound or trusted-context outcomes. Cross-file edges join the goldens with fdu-qkpq.
