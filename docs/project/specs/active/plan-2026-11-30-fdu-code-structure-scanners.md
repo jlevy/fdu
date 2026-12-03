@@ -1805,7 +1805,13 @@ across the rename.
 Run the existing FDU loop for every language as it comes online (`fdu-fsan`). Register
 the pinned file set, byte count, source dialect, build and frontend identities, metric
 projection, requested analyzer units, and host and cache regimes before timing.
-Require the same projected answers on the input used for a speed comparison.
+Require equal projected answers for a registered same-work comparison.
+In the structure-to-code-only comparison, structure’s additional output is the work
+being measured. Keep the full registered corpus in the timing evidence, including
+recovery and unsupported strata.
+For a native frontend comparison, report differences in output or covered work and limit
+the same-work interpretation to strata registered before sampling.
+Do not derive a speed conclusion by dropping disagreements after a run.
 Run correctness and timing separately so verifying the answer does not change the
 measured work.
 
