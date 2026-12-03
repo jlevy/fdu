@@ -41,7 +41,8 @@ direct dependencies such as imports, inheritance and type uses as edges, within 
 across files. Rows gain entity tallies, the number of classes, functions, and so on per
 file and per directory, beside code lines, and entities have a metrics slot for later
 measures such as complexity.
-Every part costs nothing unless it is requested.
+Structure records are generated on request.
+The performance gate bounds the cost on other requests.
 
 The cache already lets structure be added without cost to what is cached today: layer 2
 (#241) gives each analyzer unit its own cached records, so asking for structure never
@@ -160,13 +161,15 @@ The research measured the alternatives
   its throughput is unpublished.
 - **Language servers** cost a request per file and gigabytes per server.
 
-A scanner gives up the last 1–2% of accuracy, mostly in constructs a rollup or a picture
-does not depend on, and keeps everything fdu is built on: one pass, bounded memory, no
-dependencies, per-file caching, and its own release cadence.
-Editors support half of that argument: they draw outline views from per-file extraction
-rather than from the language server, and Zed and Helix do it with tree-sitter queries
-over each file. That favors extracting structure per file, as this plan does; it says
-nothing about scanners against parsers, since those editors use parsers.
+The scanner approach keeps a single pass over the source, bounded working state,
+per-file caching, and no new runtime parser dependency.
+Its usefulness depends on measured accuracy in each language.
+Compare exact fixture output first, then qualify the corpus results against the stated
+targets. Editors support half of that argument: they draw outline views from per-file
+extraction rather than from the language server, and Zed and Helix do it with
+tree-sitter queries over each file.
+That favors extracting structure per file, as this plan does; it says nothing about
+scanners against parsers, since those editors use parsers.
 
 ### Reading of the Request
 
@@ -1320,6 +1323,7 @@ evidence.
 | Empty sink and shared lexer events | Draft #269 isolates the private counting machine. Verify the [Python input boundaries](#python-scanner-input) with the production event stream and finish the preregistered paired timing matrix before freezing the framework. The refactor, event acceptance and timing have separate beads. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
 | Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. Complete the empty-sink checks before the small design approval PR. The Rust content API transition is implemented and checked in #254. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
 | Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
+| Native reference and speed evidence | Compare FDU with a pinned frontend on identical source and metrics, first on fixtures and then on corpora. Put each language through the paired performance loop with a code-only control and a comparable frontend baseline. | `fdu-i1ac`, `fdu-fsan`, `fdu-mxr2` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-1a5s`, `fdu-rfl4`, `fdu-qkpq` |
 | Batch export | Review the shared capture and inventory evidence in #272, the ownership proposal in #267, and the explicit export request. The writer follows those decisions and the linker. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee` |
 | Field projection and adapters | Field projection and the columnar format can proceed once their report and graph tables are ready. Adapters build on those tables and the compact format. | `fdu-1blp`, `fdu-gjdc` |
@@ -1440,7 +1444,7 @@ performance loop is, because they need network access, gigabytes of source, and 
 
 | Tier | Runs on | Proves | Where |
 | --- | --- | --- | --- |
-| 1. Fixture goldens | Small committed files per language | Exact entities, edges, tallies, and graph output for every construct and hazard | `make check`, every surface |
+| 1. Fixture goldens | Small committed files per language | Exact agreement on the supported lexical spans, entities, edges, and shared metrics. The CLI and Python also replay the same graph output. | `make check`, every surface |
 | 2. Self-check | This repository | Real-world sanity: internal imports resolve, invariants hold, warm equals cold | `make check` |
 | 3. External corpora | Pinned commits of public repositories, two or more per language | Accuracy per language and per kind against an oracle | `make structure-accuracy`, before each scanner release |
 | 4. Cache and speed | The tier 3 corpora, cold, warm, and after edits | Only changed files are rescanned; marginal cost within budget | `make perf-compare`, recorded in the ledger |
@@ -1592,6 +1596,50 @@ have.
 
 ### Tier 3: External Corpora
 
+#### Native Frontend Agreement
+
+For every language and dialect in the scanner rollout, run an independent native
+frontend on the same fixtures as the FDU lexer and scanner (`fdu-i1ac`). Feed both sides
+through a common specification of the requested metrics.
+Keep the frontend adapter independent of the FDU implementation.
+Use the same projection on the pinned corpora, with separate coverage for each dialect
+and construct. Backfill this evidence for the existing line-count languages as their
+adapters are ready. Publish which comparisons each language can currently support.
+
+| Language | Reference for lexical facts | Reference for structure |
+| --- | --- | --- |
+| Python | [CPython’s tokenizer](https://docs.python.org/3.12/library/tokenize.html) for spans, lexical modes, logical lines and indentation. Use the Python input fixtures for byte mapping and recovery. | CPython `ast` and `symtable`, with the source-declaration and binding rules from this plan. |
+| JavaScript, JSX, TypeScript, TSX | The pinned oxc parser used by the [fixture probe](#typescript-oracle-fixture), with the relevant source type. Take comment, string, regular expression, template and JSX ranges from its parsed source wherever the adapter can establish them. | The same parser’s AST, with the source dialect kept in the result. |
+| Rust | [`rustc_lexer`](https://github.com/rust-lang/rust/blob/main/compiler/rustc_lexer/src/lib.rs) for source token kinds and lengths on supported text. | Rust-analyzer’s `ra_ap_syntax` for declarations and containment. |
+| Lean 4 | The Lean parser’s [original token positions](https://lean-lang.org/doc/reference/latest/Notations-and-Macros/Defining-New-Syntax/#source-positions), with hand-labelled comment and literal cases where its output does not expose a distinction. | Original syntax for source-declared kinds and spans, with the separately labelled `.ilean` evidence below. |
+
+Normalize a verified lexical span to its kind and half-open range in the original bytes.
+Preserve any boundaries the scanner consumes.
+When a reference uses a different indexing scheme, test the conversion with Unicode, a
+byte-order mark, and each supported newline form.
+Compare the supported spans and the projected per-file code, comment, and blank-line
+counts. Apply FDU’s counting rules to the reference spans.
+For example, mixed code and comment lines count as code on both sides.
+For structure, compare the chosen entity measures alongside the source identities and
+containment behind them.
+Equal totals can conceal a missed declaration and a false one.
+
+Require exact agreement on those projected facts for supported fixtures.
+Keep reference projections small enough to commit and replay in CI. Regenerate them with
+the pinned adapter when their expectations change, and use deliberately changed examples
+to test the comparison.
+Each scanner replay must preserve its answer across byte splits and window sizes.
+For large corpora, report exact-match files, mismatched spans and metrics, and the files
+and bytes for which either side has no comparable evidence.
+Keep filenames and minimized reproductions for discrepancies.
+A rejected input, unsupported frontend feature, or unverified recovery range gets an
+explicit outcome.
+Use hand-labelled recovery fixtures where the reference frontend cannot
+give a trustworthy span.
+Keep lexical agreement separate from the measured entity and edge accuracy below.
+
+#### Corpora and Structure Accuracy
+
 The end-to-end corpora come first.
 The
 [code analysis differential runbook](../../guides/code-analysis-differential-runbook.md)
@@ -1723,8 +1771,9 @@ Drawing a corpus’s graph is the visual form of the same check.
 
 ### Tier 4: Cache and Speed on Real Trees
 
-On the tier 3 corpora, with `FDU_COUNTERS=1`, beside the differential runbook’s cache
-check, which holds the code unit to cold-equals-cached.
+Run the cache checks on the tier 3 corpora alongside the differential runbook’s
+cold-versus-cached check.
+Use `FDU_COUNTERS=1` to collect attribution separately from paired wall-time samples.
 Existing fixtures use `--analyze=all`; replay the same units through `--analyze=metrics`
 across the rename.
 
@@ -1750,6 +1799,44 @@ across the rename.
   The provisional cold scanner CPU budget is twice the code-only baseline on the same
   pinned corpus. If it is missed, profile and revise the scanner or explicitly reconsider
   the scanner choice before approving that language’s rollout.
+
+#### Comparable Frontend Baselines and the Performance Loop
+
+Run the existing FDU loop for every language as it comes online (`fdu-fsan`). Register
+the pinned file set, byte count, source dialect, build and frontend identities, metric
+projection, requested analyzer units, and host and cache regimes before timing.
+Require the same projected answers on the input used for a speed comparison.
+Run correctness and timing separately so verifying the answer does not change the
+measured work.
+
+Measure three comparisons:
+
+| Comparison | Evidence and target |
+| --- | --- |
+| Existing FDU paths | Keep the current +3% paired wall-time upper-bound guard for unrequested work. Repeat the default, code, words, and warm multi-unit requests when adding a language or changing its lexer. |
+| New FDU work | On the same cold files, report lexer and scanner CPU per source MiB and total wall time. Compare structure with code-only using the provisional 2× cold CPU budget above. Measure warm reuse, a one-file edit, bytes written, and how much of the existing cache stays usable. |
+| Native frontend baseline | Compare in-process lexing or parsing plus the same metric projection on the same byte buffers. Aim for comparable speed or a clear improvement. Use oxc for JavaScript and TypeScript, the Ruff parser as a Rust-native Python speed reference, and `rustc_lexer` or `ra_ap_syntax` for the corresponding Rust stages. For Lean, time the Lean parser separately from imports and elaboration when a comparable adapter is available. Record any remaining mismatch in work or coverage before using a number as evidence. |
+
+Record wall time, user and system CPU time, throughput, peak RSS and allocation counts
+where supported. Report measured retained bytes and peak working state separately from
+full-process RSS. Include normal files, declaration-heavy source, and large or minified
+files. Report workload-level totals and the spread across file-size strata so that fast
+small files cannot hide a slow large-file path.
+A separate end-to-end run includes file reads, linking, and output.
+Keep process startup and cache setup explicit in that run.
+A parser-only baseline cannot decide the performance of the whole command.
+
+Use the [performance runbook](../../guides/performance-loop-runbook.md) and
+[performance loop](../../guides/performance-loop.md).
+Start with a rough comparable run, then profile any material gap.
+Collect counters in a separate attribution run and use paired, interleaved quiet runs
+for a claim. Register the practical comparison margin before taking timed samples.
+For changes to unrequested paths, use the existing acceptance rule above.
+For a native baseline, a measured gap outside the registered margin stays open until
+profiling and another controlled run explain or close it.
+Keep inconclusive, rejected and accepted experiments in the existing ledger.
+After a revision, rerun the affected fixture and corpus projections and the paired
+performance jobs before marking the language qualified.
 
 ## Rollout Plan
 
