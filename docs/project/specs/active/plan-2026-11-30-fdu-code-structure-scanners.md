@@ -450,6 +450,7 @@ string, comment, or continuation as a real declaration.
 Token spans refer to original bytes, including LF, CRLF, lone CR, and multi-byte
 identifiers. Normalize physical newlines for the CPython oracle and map its coordinates
 back to the original bytes.
+Preserve offsets across an initial UTF-8 byte-order mark.
 Synthetic EOF events have an empty span at EOF. The producer must emit the same events
 in source order for a whole input and for every byte split, including inside a
 multi-byte character, a newline, a token, or a quoted delimiter.

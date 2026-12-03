@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import io
 import tokenize
 import unittest
@@ -26,7 +27,7 @@ HAZARDS = Path(__file__).parent / "fixtures" / "expectations" / "python-hazards.
 
 
 def tokens(source: bytes) -> list[tokenize.TokenInfo]:
-    with io.TextIOWrapper(io.BytesIO(source), encoding="utf-8", newline=None) as text:
+    with io.TextIOWrapper(io.BytesIO(source), encoding="utf-8-sig", newline=None) as text:
         return list(tokenize.generate_tokens(text.readline))
 
 
@@ -36,10 +37,13 @@ def byte_offset(lines: list[bytes], coordinate: tuple[int, int]) -> int:
     if line > len(lines):
         return prefix
     original = lines[line - 1]
-    text = original.rstrip(b"\r\n").decode()
+    marker_size = 0
+    if line == 1 and original.startswith(codecs.BOM_UTF8):
+        marker_size = len(codecs.BOM_UTF8)
+    text = original[marker_size:].rstrip(b"\r\n").decode()
     if column > len(text):
         return prefix + len(original)
-    return prefix + len(text[:column].encode())
+    return prefix + marker_size + len(text[:column].encode())
 
 
 class PythonEventExpectations(unittest.TestCase):
@@ -70,6 +74,21 @@ class PythonEventExpectations(unittest.TestCase):
             [(tokenize.NEWLINE, ""), (tokenize.DEDENT, ""), (tokenize.ENDMARKER, "")],
         )
         self.assertEqual(events[-2].start, (3, 0))
+
+    def test_initial_utf8_marker_preserves_keyword_and_source_spans(self):
+        for ending in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(ending=ending):
+                source = codecs.BOM_UTF8 + b"def function():" + ending + b"    pass" + ending
+                lines = source.splitlines(keepends=True)
+                keyword, name, *_ = tokens(source)
+                self.assertEqual((keyword.string, name.string), ("def", "function"))
+                self.assertEqual(
+                    (byte_offset(lines, keyword.start), byte_offset(lines, keyword.end)), (3, 6)
+                )
+                self.assertEqual(
+                    (byte_offset(lines, name.start), byte_offset(lines, name.end)), (7, 15)
+                )
+                self.assertEqual(ast.parse(source).body[0].name, "function")
 
     def test_original_byte_spans_and_adjacent_literals(self):
         for ending in ("\n", "\r\n", "\r"):
