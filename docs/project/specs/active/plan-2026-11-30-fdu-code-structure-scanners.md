@@ -275,20 +275,51 @@ Lean’s `open` is not an edge: it brings a namespace’s names into scope, so t
 records it as scope for resolving names, as it records the names a Python or TypeScript
 import brings in.
 
-**Within a file, edges are resolved by the scanner.** A name is looked up in the
-enclosing scopes, then the file’s own top-level entities, then the names its imports
-bring in. All of that depends only on the file’s bytes, so in-file edges are part of the
-cached per-file record and cost nothing on a warm run.
-An edge whose target is in the same file is `resolved` with both endpoints known; one
-whose name came from an import is `pending`, left for the link pass; one with no binding
-is `unresolved` and keeps its text.
-`pending` exists only in the per-file record.
-The link pass assigns a wire resolution after consulting the imported module within its
-work budget. `external` identifies an import whose target lies outside the root.
+**Resolve bindings before graph entities.** Each scanner retains bounded scope and
+binding facts independently of emitted entity payloads.
+A binding records its scope, name, language namespace and visibility region, and whether
+it names an entity, an import, or something outside the entity model.
+Parameters, type parameters, local variables, assignments and aliases can therefore
+block lookup without becoming graph nodes or contributing to entity tallies.
+Scopes likewise need not be entities.
+
+Lookup follows the language’s scope and namespace rules, including Python’s whole-scope
+local bindings and explicit `global` and `nonlocal` declarations, and the distinct type
+and value namespaces where applicable.
+A known nearest binding stops outer-scope fallback even when it has no entity target.
+For example, in `def outer(Base):` followed by `class Child(Base):`, `Child` must not
+extend a module-level `Base` entity.
+A supported import alias keeps its import origin until a rebinding invalidates it; an
+assignment cannot leave a stale import target attached to that name.
+Repeated assignments update the retained binding fact without creating another entity;
+lookup may use a declaration order or alias target only when the supported syntax
+establishes it. Reassignment, conditional binding or alias semantics the scanner cannot
+establish produce `incomplete_input` with reason `unsupported_binding`, without guessing
+an outer entity or following an arbitrary assignment.
+The oracle mapping applies these lookup rules separately from its entity scope filter.
+
+**Within a file, edges are resolved by the scanner.** The scanner finishes lookup over
+the retained binding facts at end of file, so a later Python local assignment can block
+an earlier reference’s apparent module binding.
+A uniquely established entity target is `resolved`; an import binding is `pending`, left
+for the link pass. A complete lookup with no binding is `unresolved` with reason
+`no_binding`; a known binding outside the entity model is `unresolved` with reason
+`non_entity_binding`. Both keep the original reference text and have no entity endpoint.
+An incomplete relevant scope or target table gives `incomplete_input`, even if a kept
+outer entity has the requested spelling.
+These facts, their coverage and the in-file outcomes depend only on the file’s bytes, so
+they are part of the cached per-file record.
+`pending` exists only in that record; the link pass assigns its final outcome.
 
 **Across files, the link pass finishes them** (below).
-It resolves the import, finds the named entity in the target file, and sets the edge’s
-target. Multiple matching targets are `ambiguous` and carry a candidate count.
+It resolves the import, then looks up the named binding and entity in the target file.
+A unique target is `resolved` only when the relevant search is complete.
+Multiple matching targets are `ambiguous` with an exact candidate count only when all
+relevant candidate tables are complete.
+Partial knowledge gives `incomplete_input` and no exact candidate count, including when
+one known candidate remains.
+`external` identifies an import established to lie outside the requested root under the
+supported resolution rules, not a target merely missing from retained records.
 
 Edges are aggregated per source, target, and kind with an occurrence `count`. Every edge
 carries `via: syntax` until semantic joins (`fdu-q4hv`, `fdu-3nno`) can upgrade it.
@@ -339,6 +370,21 @@ counter, with this contract:
   Retain occurrence counts for kept references and resolve forward references at end of
   file over the bounded tables.
   Cap handling reports an outcome for every affected file.
+
+- **Binding and target knowledge.** Bound scope, binding and target-identity tables
+  separately from entity payload and tally-deduplication tables.
+  Keep completeness for each relevant scope and namespace; after a binding cap, a
+  missing name is unknown and cannot trigger outer-scope fallback.
+  If a scope itself cannot be retained, a bounded file-level marker covers the affected
+  lookups. A shortened name cannot stand in for a complete binding identity.
+  Lost recognition context makes the affected binding and target knowledge incomplete
+  even if the retained prefix looks well formed.
+  A payload cap may omit an entity while its bounded identity remains known.
+  If lookup still proves that target uniquely, the graph may use its existing omitted
+  target form with a concrete identity; once the identity table or recognition is
+  capped, it cannot invent the missing identity.
+  Retain these coverage facts with the per-file payload and validate their composition
+  with its summary. A tally-only request need not load the binding tables.
 
 - **Exact tallies and limits.** Record caps stop retaining new entities, references, or
   text, while recognition continues with bounded state.
@@ -508,8 +554,13 @@ A `lakefile.lean` contributes its package root without execution and is also sca
 Lean source when admitted.
 A configuration-only file has an extraction outcome for the link pass and retains its
 ordinary content coverage.
-If a workspace package name is unique inside the requested root, it can be resolved
-there; duplicate names remain ambiguous.
+The extractor distinguishes complete absence of a supported key from an unread, capped,
+malformed or unsupported relevant mapping.
+Only complete absence permits the documented default; a capped `paths` table or
+incomplete `extends` chain must not silently become an empty configuration.
+A workspace package name is unique only after the relevant inventory and package-name
+records have been checked completely; a duplicate search over partial records cannot
+prove uniqueness.
 
 Resolution, per language:
 
@@ -530,11 +581,42 @@ Resolution, per language:
   that crate’s root, and other crates are `external`.
 - **Lean:** module names to files under the source directories, `.lean` by default.
 
-Each edge records `resolution` (`resolved`, `ambiguous`, `external`, `unresolved`,
-`budget_exhausted`) and `via: syntax`. Nothing from the link pass is cached; it is a
-pure function of current per-file records, configuration records included, so a changed
-`tsconfig.json` changes the answer exactly as a changed source file does, and the report
-stays a pure reader
+These rules apply only with complete evidence for the relevant search inside the
+requested root and scope.
+Reuse the inventory’s present, absent and unknown distinction
+([engine architecture](../../architecture/fdu-engine-architecture.md#every-answer-is-bounded-and-honest));
+unknown inventory is not proof that a module is external.
+Each lookup checks inventory and control coverage, required configuration, binding
+coverage, and target-identity coverage along every search branch that could change its
+answer. An unrelated unreadable subtree need not invalidate a lookup whose complete
+search excludes it. A known target cannot establish uniqueness if another applicable
+branch remains unknown.
+
+| Claim | Required evidence |
+| --- | --- |
+| `resolved` | One target identity and complete relevant lookup, including competing bindings, candidate files and configuration. The target payload may be omitted if its concrete identity is retained. |
+| `ambiguous` with `candidates` | Complete relevant search with more than one distinct matching target; the count is exact. |
+| `unresolved` | Complete relevant lookup proves no modeled target, or proves a nearest non-entity binding. The reason distinguishes absence from `non_entity_binding`. |
+| `external` | Complete supported mapping and inventory search establish that the import is outside the root; no unread, refused or unexamined relevant boundary remains. |
+| `incomplete_input` | Required input knowledge is partial or unsupported; no negative, unique-target or exact-candidate claim is justified. |
+| `budget_exhausted` | The link pass stopped before finishing the required visits or candidate work within its separate work bound. |
+
+An `incomplete_input` edge carries an explicit reason naming the affected input:
+`inventory_coverage`, `control_coverage`, `configuration_coverage`, `binding_coverage`,
+`target_coverage`, or `unsupported_binding`. Bound reason details without dropping the
+fact of incompleteness.
+An unreadable package directory, a refused configuration or a protective scanner cap is
+an input reason, even if the linker has ample work budget left.
+If both incomplete inputs and exhausted link work affect an edge, preserve both causes;
+`budget_exhausted` must not erase an already known input reason.
+Layers 9 and 10 finalize the reason fields and their wire validation before shipping
+these draft outcomes; this plan does not extend the prototype export schema.
+
+Each edge records its resolution and `via: syntax`. Nothing from the link pass is
+cached; it is a pure function of current retained inventory, controls and per-file
+records, configuration and coverage included, so a changed `tsconfig.json` or changed
+coverage changes the answer exactly as a changed source file does.
+The report stays a pure reader
 ([Views Are Readers](../../architecture/fdu-design-principles.md#views-are-readers)). It
 resolves edges from kept sources and obeys the [link work bound](#bounds-and-defaults).
 
@@ -667,14 +749,20 @@ The rules that keep it parseable by anyone:
   The fixtures and corpus checks reject duplicate keys before this wire field ships.
 - **Edges have one shape too.** `from`, `kind`, `text`, `resolution`, `via`, and `count`
   are always present; `to` is present when the target is a node in this section;
-  `candidates` counts an `ambiguous` edge’s possible targets; and `target_omitted: true`
-  marks an edge whose target exists but a bound or the selection left out.
-  A resolved omitted target keeps `target_key` and `target_ancestor` when a kept
-  ancestor exists. The key identifies the omitted node; the ancestor id is a presentation
-  anchor. Rejected container nodes do not gain edges solely because they are kept for
-  their descendants. `text` is the target as written.
-  `resolution` is `resolved`, `ambiguous`, `external`, `unresolved`, or
-  `budget_exhausted`; the selection takes a set of them, so they need no order.
+  `candidates` is the exact count from a complete ambiguous lookup; and
+  `target_omitted: true` marks a uniquely established target whose payload a bound or
+  the selection left out.
+  A resolved omitted target requires a concrete `target_key` and keeps `target_ancestor`
+  when a kept ancestor exists.
+  The key identifies the omitted node; the ancestor id is a presentation anchor.
+  Unknown target identity is `incomplete_input`, never a resolved edge with a fabricated
+  key. The bulk export likewise requires its concrete target key in `to` even when
+  `target_omitted` is true.
+  Rejected container nodes do not gain edges solely because they are kept for their
+  descendants. `text` is the target as written.
+  `resolution` is `resolved`, `ambiguous`, `external`, `unresolved`, `incomplete_input`,
+  or `budget_exhausted`, with the input reasons defined by the [link pass](#link-pass);
+  the selection takes a set of them, so they need no order.
   Edges are listed by source `id`, then kind in vocabulary order, then target `id` or
   `text`. In-file and cross-file edges are the same records: a client that wants only
   one file’s internal structure keeps the edges whose endpoints share that file.
@@ -699,7 +787,7 @@ The rules that keep it parseable by anyone:
 
 #### Coverage and Accuracy
 
-Two different questions, answered in the two places fdu already answers them:
+File outcomes, resolution knowledge and measured accuracy answer separate questions:
 
 - **What happened to each file** is per-unit content coverage.
   An `analyzed` file has reliable tallies and complete retained records within the
@@ -709,7 +797,18 @@ Two different questions, answered in the two places fdu already answers them:
   `unreliable` reports lost nesting context and counts only the trusted prefix and any
   safely recovered records.
   Readers can distinguish a measured zero from an unmeasured file.
-  Directory coverage sums file outcomes.
+  Directory coverage sums known file outcomes; unknown files below an unreadable
+  directory remain unknown in inventory coverage, not zero unread files.
+
+- **Resolution knowledge** records completeness for the inventory, controls,
+  configuration, scopes and target tables a lookup needs.
+  Exact entity tallies do not prove complete binding or target tables: a file may count
+  a declaration whose identity was not retained.
+  Conversely, shortened doc text need not make lookup incomplete if all required
+  identities and bindings remain known.
+  Preserve these distinctions through cold scans, retained records and warm replay.
+  Report input incompleteness separately from link-work exhaustion and from the graph’s
+  display omissions; each affected edge keeps the applicable reason.
 
 - **Measured accuracy** is per effective analyzer identity, language, and facet
   (`entities`, `in_file_edges`, `imports`, and `cross_file_edges`). The analyzer’s
@@ -810,9 +909,10 @@ Layer 9 depends on the shared budget and admission behavior.
   Unbounded fixture comparisons lift both graph budgets and entity depth.
 
 - **Exact remainders.** Retained nodes carry shared tree omissions and graph entity
-  remainders. A resolved edge with an omitted target keeps the target’s stable key or
-  path and the nearest kept ancestor id where one exists.
-  The section counts omitted nodes and edges.
+  remainders. A resolved edge with an omitted target requires the target’s concrete
+  stable key and keeps the nearest kept ancestor id where one exists.
+  The section counts known omitted nodes and edges; it does not turn unknown target
+  identities or undiscovered files into exact omission counts.
 
 - **Link work.** Resolve only edges of kept sources, within each requested root.
   The import closure follows direct and transitive edges independently of the visible
@@ -1156,19 +1256,21 @@ The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 
 ### Delivery Map
 
-Start with the lowest unfinished dependency in the table.
-The layer checklist below defines each implementation’s tests.
-The bead tracker records current status and ownership, and the
-[stack guide](https://github.com/jlevy/fdu/pull/247) carries the review order and
+The rows identify the work that can proceed independently and the dependencies that must
+be satisfied before building the next layer.
+The layer checklist below defines implementation tests.
+The semantic work is tracked under `fdu-0dc4`, with current status and ownership in its
+beads. The [stack guide](https://github.com/jlevy/fdu/pull/247) carries review order and
 evidence.
 
 | Work | PR boundary and status | Tracking |
 | --- | --- | --- |
 | Foundations | Research, Lean line counts, per-analyzer caching, differential validation, and report rows are implemented in open PRs #229, #239, #241, #244, and #247. Rust API extensibility is in draft #254. Finish the measurements and corpus checks below before making release claims. | `fdu-e1nf`, `fdu-l3eo`, `fdu-mla0`, `fdu-54v2`, `fdu-ew7q`, `fdu-m4ox` |
 | Draft graph acceptance | Draft #255 checks that an export can be joined and reconciled internally. The writer has its own delivery item. | `fdu-m0td`, `fdu-ijee` |
-| Scanner feasibility | Compare the isolated TypeScript prototype with oxc. Record the four languages’ fixture expectations and measure the empty-sink refactor before freezing the shared framework. Each experiment can be reviewed before the framework PR. | `fdu-s5dg`, `fdu-plbz`, `fdu-xwit`, `fdu-zhcm` |
-| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge, accuracy evidence keyed to actual input identities, and declaration and edge ownership. Record the reviewed scope and remaining later gates in a small approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n` |
-| Scanner implementation and measurement | Stack the isolated token sink and the Python scanner with retained structure records. Define qualification by kind and facet before building the accuracy harness, then use that harness to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-g7ua` |
+| Scanner feasibility evidence | The TypeScript probe has an oxc comparison in #258. Candidate fixture expectations are in #259, #262, #263 and #265. Carry the same expectations into production replay, byte-split and cross-surface tests. | `fdu-s5dg`, `fdu-plbz`, `fdu-7osi` |
+| Empty sink and shared lexer events | Isolate the private counting machine first. Verify scanner-facing boundaries and run the preregistered paired timing matrix before freezing the framework. The mechanical refactor, interface acceptance and timing have separate beads so one accepted result cannot stand in for the others. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
+| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge and ownership for declarations and edges. Draft #266 defines how effective analyzer inputs qualify accuracy evidence. The Rust content API and the empty-sink checks are also prerequisites for the small design approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
+| Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-rfl4` |
 | Batch export and adapters | Decide shared capture identity, inventory evidence, producer ownership, and the explicit export request. Then deliver the document and stream writer, followed by field projection and adapters. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee`, `fdu-1blp`, `fdu-gjdc` |
 | Metabrowser and later analysis | First evaluate row totals, type classification and partial coverage against the provider contract. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
@@ -1186,6 +1288,10 @@ The foundation evidence can move in parallel with the design:
   the hardened four-corpus gate.
   Keep evidence about file paths distinct from evidence that includes every directory in
   an inventory. `fdu-x189`, `fdu-54v2`, `fdu-c0hf`
+
+Run the paired timing work on a quiet host after builds and other local gates drain.
+The scanner approval, graph-export decisions, and corpus and performance evidence use
+their own beads even when one pull request carries related changes.
 
 ### Phase 1: Rows, Lean Lines, and Per-Analyzer Cache
 
@@ -1268,6 +1374,10 @@ Cache outcomes compare normalized cold and warm answers across the same sources.
 | Lexer isolation | On every supported dialect and fixture, compare lines and code outcomes before and after the sink refactor and with structure disabled or enabled. Run the same assertion for every fixture at every two-way byte split. |
 | Storage composition | Mix code-only, tally-only structure and graph requests in both orders. Verify zero content reads after the first structure scan on unchanged files. Corrupt, remove, and replace one payload with a same-fingerprint record from different content. The digest check must refuse the mismatch. |
 | Bounds and recovery | Exceed the symbol, reference, signature and doc caps individually and verify `truncated` with exact tallies. Exceed stack and look-ahead caps and check `capped` lower bounds. Fill the identity table, then repeat both a retained name and a name beyond the cap. Assert lower-bound counting with no duplicated name. Drop a closer, then supply another top-level declaration; assert safe recovery where the dialect defines it and `unreliable` otherwise. |
+| Binding lookup | In separate Python fixtures, shadow a module `Base` with an enclosing parameter and with a function-local assignment after `class Child(Base)`. Neither edge may resolve to the module entity. Exercise TypeScript and Rust type-parameter shadowing, type versus value namespaces, block scopes, `global` and `nonlocal`, import aliases and reassignment. Assert `non_entity_binding` for a known non-entity target and `unsupported_binding` where syntax cannot establish the target, without adding entity nodes. Repeat at every two-way byte split. |
+| Partial target tables | Place the sought declaration after the payload cap: with complete lookup and retained identity, require a resolved omitted target with its concrete key. Then cap binding or identity retention before it, and separately cap recognition; require `incomplete_input` with the affected reason, no fabricated target and no exact candidate count. Cap an inner binding scope before a shadowing declaration and forbid fallback to a kept outer entity. |
+| Partial resolution search | Keep one matching candidate and make another applicable candidate table incomplete; forbid uniqueness. Make the top-level package directory unreadable with zero failed file opens; require `inventory_coverage`, not `external`. Cap a relevant configuration mapping or its `extends` chain before the needed key; require `configuration_coverage`, not the default mapping. Complete each search in the control case and assert the resulting resolved, ambiguous, unresolved or external answer. |
+| Resolution reasons and replay | With ample link work, incomplete input stays `incomplete_input`; with complete inputs and exhausted work, it is `budget_exhausted`. Exercise both causes on one edge and preserve both. Compare normalized cold and warm answers, including reasons, candidate counts, omitted-target identity and file and directory coverage, under the same partial inventory, configuration and table evidence. A cache hit must not upgrade unknown to absent. |
 | Malformed and chunked input | In `make check`, run deterministic seeded mutations and byte input through every scanner and supported configuration reader. Assert no panic, capped state, chunk-invariant outcomes, and linear work using operation counters. Double long synthetic inputs around protective limits to catch quadratic rescans. |
 | API and identity | Validate node keys are unique, parent ids precede children, and byte positions are stable across cache hits and pre-order changes. Check null versus zero, selected versus unselected ancestry, and the named refusal for entity admission without structure in Rust, Python and the CLI. Verify that changing only a declared input’s version or effective option returns `unmeasured` at the same scanner version. |
 | Performance | Before layer 4 lands, run paired default metadata, code cold and warm, words, and warm `all` gates. Register the no-regression margin and corpus before measuring. Later language layers repeat those gates to detect work in other languages. |
@@ -1322,8 +1432,13 @@ The multi-file projects exercise what one file cannot: cross-file imports (with
 `tsconfig.json` paths through an `extends` chain, Python relative imports and a stub
 with no source, the Rust `mod` tree, and Lake modules from both lakefile forms), and
 `extends`, `implements`, and `uses_type` edges that cross files.
-Every file is valid source in its language, written for this fixture rather than copied
+Every source file is valid in its language, written for this fixture rather than copied
 from a third party, and says in a header comment what it exercises.
+The multi-file fixtures also include bindings that emit no entity, payload and identity
+caps before a requested target, an unreadable candidate directory, and capped
+configuration. Permission and limit seams induce the partial outcomes without requiring
+invalid source. The parser oracle retains scope and binding information before applying
+the shared entity filter; an entity-only oracle cannot validate shadowing.
 Each kind in the [entity model](#entity-model) table, each edge kind in
 [relationships](#relationships), each doc form, and each hazard in the language table
 appears at least once; a coverage test fails if a mapped kind has no fixture.
@@ -1343,6 +1458,8 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
 
   This is the per-file record before the link pass, so its resolutions include
   `pending`, which no answer carries.
+  Binding fixtures also assert resolution reasons and scope and target completeness;
+  excluded parameters and local bindings affect lookup without appearing as entities.
   A Rust test scans each fixture and diffs against its `.entities` file.
   These are the scanners’ unit tests: one file, one construct group, and a failure that
   points at a line. Regeneration writes a candidate that is read and accepted by hand,
@@ -1381,6 +1498,11 @@ strengthens them without new test code:
   No chunk-size seam is added to the content pass.
 - **Order and cache independence.** One worker and many, cold and warm, give
   byte-identical output; the path-independence harness covers structure requests.
+  Replay partial per-file records with the same verified partial inventory and
+  configuration evidence, and compare content, coverage and resolution reasons.
+  Test retained reports and supported persisted records separately; a snapshot format
+  that cannot represent partial inventory must refuse saving it, not restore it as
+  complete. Reuse must not depend on a prior run having retained more target payload.
 - **Line counts unchanged.** The line counter’s fixtures and goldens must not move when
   it starts exposing token boundaries to the scanners.
 - **Invariants.** One node with a null `parent` per requested root; every other `parent`
@@ -1676,16 +1798,62 @@ revision that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
 The graph’s separate output contract can evolve independently of report rows.
 
-**Extractor registration.** Register built-in Rust extractors by supported inputs,
-producer identity and version, and output kinds.
-A producer receives bounded file input and writes entities, references and outcomes
-through the core record sink.
-Core owns file keys, record limits, merging, serialization and linking against the
-current inventory. Producers can emit distinct relationships for the same file, with
-their provenance preserved.
-Cache identity includes the producer version and declared inputs.
-Use the first language scanner to exercise the registration contract and keep runtime
-plugin loading for a later design.
+**Extractor registration.** The proposed contract (`fdu-jx8n`) gives each supported
+source dialect one declaration owner and each `(source dialect, relationship kind)` at
+most one relationship owner.
+Register built-in Rust extractors by their effective identity, declared inputs and
+ownership claims. Core validates missing or overlapping declaration claims and
+overlapping relationship claims before invoking an extractor.
+A dialect without a declaration scanner is unsupported by that analysis.
+An unclaimed relationship kind cannot yield a measured zero.
+
+The declaration owner supplies entity identity, parentage and counts.
+It also folds language-specific declarations such as TypeScript overloads.
+A relationship owner may refer to declarations, and it cannot add to or replace their
+inventory or counts.
+It supplies distinct source occurrences to the core record sink.
+An occurrence identity is scoped to the file, owner and relationship kind.
+It uses the source anchor and a stable within-anchor discriminator when the syntax
+admits more than one occurrence there.
+Core validates file and producer ownership, and it rejects conflicting entity records or
+a repeated occurrence identity in an admitted producer result.
+A repeated emission cannot add to a count.
+Restoring the already accepted result from cache installs one result for that file and
+producer. A failed owner records its failure and leaves dependent evidence incomplete.
+
+Core owns file keys, retention limits, output order and linking against the inventory.
+Apply limits in a fixed producer order and use stable source order within each owner’s
+logical record stream.
+A worker’s completion order cannot decide which records survive.
+Admission must remain bounded when a declaration needs a later closing token to finish
+its span.
+Reserve or rank by its stable source position before choosing the retained set.
+Sort retained records by the graph order for output, and spend link work in canonical
+file and reference order.
+Keeping these orders explicit gives the same bounded result when file workers are
+reordered or an accepted record set is restored.
+
+A declaration summary depends on its owner’s effective identity and declared inputs.
+A linked relationship also depends on its relationship owner, relevant target
+declaration evidence and configuration.
+Use those dependencies when accepting cached records or linked results.
+A changed owner invalidates the results it supplies and their consumers.
+Unrelated line and word records remain independently usable.
+
+Per-dialect ownership keeps counts attributable when multiple extractors handle the same
+file. Use the first language scanner to exercise registration.
+Runtime plugin loading and combining different interpretations of the same declaration
+or relationship kind need a separate composition contract.
+
+| Ownership test | Required result |
+| --- | --- |
+| Register two declaration owners or two owners for the same dialect and relationship kind | Return a registration error before extraction starts. |
+| Emit an unclaimed record or repeat an admitted entity key or occurrence identity | Refuse the producer result and preserve incomplete dependent coverage. Counts never include the duplicate. |
+| Shuffle concurrent file completion while crossing a per-file record cap | Keep the same records, tallies and coverage. The result agrees with the serial order. |
+| Give a file an entity cap of one. The outer declaration starts first and closes last, after a nested declaration. Repeat with enough nested declarations to reach the separate protective limits. | Retain the outer declaration in the fully recognized case. Both entities count and coverage records omitted detail. In the protective-limit case, return the applicable lower bound without exceeding the pending-state limits. |
+| Give a file an edge cap of one and configure two owners of distinct relationship kinds. Vary which finishes first, including finishing the second registered owner first. | Retain the first occurrence in canonical producer and source order. Both occurrences count on complete recognition, coverage records omitted detail, and pending records stay within the working limits. |
+| Restore a warm cache result and repeat the request | Retain one copy of the producer’s facts and occurrence counts. |
+| Change an owner, a relevant target declaration table or its configuration | Invalidate the affected dependent results. Check that unrelated line and word sets still hit. |
 
 Before freezing the interface, test report/extract parity across Rust, Python and CLI,
 including a small project with two same-name functions in different files, an ignored
