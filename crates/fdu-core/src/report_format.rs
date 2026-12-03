@@ -1271,6 +1271,27 @@ fn emit_measure(sink: &mut impl Sink, measure: &Measure) {
     emit_u64_field(sink, "files", measure.files);
     emit_u64_field(sink, "bytes", measure.bytes);
     emit_u64_field(sink, "allocated_bytes", measure.allocated_bytes);
+    if measure.coverages().next().is_some() {
+        emit_field(sink, Field::always("coverage"), true, |sink| {
+            sink.event(Event::BeginMap(Shape::Block));
+            for (unit, coverage) in measure.coverages() {
+                emit_field(sink, Field::always(unit.label()), true, |sink| {
+                    sink.event(Event::BeginMap(Shape::Inline));
+                    emit_u64_field(sink, "measured_files", coverage.measured_files);
+                    emit_u64_field(sink, "missing_records", coverage.missing_records);
+                    emit_field(sink, Field::always("outcomes"), true, |sink| {
+                        sink.event(Event::BeginMap(Shape::Inline));
+                        for (reason, count) in coverage.outcomes() {
+                            emit_u64_field(sink, coverage_label(reason), count);
+                        }
+                        sink.event(Event::EndMap);
+                    });
+                    sink.event(Event::EndMap);
+                });
+            }
+            sink.event(Event::EndMap);
+        });
+    }
     for (metric, value) in measure.metrics() {
         emit_field(sink, Field::nullable(metric.name), true, |sink| {
             emit_scalar(sink, value.map_or(Scalar::Null, Scalar::U64));

@@ -858,10 +858,10 @@ other analyses do:
 **Presets.** `--view=full` selects summary views.
 Request enumerations such as `files`, `graph`, `symbols`, and `imports` by name.
 `--analyze=metrics` selects lines, code and words.
-`--analyze=graph` selects the structure unit and defaults to a bounded graph view.
-An explicit view chooses the projection.
+`--analyze=graph` selects the structure unit and defaults to a bounded graph view once
+that view ships. An explicit view chooses the projection.
 The request echo names the normalized analyzer units.
-See [Reports and Extraction](#reports-and-extraction).
+See [Reports and Extraction](#reports-and-extraction) for staged defaults.
 
 #### Entity Tallies and Entity Metrics
 
@@ -882,8 +882,9 @@ Layer 4 leaves the list and tree text layouts in the
 These rows carry structure in machine output and expose it to the existing sort path.
 Grouped text adds `entities`, types, callables and documented counts on one continuation
 line after its code and text measures.
-`languages` is the default report for a request that names structure without a view,
-before and after `symbols` and `imports` land.
+Exercise these summary reports with an explicit view until the graph preset and its
+default ship together.
+See [Reports and Extraction](#reports-and-extraction).
 
 **Metrics on entities.** An entity node carries a flat `metrics` object.
 Structure owns `lines`, its inclusive span.
@@ -959,6 +960,11 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   `blank_lines`, `nonblank_lines`, `raw_words`, `code_lines`, `comment_lines`,
   `code_blank_lines`, `paragraphs`, and `visible_words`. A metric that no file of the
   population measured is null, never zero, as `sort_value` is.
+- **Measurement coverage.** An analyzed measure carries `coverage` by enabled analyzer
+  unit. Each unit records `measured_files`, `missing_records`, and its sparse outcome
+  counts. This applies to both populations, type shares, and the exact type remainder.
+  Partial sums and pooled word estimates describe their measured subset.
+  Metadata-only type mixtures omit the coverage map.
 - **Pooled estimates beside them.** `estimates` maps the same populations to
   `logical_words`, `visible_logical_words`, and `document_words` under words analysis.
   They do not partition, so they are not measures.
@@ -992,10 +998,10 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   methods, and `TreeNode` gains `classification`. One box rather than three keeps a flat
   row at the 192 bytes its size test pins, so a listing that measures nothing pays no
   memory for the fields.
-  The new types (`RowMeasures`, `RowMetrics`, `Measure`, `RowEstimates`, `Estimate`,
-  `TypeMix`, `TypeShare`, `TypeOthers`) are `#[non_exhaustive]` and built only by the
-  engine, since layer 4 adds entity tallies to them.
-  `MetricDef` gains `rollup` and becomes non-exhaustive.
+  The new types (`RowMeasures`, `RowMetrics`, `Measure`, `MeasureCoverage`,
+  `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, `TypeOthers`) are
+  `#[non_exhaustive]` and built only by the engine, since layer 4 adds entity tallies to
+  them. `MetricDef` gains `rollup` and becomes non-exhaustive.
   `Selection::type_mix` and `ReadSpec::type_mix` are new.
   Python mirrors each as a frozen dataclass, a `Measure`’s content metrics in a `values`
   mapping, so a later metric needs no new attribute.
@@ -1273,7 +1279,7 @@ appears at least once; a coverage test fails if a mapped kind has no fixture.
   JSON and YAML report documents share the report contract.
   JSON Lines report records, watch changes and cache status have their own contracts.
   The bounded graph view belongs to the report contract.
-  The bulk graph uses the [draft export schema](schemas/graph-export.schema.yaml) and
+  The bulk graph uses the [draft export schema](schemas/graph-export.schema.json) and
   the stream invariants below.
   Compact export and adapter formats need a contract for their emitted shape.
   Validate the full machine golden payloads and test invalid variants.
@@ -1533,6 +1539,18 @@ analyzer ships. The named presets give scripts a way to choose that work.
 The rename preserves the normalized unit list, cache identity, and answers when a caller
 switches spellings. Bare `--view=graph` still produces a metadata projection.
 
+| Stage | Preset handling and defaults |
+| --- | --- |
+| Before the feature release | The released `--analyze=all` spelling selects lines, code and words. |
+| Layers 4 through 8 | Exercise structure summaries through explicit views. These layers are integration checkpoints for the new preset. The public graph default first ships with layer 9. |
+| Feature release with layer 9 | `--analyze=metrics` selects the former `--analyze=all` workload and its existing default views. Reject `--analyze=all` with the replacement spelling. `--analyze=graph` selects structure and chooses the bounded graph when the view is implicit. |
+
+Combine graph with named units such as `--analyze=graph,words` by taking their
+normalized union. The graph is still the implicit projection.
+Any explicit view wins.
+Rust and Python use the engine’s same normalization rules, and the request echo names
+the analyzer units in that normalized set.
+
 The full export is a separate request over the same index.
 `fdu extract` is a candidate spelling.
 Test a directory named `extract` before choosing the command or flag.
@@ -1563,10 +1581,12 @@ preserving unrelated metric caches.
 
 #### Bulk Graph Format
 
-[`fdu.graph/1` draft soft schema](schemas/graph-export.schema.yaml) defines a JSON or
-YAML document and the individual record variants for JSON Lines.
-Validate the `fdu:GraphExport/v1` softschema contract with `--profile pure-yaml`,
-`--status permissive` and `--require structural` during design.
+[`fdu.graph/1` draft document schema](schemas/graph-export.schema.json) validates a
+standalone JSON or YAML graph with the `fdu:GraphExport/v1` softschema contract.
+Validate each JSON Lines record using `fdu:GraphRecord/v1` and the schema printed by
+`python3 explorations/code-structure/graph_schema.py record` from the repository root.
+The two schemas share definitions and have distinct validation roots.
+Use `--profile pure-yaml`, `--status permissive` and `--require structural` for both.
 JSON and YAML encode the same document containing `inventory`, `nodes`, `edges`, and
 `summary`. JSON Lines writes one header, then nodes and edges, then one terminal
 summary. A batch reader validates each line and checks the stream as a whole.
@@ -1593,6 +1613,9 @@ For example, this stream describes one source file with an external import:
 The verifier checks stream framing, unique node keys, valid root and producer keys,
 endpoint and parent references, and summary counts.
 An export missing its terminal summary fails the completion check.
+The document validator rejects a header record, and the record validator rejects a
+standalone graph document.
+Validate whole-document references and counts as well.
 The preview’s node and edge budgets govern the preview.
 Bulk extraction reports its own protective limits and unsupported or unreliable files.
 Exercise a large tree through a line-by-line consumer, check the same inventory through

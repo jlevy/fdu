@@ -468,19 +468,28 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
         )
     };
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let mut file = match crate::snapshot::open_regular_file(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
         Err(error) if no_set(&error) => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
-    if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES {
-        return Ok(None);
-    }
-    match fs::read(path) {
-        Ok(image) => Ok(Some(image)),
+    let length = file.metadata().map_err(|error| Error::io(path, error))?.len();
+    match read_unit_bytes(&mut file, length, MAX_CACHE_BYTES) {
+        Ok(image) => Ok(image),
         Err(error) if no_set(&error) => Ok(None),
         Err(error) => Err(Error::io(path, error)),
     }
+}
+
+/// Read from the checked handle, bounding growth after the length observation as well.
+fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    if length > limit {
+        return Ok(None);
+    }
+    let mut image = Vec::with_capacity(usize::try_from(length).unwrap_or(0).saturating_add(1));
+    file.take(limit + 1).read_to_end(&mut image)?;
+    Ok((u64::try_from(image.len()).unwrap_or(u64::MAX) <= limit).then_some(image))
 }
 
 /// Decode every record of one unit's set into the slots of the files it describes, and
@@ -717,8 +726,9 @@ fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
     if !metadata.file_type().is_file() {
         return Ok(None);
     }
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
+    let mut file = match crate::snapshot::open_regular_file(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             return Ok(Some(SidecarPrologue::Denied { bytes: metadata.len() }));
@@ -779,8 +789,9 @@ pub(crate) fn identify_sidecar(
     if !metadata.file_type().is_file() {
         return Ok(None);
     }
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
+    let mut file = match crate::snapshot::open_regular_file(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             return denied(unit, metadata.len());
@@ -2571,6 +2582,73 @@ mod tests {
         let message = saved.expect_err("a directory cannot be replaced").to_string();
         assert!(message.contains(&*occupied.to_string_lossy()), "{message}");
         assert!(occupied.join("inside").is_file(), "the directory is left as it was");
+    }
+
+    /// Reading a FIFO at one unit's name misses only that unit. The rewrite after fresh
+    /// analysis replaces the FIFO instead of waiting for a writer during comparison.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_a_sets_name_is_replaced_after_a_unit_miss() {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::sync::mpsc;
+
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let occupied = sidecar(&cache, CODE);
+        fs::remove_file(&occupied).expect("remove code set");
+        assert!(
+            std::process::Command::new("mkfifo").arg(&occupied).status().expect("mkfifo").success()
+        );
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let all = request_for(AnalysisSet::ALL);
+            let mut restored = scanned(root.path());
+            let loaded = load(&mut restored, all, &cache);
+            assert_eq!(loaded.restored, ContentUnits::NONE.with(LINES).with(WORDS), "{loaded:?}");
+            super::super::analyze_index(&mut restored, all);
+            assert_eq!(records(&restored), cold(root.path(), all.profile));
+            save_content_units(&restored, &cache, loaded.rewrite(all.profile)).expect("rewrite");
+            let mut again = scanned(root.path());
+            let reloaded = load(&mut again, all, &cache);
+            assert!(reloaded.usable && reloaded.hits == 2, "{reloaded:?}");
+            send.send(()).expect("send completion");
+        });
+        let completion = receive.recv_timeout(Duration::from_secs(5));
+        let release = completion.is_err().then(|| {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&occupied)
+                .expect("release FIFO");
+            file.write_all(b"different").expect("release a blocked read");
+            file
+        });
+        worker.join().expect("writeback worker");
+        drop(release);
+        assert!(completion.is_ok(), "unit rewrite waited for a FIFO peer: {completion:?}");
+        assert!(occupied.is_file(), "the FIFO was replaced by the unit set");
+    }
+
+    #[test]
+    fn a_sidecar_that_grows_after_stat_is_read_only_to_the_limit_and_refused() {
+        let cache = tempfile::tempdir().expect("cache");
+        let path = cache.path().join("growing.analysis.bin");
+        fs::write(&path, b"seed").expect("seed");
+        let mut file = fs::File::open(&path).expect("open");
+        let length = file.metadata().expect("observed metadata").len();
+        fs::write(&path, [b'x'; 32]).expect("grow the opened file after stat");
+
+        assert!(read_unit_bytes(&mut file, length, 8).expect("bounded read").is_none());
+        assert_eq!(file.stream_position().expect("position"), 9, "one byte beyond the limit");
+        file.rewind().expect("rewind");
+        assert!(read_unit_bytes(&mut file, 32, 8).expect("oversized stat").is_none());
+        assert_eq!(file.stream_position().expect("position"), 0, "no read when already oversized");
+
+        fs::write(&path, b"boundary").expect("exactly eight bytes");
+        assert_eq!(read_unit_bytes(&mut file, 8, 8).expect("at limit"), Some(b"boundary".to_vec()));
     }
 
     /// Two files, one of each family, that a test then edits between scan and read.

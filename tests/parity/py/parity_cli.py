@@ -179,6 +179,7 @@ class Args:
         self.depth: fdu.Bound | int | None = None
         self.limit: fdu.Bound | int | None = None
         self.breadth: fdu.Bound | int | None = None
+        self.type_mix: fdu.Bound | int | str | None = None
         self.min_share: str | None = None
         self.full = False
         self.sort: fdu.SortKey | None = None
@@ -297,6 +298,8 @@ def parse_args(argv: list[str]) -> Args:
             args.quiet = True
         elif flag == "--breadth":
             args.breadth = parse_bound(take())
+        elif flag == "--type-mix":
+            args.type_mix = parse_bound(take())
         elif flag == "--min-share":
             args.min_share = take()
         elif flag == "--full":
@@ -379,6 +382,7 @@ def build_query(args: Args) -> fdu.Query:
         breadth=args.breadth
         if args.breadth is not None
         else (fdu.Bound.ALL if args.full else None),
+        type_mix=args.type_mix,
         min_share=args.min_share if args.min_share is not None else ("0%" if args.full else None),
         sort=args.sort,
         reverse=args.reverse,
@@ -435,13 +439,15 @@ def run_cache_lifecycle(args: Args) -> int:
                     )
         else:
             path = fdu.cache_path(root, cache_dir=args.cache_dir)
-            removed = fdu.clear_cache(root, cache_dir=args.cache_dir)
+            cleared = fdu.clear_snapshot(root, cache_dir=args.cache_dir)
             if path is not None:
                 print(f"Cache file: {path}")
-            print("Cache cleared." if removed else "Cache already empty.")
+            print("Cache cleared." if cleared.removed else "Cache already empty.")
             status = fdu.cache_status(root, cache_dir=args.cache_dir)
             if status is not None and status.state is fdu.CacheState.UNRECOGNIZED:
                 print("Left in place: the file is not an fdu snapshot.")
+            for sidecar in cleared.left:
+                print(f"Left in place: {sidecar}, which fdu may not read to tell it is its own.")
 
     if args.cache_status is not None:
         statuses = _statuses(root, args.cache_status, args.cache_dir)

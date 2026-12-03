@@ -808,6 +808,19 @@ class FileClassification:
 
 
 @dataclass(frozen=True, slots=True)
+class MeasureCoverage:
+    """One enabled analyzer unit's coverage of a population's counted files.
+
+    ``outcomes`` plus ``missing_records`` accounts for every file. ``measured_files``
+    includes analyzed and plain-text fallback outcomes.
+    """
+
+    measured_files: int
+    missing_records: int
+    outcomes: MappingProxyType[str, int]
+
+
+@dataclass(frozen=True, slots=True)
 class Measure:
     """One population's additive measures, as File Rollup Format v0.1 writes a measure
     object.
@@ -821,6 +834,10 @@ class Measure:
     bytes: int
     allocated_bytes: int
     values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
+    #: Coverage by enabled unit; pooled estimates describe this same measured subset.
+    coverage: MappingProxyType[str, MeasureCoverage] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -838,7 +855,9 @@ class RowMetrics:
 class Estimate:
     """One population's pooled estimates, which do not partition and so are not
     measures: ``logical_words``, ``visible_logical_words``, and ``document_words``, each
-    ``None`` where no file of the population measured it."""
+    ``None`` where no file of the population measured it. The adjacent measure's words
+    coverage identifies the measured subset; an estimate is not a numerical lower bound
+    for the full population."""
 
     values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -1665,6 +1684,18 @@ class CacheStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotClear:
+    """What :func:`fdu.clear_snapshot` removed and left in place.
+
+    ``left`` names unreadable files under the snapshot's sidecar names. They cannot be
+    identified as fdu's own, so they remain even when ``removed`` is true.
+    """
+
+    removed: bool
+    left: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ClearSummary:
     """What one `clear_all_caches` removed.
 
@@ -2123,7 +2154,23 @@ def _file_classification(value: dict[str, Any] | None) -> FileClassification | N
 
 
 #: A measure object's fixed members; every other key is a content metric.
-_MEASURE_FIELDS = ("files", "bytes", "allocated_bytes")
+_MEASURE_FIELDS = ("files", "bytes", "allocated_bytes", "coverage")
+
+
+def _measure_coverage(value: object) -> MappingProxyType[str, MeasureCoverage]:
+    if not isinstance(value, dict):
+        raise TypeError("measure coverage must be an object")
+    raw = cast(dict[str, Any], value)
+    return MappingProxyType(
+        {
+            str(unit): MeasureCoverage(
+                measured_files=int(coverage["measured_files"]),
+                missing_records=int(coverage["missing_records"]),
+                outcomes=_int_map(coverage["outcomes"]),
+            )
+            for unit, coverage in raw.items()
+        }
+    )
 
 
 def _measure(value: object) -> Measure | None:
@@ -2136,6 +2183,7 @@ def _measure(value: object) -> Measure | None:
         files=int(raw["files"]),
         bytes=int(raw["bytes"]),
         allocated_bytes=int(raw["allocated_bytes"]),
+        coverage=_measure_coverage(raw.get("coverage", {})),
         values=MappingProxyType(
             {
                 str(name): _optional_int(metric)
