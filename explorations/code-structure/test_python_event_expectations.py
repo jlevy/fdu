@@ -7,6 +7,7 @@ import codecs
 import io
 import tokenize
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from token import FSTRING_END, FSTRING_MIDDLE, FSTRING_START
 
@@ -42,31 +43,47 @@ def tokens(source: bytes) -> list[tokenize.TokenInfo]:
         return list(tokenize.generate_tokens(text.readline))
 
 
-def byte_offset(lines: list[bytes], coordinate: tuple[int, int]) -> int:
-    line, column = coordinate
-    prefix = sum(map(len, lines[: line - 1]))
-    if line > len(lines):
-        return prefix
-    original = lines[line - 1]
-    marker_size = 0
-    if line == 1 and original.startswith(codecs.BOM_UTF8):
-        marker_size = len(codecs.BOM_UTF8)
-    text = original[marker_size:].rstrip(b"\r\n").decode()
-    if column > len(text):
-        return prefix + len(original)
-    return prefix + marker_size + len(text[:column].encode())
+def original_byte_offsets(source: bytes) -> Callable[[tuple[int, int]], int]:
+    """Index original line starts and the byte columns of non-ASCII lines."""
+    lines: list[tuple[int, int, int, list[int] | None]] = []
+    end = 0
+    for line_number, original in enumerate(source.splitlines(keepends=True)):
+        start = end
+        end += len(original)
+        if line_number == 0 and original.startswith(codecs.BOM_UTF8):
+            start += len(codecs.BOM_UTF8)
+            original = original[len(codecs.BOM_UTF8) :]
+        body = original.rstrip(b"\r\n")
+        columns = None
+        if not body.isascii():
+            columns = [0]
+            for character in body.decode():
+                columns.append(columns[-1] + len(character.encode()))
+        line_columns = len(body) if columns is None else len(columns) - 1
+        lines.append((start, end, line_columns, columns))
+
+    def offset(coordinate: tuple[int, int]) -> int:
+        line, column = coordinate
+        if line > len(lines):
+            return len(source)
+        start, end, line_columns, columns = lines[line - 1]
+        if column > line_columns:
+            return end
+        return start + (column if columns is None else columns[column])
+
+    return offset
 
 
 def native_literal_boundaries(source: bytes) -> list[tuple[str, int, int]]:
     """Project native STRING and f-string delimiter tokens to original byte ranges."""
-    lines = source.splitlines(keepends=True)
+    offset = original_byte_offsets(source)
     result: list[tuple[str, int, int]] = []
     formatted_depth = 0
     for event in tokens(source):
         if event.type not in {tokenize.STRING, FSTRING_START, FSTRING_END}:
             continue
-        start = byte_offset(lines, event.start)
-        end = byte_offset(lines, event.end)
+        start = offset(event.start)
+        end = offset(event.end)
         if event.type == FSTRING_START:
             formatted_depth += 1
             kind = (
@@ -103,28 +120,34 @@ def native_literal_boundaries(source: bytes) -> list[tuple[str, int, int]]:
 
 def native_scanner_tokens(source: bytes) -> list[tuple[str, int, int]]:
     """Project the CPython scanner tokens to original byte spans."""
-    lines = source.splitlines(keepends=True)
+    offset = original_byte_offsets(source)
     result: list[tuple[str, int, int]] = []
     formatted_depth = 0
     for event in tokens(source):
-        start = byte_offset(lines, event.start)
-        end = byte_offset(lines, event.end)
         context = "expression" if formatted_depth else "code"
         if event.type == FSTRING_START:
-            result.append((f"{context}.formatted_start", start, end))
+            kind = f"{context}.formatted_start"
             formatted_depth += 1
         elif event.type == FSTRING_END:
-            result.append(("formatted_end", start, end))
+            kind = "formatted_end"
             formatted_depth -= 1
         elif event.type == tokenize.STRING:
-            result.append((f"{context}.string", start, end))
+            kind = f"{context}.string"
         elif kind := SCANNER_TOKEN_KINDS.get(event.type):
-            result.append((f"{context}.{kind}", start, end))
+            kind = f"{context}.{kind}"
+        else:
+            continue
+        result.append((kind, offset(event.start), offset(event.end)))
     assert formatted_depth == 0
     return result
 
 
 class PythonEventExpectations(unittest.TestCase):
+    def test_offsets_index_the_bom_unicode_newlines_and_eof(self):
+        offset = original_byte_offsets(codecs.BOM_UTF8 + "x𐐀\r\nπ\rz".encode())
+        coordinates = [(1, 0), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (3, 0), (4, 0)]
+        self.assertEqual([offset(point) for point in coordinates], [3, 4, 8, 10, 12, 13, 13, 14])
+
     def test_literal_boundaries_match_the_shared_fixture(self):
         source = BOUNDARY_SOURCE.read_bytes()
         ast.parse(source)
@@ -210,15 +233,11 @@ class PythonEventExpectations(unittest.TestCase):
         for ending in (b"\n", b"\r\n", b"\r"):
             with self.subTest(ending=ending):
                 source = codecs.BOM_UTF8 + b"def function():" + ending + b"    pass" + ending
-                lines = source.splitlines(keepends=True)
+                offset = original_byte_offsets(source)
                 keyword, name, *_ = tokens(source)
                 self.assertEqual((keyword.string, name.string), ("def", "function"))
-                self.assertEqual(
-                    (byte_offset(lines, keyword.start), byte_offset(lines, keyword.end)), (3, 6)
-                )
-                self.assertEqual(
-                    (byte_offset(lines, name.start), byte_offset(lines, name.end)), (7, 15)
-                )
+                self.assertEqual((offset(keyword.start), offset(keyword.end)), (3, 6))
+                self.assertEqual((offset(name.start), offset(name.end)), (7, 15))
                 definition = ast.parse(source).body[0]
                 assert isinstance(definition, ast.FunctionDef)
                 self.assertEqual(definition.name, "function")
@@ -228,22 +247,18 @@ class PythonEventExpectations(unittest.TestCase):
             with self.subTest(ending=repr(ending)):
                 source = CONTINUATIONS.replace("\n", ending).encode()
                 events = tokens(source)
-                lines = source.splitlines(keepends=True)
+                offset = original_byte_offsets(source)
                 name = next(event for event in events if event.string == "café")
                 opener = next(event for event in events if event.string == "(")
                 name_start = source.index(b"caf\xc3\xa9(")
-                self.assertEqual(byte_offset(lines, name.start), name_start)
-                self.assertEqual(byte_offset(lines, name.end), name_start + 5)
-                self.assertEqual(byte_offset(lines, opener.start), name_start + 5)
-                self.assertEqual(byte_offset(lines, opener.end), name_start + 6)
+                self.assertEqual(offset(name.start), name_start)
+                self.assertEqual(offset(name.end), name_start + 5)
+                self.assertEqual(offset(opener.start), name_start + 5)
+                self.assertEqual(offset(opener.end), name_start + 6)
                 self.assertEqual(name.end[1] - name.start[1], 4)
                 first_newline = next(event for event in events if event.type == tokenize.NL)
                 self.assertEqual(
-                    source[
-                        byte_offset(lines, first_newline.start) : byte_offset(
-                            lines, first_newline.end
-                        )
-                    ],
+                    source[offset(first_newline.start) : offset(first_newline.end)],
                     ending.encode(),
                 )
                 self.assertEqual(
