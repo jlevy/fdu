@@ -250,7 +250,7 @@ VIDTK_BUILD := $(VIDTK_DIR)/dist/.fdu-built
 VIDTK_CODE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,src scripts))
 VIDTK_CODE := $(if $(VIDTK_CODE_DIRS),$(shell find $(VIDTK_CODE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/tsconfig*.json)
 VIDTK_RESOURCE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,stage skills schemas docs/guide macos-host/Sources))
-VIDTK_RESOURCES := $(if $(VIDTK_RESOURCE_DIRS),$(shell find $(VIDTK_RESOURCE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/LICENSE* $(VIDTK_DIR)/README* $(VIDTK_DIR)/macos-host/Package.swift)
+VIDTK_RESOURCES := $(if $(VIDTK_RESOURCE_DIRS),$(shell find $(VIDTK_RESOURCE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/LICENSE* $(VIDTK_DIR)/README* $(VIDTK_DIR)/docs/macos-host.md $(VIDTK_DIR)/macos-host/Package.swift)
 
 $(VIDTK_DIR)/package-lock.json:
 	git submodule update --init $(VIDTK_DIR)
