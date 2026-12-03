@@ -3,9 +3,9 @@ type: is
 id: is-01m8yhpphyndr05qr5gqhsapzm
 title: Preserve Python lexical context in same-quote f-string fields
 kind: bug
-status: closed
+status: in_progress
 priority: 2
-version: 6
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,10 +18,10 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-03T18:12:12.477Z
-updated_at: 2026-12-03T19:07:54.600Z
+updated_at: 2026-12-03T19:28:04.363Z
 started_at: 2026-12-03T18:13:43.498Z
-closed_at: 2026-12-03T19:07:54.598Z
-close_reason: "Implemented and reviewed in #273. Focused tests, independent CPython CLI parity, selective cache migration, and all 21 exact hosted CI jobs passed."
+closed_at: null
+close_reason: null
 resolution: null
 duplicate_of: null
 ---
@@ -45,3 +45,5 @@ Draft #273 at 3c0778db has the bounded Python mode stack and the analyzer versio
 Follow-up: Exact head 1d88814a4cec916678c0cfdb3573079e5df41ab3 passed 21 hosted CI jobs and local all-target all-build-features core Clippy. Independent Astra review found no actionable issues on that head. The code-equivalent functional build passed all 275 CLI golden cases and matched CPython 3.12.13 on physical, code, comment and blank counts in nine targeted source files. The original witness is four code lines and zero comment lines. A real v4-to-v5 migration refreshed code records while line and word record-set bytes stayed identical. Its response matched warm and cache-off responses. Full production scanner-event replay and performance qualification stay tracked by fdu-og5l and fdu-fsan.
 https://github.com/jlevy/fdu/actions/runs/47178256784
 https://github.com/jlevy/fdu/pull/273#issuecomment-7388818846
+
+Reopened: The full local handoff gate found a stale code analyzer version in content-selfcheck.
