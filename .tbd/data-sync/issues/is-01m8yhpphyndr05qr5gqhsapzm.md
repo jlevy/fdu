@@ -3,18 +3,22 @@ type: is
 id: is-01m8yhpphyndr05qr5gqhsapzm
 title: Preserve Python lexical context in same-quote f-string fields
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
   - type: blocks
     target: is-01m8yffqk35b52fx94drgjgccw
 parent_id: is-01m8yffqk35b52fx94drgjgccw
+hold: null
+hold_until: null
 created_at: 2026-12-03T18:12:12.477Z
-updated_at: 2026-12-03T18:12:13.210Z
+updated_at: 2026-12-03T18:13:43.498Z
+started_at: 2026-12-03T18:13:43.498Z
 ---
 CPython 3.12.13 accepts this four-line Python source and parses an assignment to a formatted string whose replacement field is one triple-quoted constant. The hash and declaration-looking text are inside the constant.
 
