@@ -2,11 +2,11 @@
 
 Usage: python3 -I encoding_sizes.py TREE OUTPUT_DIR
 
-Walks TREE without following links, writes the same facts (directory names and
-parents, file names and apparent sizes) in seven encodings to OUTPUT_DIR (three nested
-forms, JSON Lines, row arrays, columnar arrays, and SQLite), compresses
-each with gzip -6, zstd -3, and zstd -19 when those tools are on PATH, and prints a
-Markdown table of sizes. It measures encoding overhead only: no symbols, no line
+Walks TREE without following links and writes seven encodings to OUTPUT_DIR.
+The nested, tabular, and SQLite forms retain directory names and parents, file
+names, and apparent sizes. JSON Lines carries file paths and sizes only and
+cannot represent empty directories. The script compresses each encoding with
+gzip -6, zstd -3, and zstd -19 when available and prints a Markdown table. It measures encoding overhead only: no symbols, no line
 counts, no timing. Written for the code-structure research brief
 (docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md).
 """
@@ -150,6 +150,7 @@ def main() -> None:
     dirs, files = walk(root)
     names = write_encodings(dirs, files, out)
     print(f"{len(dirs):,} directories, {len(files):,} files\n")
+    print("paths.jsonl carries files only and omits explicit directory records.\n")
     print("| Encoding | Raw | gzip -6 | zstd -3 | zstd -19 |")
     print("| --- | ---: | ---: | ---: | ---: |")
     mb = lambda n: "—" if n is None else f"{n / 1e6:.2f} MB"  # noqa: E731
