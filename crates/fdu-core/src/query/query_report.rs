@@ -4686,7 +4686,8 @@ fn root_file_rows(
         let members = walked.map_or(source, |walked| walked.members.as_slice());
         // A symlink or other entry counts no regular file, so it carries no measure.
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
-        let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
+        let paths =
+            rows.iter().filter(|row| counts(row.kind)).map(|row| (row.path.as_path(), row.kind));
         let mut measures = count_members(index, held, measuring, members, paths);
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
             // A directory's own ignored state does not describe the files beneath
@@ -4702,7 +4703,7 @@ fn root_file_rows(
             } else {
                 row.ignored.is_some()
             };
-            row.measures = measures.finish(&row.path, known, directory);
+            row.measures = measures.finish(&row.path, known);
         }
     }
     (rows, total)
@@ -4720,16 +4721,19 @@ fn file_detection(
 }
 
 /// Count `members`, the files one root's selection counts, into the displayed rows at
-/// `paths` ([`RowTallies`]). `held` holds the admitted records whose detection also
+/// `rows` ([`RowTallies`]). `held` holds the admitted records whose detection also
 /// classifies file rows, even when only a type mix was requested.
 fn count_members<'p>(
     index: &Index,
     held: Option<crate::stored_state::ContentProjection<'_>>,
     measuring: RowMeasuring,
     members: &[FileRow],
-    paths: impl Iterator<Item = &'p Path>,
+    rows: impl Iterator<Item = (&'p Path, EntryKind)>,
 ) -> RowTallies {
-    let mut measures = RowTallies::new(measuring, paths);
+    let mut measures = RowTallies::new(measuring, rows);
+    if measures.is_empty() {
+        return measures;
+    }
     for file in members.iter().filter(|row| row.kind == EntryKind::File) {
         measures.add_file(
             &file.path,
@@ -5076,7 +5080,7 @@ fn finish_tree_rows(
         let mut paths = Vec::new();
         let mut pending = vec![&*root];
         while let Some(node) = pending.pop() {
-            paths.push(node.path.as_path());
+            paths.push((node.path.as_path(), node.kind));
             pending.extend(node.children.iter());
         }
         count_members(read.index, held, measuring, members, paths.into_iter())
@@ -5089,7 +5093,7 @@ fn finish_tree_rows(
         if let Some(measures) = &mut measures {
             // A row's unignored part is unknown exactly where its ignored tally is.
             let known = node.ignored.is_some();
-            node.measures = measures.finish(&node.path, known, node.kind == EntryKind::Dir);
+            node.measures = measures.finish(&node.path, known);
         }
         pending.extend(node.children.iter_mut());
     }
@@ -9684,6 +9688,36 @@ mod tests {
         let [rust] = mix.types.as_slice() else { panic!("one type under src: {mix:?}") };
         assert_eq!((rust.file_type.as_str(), rust.metrics.all.files), ("rust", 2));
         assert_eq!(rust.metrics.all.metrics().count(), 0, "no content metric was requested");
+    }
+
+    #[test]
+    fn a_file_only_type_mix_keeps_the_same_bounded_rows_without_measures() {
+        let index = sample();
+        let mut listed = query(
+            &[ViewSpec::Files],
+            Selection {
+                kinds: vec![EntryKind::File],
+                limit: Some(Bound::Limit(2)),
+                ..Selection::default()
+            },
+        );
+        listed.format = crate::report_format::Format::Json;
+        let without_mix = run(&index, &listed);
+        listed.selection.type_mix = Some(Bound::Limit(5));
+        let with_mix = run(&index, &listed);
+        let before = files_of(&without_mix);
+        let after = files_of(&with_mix);
+        assert_eq!(after.len(), 2, "the same row bound applies");
+        assert_eq!(
+            after.iter().map(|row| &row.path).collect::<Vec<_>>(),
+            before.iter().map(|row| &row.path).collect::<Vec<_>>()
+        );
+        for (before, after) in before.iter().zip(&after) {
+            assert_eq!(after.kind, EntryKind::File);
+            assert_eq!(after.classification, before.classification);
+            assert_eq!((after.bytes, after.allocated), (before.bytes, before.allocated));
+            assert!(after.measures.is_none(), "a file's classification already names its type");
+        }
     }
 
     #[test]
