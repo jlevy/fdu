@@ -929,7 +929,7 @@ directory, appears beside them.
   every requested metric, entity tallies included, so `--analyze=code,graph --view tree`
   sizes and colors a treemap by code lines, classes, functions, or documentation
   coverage.
-- **Bulk graph export** (`fdu-nfox`) streams file-linked graph records for batch tools.
+- **Bulk graph export** (`fdu-ijee`) streams file-linked graph records for batch tools.
   See [Bulk Graph Format](#bulk-graph-format).
 - **Compact export** (`fdu-1blp`): a field projection for every report and a columnar
   serialization of the same answer, the graph’s nodes and edges as columns with an
@@ -1097,12 +1097,45 @@ The design review is not a layer.
 `fdu-zhcm` stays open until the external review approves the plan, then closes in a
 small change of its own that marks the plan approved.
 Layers 1 through 3 are phase 1 and need nothing from that review, so they can merge once
-#229 does; layer 4 and above wait on it.
+#229 does; production scanner work from layer 4 onward waits on it.
 Layer 4 ships the Python scanner before the harness that grades it, so the analyzer’s
 `accuracy` labels every Python facet `unmeasured` until layer 5 runs; swapping the two
 layers would leave the harness nothing to grade.
 The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 (`fdu-77wc`) sit outside the stack, and entity metrics (`fdu-twc0`) come after it.
+
+### Delivery Map
+
+Start with the lowest unfinished dependency in the table.
+The layer checklist below defines each implementation’s tests.
+The bead tracker records current status and ownership, and the
+[stack guide](https://github.com/jlevy/fdu/pull/247) carries the review order and
+evidence.
+
+| Work | PR boundary and status | Tracking |
+| --- | --- | --- |
+| Foundations | Research, Lean line counts, per-analyzer caching, differential validation, and report rows are implemented in open PRs #229, #239, #241, #244, and #247. Rust API extensibility is in draft #254. Finish the measurements and corpus checks below before making release claims. | `fdu-e1nf`, `fdu-l3eo`, `fdu-mla0`, `fdu-54v2`, `fdu-ew7q`, `fdu-m4ox` |
+| Draft graph acceptance | Draft #255 checks that an export can be joined and reconciled internally. The writer has its own delivery item. | `fdu-m0td`, `fdu-ijee` |
+| Scanner feasibility | Compare the isolated TypeScript prototype with oxc. Record the four languages’ fixture expectations and measure the empty-sink refactor before freezing the shared framework. Each experiment can be reviewed before the framework PR. | `fdu-s5dg`, `fdu-plbz`, `fdu-xwit`, `fdu-zhcm` |
+| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge, accuracy evidence keyed to actual input identities, and declaration and edge ownership. Record the reviewed scope and remaining later gates in a small approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n` |
+| Scanner implementation and measurement | Stack the isolated token sink and the Python scanner with retained structure records. Define qualification by kind and facet before building the accuracy harness, then use that harness to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-g7ua` |
+| Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-rfl4` |
+| Batch export and adapters | Decide shared capture identity, inventory evidence, producer ownership, and the explicit export request. Then deliver the document and stream writer, followed by field projection and adapters. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee`, `fdu-1blp`, `fdu-gjdc` |
+| Metabrowser and later analysis | First evaluate row totals, type classification and partial coverage against the provider contract. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
+
+The foundation evidence can move in parallel with the design:
+
+- **Lean counting.** Finish the quiet-host code-off comparison and track the edge cases
+  for escaped dotted names and raw-string delimiters.
+  `fdu-h6c4`, `fdu-f871`, `fdu-6v5d`, `fdu-uqt5`
+- **Cache and row overhead.** Measure the final warm cache path and row costs.
+  Track administration scaling, the retained cross-history fixture, and coarse timestamp
+  handling separately.
+  `fdu-2wke`, `fdu-qfer`, `fdu-fxnx`, `fdu-2qck`, `fdu-0rak`
+- **Corpus comparison.** Repair the remaining JavaScript lexical-goal cases, then rerun
+  the hardened four-corpus gate.
+  Keep evidence about file paths distinct from evidence that includes every directory in
+  an inventory. `fdu-x189`, `fdu-54v2`, `fdu-c0hf`
 
 ### Phase 1: Rows, Lean Lines, and Per-Analyzer Cache
 
@@ -1124,13 +1157,14 @@ and an end to re-reading the tree when the requested analysis changes.
   TypeScript prototype against oxc.
   Exercise JSX text, regex position, template interpolation, generic arrows and
   overloads before committing the shared scanner contract.
-  Keep the prototype outside engine dependencies.
+  Keep the prototype outside engine dependencies (`fdu-s5dg`).
 
-- [ ] Land the empty token sink as its own refactor with paired evidence on the existing
-  matrix. Layer 4 adds the scanner framework and Python implementation, structure records
-  and tallies, and the cross-surface fixture contract.
-  Write the four languages’ tier 1 expectations before freezing the contract, and keep
-  expectations pending for scanners that have yet to land.
+- [ ] Land the empty token sink (`fdu-xwit`) as its own refactor with paired evidence on
+  the existing matrix.
+  Layer 4 adds the scanner framework and Python implementation, structure records and
+  tallies, and the cross-surface fixture contract.
+  Write the four languages’ tier 1 expectations (`fdu-plbz`) before freezing the
+  contract, and keep expectations pending for scanners that have yet to land.
   Measure CPython `Lib/` retained bytes and one-file write cost before selecting
   provisional limits.
 
@@ -1161,7 +1195,7 @@ and an end to re-reading the tree when the requested analysis changes.
   cross-file relationship edges in the graph, the `imports` preset, and the tier 2
   resolution checks (`fdu-qkpq`).
 - [ ] The bulk graph document and JSON Lines export, with both contracts and the replay
-  checks in [Bulk Graph Format](#bulk-graph-format) (`fdu-nfox`).
+  checks in [Bulk Graph Format](#bulk-graph-format) (`fdu-ijee`).
 - [ ] Field projection and the compact columnar export (`fdu-1blp`).
 - [ ] Adapters for CodeCharta, flat `id`/`parent`, and node-link JSON (`fdu-gjdc`).
 
