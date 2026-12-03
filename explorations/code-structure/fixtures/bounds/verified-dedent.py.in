@@ -1,0 +1,8 @@
+def before():
+    pass
+
+if enabled
+    pass
+
+def after():
+    pass

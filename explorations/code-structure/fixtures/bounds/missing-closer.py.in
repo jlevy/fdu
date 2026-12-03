@@ -1,0 +1,8 @@
+def before():
+    pass
+
+if enabled:
+    consume(
+
+def after():
+    pass
