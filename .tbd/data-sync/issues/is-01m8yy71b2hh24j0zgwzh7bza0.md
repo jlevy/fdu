@@ -3,9 +3,9 @@ type: is
 id: is-01m8yy71b2hh24j0zgwzh7bza0
 title: Stream scanner-ready Python names and punctuation
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 8
+version: 10
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,9 +18,14 @@ dependencies:
 parent_id: is-01m8yffqk35b52fx94drgjgccw
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-03T21:50:50.720Z
-updated_at: 2026-12-03T23:20:00.082Z
+updated_at: 2026-12-03T23:27:51.253Z
 started_at: 2026-12-03T22:12:38.197Z
+closed_at: 2026-12-03T23:27:51.252Z
+close_reason: The private bounded lexical-input adapter and native replay are implemented and verified through exact-head CI. Layout and public structure integration have separate beads.
+resolution: null
+duplicate_of: null
 ---
 Produce bounded Python names and punctuation from the shared classifier’s committed code fragments and literal transitions. Keep half-open offsets in the original bytes and distinguish statement code from replacement expressions. Combine ordinary-string prefixes with their following quote only at a verified token boundary. Keep soft keywords as names until the scanner has statement context.
 
@@ -37,3 +42,5 @@ Use numeric states to avoid false operators inside .125e-2 and false names insid
 The external-scratch Rust interval prototype matched the pinned CPython start and continuation classifications at all 1,114,112 code-point positions. Classification bitmap SHA-256 9f40c2d1d6da73889efd15982c55dc4ede677584a07bf0aa8908c9124c7fdb72. This confirms the representation can match. It leaves scanner integration and paired performance open.
 
 Draft #279 at ca4f32f593dec4e19a561ff3be907d23b3510100 assembles bounded Python token spans over committed lexer fragments. Native checks cover the 99-span boundary fixture and 238 spans from a byte-identical FDU rollup example. Astra A1 and A2 were corrected and follow-up review passed. The observer is instantiated by tests until the structure analyzer adopts it. Hosted Rust and CI verification are underway. https://github.com/jlevy/fdu/pull/279
+
+All 21 exact-head hosted jobs passed on ca4f32f5. The six Rust token tests ran on Linux arm64, including both CPython witnesses, every byte split of the 99-span fixture, the 238-span FDU example, bounded spelling, continuation and loss. Independent review approved or confirmed each delta. Public structure integration remains in fdu-7osi. https://github.com/jlevy/fdu/actions/runs/47225514796
