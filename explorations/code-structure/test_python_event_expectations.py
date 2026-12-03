@@ -107,6 +107,13 @@ class PythonEventExpectations(unittest.TestCase):
         ]
         self.assertEqual(native_literal_boundaries(source), expected)
 
+    def test_escaped_triple_quote_does_not_end_the_native_literal(self):
+        source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()
+        ast.parse(source)
+        self.assertEqual(
+            native_literal_boundaries(source), [("quote_start", 4, 7), ("literal_end", 33, 36)]
+        )
+
     def test_continuations_and_suite_boundaries(self):
         events = tokens(CONTINUATIONS.encode())
         self.assertEqual([event.start[0] for event in events if event.type == tokenize.NL], [2, 3])
