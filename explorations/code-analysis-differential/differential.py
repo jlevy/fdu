@@ -669,7 +669,8 @@ def read_firstdiff(out: Path, tool: str, collection: str) -> dict[str, dict[str,
     path = out / f"firstdiff-{tool}.tsv"
     if not path.exists():
         return {}
-    lines = path.read_text(encoding="utf-8").splitlines()
+    raw = path.read_bytes().decode("utf-8").removesuffix("\n")
+    lines = [line.removesuffix("\r") for line in raw.split("\n")]
     if len(lines) < 2 or lines[0] != f"collection\t{collection}":
         raise ValueError(f"{path.name} does not belong to this collection")
     fields = lines[1].split("\t")
@@ -684,7 +685,17 @@ def read_firstdiff(out: Path, tool: str, collection: str) -> dict[str, dict[str,
     return rows
 
 
-FIRSTDIFF_FIELDS = "path language line fdu_class tool_class window_start class text window".split()
+FIRSTDIFF_FIELDS = [
+    "path",
+    "language",
+    "line",
+    "fdu_class",
+    "tool_class",
+    "window_start",
+    "class",
+    "text",
+    "window",
+]
 
 
 def valid_attribution(row: Mapping[str, str], language: str, kind: str, corpus: Path) -> bool:
@@ -742,7 +753,9 @@ def compare(out: Path, corpus: Path, json_path: Path | None, markdown_path: Path
         by_tool = comparisons[language]
         fdu_printed = printed.get(language)
         any_fdu = next(iter(by_tool.values()))
-        printed_counts = tuple((fdu_printed or {}).get(field, 0) for field in ("files", *METRIC_NAMES))
+        printed_counts = tuple(
+            (fdu_printed or {}).get(field, 0) for field in ("files", *METRIC_NAMES)
+        )
         if printed_counts != (any_fdu.fdu_files, *any_fdu.fdu):
             failures.append(f"{language}: fdu's code view and its file rows disagree")
         verdicts: dict[str, list[str]] = {}
@@ -1146,7 +1159,13 @@ def firstdiff(
 
 def _cell(text: str, limit: int = 400) -> str:
     """One TSV cell: tabs and newlines escaped, long windows cut."""
-    escaped = text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\f", "\\f")
+    )
     return escaped if len(escaped) <= limit else escaped[: limit - 1] + "…"
 
 
@@ -1370,6 +1389,21 @@ def test_comparison_gate() -> None:
         (out / "tokei.json").write_text("{}", encoding="utf-8")
         check(1, "differs from the collected report")
 
+        for path, language, kind, raw, fdu_class, tool_class, cls in (
+            ("crlf.rs", "rust", "tokei", b"//!\r\n", "comment", "blank", "doc-comment-markdown"),
+            ("page.c", "c", "scc", b"\f\n", "blank", "code", "form-feed"),
+        ):
+            (corpus / path).write_bytes(raw)
+            text = _cell(raw[:-1].decode())
+            values = (path, language, "1", fdu_class, tool_class, "1", cls, text, text)
+            lines = (f"collection\t{collection}", "\t".join(FIRSTDIFF_FIELDS), "\t".join(values))
+            write_bytes_atomic(
+                out / f"firstdiff-{kind}.tsv", ("\r\n".join(lines) + "\r\n").encode()
+            )
+            assert valid_attribution(
+                read_firstdiff(out, kind, collection)[path], language, kind, corpus
+            )
+
 
 def self_test() -> int:
     """Check the joins, populations, margins, bisection, and rules on built inputs."""
@@ -1424,7 +1458,9 @@ def self_test() -> int:
     assert sorted(found["typescript"].matched) == ["a.ts", "t.d.ts"], found["typescript"]
     assert found["shell"].differing == [("run", "shebang-script", "shell", None)]
     assert found["c"].differing == [("x.h", "tool-other-language", "c", "C++ Header")]
-    assert ("m.inl", "extension-unknown-to-fdu", "unknown:.inl", "C++ Header") in found["cpp"].differing
+    assert ("m.inl", "extension-unknown-to-fdu", "unknown:.inl", "C++ Header") in found[
+        "cpp"
+    ].differing
     assert population_class("script.inc", "rust", "modeline", None) == "modeline"
     assert "css" not in found, "a language fdu does not count is not compared"
     ts = compare_language("typescript", "tokei", found["typescript"], fdu_files, tool_files)
