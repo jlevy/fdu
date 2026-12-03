@@ -1,0 +1,175 @@
+use super::{Context, Kind, Token, TokenSink};
+use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES, UTF8_BOM};
+use std::ops::Range;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+    label: String,
+    span: Range<usize>,
+}
+
+fn observed(token: Token<'_>) -> Observed {
+    let context = match token.context {
+        Context::Code => "code",
+        Context::Replacement => "expression",
+    };
+    let kind = match token.kind {
+        Kind::Name(Some(_)) => "name",
+        Kind::Name(None) => "incomplete_name",
+        Kind::Number => "number",
+        Kind::Operator(_) => "operator",
+        Kind::Continuation => "continuation",
+        Kind::String(_) => "string",
+        Kind::FormattedStart(_) => "formatted_start",
+        Kind::FormattedEnd => "formatted_end",
+        Kind::ContextLost => "context_lost",
+    };
+    let label = if matches!(token.kind, Kind::FormattedEnd | Kind::ContextLost) {
+        kind.to_owned()
+    } else {
+        format!("{context}.{kind}")
+    };
+    Observed { label, span: token.span }
+}
+
+fn replay(source: &[u8], split: usize, window: usize) -> Vec<Observed> {
+    let mut actual = Vec::new();
+    let mut machine = CodeMachine::new(
+        "python",
+        window,
+        TokenSink::new(|token: Token<'_>| {
+            let original = &source[token.span.clone()];
+            if let Kind::Name(Some(spelling)) = token.kind {
+                assert_eq!(spelling.as_bytes(), original);
+            }
+            if let Kind::Operator(operator) = &token.kind {
+                assert_eq!(operator.as_bytes(), original);
+            }
+            actual.push(observed(token));
+        }),
+    )
+    .expect("Python classifier");
+    let mut control = CodeMachine::new("python", window, EmptySink).expect("count-only classifier");
+    for chunk in [&source[..split], &source[split..]] {
+        machine.push(chunk);
+        control.push(chunk);
+    }
+    machine.finish_unterminated();
+    machine.sink.finish();
+    control.finish_unterminated();
+    assert_eq!(machine.metrics, control.metrics, "split {split}, window {window}");
+    actual
+}
+
+#[test]
+fn scanner_tokens_match_native_original_bytes_across_every_split() {
+    let canonical = include_bytes!("../../../../../tests/fixtures/python-scanner-tokens.py");
+    let reference = include_str!("../../../../../tests/fixtures/python-scanner-tokens.tsv");
+    let expected: Vec<_> = reference
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let label = fields.next().expect("native token kind").to_owned();
+            let start = fields.next().expect("native start").parse().expect("offset");
+            let end = fields.next().expect("native end").parse().expect("offset");
+            assert!(fields.next().is_none());
+            Observed { label, span: start..end }
+        })
+        .collect();
+
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for bom in [b"".as_slice(), UTF8_BOM] {
+            let mut source = bom.to_vec();
+            let mut offsets = vec![bom.len()];
+            for &byte in canonical {
+                if byte == b'\n' {
+                    source.extend_from_slice(ending);
+                } else {
+                    source.push(byte);
+                }
+                offsets.push(source.len());
+            }
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|item| Observed {
+                    label: item.label.clone(),
+                    span: offsets[item.span.start]..offsets[item.span.end],
+                })
+                .collect();
+            for split in 0..=source.len() {
+                for window in [1, 3, LINE_WINDOW_BYTES] {
+                    assert_eq!(
+                        replay(&source, split, window),
+                        expected,
+                        "ending {ending:?}, BOM {bom:?}, split {split}, window {window}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn name_cap_keeps_the_full_span_and_the_next_complete_token() {
+    let name = "é".repeat(4096) + "r";
+    let source = format!("{name}\"text\"; match");
+    let source = source.as_bytes();
+    for split in [0, 1, 255, 256, 257, name.len() - 1, name.len(), name.len() + 1, source.len()] {
+        let result = replay(source, split, 3);
+        assert_eq!(result[0].label, "code.incomplete_name");
+        assert_eq!(result[0].span, 0..name.len());
+        assert_eq!(result[1].label, "code.string");
+        assert_eq!(result[1].span, name.len()..name.len() + 6);
+        assert_eq!(result.last().expect("soft keyword").label, "code.name");
+    }
+}
+
+#[test]
+fn ambiguous_dots_and_exponents_keep_native_token_boundaries() {
+    let source = b"float_value = 12..real\nreturning = (..., 1e+7, 0b_10, 2.5E-3J, .5j)";
+    let expected = [
+        ("code.name", b"float_value".as_slice()),
+        ("code.operator", b"="),
+        ("code.number", b"12."),
+        ("code.operator", b"."),
+        ("code.name", b"real"),
+        ("code.name", b"returning"),
+        ("code.operator", b"="),
+        ("code.operator", b"("),
+        ("code.operator", b"..."),
+        ("code.operator", b","),
+        ("code.number", b"1e+7"),
+        ("code.operator", b","),
+        ("code.number", b"0b_10"),
+        ("code.operator", b","),
+        ("code.number", b"2.5E-3J"),
+        ("code.operator", b","),
+        ("code.number", b".5j"),
+        ("code.operator", b")"),
+    ];
+    for split in 0..=source.len() {
+        let actual = replay(source, split, 1);
+        let text: Vec<_> =
+            actual.iter().map(|item| (item.label.as_str(), &source[item.span.clone()])).collect();
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
+fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
+    for source in [
+        b"kept = 0x\nclass Fake: pass".as_slice(),
+        b"kept = 1e+\nclass Fake: pass",
+        b"kept = 'open\nclass Fake: pass",
+        b"kept = \xC3\nclass Fake: pass",
+        "kept = \u{a0}\nclass Fake: pass".as_bytes(),
+        "kept = \u{088f}\nclass Fake: pass".as_bytes(),
+    ] {
+        for split in 0..=source.len() {
+            let result = replay(source, split, 3);
+            assert_eq!(result.first().expect("trusted prefix").span, 0..4);
+            assert_eq!(result.last().expect("context loss").label, "context_lost");
+            assert!(!result.iter().any(|item| &source[item.span.clone()] == b"Fake"));
+        }
+    }
+}
