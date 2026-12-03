@@ -3,11 +3,11 @@ type: is
 id: is-01m8qmzzmx32305jyrv2spz2m6
 title: Configuration records, cross-file link pass, and imports preset
 kind: task
-status: open
+status: in_progress
 priority: 3
-version: 12
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
-delegate: null
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
@@ -19,7 +19,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-12-01T01:55:01.403Z
-updated_at: 2026-12-03T04:25:52.337Z
+updated_at: 2026-12-03T04:32:46.729Z
 started_at: 2026-12-03T03:22:58.179Z
 ---
 Implement layer 10 from the Relationships, Link Pass, Bounds and Defaults, and layer 10 delivery sections of the code-structure scanner plan. Extract bounded configuration records and resolve references for kept sources within each requested root. Bound the direct and transitive work and report budget_exhausted when the bound intervenes.
