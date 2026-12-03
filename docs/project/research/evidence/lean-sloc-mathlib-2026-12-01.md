@@ -130,6 +130,13 @@ marker inside such a nested string is misread: every tool counts `interp.lean`,
 Whether `{` starts a term depends on the parser, not on the token before the string
 (`throwError "…"` interpolates without `!`), so a lexer cannot always tell.
 
+Two additional lexer limits came from source review against the pinned Lean parser.
+An escaped name followed by `.r`, as in `«x».r`, can lose its dotted-name context, so
+the following quote may open a raw string (`fdu-6v5d`). Lean raw strings with more than
+255 hash marks use a delimiter longer than the shared opener accepts (`fdu-uqt5`).
+Neither case was identified in the retained Mathlib sample.
+[Review D](https://github.com/jlevy/fdu/pull/239#issuecomment-7362323973)
+
 [brace_search.py](../../../../explorations/lean-sloc/brace_search.py) lists Mathlib’s
 lines on which a `{` is followed, before the next `}`, by a string holding `--`, `/-`,
 or `-/`. It finds 12, each read and annotated in
