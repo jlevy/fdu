@@ -594,10 +594,10 @@ impl ContentProvenance {
             analyzers.push((CONTENT_BASIC, VERSION_ONE));
         }
         if request.profile.includes_code() {
-            // 4: Lean is counted (fdu-l3eo). The compiled rules' fingerprint moved with
-            // the new `lean` kind, but a supplied registry that already named `.lean`
-            // keeps its fingerprint, and its records from 3 call Lean unsupported.
-            analyzers.push((CODE_SLOC, AnalyzerVersion(4)));
+            // 5: preserve Python f-string context in replacement fields (fdu-ti1n).
+            // Version 4 can count nested string text as a comment or expression
+            // comments as literal text.
+            analyzers.push((CODE_SLOC, AnalyzerVersion(5)));
         }
         if request.profile.includes_words() {
             analyzers.push((TEXT_LOGICAL, VERSION_ONE));
@@ -1120,7 +1120,7 @@ mod tests {
     fn code_metrics_use_the_updated_analyzer_version() {
         let request = AnalysisRequest { profile: AnalysisSet::NONE.with_code(), workers: 1 };
         let provenance = ContentProvenance::for_request(request, 42);
-        assert!(provenance.analyzers.contains(&(CODE_SLOC, AnalyzerVersion(4))));
+        assert!(provenance.analyzers.contains(&(CODE_SLOC, AnalyzerVersion(5))));
     }
 
     #[test]

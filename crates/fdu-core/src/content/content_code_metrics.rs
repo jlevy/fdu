@@ -2,6 +2,8 @@
 
 use super::MetricValues;
 
+mod python;
+
 /// Bytes of the current line the accumulator holds before it classifies them piecewise.
 ///
 /// A line shorter than this is classified whole, as every line always was; a longer one
@@ -9,7 +11,7 @@ use super::MetricValues;
 /// longest token a piece cannot yet decide, never the line (fdu-1zb6).
 const LINE_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 4).
+/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 5).
 ///
 /// The counter retains parser state, the per-line facts the classifier reads, and a
 /// bounded window of the current line: a line is classified in pieces as it arrives,
@@ -35,6 +37,10 @@ trait ClassifierSink {
     const ENABLED: bool;
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]);
+
+    /// Subsequent context is opaque; an observer may retain only independently
+    /// confirmed prefix facts. Counts on malformed input remain best effort.
+    fn context_lost(&mut self);
 }
 
 #[derive(Debug)]
@@ -44,6 +50,8 @@ impl ClassifierSink for EmptySink {
     const ENABLED: bool = false;
 
     fn fragment(&mut self, _context: LexicalContext, _bytes: &[u8]) {}
+
+    fn context_lost(&mut self) {}
 }
 
 /// Context assigned by an existing classifier decision, including its delimiters.
@@ -63,6 +71,8 @@ enum LexicalContext {
     HeredocBody,
     Bom,
     LineEnding,
+    /// Protective or malformed-input recovery, never a trusted string or code span.
+    Opaque,
 }
 
 impl LexicalContext {
@@ -78,6 +88,7 @@ impl LexicalContext {
             | State::RubyPercent { .. } => Self::String,
             State::Regex { .. } => Self::Regex,
             State::Heredoc { .. } => Self::HeredocBody,
+            State::Python(python) => python.context(),
         }
     }
 }
@@ -322,6 +333,7 @@ enum State {
     RubyPercent { open: u8, close: u8, depth: usize },
     Regex { escaped: bool, in_class: bool },
     RubyBlock,
+    Python(Box<python::FString>),
 }
 
 const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
@@ -422,6 +434,12 @@ impl<S: ClassifierSink> CodeMachine<S> {
         } else if bom_only && S::ENABLED {
             self.sink.fragment(LexicalContext::Bom, &self.window);
         }
+        if let State::Python(python) = &mut self.state
+            && python.finish_input()
+            && S::ENABLED
+        {
+            self.sink.context_lost();
+        }
     }
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
@@ -450,6 +468,11 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 self.state = State::Normal;
             }
             State::Quoted { multiline: true, escaped, .. } => *escaped = false,
+            State::Python(python) => {
+                if python.finish_line() && S::ENABLED {
+                    self.sink.context_lost();
+                }
+            }
             _ => {}
         }
         self.metrics.physical_lines = self.metrics.physical_lines.saturating_add(1);
@@ -539,7 +562,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 | State::Heredoc { .. }
                 | State::RubyPercent { .. }
                 | State::Regex { .. }
-        );
+        ) || matches!(&self.state, State::Python(python) if python.starts_code_line());
         self.line.comment = matches!(self.state, State::BlockComment { .. });
         if matches!(self.state, State::Heredoc { .. }) {
             self.line.heredoc = Some(HeredocProbe::default());
@@ -695,7 +718,18 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
     machine: &mut CodeMachine<S>,
     final_piece: bool,
 ) -> PieceScan {
-    let CodeMachine { syntax, state, javascript, shell, line, window, sink, .. } = machine;
+    let CodeMachine {
+        syntax,
+        state,
+        javascript,
+        shell,
+        line,
+        window,
+        sink,
+        last_dropped,
+        consumed,
+        ..
+    } = machine;
     let syntax = *syntax;
     let window = window.as_slice();
     // Only the dispatch in `CodeMachine::scan` keeps these equal; a caller that
@@ -729,9 +763,8 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             continue;
         }
-        // Every field the arms bind is `Copy`, so matching the place copies them and no
-        // byte clones the state; the variants that own a buffer are handled above or never
-        // reach this loop.
+        // The ordinary arms bind only `Copy` fields; Python borrows its owning state.
+        // No byte clones a state or its buffers.
         match *state {
             State::BlockComment { mut depth } => {
                 line.comment = true;
@@ -860,8 +893,50 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             State::Heredoc { .. } => unreachable!("heredoc lines are probed, not scanned"),
             State::RubyBlock => unreachable!("Ruby block lines are decided at their start"),
+            State::Python(ref mut python) => {
+                let previous = previous_byte(window, index, *last_dropped, *consumed, line.bom);
+                let step = python.step(rest, previous, final_piece);
+                if step.consumed == 0 {
+                    break;
+                }
+                context = step.context;
+                if context == LexicalContext::Comment {
+                    line.comment = true;
+                    rest_ignored = true;
+                } else if context != LexicalContext::Whitespace {
+                    line.code = true;
+                }
+                if step.lost_context && S::ENABLED {
+                    sink.context_lost();
+                }
+                if python.is_complete() {
+                    *state = State::Normal;
+                }
+                index += step.consumed;
+                if rest_ignored {
+                    break;
+                }
+            }
             State::Normal => {
                 let byte = rest[0];
+                // Only a candidate prefix needs a boundary check. Looking behind in the
+                // retained window (or its last dropped byte) avoids tracking every Python
+                // identifier and still handles prefixes split between pieces.
+                if syntax.language == Language::Python && matches!(byte, b'f' | b'F' | b'r' | b'R')
+                {
+                    let previous = previous_byte(window, index, *last_dropped, *consumed, line.bom);
+                    match python::formatted_open(rest, previous, final_piece) {
+                        python::Probe::Wait => break,
+                        python::Probe::Open(open) => {
+                            context = LexicalContext::String;
+                            line.code = true;
+                            index += open.consumed;
+                            *state = State::Python(Box::new(python::FString::new(open)));
+                            continue;
+                        }
+                        python::Probe::Other => {}
+                    }
+                }
                 if byte.is_ascii_whitespace() {
                     context = LexicalContext::Whitespace;
                     line.whitespace_boundary = true;
@@ -1296,6 +1371,23 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
         sink.fragment(context, &window[fragment_start..index]);
     }
     PieceScan { consumed: index, rest_ignored }
+}
+
+/// The prefix boundary survives compaction, except for the skipped leading BOM.
+fn previous_byte(
+    window: &[u8],
+    index: usize,
+    last_dropped: Option<u8>,
+    consumed: usize,
+    bom: bool,
+) -> Option<u8> {
+    if bom && consumed + index == UTF8_BOM.len() {
+        None
+    } else if index > 0 {
+        Some(window[index - 1])
+    } else {
+        last_dropped
+    }
 }
 
 /// Lean's identifier escape, `«`, and its close, `»`: the text between is a name.
@@ -1784,6 +1876,7 @@ mod tests {
                     }
                     State::Heredoc { .. } => unreachable!("heredocs return before byte scanning"),
                     State::RubyBlock => unreachable!("Ruby blocks return before byte scanning"),
+                    State::Python(_) => unreachable!("the frozen oracle has no f-string modes"),
                     State::Normal => {
                         let byte = line[index];
                         if byte.is_ascii_whitespace() {
@@ -2217,6 +2310,7 @@ mod tests {
     struct RecordingSink {
         source: Vec<u8>,
         fragments: Vec<(LexicalContext, std::ops::Range<usize>)>,
+        lost_contexts: usize,
     }
 
     impl ClassifierSink for RecordingSink {
@@ -2236,6 +2330,10 @@ mod tests {
             } else {
                 self.fragments.push((context, start..end));
             }
+        }
+
+        fn context_lost(&mut self) {
+            self.lost_contexts += 1;
         }
     }
 
@@ -2330,16 +2428,25 @@ mod tests {
     }
 
     fn assert_fragments(language: &str, parts: &[(LexicalContext, &[u8])]) {
+        let source: Vec<u8> = parts.iter().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
+        let baseline = whole_by_line(language, &source);
+        assert_fragments_with_lines(language, parts, &baseline);
+    }
+
+    fn assert_fragments_with_lines(
+        language: &str,
+        parts: &[(LexicalContext, &[u8])],
+        baseline: &[MetricValues],
+    ) {
         let mut expected = RecordingSink::default();
         for &(context, bytes) in parts {
             expected.fragment(context, bytes);
         }
-        let baseline = whole_by_line(language, &expected.source);
         for split in 0..=expected.source.len() {
             let chunks = [&expected.source[..split], &expected.source[split..]];
             for window in [1, 3, LINE_WINDOW_BYTES] {
                 let (lines, actual) = recorded_by_line(language, window, &chunks);
-                assert_same_lines(&lines, &baseline, "hand-classified fragments");
+                assert_same_lines(&lines, baseline, "hand-classified fragments");
                 assert_eq!(actual, expected, "{language}: split {split}, window {window}");
             }
         }
@@ -2402,6 +2509,195 @@ mod tests {
                     assert_eq!(actual, expected, "{language}: window {window}");
                 }
             }
+        }
+    }
+
+    /// Hand-classified physical lines: code, comment-only, and blank, respectively.
+    fn line_classes(classes: &[u8]) -> Vec<MetricValues> {
+        let mut total = MetricValues::default();
+        classes
+            .iter()
+            .map(|class| {
+                total.physical_lines += 1;
+                match class {
+                    b'c' => total.code_lines += 1,
+                    b'#' => total.comment_lines += 1,
+                    b'_' => total.code_blank_lines += 1,
+                    _ => unreachable!("a fixture names each line's class"),
+                }
+                total
+            })
+            .collect()
+    }
+
+    fn assert_python_splits(source: &[u8], classes: &[u8]) {
+        let expected_lines = line_classes(classes);
+        let (_, expected_fragments) = recorded_by_line("python", LINE_WINDOW_BYTES, &[source]);
+        assert_eq!(expected_fragments.source, source);
+        assert_eq!(expected_fragments.lost_contexts, 0, "a valid fixture keeps its context");
+        for split in 0..=source.len() {
+            let chunks = [&source[..split], &source[split..]];
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let label = format!("Python f-string: split {split}, window {window}");
+                let (empty, _) = streaming_by_line("python", window, &chunks);
+                let (observed, fragments) = recorded_by_line("python", window, &chunks);
+                assert_same_lines(&empty, &expected_lines, &label);
+                assert_same_lines(&observed, &expected_lines, &label);
+                assert_eq!(fragments, expected_fragments, "{label}");
+            }
+        }
+    }
+
+    /// These sources were parsed and tokenized by `CPython` 3.12.13. Its `STRING` and
+    /// `FSTRING_MIDDLE` spans contain the apparent comments. Its `COMMENT` tokens identify
+    /// the genuine expression comments. The frozen version-4 oracle predates PEP 701
+    /// handling, so these intentionally use hand-classified expectations (fdu-ti1n).
+    #[test]
+    fn python_formatted_strings_share_one_context_across_every_byte_split() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"value = f\"\"\"{\"\"\"first\n# literal content\ndef apparent(): pass\n\"\"\"}\"\"\"\n", b"cccc"),
+            (b"value = f\"{\n    # actual comment } \" \"\"\"\n    datum\n}\"\n# after\n", b"c#cc#"),
+            (b"value = f\"\"\"{\n\n # actual\n 1\n}\"\"\"\n", b"c_#cc"),
+            (b"value = f\"\"\"{f\"\"\"{\n# actual\n1\n}# literal\n\"\"\"}\"\"\"\n# after\n", b"c#ccc#"),
+            (b"value = f\"{data[1:2][0]:#06x} {x != 0!s:>{width}}\"\n# after\n", b"c#"),
+            (b"value = f\"{(lambda x: x)(3):#06x}\"\n# after\n", b"c#"),
+            (b"value = f\"\"\"{n:\n# literal format\n{width}\n}\"\"\"\n# after\n", b"cccc#"),
+            (b"value = f\"{n:\n# actual\n}\"\n# after\n", b"c#c#"),
+            (b"value = f\"{n:\\\n# literal format\n}\"\n# after\n", b"ccc#"),
+            (b"value = rf\"\\{name} {{text}}\"\n# after\n", b"c#"),
+            (b"value = f\"\\N{LEFT CURLY BRACKET} {name}\"\n# after\n", b"c#"),
+            (b"value = f\"{n:\\N{NUMBER SIGN}}\"\n# after\n", b"c#"),
+            (b"value = f\"{b'\\N{'}\"\n# after\n", b"c#"),
+            (b"value = f\"{rb'\\N{'}\"\n# after\n", b"c#"),
+            (b"value = f\"{br'\\N{'}\"\n# after\n", b"c#"),
+            (b"value = f\"\"\"{\"\"\"first\n# inside\n\"\"\"}\"\"\" \"\"\"adjacent\n# still literal\n\"\"\" # tail\n# after\n", b"ccccc#"),
+        ];
+        for &(source, classes) in cases {
+            assert_python_splits(source, classes);
+        }
+    }
+
+    #[test]
+    fn python_fstring_fragments_distinguish_literals_expressions_and_format_text() {
+        use LexicalContext::{Code, Comment, LineEnding, String, Whitespace};
+        assert_fragments_with_lines(
+            "python",
+            &[
+                (Code, b"value"),
+                (Whitespace, b" "),
+                (Code, b"="),
+                (Whitespace, b" "),
+                (String, b"f\"\"\""),
+                (Code, b"{"),
+                (String, b"\"\"\"first"),
+                (LineEnding, b"\n"),
+                (String, b"# literal content"),
+                (LineEnding, b"\n"),
+                (String, b"def apparent(): pass"),
+                (LineEnding, b"\n"),
+                (String, b"\"\"\""),
+                (Code, b"}"),
+                (String, b"\"\"\""),
+                (LineEnding, b"\n"),
+            ],
+            &line_classes(b"cccc"),
+        );
+        assert_fragments_with_lines(
+            "python",
+            &[
+                (String, b"rf\"\\"),
+                (Code, b"{name}"),
+                (String, b" {{text}} "),
+                (Code, b"{n:"),
+                (String, b"#06x"),
+                (Code, b"}"),
+                (String, b"\""),
+                (LineEnding, b"\n"),
+                (String, b"f\""),
+                (Code, b"{"),
+                (LineEnding, b"\n"),
+                (Whitespace, b" "),
+                (Comment, b"# actual } \""),
+                (LineEnding, b"\n"),
+                (Whitespace, b" "),
+                (Code, b"1}"),
+                (String, b"\""),
+                (LineEnding, b"\n"),
+            ],
+            &line_classes(b"cc#c"),
+        );
+        assert_fragments_with_lines(
+            "python",
+            &[
+                (String, b"f\"\\N{LEFT CURLY BRACKET} "),
+                (Code, b"{name}"),
+                (String, b"\""),
+                (LineEnding, b"\n"),
+            ],
+            &line_classes(b"c"),
+        );
+    }
+
+    #[test]
+    fn python_prefix_case_bom_and_physical_line_endings_keep_the_same_modes() {
+        let body = b"\"\"\"{\"\"\"first\n# literal content\ndef apparent(): pass\n\"\"\"}\"\"\"\n# after\n";
+        for prefix in ["f", "F", "fr", "fR", "Fr", "FR", "rf", "rF", "Rf", "RF"] {
+            for ending in ["\n", "\r", "\r\n"] {
+                let mut source = UTF8_BOM.to_vec();
+                source.extend_from_slice(prefix.as_bytes());
+                for &byte in body {
+                    if byte == b'\n' {
+                        source.extend_from_slice(ending.as_bytes());
+                    } else {
+                        source.push(byte);
+                    }
+                }
+                assert_python_splits(&source, b"cccc#");
+            }
+        }
+        // Prefix-looking identifier suffixes must retain the ordinary string path,
+        // including across compaction and a non-ASCII identifier boundary.
+        for name in ["identifierf", "identifierRf", "αf"] {
+            let source = format!("{name}\"\"\"{{\n# literal\n\"\"\"\n# after\n");
+            assert_python_splits(source.as_bytes(), b"ccc#");
+        }
+    }
+
+    #[test]
+    fn python_fstrings_cover_the_cpython_nesting_envelope_and_report_context_loss() {
+        // CPython's 150 mode slots include the initial regular mode. The global
+        // grouping stack includes the replacement field's own brace.
+        let nested = format!("{}1{}\n# after\n", "f\"{".repeat(149), "}\"".repeat(149));
+        assert_python_splits(nested.as_bytes(), b"c#");
+        let grouped = format!("f\"{{{}1{}}}\"\n# after\n", "(".repeat(199), ")".repeat(199));
+        assert_python_splits(grouped.as_bytes(), b"c#");
+
+        let over_modes =
+            format!("{}1\n# apparent comment\ndef apparent(): pass\n", "f\"{".repeat(151));
+        let over_groups =
+            format!("f\"{{{}1\n# apparent comment\ndef apparent(): pass\n", "(".repeat(200));
+        let malformed = b"f\"{(]}\"\n# apparent comment\ndef apparent(): pass\n";
+        for source in [over_modes.as_bytes(), over_groups.as_bytes(), malformed] {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (lines, sink) = recorded_by_line("python", window, &[source]);
+                assert_eq!(sink.source, source);
+                assert_eq!(sink.lost_contexts, 1);
+                assert_same_lines(&lines, &line_classes(b"ccc"), "opaque malformed input");
+                let opaque = sink
+                    .fragments
+                    .iter()
+                    .position(|(context, _)| *context == LexicalContext::Opaque)
+                    .expect("protective recovery reports an opaque fragment");
+                assert!(sink.fragments[opaque..].iter().all(|(context, _)| {
+                    matches!(context, LexicalContext::Opaque | LexicalContext::LineEnding)
+                }));
+            }
+        }
+        for source in [b"f\"unterminated\n".as_slice(), b"f\"\"\"unterminated", b"f\"{\n# actual\n"]
+        {
+            let (_, sink) = recorded_by_line("python", 1, &[source]);
+            assert_eq!(sink.source, source);
+            assert_eq!(sink.lost_contexts, 1, "EOF never silently certifies an unfinished context");
         }
     }
 
