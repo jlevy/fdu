@@ -1030,8 +1030,8 @@ and an end to re-reading the tree when the requested analysis changes.
   cold tests extended (`fdu-mla0`).
 - [ ] Every requested metric on every list and tree row, file types on tree nodes, and
   per-population content totals (`fdu-ew7q`).
-- [ ] Classify Lean sources and Lake artifacts (`fdu-e1nf`).
-- [ ] Count Lean code, comment, and blank lines, with a differential against tokei and
+- [x] Classify Lean sources and Lake artifacts (`fdu-e1nf`).
+- [x] Count Lean code, comment, and blank lines, with a differential against tokei and
   scc on Mathlib (`fdu-l3eo`). #239 ran tokei 14.0.0, tokei 15.0.0, and scc 4.1.0
   ([Lean differential](#recorded-lean-differential)).
 

@@ -9,7 +9,7 @@ use super::MetricValues;
 /// longest token a piece cannot yet decide, never the line (fdu-1zb6).
 const LINE_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 3).
+/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 4).
 ///
 /// The counter retains parser state, the per-line facts the classifier reads, and a
 /// bounded window of the current line: a line is classified in pieces as it arrives,
@@ -91,6 +91,10 @@ struct LineScan {
     /// backslash, which the whole-line classifier read when the string opened and a
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
+    /// The last character scanned in normal state was part of a Lean identifier, or a
+    /// `.` that continues one, so a `'` here is a prime, as in `h'`, and an `r` cannot
+    /// open a raw string. Only Lean's instance of the scan reads or writes it.
+    identifier: bool,
     /// The terminator probe while the line is a heredoc body.
     heredoc: Option<HeredocProbe>,
 }
@@ -137,6 +141,7 @@ enum Language {
     Ruby,
     Shell,
     Sql,
+    Lean,
 }
 
 impl Syntax {
@@ -214,6 +219,18 @@ impl Syntax {
                 rust_raw_strings: false,
                 shell_hash_boundary: false,
                 ruby_blocks: false,
+            }),
+            // Lean 4's tokenizer: nested `/- -/` comments, of which `/--` and `/-!` are
+            // documentation; strings that may span lines; raw strings spelled as Rust
+            // spells them; character literals; and `«»` identifiers, which may hold any
+            // text. Lean-only sites in the scan read its `LEAN` parameter.
+            "lean" => Some(Self {
+                language: Language::Lean,
+                line_comments: &[b"--"],
+                block: Some(BlockSyntax { open: b"/-", close: b"-/" }),
+                nested_blocks: true,
+                rust_raw_strings: true,
+                ..c_like
             }),
             _ => None,
         }
@@ -382,15 +399,29 @@ impl CodeAccumulator {
         } else if self.line.heredoc.is_some() {
             self.probe_heredoc(final_piece);
         } else {
-            let piece = scan_piece(
-                self.syntax,
-                &mut self.state,
-                &mut self.javascript,
-                &mut self.shell,
-                &mut self.line,
-                &self.window,
-                final_piece,
-            );
+            // Lean's scan is its own instance of the loop, so no other language pays for
+            // the identifier tracking only Lean reads.
+            let piece = if self.syntax.language == Language::Lean {
+                scan_piece::<true>(
+                    self.syntax,
+                    &mut self.state,
+                    &mut self.javascript,
+                    &mut self.shell,
+                    &mut self.line,
+                    &self.window,
+                    final_piece,
+                )
+            } else {
+                scan_piece::<false>(
+                    self.syntax,
+                    &mut self.state,
+                    &mut self.javascript,
+                    &mut self.shell,
+                    &mut self.line,
+                    &self.window,
+                    final_piece,
+                )
+            };
             let stalled = piece.consumed == 0 && !final_piece;
             self.drop_consumed(piece.consumed);
             if piece.rest_ignored {
@@ -571,7 +602,11 @@ fn heredoc_could_continue(language: Language, rest: &[u8]) -> bool {
 /// on (`final_piece` false), it stops and the scan resumes there with more bytes. At the
 /// line's end every site decides on what there is, so the decisions are the ones the
 /// whole line gives.
-fn scan_piece(
+///
+/// `LEAN` is whether `syntax` is Lean's. Its sites, and the identifier flag only they
+/// read, are compiled out of every other language's instance: a language's counter pays
+/// for its own lexer and no other's.
+fn scan_piece<const LEAN: bool>(
     syntax: Syntax,
     state: &mut State,
     javascript: &mut JavaScriptContext,
@@ -580,6 +615,9 @@ fn scan_piece(
     window: &[u8],
     final_piece: bool,
 ) -> PieceScan {
+    // Only the dispatch in `CodeAccumulator::scan` keeps these equal; a caller that
+    // paired them wrongly would run one language's file through another's lexer.
+    debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     let mut index = 0;
     let mut rest_ignored = false;
     // Whether a site needing `need` bytes must wait for them.
@@ -599,7 +637,10 @@ fn scan_piece(
             }
             continue;
         }
-        match state.clone() {
+        // Every field the arms bind is `Copy`, so matching the place copies them and no
+        // byte clones the state; the variants that own a buffer are handled above or never
+        // reach this loop.
+        match *state {
             State::BlockComment { mut depth } => {
                 line.comment = true;
                 let block = syntax.block.expect("block state requires block syntax");
@@ -731,6 +772,9 @@ fn scan_piece(
                 let byte = rest[0];
                 if byte.is_ascii_whitespace() {
                     line.whitespace_boundary = true;
+                    if LEAN {
+                        line.identifier = false;
+                    }
                     index += 1;
                     continue;
                 }
@@ -748,7 +792,58 @@ fn scan_piece(
                         && super::content_basic_metrics::is_content_whitespace(character)
                     {
                         line.whitespace_boundary = true;
+                        if LEAN {
+                            line.identifier = false;
+                        }
                         index += width;
+                        continue;
+                    }
+                }
+                if LEAN {
+                    if utf8_width.is_some() {
+                        // The window holds the whole character, or the line ends here.
+                        line.code = true;
+                        if rest.starts_with(LEAN_ESCAPE_OPEN) {
+                            line.identifier = false;
+                            *state = State::Delimited { close: LEAN_ESCAPE_CLOSE.to_vec() };
+                            index += LEAN_ESCAPE_OPEN.len();
+                            continue;
+                        }
+                        let (identifier, width) = leading_utf8_character(rest).map_or(
+                            (false, 1),
+                            |(character, width)| {
+                                (lean_identifier_character(character, line.identifier), width)
+                            },
+                        );
+                        line.identifier = identifier;
+                        index += width;
+                        continue;
+                    }
+                    if byte == b'\'' {
+                        if !line.identifier {
+                            if short(index, LEAN_CHARACTER_LITERAL_BYTES) {
+                                break;
+                            }
+                            if let Some(width) = lean_character_literal(rest) {
+                                line.code = true;
+                                index += width;
+                                continue;
+                            }
+                            // Lean opens no literal at a quote another quote follows, and
+                            // its token table takes `''`, Mathlib's image notation, as one
+                            // token, so the next token starts past both quotes. The wait
+                            // above holds the second.
+                            if rest.get(1) == Some(&b'\'') {
+                                line.code = true;
+                                index += 2;
+                                continue;
+                            }
+                        }
+                        // A prime continues the identifier before it. Any other quote that
+                        // opens no literal ends a symbol, such as `⁻¹'`, and the next
+                        // character starts a token of its own.
+                        line.code = true;
+                        index += 1;
                         continue;
                     }
                 }
@@ -823,17 +918,34 @@ fn scan_piece(
                 }
                 if let Some(block) = syntax.block {
                     if rest.starts_with(block.open) {
+                        // Lean's `/--` and `/-!` are one token, so the dash after the
+                        // opener cannot begin a close: `/--/` opens a comment. A plain
+                        // `/-` steps over the character after it too, as Lean's
+                        // `whitespace` starts `finishCommentBlock` past it, so in `/-/-`
+                        // the second `/` opens no nested comment. Of the characters a
+                        // plain opener could step over, only a `/` changes a count, and
+                        // stepping over a line end would lose a line.
+                        if LEAN && short(index, block.open.len() + 1) {
+                            break;
+                        }
+                        let skipped =
+                            LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!' | b'/'));
                         line.comment = true;
                         line.whitespace_boundary = false;
+                        if LEAN {
+                            line.identifier = false;
+                        }
                         *state = State::BlockComment { depth: 1 };
-                        index += block.open.len();
+                        index += block.open.len() + usize::from(skipped);
                         continue;
                     }
                     if !final_piece && prefix_of(rest, block.open) {
                         break;
                     }
                 }
-                if syntax.rust_raw_strings {
+                // Lean reads `r"` as a raw string only where a token starts; in `ctor"`
+                // the identifier takes the `r` and an ordinary string follows.
+                if syntax.rust_raw_strings && (!LEAN || !line.identifier) {
                     if let Some((hashes, consumed)) = rust_raw_open(rest) {
                         line.code = true;
                         line.whitespace_boundary = false;
@@ -950,12 +1062,15 @@ fn scan_piece(
                     }
                     line.code = true;
                     line.whitespace_boundary = false;
+                    if LEAN {
+                        line.identifier = false;
+                    }
                     // A C string's `multiline` is whether the line ends with a backslash,
                     // which the line's end supplies (`c_string_opened`).
                     let c_string = syntax.language == Language::C && byte == b'"';
                     line.c_string_opened |= c_string;
                     let multiline = byte == b'`'
-                        || (byte == b'"' && syntax.language == Language::Rust)
+                        || (byte == b'"' && (LEAN || syntax.language == Language::Rust))
                         || matches!(
                             syntax.language,
                             Language::Ruby | Language::Shell | Language::Sql
@@ -1044,6 +1159,23 @@ fn scan_piece(
                             | b'/'
                     );
                 }
+                if LEAN {
+                    if byte == b'.' && line.identifier {
+                        // A name continues through a `.` that a letter or `_` follows
+                        // (Lean's `isIdCont`), so in `x.r"` the `r` is the name's and
+                        // opens no raw string. Any other character after the `.` ends
+                        // the name, as in `x.'a'`; one that is not ASCII and continues
+                        // it, such as `α`, begins a name of its own anyway.
+                        if short(index, 2) {
+                            break;
+                        }
+                        line.identifier = rest
+                            .get(1)
+                            .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_');
+                    } else {
+                        line.identifier = lean_identifier_byte(byte, line.identifier);
+                    }
+                }
                 line.code = true;
                 line.whitespace_boundary = syntax.language == Language::Shell
                     && matches!(byte, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>');
@@ -1053,6 +1185,72 @@ fn scan_piece(
     }
 
     PieceScan { consumed: index, rest_ignored }
+}
+
+/// Lean's identifier escape, `«`, and its close, `»`: the text between is a name.
+const LEAN_ESCAPE_OPEN: &[u8] = "«".as_bytes();
+const LEAN_ESCAPE_CLOSE: &[u8] = "»".as_bytes();
+
+/// The longest Lean character literal, `'α'`, and so the bytes that decide one.
+const LEAN_CHARACTER_LITERAL_BYTES: usize = 8;
+
+/// The width of the Lean character literal `input` starts with, if it starts one.
+///
+/// Lean reads `'` as a literal where a token starts and the next character is not a
+/// second `'`, and then requires one character or escape and the closing `'`. A quote
+/// with nothing of that shape after it is part of a symbol, such as `⁻¹'`, whose token
+/// table this scan does not have.
+fn lean_character_literal(input: &[u8]) -> Option<usize> {
+    let body = input.strip_prefix(b"'")?;
+    let width = match *body.first()? {
+        b'\'' => return None,
+        b'\\' => {
+            let (width, hex_digits) = match *body.get(1)? {
+                b'\\' | b'"' | b'\'' | b'r' | b'n' | b't' => (2, 0),
+                b'x' => (4, 2),
+                b'u' => (6, 4),
+                _ => return None,
+            };
+            if !body.get(2..2 + hex_digits)?.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            width
+        }
+        _ => leading_utf8_character(body)?.1,
+    };
+    (body.get(width) == Some(&b'\'')).then_some(width + 2)
+}
+
+/// Whether an ASCII byte continues a Lean identifier, or begins one when `continues` is
+/// false: a letter or `_` begins one, and digits, `'`, `!`, and `?` only continue it.
+fn lean_identifier_byte(byte: u8, continues: bool) -> bool {
+    byte.is_ascii_alphabetic()
+        || byte == b'_'
+        || (continues && (byte.is_ascii_digit() || matches!(byte, b'\'' | b'!' | b'?')))
+}
+
+/// [`lean_identifier_byte`] for a character outside ASCII, by Lean's `isLetterLike`,
+/// which begins or continues an identifier, and `isSubScriptAlnum`, which continues one.
+fn lean_identifier_character(character: char, continues: bool) -> bool {
+    let code = u32::from(character);
+    if code < 0x80 {
+        return u8::try_from(code).is_ok_and(|byte| lean_identifier_byte(byte, continues));
+    }
+    let letter_like = matches!(
+        code,
+        // Greek, less λ, Π, and Σ; Coptic; polytonic Greek
+        0x391..=0x39f | 0x3a1..=0x3a2 | 0x3a4..=0x3a9 | 0x3b1..=0x3ba | 0x3bc..=0x3fb
+            | 0x1f00..=0x1ffe
+            // Letterlike symbols; mathematical script, double-struck, and fraktur
+            | 0x2100..=0x214f
+            | 0x1d49c..=0x1d59f
+            // Latin-1 letters, less × and ÷; Latin Extended-A
+            | 0xc0..=0xd6
+            | 0xd8..=0xf6
+            | 0xf8..=0x17f
+    );
+    let subscript = matches!(code, 0x2080..=0x2089 | 0x2090..=0x209c | 0x1d62..=0x1d6a | 0x2c7c);
+    letter_like || (continues && subscript)
 }
 
 fn leading_utf8_character(input: &[u8]) -> Option<(char, usize)> {
@@ -1187,15 +1385,19 @@ mod tests {
 
     /// The whole-line classifier the streaming one replaced, verbatim, as the oracle
     /// every streaming answer is held to.
+    ///
+    /// Lean arrived after the streaming scan, so its sites are written here first, in
+    /// the same whole-line form, and are marked `Lean`; the piece scan must match them.
     #[allow(dead_code, clippy::pedantic)]
     mod reference {
         use super::super::{
-            JavaScriptContext, Language, MetricValues, ShellContext, State, Syntax, cpp_raw_open,
-            heredoc_open, leading_utf8_character, ruby_percent_open, rust_lifetime, rust_raw_close,
-            rust_raw_open, sql_dollar_open,
+            JavaScriptContext, LEAN_ESCAPE_CLOSE, LEAN_ESCAPE_OPEN, Language, MetricValues,
+            ShellContext, State, Syntax, cpp_raw_open, heredoc_open, leading_utf8_character,
+            lean_character_literal, lean_identifier_byte, lean_identifier_character,
+            ruby_percent_open, rust_lifetime, rust_raw_close, rust_raw_open, sql_dollar_open,
         };
 
-        /// Streaming `code-sloc-v1` counter for a supported language (analyzer version 3).
+        /// Streaming `code-sloc-v1` counter for a supported language (analyzer version 4).
         ///
         /// The counter retains the current logical line, its allocated capacity, and parser
         /// state. A one-line minified or generated source can therefore require file-sized
@@ -1311,6 +1513,8 @@ mod tests {
                     | State::Regex { .. }
             );
             let mut comment = matches!(state, State::BlockComment { .. });
+            // Lean: the last character scanned in normal state was an identifier's.
+            let mut identifier = false;
 
             if let State::Heredoc { terminator, indent, php } = state {
                 let candidate = if *indent {
@@ -1473,6 +1677,7 @@ mod tests {
                         let byte = line[index];
                         if byte.is_ascii_whitespace() {
                             whitespace_boundary = true;
+                            identifier = false;
                             index += 1;
                             continue;
                         }
@@ -1482,7 +1687,44 @@ mod tests {
                             )
                         {
                             whitespace_boundary = true;
+                            identifier = false;
                             index += width;
+                            continue;
+                        }
+                        // Lean: a character outside ASCII is a name escape or one
+                        // character of code; a quote is a literal, a prime, or a symbol.
+                        if syntax.language == Language::Lean && byte >= 0x80 {
+                            code = true;
+                            if line[index..].starts_with(LEAN_ESCAPE_OPEN) {
+                                identifier = false;
+                                *state = State::Delimited { close: LEAN_ESCAPE_CLOSE.to_vec() };
+                                index += LEAN_ESCAPE_OPEN.len();
+                                continue;
+                            }
+                            match leading_utf8_character(&line[index..]) {
+                                Some((character, width)) => {
+                                    identifier = lean_identifier_character(character, identifier);
+                                    index += width;
+                                }
+                                None => {
+                                    identifier = false;
+                                    index += 1;
+                                }
+                            }
+                            continue;
+                        }
+                        if syntax.language == Language::Lean && byte == b'\'' {
+                            code = true;
+                            if !identifier
+                                && let Some(width) = lean_character_literal(&line[index..])
+                            {
+                                index += width;
+                            } else if !identifier && line.get(index + 1) == Some(&b'\'') {
+                                // `''` is one token.
+                                index += 2;
+                            } else {
+                                index += 1;
+                            }
                             continue;
                         }
                         if syntax.language == Language::Shell {
@@ -1538,15 +1780,26 @@ mod tests {
                         {
                             comment = true;
                             whitespace_boundary = false;
+                            identifier = false;
                             *state = State::BlockComment { depth: 1 };
                             index += block.open.len();
+                            // Lean: `/--` and `/-!` are one token, and a plain `/-`
+                            // steps over the character after it.
+                            if syntax.language == Language::Lean
+                                && matches!(line.get(index), Some(b'-' | b'!' | b'/'))
+                            {
+                                index += 1;
+                            }
                             continue;
                         }
+                        // Lean: an identifier takes an `r`, so no raw string opens there.
                         if syntax.rust_raw_strings
+                            && (syntax.language != Language::Lean || !identifier)
                             && let Some((hashes, consumed)) = rust_raw_open(&line[index..])
                         {
                             code = true;
                             whitespace_boundary = false;
+                            identifier = false;
                             *state = State::RustRaw { hashes };
                             index += consumed;
                             continue;
@@ -1631,8 +1884,10 @@ mod tests {
                             }
                             code = true;
                             whitespace_boundary = false;
+                            identifier = false;
                             let multiline = byte == b'`'
-                                || (byte == b'"' && syntax.language == Language::Rust)
+                                || (byte == b'"'
+                                    && matches!(syntax.language, Language::Rust | Language::Lean))
                                 || matches!(
                                     syntax.language,
                                     Language::Ruby | Language::Shell | Language::Sql
@@ -1728,6 +1983,13 @@ mod tests {
                         code = true;
                         whitespace_boundary = syntax.language == Language::Shell
                             && matches!(byte, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>');
+                        // Lean: a name continues through a `.` a letter or `_` follows.
+                        identifier = if byte == b'.' && identifier {
+                            line.get(index + 1)
+                                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_')
+                        } else {
+                            lean_identifier_byte(byte, identifier)
+                        };
                         index += 1;
                     }
                 }
@@ -1819,7 +2081,7 @@ mod tests {
         assert_eq!(actual.len(), expected.len(), "{label}: lines finished");
     }
 
-    const LANGUAGES: [&str; 15] = [
+    const LANGUAGES: [&str; 16] = [
         "rust",
         "javascript",
         "typescript",
@@ -1835,6 +2097,7 @@ mod tests {
         "ruby",
         "shell",
         "sql",
+        "lean",
     ];
 
     /// Every construct the classifier knows, in one source fed to every language: what a
@@ -1911,6 +2174,16 @@ mod tests {
             b"// continued\";\n",
             b"const char *t = \"open\\\n",
             b"\n",
+            b"/-- doc -/ def h' (x'' : Nat) := '\"' -- c\n",
+            b"/- outer /- inner -/ still -/ /--/ doc\n",
+            b"-/ def s := s!\"{x} -- not\n",
+            b"\" ++ r#\"raw \"# -- not\"# ++ ctor\"\\\" -- in\" ++ x'\"' -- in\n",
+            b"-- text\" -- c\n",
+            "def «a -- \" /- b» := f '' s ∪ f ⁻¹' t -- c\n".as_bytes(),
+            "def «spans\n".as_bytes(),
+            "-- lines» := ['α', '\\u03B1', '\\x41', '\\'', '\\\\'] ++ α'₁ -- c\n".as_bytes(),
+            b"def z := f '' '\"' -- c\n",
+            b"-- d\" -- e \"\n",
             b"\xef\xbb\xbfbom line // comment\n",
             b"\xef\xbb\xbf\n",
             b"\xff\xfe invalid utf8 // comment\n",
@@ -1947,6 +2220,9 @@ mod tests {
         let quotes = "\"".repeat(40);
         source.extend_from_slice(format!("var s = {quotes}\n// text\n{quotes}; // c\n").as_bytes());
         source.extend_from_slice(b"auto s = R\"abcdefghijklmnop(raw)abcdefghijklmnop\"; // c\n");
+        let name = "n".repeat(300);
+        source.extend_from_slice(format!("def {name}'\"' -- in\n-- text\" -- c\n").as_bytes());
+        source.extend_from_slice(format!("def «{name} -- \"» := '\\u0041' -- c\n").as_bytes());
         source.extend_from_slice(b"%q{ // tail\n");
         source
     }
@@ -2000,7 +2276,7 @@ mod tests {
     /// language, line by line.
     #[test]
     fn every_chunk_boundary_of_a_mixed_source_agrees() {
-        let source = b"a = \"q\\\"\" /* c\n */ r#\"x\"# 'y' $t$z$t$ <<T\nT\n// d\n\xef\xbb\xbf%q{w}\r\n\xe3\x80\x80e";
+        let source = b"a = \"q\\\"\" /* c\n */ r#\"x\"# 'y' $t$z$t$ <<T\nT\n// d\n\xef\xbb\xbf%q{w}\r\n\xe3\x80\x80e h'\"' \xc2\xab-\xc2\xbb '\\x41' /--/";
         for language in LANGUAGES {
             let expected = whole_by_line(language, source);
             for first in 0..=source.len() {
@@ -2071,6 +2347,8 @@ mod tests {
     }
 
     type PartitionCase<'a> = (&'a str, &'a [u8], (u64, u64, u64));
+    /// A `PartitionCase` whose label and source are built at run time.
+    type BuiltCase = (String, Vec<u8>, (u64, u64, u64));
 
     fn count(language: &str, chunks: &[&[u8]]) -> MetricValues {
         let mut counter = CodeAccumulator::for_type(language).expect("supported language");
@@ -2245,6 +2523,209 @@ mod tests {
                     *expected,
                     "source {source:?}, split {split}"
                 );
+            }
+        }
+    }
+
+    /// Every Lean lexical hazard, classified by hand as (code, comment, blank), at every
+    /// two-way chunk split and at windows of one and three bytes, so each construct is
+    /// also cut by a chunk boundary and by a window edge at every byte (fdu-l3eo).
+    ///
+    /// Each case is built so the wrong reading changes the counts: a construct misread
+    /// as a quote swallows the string or comment that follows it on the line.
+    #[test]
+    fn lean_constructs_partition_as_classified_by_hand() {
+        let mut cases: Vec<BuiltCase> = Vec::new();
+        // A prime after an identifier character ends the identifier, so the quote that
+        // follows opens a string rather than closing a `'"'` character literal.
+        for identifier in ["x", "x1", "f!", "g?", "_", "α", "x₁", "é", "Ā", "ℝ", "𝔽", "xⱼ"]
+        {
+            cases.push((
+                format!("a prime after `{identifier}` ends the identifier"),
+                format!("def y := {identifier}'\"'\n-- text\"\n").into_bytes(),
+                (2, 0, 0),
+            ));
+        }
+        // After a character that is not an identifier's, the same bytes are a literal: a
+        // digit, `!`, or a subscript begins no identifier, and `λ`, `Σ`, and `×` are
+        // notation, not letters.
+        // Each of the last seven ends an identifier on its own: whitespace after a name,
+        // an escape literal that a misread would leave open, a string or block comment
+        // after a name, and a `.` that no name character follows.
+        for prefix in [
+            "",
+            "(",
+            " ",
+            "1",
+            "!",
+            "₁",
+            "¹",
+            "→",
+            "·",
+            "λ",
+            "Σ",
+            "×",
+            "«x»",
+            "f ",
+            "f\t",
+            "'\\x22'",
+            "'\\u0041'",
+            "x\"a\"",
+            "x/- c -/",
+            "x.",
+        ] {
+            cases.push((
+                format!("a quote after `{prefix}` opens a character literal"),
+                format!("def y := {prefix}'\"'\n-- comment\n").into_bytes(),
+                (1, 1, 0),
+            ));
+        }
+        let fixed: &[PartitionCase<'_>] = &[
+            (
+                "line, doc, and module-doc comments",
+                b"-- comment\n/-- doc -/\n/-! module doc -/\ndef x := 1\n",
+                (1, 3, 0),
+            ),
+            ("nested block comments", b"/- outer /- inner -/\nstill -/\ndef x := 1\n", (1, 2, 0)),
+            (
+                "a blank line inside a module doc is a comment",
+                b"/-!\n# Title\n\ntext\n-/\n\ndef x := 1\n",
+                (1, 5, 1),
+            ),
+            (
+                "a doc opener is one token, so `/--/` does not close",
+                b"/--/ still doc\n-/\ndef x := 1\n",
+                (1, 2, 0),
+            ),
+            (
+                "a plain opener skips the byte after it, so `/-/-` opens one level",
+                b"/-/- x -/\ndef y := 1\n",
+                (1, 1, 0),
+            ),
+            ("`/-/-/` opens and closes a comment", b"/-/-/\ndef y := 1\n", (1, 1, 0)),
+            (
+                "code beside a block comment on one line",
+                b"/- c -/ def x := 1\ndef y := 2 /- c -/\n",
+                (2, 0, 0),
+            ),
+            (
+                "comment markers inside the other kind of comment",
+                b"/- -- -/ def x := 1\n-- -/ /-\ndef y := 2\n",
+                (2, 1, 0),
+            ),
+            (
+                "a string spans lines and hides comment markers",
+                b"def s := \"first -- not\n/- text\nlast\"\n-- comment\n",
+                (3, 1, 0),
+            ),
+            (
+                "an escaped quote does not close a string",
+                b"def s := \"a \\\" -- not\n-- text\"\n-- comment\n",
+                (2, 1, 0),
+            ),
+            (
+                "a string gap continues a string",
+                b"def s := \"a \\\n  -- text\"\n-- comment\n",
+                (2, 1, 0),
+            ),
+            (
+                "an interpolated string is a string",
+                b"def s := s!\"{x} -- not\n-- text\"\n-- comment\n",
+                (2, 1, 0),
+            ),
+            (
+                "a double-quote character literal opens no string",
+                b"def q := '\"'\n-- comment\n",
+                (1, 1, 0),
+            ),
+            (
+                "escaped character literals",
+                b"def e := ['\\'', '\\\\', '\\n', '\\x22', '\\u0022', '\"']\n-- comment\n",
+                (1, 1, 0),
+            ),
+            (
+                "a multibyte character literal",
+                "def a := ['α', '\"'] -- c\n-- comment\n".as_bytes(),
+                (1, 1, 0),
+            ),
+            (
+                "an odd number of identifier primes opens no quote",
+                b"theorem h' (x'' : Nat) : foo'.bar' = \"a\n-- text\n\" := rfl\n",
+                (3, 0, 0),
+            ),
+            (
+                "primes after Unicode identifier characters",
+                "def α' := x₁' + ℝ' + é' + Ā' + \"a\n-- text\n\"\n".as_bytes(),
+                (3, 0, 0),
+            ),
+            (
+                "image and preimage notation are not quotes",
+                "example : f '' s = f ⁻¹' t ∪ \"a\n-- text\n\" := rfl\n".as_bytes(),
+                (3, 0, 0),
+            ),
+            (
+                "`''` is one token, so a literal after it starts at its own quote",
+                b"def y := f '' '\"'\n-- c\n",
+                (1, 1, 0),
+            ),
+            (
+                "`''` is one token, so its second quote opens no literal",
+                b"def y := f ''\"'\n-- c\n\"\n",
+                (3, 0, 0),
+            ),
+            (
+                "a guillemet identifier hides string and comment markers",
+                "def «weird \" -- /- name» := 1\n-- comment\n".as_bytes(),
+                (1, 1, 0),
+            ),
+            (
+                "a guillemet identifier may span lines",
+                "def «a\n-- b» := 1\n-- comment\n".as_bytes(),
+                (2, 1, 0),
+            ),
+            (
+                "a raw string has no escapes",
+                b"def r := r\"\\\" -- comment\n-- comment\n",
+                (1, 1, 0),
+            ),
+            (
+                "a hashed raw string spans lines",
+                b"def r := r#\"a \" -- not\n-- text\n\"#\n-- comment\n",
+                (3, 1, 0),
+            ),
+            (
+                "`r` inside an identifier opens no raw string",
+                b"def s := ctor\"\\\"\n-- text\n\"\n",
+                (3, 0, 0),
+            ),
+            (
+                "a name continues through `.`, so `x.r` opens no raw string",
+                b"def s := x.r\"\\\" -- c\n-- d\"\n",
+                (2, 0, 0),
+            ),
+            (
+                "blank lines and a final line without a newline",
+                b"def x := 1\n\n   \n-- end",
+                (1, 1, 2),
+            ),
+        ];
+        cases.extend(
+            fixed
+                .iter()
+                .map(|(label, source, expected)| (label.to_string(), source.to_vec(), *expected)),
+        );
+        for (label, source, expected) in &cases {
+            for split in 0..=source.len() {
+                let chunks: [&[u8]; 2] = [&source[..split], &source[split..]];
+                for window in [LINE_WINDOW_BYTES, 1, 3] {
+                    let (by_line, _) = streaming_by_line("lean", window, &chunks);
+                    let metrics = by_line.last().copied().unwrap_or_default();
+                    assert_eq!(
+                        (metrics.code_lines, metrics.comment_lines, metrics.code_blank_lines),
+                        *expected,
+                        "{label}: split {split}, window {window}"
+                    );
+                }
             }
         }
     }

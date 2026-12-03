@@ -37,6 +37,7 @@ fn main() -> fdu_core::Result<()> {
 
 Set `Basis::content` to `AnalysisSet::CODE_ONLY` to count code, comment, and blank
 lines, or to `AnalysisSet::WORDS_ONLY` for document metrics.
+Code counts include Lean source files.
 Use `Index::content_rollup` to read the analyzed totals for a directory.
 
 Use `OpenedIndex` to query a tree during discovery and refresh it later.
