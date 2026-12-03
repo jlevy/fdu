@@ -424,10 +424,9 @@ The existing content-view inference rule applies.
 The demo’s second command drops two names.
 Whether it should show the `code` table or the `languages` rows is the maintainer’s
 call; the spec records both spellings.
-The recorded demo
-([`linux.yaml`](../../../../packages/cli-animate/examples/fdu/linux.yaml)) runs from
-inside the source tree, so its root is `.`, and has no `--limit`, so it shows every row
-of both tables.
+The recorded demo ([`linux.yaml`](../../../../scripts/demo/linux.yaml)) runs from inside
+the source tree, so its root is `.`, and has no `--limit`, so it shows every row of both
+tables.
 
 ### Documentation
 
