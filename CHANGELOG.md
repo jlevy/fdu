@@ -163,6 +163,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A backslash followed by a physical newline continues a short Python string.
   A `#` on the following line stays inside the string up to its closing quote.
+  An escaped quote stays inside a triple-quoted string.
 
 - A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
   or `--cache-clear`, and a directory or other special file at a sidecar’s name no
