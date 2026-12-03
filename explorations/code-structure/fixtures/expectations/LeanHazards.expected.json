@@ -13,7 +13,7 @@
       "parent": null,
       "span": [
         79,
-        347
+        375
       ],
       "lines": [
         2,
@@ -30,8 +30,8 @@
       "name": "text",
       "parent": "lexical",
       "span": [
-        173,
-        219
+        201,
+        247
       ],
       "lines": [
         5,
@@ -48,8 +48,8 @@
       "name": "lexicalNat",
       "parent": "lexical",
       "span": [
-        221,
-        270
+        249,
+        298
       ],
       "lines": [
         7,
@@ -66,8 +66,8 @@
       "name": "h'",
       "parent": "lexical",
       "span": [
-        272,
-        334
+        300,
+        362
       ],
       "lines": [
         9,
@@ -97,6 +97,15 @@
       ],
       "lexical_context": "comment",
       "reason": "A nested block comment contains a fake theorem."
+    },
+    {
+      "text": "FakeLeanAfterInner",
+      "at": [
+        4,
+        76
+      ],
+      "lexical_context": "comment",
+      "reason": "The outer comment still masks a fake def after the inner comment closes."
     },
     {
       "text": "FakeLeanString",

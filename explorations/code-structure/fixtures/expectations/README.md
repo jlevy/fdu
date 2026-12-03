@@ -25,11 +25,13 @@ Their `id` fields are local labels for parent references, not graph IDs or stabl
 Each `exclusions` entry locates a source token and explains why it does not start a
 separate entity. The two TypeScript overload signatures fold with their implementation
 into one function; `overloads: 2` counts signatures, excluding the implementation.
-The five hazard sources add 26 entities and 19 fake declaration names.
+The five hazard sources add 26 entities and 23 fake declaration names.
 Every `Fake…` token has an explicit exclusion and lexical context; the verifier rejects
 an unlisted fake token.
 Genuine declarations after or around the masks prevent a fixture that merely suppresses
 all declarations from satisfying the expectations.
+Rust and Lean include declaration bait after the inner comment closes; JavaScript
+includes bait in both the inner template text and the outer template tail.
 
 Coordinates use raw UTF-8 bytes, LF newlines, half-open `span` offsets, inclusive
 1-based `lines`, and `name_at: [1-based line, 0-based byte column]`. Candidate

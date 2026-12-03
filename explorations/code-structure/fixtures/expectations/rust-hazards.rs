@@ -1,5 +1,5 @@
 // Raw delimiters, raw identifiers, a where clause, and nested comments.
-/* fn FakeRustOuter() { /* struct FakeRustInner; */ } */
+/* fn FakeRustOuter() { /* struct FakeRustInner; */ fn FakeRustAfterInner() {} } */
 pub const TEXT: &str = r##"fn FakeRustRaw() {} "# still raw"##;
 
 pub fn r#match<T>(value: T) -> T
