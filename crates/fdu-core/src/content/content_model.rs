@@ -970,11 +970,6 @@ mod tests {
         ContentProvenance, ContentUnit, CoverageReason, LogicalWordStats, METRICS,
     };
 
-    /// Every unit's label parses back to it, and the labels are the ones a request, a
-    /// report, and a sidecar's name carry. `ALL` is what the Python package's `ContentUnit`
-    /// is held to, and it lists every unit by construction, since it is the list the enum
-    /// is declared from: a unit added there is in it and fails Python's check until Python
-    /// decodes it.
     #[test]
     fn legacy_all_is_the_fixed_metrics_workload() {
         assert_eq!(
@@ -985,6 +980,11 @@ mod tests {
         );
     }
 
+    /// Every unit's label parses back to it, and the labels are the ones a request, a
+    /// report, and a sidecar's name carry. `ALL` is what the Python package's `ContentUnit`
+    /// is held to, and it lists every unit by construction, since it is the list the enum
+    /// is declared from: a unit added there is in it and fails Python's check until Python
+    /// decodes it.
     #[test]
     fn every_content_unit_round_trips_through_its_stable_label() {
         for &unit in ContentUnit::ALL {
