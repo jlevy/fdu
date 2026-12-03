@@ -43,5 +43,5 @@ pub use content_model::{
     AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome, AnalyzerVersion, BasicMetrics,
     CODE_SLOC, CONTENT_BASIC, CodeMetrics, ContentDetection, ContentProvenance, ContentUnit,
     CoverageReason, FileAnalysis, LogicalWordStats, MARKDOWN_PROSE, METRICS, MetricDef,
-    MetricValues, OptionsFingerprint, TEXT_LOGICAL, WordMetrics,
+    MetricRollup, MetricValues, OptionsFingerprint, TEXT_LOGICAL, WordMetrics, metric_def,
 };

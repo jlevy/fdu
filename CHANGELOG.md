@@ -36,7 +36,48 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unknown. Lake’s `.trace`, `.hash`, `.ir`, `.ir.sig`, and `.extra` files stay
   unclassified, because their names do not decide their format.
 
+- Every list row and tree node carries every metric the request asked for, not only the
+  one `sort_value` ranks by.
+  Under content analysis a row has `metrics`, a measure object for each of two
+  populations, `all` and `unignored`, as File Rollup Format v0.1 writes a rollup:
+  `files`, `bytes`, `allocated_bytes`, and every additive metric the analyzers own, such
+  as `code_lines`, null where no file measured it.
+  `unignored` is null where the row’s ignored share is unknown.
+  Under words a row also has `estimates`, the pooled `logical_words`,
+  `visible_logical_words`, and `document_words`, which do not add up across files and so
+  sit beside the measures.
+  A row’s `sort_value` is unchanged and equals its measure.
+  `--type-mix N` (Python `Selection(type_mix=N)`) breaks each directory row of a list,
+  files, or tree view down by file type, ranked by share, with the rest summed exactly
+  in `others`; it is refused without such a view.
+  Text output shows none of this, and a report that asks for neither computes none of
+  it. Each analyzed population carries coverage per enabled unit: measured-file counts,
+  missing records, and sparse outcomes, retained in type shares and their remainder.
+  Partial sums and pooled estimates describe the measured subset.
+  Type mixtures use the same retained detection as file rows; existing grouped type
+  views stay name-based.
+  See [Row Measures](docs/machine-output.md#row-measures).
+
 ### Changed
+
+- **Breaking:** Machine reports are `fdu.report/14`. Besides the row measures above,
+  every tree node has `classification`, the object a list row carries, null on a
+  directory, and the request echoes `type_mix` when set, null meaning `all`. In Rust,
+  `FileRow` and `TreeNode` gain one `measures` field, an `Option<Box<RowMeasures>>` read
+  through their new `metrics()`, `estimates()`, and `type_mix()` methods, so a row of a
+  report that measures nothing is no larger; `TreeNode` gains `classification`; and the
+  measure types `RowMeasures`, `RowMetrics`, `Measure`, `MeasureCoverage`,
+  `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, and `TypeOthers` are new and
+  `#[non_exhaustive]`, so the entity tallies the code-structure plan adds next are
+  additive. `MetricDef` gains `rollup` (`MetricRollup::Sum` or `Pooled`) and is now
+  `#[non_exhaustive]`; `content::metric_def` looks one up by name.
+  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`; a struct literal
+  of `ReadSpec` or `AxisNames` outside the engine needs the new field.
+  In Python, `FileRow` and `TreeNode` gain the same fields, `TreeNode` gains
+  `classification`, `ReportRequest` gains `type_mix`, and `Measure`, `MeasureCoverage`,
+  `RowMetrics`, `Estimate`, `RowEstimates`, `TypeMix`, `TypeShare`, and `TypeOthers` are
+  new, a measure’s content metrics in its `values` mapping and enabled-unit coverage in
+  its `coverage` mapping.
 
 - `code-sloc-v1` is version 4, and the compiled file-type rules have a new fingerprint.
   Neither adds to the cost of upgrading from a release: the crate version moves the

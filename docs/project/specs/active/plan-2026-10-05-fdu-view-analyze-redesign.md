@@ -400,6 +400,13 @@ not serialized.
 
 ### Before and After
 
+These examples use this plan’s analyzer names.
+The
+[graph-analysis follow-on](plan-2026-11-30-fdu-code-structure-scanners.md#reports-and-extraction)
+proposes `--analyze=metrics` for the same analysis as `--analyze=all` and an opt-in
+`--analyze=graph` preset.
+The existing content-view inference rule applies.
+
 | Question | Before | After |
 | --- | --- | --- |
 | Code lines by language | `fdu . --analyze=code` | `fdu . --view=code` (the old form still works) |

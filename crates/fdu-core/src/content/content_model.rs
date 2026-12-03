@@ -20,7 +20,11 @@ pub struct AnalyzerId(pub &'static str);
 pub struct AnalyzerVersion(pub u16);
 
 /// Definition of one measured value exposed by content reports.
+///
+/// Non-exhaustive, so a later field, such as an entity metric's kinds, is an additive
+/// change: code outside the engine reads the registry ([`METRICS`]) and never builds one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct MetricDef {
     /// Stable report key.
     pub name: &'static str,
@@ -30,6 +34,29 @@ pub struct MetricDef {
     pub analyzer: AnalyzerId,
     /// Short semantic definition.
     pub doc: &'static str,
+    /// How the value combines across files, which decides where a row reports it.
+    pub rollup: MetricRollup,
+}
+
+/// How a metric's per-file values combine into a directory's or a group's.
+///
+/// The one statement of which metrics partition: a reader that needs to know asks the
+/// registry rather than listing names of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum MetricRollup {
+    /// Values add, so a row's value is the sum of its parts' and the metric partitions by
+    /// population: a measure in a row's measure objects.
+    Sum,
+    /// An estimate derived once from statistics pooled across the files measured, so a
+    /// total over mixed files is not the sum of its parts' estimates
+    /// ([`LogicalWordStats`]): reported beside the measures, never among them.
+    Pooled,
+}
+
+/// The registry entry named `name`, if any.
+pub fn metric_def(name: &str) -> Option<&'static MetricDef> {
+    METRICS.iter().find(|metric| metric.name == name)
 }
 
 /// Fingerprint of semantic analyzer options; operational worker count is excluded.
@@ -52,72 +79,84 @@ pub const METRICS: &[MetricDef] = &[
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Logical physical lines across admitted text files.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "blank_lines",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Whitespace-only physical lines.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "nonblank_lines",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Physical lines containing non-whitespace text.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "raw_words",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Whitespace-delimited words before document projection.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "code_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Code-bearing lines in supported source languages.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "comment_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Comment-only lines in supported source languages.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "code_blank_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Blank lines under the code analyzer's syntax.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "logical_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Normalized logical word volume.",
+        rollup: MetricRollup::Pooled,
     },
     MetricDef {
         name: "paragraphs",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Plain-text runs or reader-visible Markdown paragraphs.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "visible_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: MARKDOWN_PROSE,
         doc: "Reader-visible Markdown words.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "visible_logical_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: MARKDOWN_PROSE,
         doc: "Normalized reader-visible Markdown words.",
+        rollup: MetricRollup::Pooled,
     },
     MetricDef {
         name: "document_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Logical words after the document-type projection.",
+        rollup: MetricRollup::Pooled,
     },
 ];
 
@@ -941,6 +980,16 @@ mod tests {
             );
         }
         assert_eq!(names.len(), 12);
+    }
+
+    #[test]
+    fn only_the_logical_word_estimates_are_pooled() {
+        let pooled: Vec<&str> = METRICS
+            .iter()
+            .filter(|metric| metric.rollup == super::MetricRollup::Pooled)
+            .map(|metric| metric.name)
+            .collect();
+        assert_eq!(pooled, ["logical_words", "visible_logical_words", "document_words"]);
     }
 
     #[test]

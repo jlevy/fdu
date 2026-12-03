@@ -247,17 +247,16 @@ surface’s names for the two knobs.
 
 Machine output names its schema in a `schema` field: at the top of a JSON or YAML
 document, in the first record of JSON Lines, and on every watch stream record.
-The version is the compatibility promise: changing a field’s name, type, or meaning
-bumps it, and a golden fails when the output moves without a bump.
-A version no release has emitted yet is a draft that may still change in place, as
-[the release process](../guides/release-process.md) states.
+Goldens expose changes in serialized output.
+Review those changes against the published contract using the
+[schema version rubric](../guides/release-process.md#machine-output-schema-versions).
 Each identity is a constant in the engine’s
 [`report_format`](../../../crates/fdu-core/src/report_format.rs) module, so every
 surface emits the same string.
 
 | Schema | Document | Constant |
 | --- | --- | --- |
-| `fdu.report/13` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
+| `fdu.report/14` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units, which list rows and tree nodes carry as measure objects per population; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
 

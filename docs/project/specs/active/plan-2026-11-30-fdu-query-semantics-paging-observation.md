@@ -832,6 +832,11 @@ whose name is chosen beside `--depth`, `--breadth`, and `--limit`, and an expans
 order that must be total (ties by canonical name bytes).
 **Verified:** at most N nodes, rows partition totals, the order is total.
 
+Graph previews share the presentation budget.
+An explicit
+[bulk graph export](plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
+uses the same inventory and reports its own extraction coverage and protective bounds.
+
 #### Watch Registrations Derived from Listings
 
 **Decided 2026-12-01 (Q17)**, the end state of `fdu-eru0` and jlevy/fdu#215’s F15,

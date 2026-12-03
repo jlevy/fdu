@@ -574,6 +574,10 @@ class Selection:
     #: Which clock every time reads; ``None`` takes the library's default,
     #: :attr:`TimeBasis.CHANGED`.
     time: TimeBasis | None = None
+    #: How many file types a directory row of a list or tree breaks its files into, ranked
+    #: by share with the rest summed in ``others``, or ``None`` for no breakdown. Shapes
+    #: rows rather than choosing entries; needs a list, files, or tree view.
+    type_mix: int | Bound | str | None = None
 
     def __post_init__(self) -> None:
         # A bare string is iterable, so without this guard `include="*.rs"` would run
@@ -590,6 +594,7 @@ class Selection:
             ("depth", self.depth),
             ("limit", self.limit),
             ("breadth", self.breadth),
+            ("type_mix", self.type_mix),
         ):
             if isinstance(value, int) and value < 0:
                 raise ValueError(f"{name} must be non-negative or Bound.ALL")
@@ -803,6 +808,97 @@ class FileClassification:
 
 
 @dataclass(frozen=True, slots=True)
+class MeasureCoverage:
+    """One enabled analyzer unit's coverage of a population's counted files.
+
+    ``outcomes`` plus ``missing_records`` accounts for every file. ``measured_files``
+    includes analyzed and plain-text fallback outcomes.
+    """
+
+    measured_files: int
+    missing_records: int
+    outcomes: MappingProxyType[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Measure:
+    """One population's additive measures, as File Rollup Format v0.1 writes a measure
+    object.
+
+    ``values`` holds every additive content metric the request's analyzers own, by
+    registry name, ``None`` where no file of the population measured it, so a later metric
+    is a new key rather than a new attribute.
+    """
+
+    files: int
+    bytes: int
+    allocated_bytes: int
+    values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
+    #: Coverage by enabled unit; pooled estimates describe this same measured subset.
+    coverage: MappingProxyType[str, MeasureCoverage] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RowMetrics:
+    """A row's measure object per population."""
+
+    #: Every regular file the row counts under the selection.
+    all: Measure
+    #: The part no ``.gitignore`` rule ignores, or ``None`` where the row's ignored share
+    #: is unknown.
+    unignored: Measure | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    """One population's pooled estimates, which do not partition and so are not
+    measures: ``logical_words``, ``visible_logical_words``, and ``document_words``, each
+    ``None`` where no file of the population measured it. The adjacent measure's words
+    coverage identifies the measured subset; an estimate is not a numerical lower bound
+    for the full population."""
+
+    values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True, slots=True)
+class RowEstimates:
+    """A row's pooled estimates per population, beside its :class:`RowMetrics`."""
+
+    all: Estimate
+    #: ``None`` where the row's ignored share is unknown, as for its measures.
+    unignored: Estimate | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TypeShare:
+    """One file type's part of a directory row."""
+
+    file_type: str
+    family: str
+    metrics: RowMetrics
+
+
+@dataclass(frozen=True, slots=True)
+class TypeOthers:
+    """The exact remainder of a bounded :class:`TypeMix`: never a claimed type."""
+
+    #: How many types the bound left out.
+    omitted_distinct_values: int
+    metrics: RowMetrics
+
+
+@dataclass(frozen=True, slots=True)
+class TypeMix:
+    """A directory row's files by type, ranked by share, bounded with an exact remainder."""
+
+    types: tuple[TypeShare, ...]
+    #: What the bound left out, or ``None`` when it left nothing out.
+    others: TypeOthers | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class FileRow:
     path: Path
     kind: EntryKind
@@ -840,6 +936,13 @@ class FileRow:
     #: ``report.roots[row.root].path / row.path`` names the entry; ``None`` over one root,
     #: where ``path`` is relative to :attr:`Report.root`.
     root: int | None = None
+    #: The row's measure object per population, when the request enabled content
+    #: analysis; ``None`` otherwise, and for a symlink or other entry.
+    metrics: RowMetrics | None = None
+    #: The row's pooled estimates per population, under words analysis.
+    estimates: RowEstimates | None = None
+    #: A directory row's files by type, when the selection asked for a type mix.
+    type_mix: TypeMix | None = None
 
 
 class TreeOmissionReason(StrEnum):
@@ -902,6 +1005,16 @@ class TreeNode:
     #: ``time_ns`` as a timezone-aware UTC ``datetime``, floored to the microsecond, or
     #: ``None`` when the row counts nothing or its subtree is incomplete.
     time_at: datetime | None = None
+    #: A file node's type and detection evidence, as a list row carries it; ``None`` for a
+    #: directory.
+    classification: FileClassification | None = None
+    #: The row's measure object per population, when the request enabled content
+    #: analysis; ``unignored`` is ``None`` exactly where :attr:`ignored` is.
+    metrics: RowMetrics | None = None
+    #: The row's pooled estimates per population, under words analysis.
+    estimates: RowEstimates | None = None
+    #: A directory node's files by type, when the selection asked for a type mix.
+    type_mix: TypeMix | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -993,6 +1106,9 @@ class ReportRequest:
     #: Which clock every time in the report reads: each row's ``time_ns`` and ``age_ns``,
     #: the tree's ages, and ``ages``.
     time: TimeBasis
+    #: The requested type mix's bound: a count, :attr:`Bound.ALL`, or ``None`` when the
+    #: request asked for none.
+    type_mix: int | Bound | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2037,6 +2153,126 @@ def _file_classification(value: dict[str, Any] | None) -> FileClassification | N
     )
 
 
+#: A measure object's fixed members; every other key is a content metric.
+_MEASURE_FIELDS = ("files", "bytes", "allocated_bytes", "coverage")
+
+
+def _measure_coverage(value: object) -> MappingProxyType[str, MeasureCoverage]:
+    if not isinstance(value, dict):
+        raise TypeError("measure coverage must be an object")
+    raw = cast(dict[str, Any], value)
+    return MappingProxyType(
+        {
+            str(unit): MeasureCoverage(
+                measured_files=int(coverage["measured_files"]),
+                missing_records=int(coverage["missing_records"]),
+                outcomes=_int_map(coverage["outcomes"]),
+            )
+            for unit, coverage in raw.items()
+        }
+    )
+
+
+def _measure(value: object) -> Measure | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("a measure object must be an object or null")
+    raw = cast(dict[str, Any], value)
+    return Measure(
+        files=int(raw["files"]),
+        bytes=int(raw["bytes"]),
+        allocated_bytes=int(raw["allocated_bytes"]),
+        coverage=_measure_coverage(raw.get("coverage", {})),
+        values=MappingProxyType(
+            {
+                str(name): _optional_int(metric)
+                for name, metric in raw.items()
+                if name not in _MEASURE_FIELDS
+            }
+        ),
+    )
+
+
+def _row_metrics(value: object) -> RowMetrics | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("row metrics must be an object or null")
+    raw = cast(dict[str, Any], value)
+    every = _measure(raw["all"])
+    if every is None:
+        raise TypeError("row metrics must measure every file")
+    return RowMetrics(all=every, unignored=_measure(raw["unignored"]))
+
+
+def _estimate(value: object) -> Estimate | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("an estimate must be an object or null")
+    raw = cast(dict[str, Any], value)
+    return Estimate(
+        values=MappingProxyType({str(name): _optional_int(metric) for name, metric in raw.items()})
+    )
+
+
+def _row_estimates(value: object) -> RowEstimates | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("row estimates must be an object or null")
+    raw = cast(dict[str, Any], value)
+    every = _estimate(raw["all"])
+    if every is None:
+        raise TypeError("row estimates must estimate every file")
+    return RowEstimates(all=every, unignored=_estimate(raw["unignored"]))
+
+
+def _type_mix(value: object) -> TypeMix | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("a type mix must be an object or null")
+    raw = cast(dict[str, Any], value)
+    types = raw["types"]
+    if not isinstance(types, list):
+        raise TypeError("a type mix's types must be a list")
+
+    def metrics(part: dict[str, Any]) -> RowMetrics:
+        found = _row_metrics(part["metrics"])
+        if found is None:
+            raise TypeError("a type mix entry must carry its metrics")
+        return found
+
+    others = raw["others"]
+    return TypeMix(
+        types=tuple(
+            TypeShare(
+                file_type=str(share["file_type"]),
+                family=str(share["family"]),
+                metrics=metrics(share),
+            )
+            for share in cast(list[dict[str, Any]], types)
+        ),
+        others=None
+        if others is None
+        else TypeOthers(
+            omitted_distinct_values=int(others["omitted_distinct_values"]),
+            metrics=metrics(cast(dict[str, Any], others)),
+        ),
+    )
+
+
+def _request_type_mix(raw: dict[str, Any]) -> int | Bound | None:
+    """The request's type mix: absent when it asked for none, ``null`` when unbounded."""
+
+    if "type_mix" not in raw:
+        return None
+    value = raw["type_mix"]
+    return Bound.ALL if value is None else int(value)
+
+
 def _ignored_flag(value: object) -> bool | None:
     if value is None:
         return None
@@ -2107,6 +2343,10 @@ def _tree(value: dict[str, Any]) -> TreeNode:
             complete=_optional_bool(raw["complete"]),
             age_ns=_optional_int(raw["age_ns"]),
             time_at=_row_instant(raw["time_ns"], raw["complete"]),
+            classification=_file_classification(raw["classification"]),
+            metrics=_row_metrics(raw.get("metrics")),
+            estimates=_row_estimates(raw.get("estimates")),
+            type_mix=_type_mix(raw.get("type_mix")),
         )
     return built[id(value)]
 
@@ -2288,6 +2528,11 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                             root=_root_position(row),
                             mtime_ns=int(row["mtime_ns"]),
                             changed_ns=_optional_int(row["changed_ns"]),
+                            metrics=_row_metrics(row["metrics"]) if "metrics" in row else None,
+                            estimates=(
+                                _row_estimates(row["estimates"]) if "estimates" in row else None
+                            ),
+                            type_mix=_type_mix(row["type_mix"]) if "type_mix" in row else None,
                         )
                         for row in rows
                     ),
@@ -2370,6 +2615,7 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
         time=TimeBasis(str(raw_request["time"])),
         views=tuple(View(str(name)) for name in raw_request["views"]),
         omitted_views=tuple(View(str(name)) for name in raw_request["omitted_views"]),
+        type_mix=_request_type_mix(raw_request),
     )
     raw_analysis = wire.get("analysis")
     analysis = None

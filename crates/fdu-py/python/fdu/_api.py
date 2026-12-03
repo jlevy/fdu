@@ -291,6 +291,7 @@ def _query_kwargs(query: Query) -> dict[str, object]:
         "depth": _bound(selection.depth),
         "limit": _bound(selection.limit),
         "breadth": _bound(selection.breadth),
+        "type_mix": _bound(selection.type_mix),
         "min_share": selection.min_share,
         # Through `SortKey`, so a raw token in the field is read by the library's grammar
         # and a key it refuses is refused in its words, here rather than as a missing

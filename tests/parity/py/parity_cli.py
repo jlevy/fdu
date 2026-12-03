@@ -179,6 +179,7 @@ class Args:
         self.depth: fdu.Bound | int | None = None
         self.limit: fdu.Bound | int | None = None
         self.breadth: fdu.Bound | int | None = None
+        self.type_mix: fdu.Bound | int | str | None = None
         self.min_share: str | None = None
         self.full = False
         self.sort: fdu.SortKey | None = None
@@ -297,6 +298,8 @@ def parse_args(argv: list[str]) -> Args:
             args.quiet = True
         elif flag == "--breadth":
             args.breadth = parse_bound(take())
+        elif flag == "--type-mix":
+            args.type_mix = parse_bound(take())
         elif flag == "--min-share":
             args.min_share = take()
         elif flag == "--full":
@@ -379,6 +382,7 @@ def build_query(args: Args) -> fdu.Query:
         breadth=args.breadth
         if args.breadth is not None
         else (fdu.Bound.ALL if args.full else None),
+        type_mix=args.type_mix,
         min_share=args.min_share if args.min_share is not None else ("0%" if args.full else None),
         sort=args.sort,
         reverse=args.reverse,

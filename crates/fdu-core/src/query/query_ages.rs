@@ -336,6 +336,7 @@ mod tests {
             ignored,
             sort_value: None,
             classification: None,
+            measures: None,
         }
     }
 

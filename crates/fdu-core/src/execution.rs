@@ -74,9 +74,10 @@ impl TreeRetention {
     /// from roll-ups and direct children alone, never from a flat inventory or extension
     /// tallies; the selection filters nothing, so every row is measured against the
     /// root's maintained total; the scan retains its whole population; nothing is sorted
-    /// by a content metric; and the share threshold is positive and admits at most
-    /// [`Self::MAX_FILES`] rows. A files view is a flat inventory even where it renders as
-    /// a tree, so it takes the index.
+    /// by a content metric, and no row breaks its files down by type, which reads every
+    /// file ([`crate::query::Selection::type_mix`]); and the share threshold is positive
+    /// and admits at most [`Self::MAX_FILES`] rows. A files view is a flat inventory even
+    /// where it renders as a tree, so it takes the index.
     fn for_request(request: &Request) -> Option<Self> {
         let query = &request.query;
         let tree_only = !query.views.is_empty()
@@ -86,6 +87,7 @@ impl TreeRetention {
         if !tree_only
             || !query.selection.is_unfiltered()
             || matches!(query.selection.sort, Some(SortKey::Metric(_)))
+            || query.selection.type_mix.is_some()
             || request.basis.scope.population != crate::query::IgnoredEntries::Include
         {
             return None;

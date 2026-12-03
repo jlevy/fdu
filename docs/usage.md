@@ -241,8 +241,12 @@ an alphabetic inventory.
 `--sort time --reverse` puts oldest entries first.
 `--limit N` caps data rows per section, including the root in a tree.
 `--breadth N` caps immediate children per directory.
-Both default to `all`, except `largest` and `recent`, which show 20 rows.
-`--depth all` expands all levels and `--min-share 0%` admits all sizes.
+Both default to `all`, except that `largest` and `recent` show 20 rows.
+`--type-mix N` breaks every directory row of a list or tree into its N leading file
+types and an exact remainder, in machine output only.
+Type mix is off by default.
+[Row Measures](machine-output.md#row-measures) `--depth all` expands all levels and
+`--min-share 0%` admits all sizes.
 Display bounds compose and leave aggregate measurements unchanged.
 On a partial scan, verified small files and complete subtrees still obey the share
 threshold against the observed root total.

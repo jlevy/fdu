@@ -25,7 +25,7 @@ patterns:
 ```console
 $ fdu --cache off --format json --size apparent --limit 10 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -301,7 +301,7 @@ $ fdu --cache off --format json --size apparent --limit 10 project
 ```console
 $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -367,6 +367,7 @@ $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 
         "complete": true,
         "age_ns": [AGE_NS],
         "time_at": "[RFC3339]",
+        "classification": null,
         "truncated": true,
         "omissions": [
           {"reason": "rows", "entries": 5, "files": 6, "bytes": 141, "allocated": [ALLOCATED]}
@@ -387,6 +388,7 @@ $ fdu --cache off --format json --view tree --size apparent --depth 1 --limit 2 
             "complete": true,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": null,
             "truncated": true,
             "omissions": [
               {"reason": "depth", "entries": 1, "files": 1, "bytes": 128, "allocated": [ALLOCATED]}
@@ -423,7 +425,7 @@ age.
 ```console
 $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --depth 2 --limit 10 project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -489,6 +491,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
         "complete": false,
         "age_ns": null,
         "time_at": null,
+        "classification": null,
         "truncated": false,
         "omissions": [],
         "children": [
@@ -507,6 +510,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "markdown",
+              "family": "prose",
+              "source": "extension",
+              "confidence": "certain",
+              "flags": {"generated": false, "vendored": false, "documentation": true}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -526,6 +536,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "make",
+              "family": "code",
+              "source": "exact_filename",
+              "confidence": "certain",
+              "flags": {"generated": false, "vendored": false, "documentation": false}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -545,6 +562,13 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": null,
             "age_ns": [AGE_NS],
             "time_at": "[RFC3339]",
+            "classification": {
+              "file_type": "unknown",
+              "family": "unknown",
+              "source": "unknown",
+              "confidence": "heuristic",
+              "flags": {"generated": false, "vendored": false, "documentation": false}
+            },
             "truncated": false,
             "omissions": [],
             "children": []
@@ -564,6 +588,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
@@ -583,6 +608,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
@@ -602,6 +628,7 @@ $ fdu --cache off --format json --view tree --size apparent --scan-depth 1 --dep
             "complete": false,
             "age_ns": null,
             "time_at": null,
+            "classification": null,
             "truncated": false,
             "omissions": [],
             "children": []
@@ -627,7 +654,7 @@ not just legal but required to work — formats are serializations, not features
 ```console
 $ fdu --cache off --view types --format json --size apparent project
 {
-  "schema": "fdu.report/13",
+  "schema": "fdu.report/14",
   "generator": "fdu 0.7.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
