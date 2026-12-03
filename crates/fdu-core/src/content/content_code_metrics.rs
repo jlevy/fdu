@@ -452,7 +452,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
         }
         if S::ENABLED
             && self.syntax.language == Language::Python
-            && matches!(self.state, State::TripleQuoted { .. })
+            && matches!(self.state, State::Quoted { .. } | State::TripleQuoted { .. })
         {
             self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
         }

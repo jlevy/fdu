@@ -182,6 +182,25 @@ fn python_boundaries_report_quotes_whose_end_was_never_verified() {
 }
 
 #[test]
+fn python_continued_short_literal_reports_loss_at_eof() {
+    use python::Boundary::{QuoteContextLost, QuoteStart};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for quote in [b"'".as_slice(), b"\""] {
+            let parts = [
+                (quote, Some(QuoteStart)),
+                (b"before\\".as_slice(), None),
+                (ending, None),
+                (b"".as_slice(), Some(QuoteContextLost)),
+            ];
+            assert_python_boundaries(&parts);
+            let source: Vec<_> =
+                parts.iter().flat_map(|&(bytes, _)| bytes.iter().copied()).collect();
+            assert_python_splits(&source, b"c");
+        }
+    }
+}
+
+#[test]
 fn python_continued_short_literals_preserve_quotes_and_code_counts() {
     use python::Boundary::{LiteralEnd, QuoteStart};
     for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
