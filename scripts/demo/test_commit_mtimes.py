@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parents[1] / "examples/fdu/commit-mtimes.py"
+HELPER = Path(__file__).resolve().parent / "commit-mtimes.py"
 OLD = 1577836800
 NEW = 1578096000
 SENTINEL = 1700000000
