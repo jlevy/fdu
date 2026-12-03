@@ -1355,6 +1355,26 @@ fn clear_cache(root: PathBuf, cache_dir: Option<PathBuf>) -> PyResult<bool> {
     }
 }
 
+/// Clear one root's snapshot, reporting sidecars that could not be identified and stayed.
+#[pyfunction]
+#[pyo3(signature = (root, *, cache_dir = None))]
+#[allow(clippy::needless_pass_by_value)]
+fn clear_snapshot(
+    py: Python<'_>,
+    root: PathBuf,
+    cache_dir: Option<PathBuf>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let cleared =
+        match fdu_core::default_cache_path_in(&root, cache_dir.as_deref()).map_err(to_py_err)? {
+            Some(path) => fdu_core::clear_snapshot(&path).map_err(to_py_err)?,
+            None => fdu_core::SnapshotClear::default(),
+        };
+    let dict = PyDict::new(py);
+    dict.set_item("removed", cleared.removed)?;
+    dict.set_item("left", cleared.left)?;
+    Ok(dict)
+}
+
 /// Remove every fdu snapshot, current or stale, and reclaim the files fdu left behind,
 /// leaving unrecognized files alone. Returns the two counts as a dict.
 #[pyfunction]
@@ -1603,6 +1623,7 @@ fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOneShot>()?;
     m.add_function(wrap_pyfunction!(list_caches, m)?)?;
     m.add_function(wrap_pyfunction!(clear_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(clear_all_caches, m)?)?;
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;

@@ -234,6 +234,8 @@ class FileRecord:
 
 def tool_kind(name: str) -> str:
     """`tokei` or `scc`, from a tool's name on the command line (`tokei15`, `scc`)."""
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+        raise SystemExit(f"tool {name!r}: name must be a single filename component")
     for kind in ("tokei", "scc"):
         if name.startswith(kind):
             return kind
@@ -314,24 +316,81 @@ def version_of(binary: str) -> str:
     return run([binary, "--version"]).decode().strip().splitlines()[0]
 
 
-def sha256_of(path: str) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def sha256_of(path: str | Path) -> str:
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def corpus_state(corpus: Path) -> dict[str, int | str]:
+    """Bind a run to relative filenames and contents, independently of the checkout path."""
+    files = sorted(p for p in corpus.rglob("*") if p.is_file() and not p.is_symlink())
+    digest = hashlib.sha256()
+    size = 0
+    for path in files:
+        name = os.fsencode(path.relative_to(corpus).as_posix())
+        digest.update(len(name).to_bytes(8, "big"))
+        digest.update(name)
+        digest.update(bytes.fromhex(sha256_of(path)))
+        size += path.stat().st_size
+    return {"files": len(files), "bytes": size, "sha256": digest.hexdigest()}
+
+
+def source_lines(corpus: Path, path: str) -> list[bytes]:
+    source = (corpus / path).resolve()
+    if not source.is_relative_to(corpus.resolve()):
+        raise ValueError(f"reported path is outside the corpus: {path}")
+    lines = source.read_bytes().split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    return lines
+
+
+def report_names(tools: Iterable[str]) -> list[str]:
+    return [
+        "fdu-code.json",
+        *(f"fdu-files-{metric}.json" for metric in FDU_METRICS),
+        *(f"{name}.json" for name in tools),
+    ]
+
+
+def read_collection(out: Path, corpus: Path) -> tuple[dict, list[str], str]:
+    raw = (out / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+    peers = [name for name in manifest["tools"] if name != "fdu"]
+    if not peers or "fdu" not in manifest["tools"]:
+        raise ValueError("comparison requires fdu and at least one peer tool")
+    for peer in peers:
+        tool_kind(peer)
+    expected_corpus = manifest["corpus"]
+    if corpus_state(corpus) != {k: expected_corpus.get(k) for k in ("files", "bytes", "sha256")}:
+        raise ValueError("corpus differs from the collected inputs")
+    reported = manifest.get("report_sha256", {})
+    for name in report_names(peers):
+        if sha256_of(out / name) != reported.get(name):
+            raise ValueError(f"{name} differs from the collected report")
+    return manifest, peers, hashlib.sha256(raw).hexdigest()
 
 
 def collect(corpus: Path, out: Path, fdu: str, tools: Mapping[str, str], label: str) -> None:
+    if not tools:
+        raise SystemExit("collect requires at least one peer tool")
+    if out.resolve().is_relative_to(corpus.resolve()):
+        raise SystemExit("collect output must be outside the corpus")
+    for name in tools:
+        tool_kind(name)
+    fdu = str(Path(fdu).resolve())
+    tools = {name: str(Path(binary).resolve()) for name, binary in tools.items()}
     out.mkdir(parents=True, exist_ok=True)
-    files = [p for p in corpus.rglob("*") if p.is_file() and not p.is_symlink()]
+    if any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty; collect needs a fresh output directory")
+    captured = corpus_state(corpus)
     manifest = {
         "schema": SCHEMA,
-        "corpus": {
-            "label": label,
-            "files": len(files),
-            "bytes": sum(p.stat().st_size for p in files),
-        },
+        "corpus": {"label": label, **captured},
         "tools": {
             "fdu": {"kind": "fdu", "version": version_of(fdu), "sha256": sha256_of(fdu)},
         },
-        "binaries": {"fdu": str(Path(fdu).resolve())},
+        "binaries": {"fdu": fdu},
     }
     write_bytes_atomic(out / "fdu-code.json", run(fdu_code_argv(fdu), cwd=corpus))
     for metric in FDU_METRICS:
@@ -346,9 +405,15 @@ def collect(corpus: Path, out: Path, fdu: str, tools: Mapping[str, str], label: 
             "version": version_of(binary),
             "sha256": sha256_of(binary),
         }
-        manifest["binaries"][name] = str(Path(binary).resolve())
+        manifest["binaries"][name] = binary
+    if captured != corpus_state(corpus):
+        raise SystemExit("corpus changed during collection")
+    for name, binary in manifest["binaries"].items():
+        if sha256_of(binary) != manifest["tools"][name]["sha256"]:
+            raise SystemExit(f"binary for {name} changed during collection")
+    manifest["report_sha256"] = {name: sha256_of(out / name) for name in report_names(tools)}
     write_text_atomic(out / "manifest.json", json.dumps(manifest, indent=2) + "\n")
-    print(f"{label}: {len(files)} files; reports in {out}")
+    print(f"{label}: {captured['files']} files; reports in {out}")
 
 
 # ---------------------------------------------------------------------------------------
@@ -467,10 +532,8 @@ def population_class(
             return "shebang-script"
         if fdu_source == "modeline":
             return "modeline"
-        if fdu_source == "extension":
-            return "extension-unknown-to-tool"
         return None
-    if tool_language and fdu_type is None:
+    if tool_language and fdu_type and fdu_type.split(":", 1)[0] == "unknown":
         return "extension-unknown-to-fdu" if suffix else None
     if fdu_type and tool_language and TOOL_TO_FDU.get(tool_language) != fdu_type:
         return "tool-other-language"
@@ -513,11 +576,8 @@ def populations(
             reason = population_class(path, fdu.language, fdu.source, tool.language)
             result[language].differing.append((path, reason, fdu.language, tool.language))
             continue
-        fdu_type = (fdu_classified.get(path) or (None, None))[0]
-        reason = population_class(path, None, None, tool.language)
-        if fdu_type is not None:
-            # fdu recognizes the file as a type it does not count in this language.
-            reason = "tool-other-language" if fdu_type != language else reason
+        fdu_type, source = fdu_classified.get(path, (None, None))
+        reason = population_class(path, fdu_type, source, tool.language)
         result[language].differing.append((path, reason, fdu_type, tool.language))
     return dict(result)
 
@@ -604,47 +664,99 @@ def compare_language(
     )
 
 
-def read_firstdiff(out: Path, tool: str) -> dict[str, dict[str, str]]:
+def read_firstdiff(out: Path, tool: str, collection: str) -> dict[str, dict[str, str]]:
     """firstdiff's rows for one tool, by path, or nothing if it has not been run."""
     path = out / f"firstdiff-{tool}.tsv"
     if not path.exists():
         return {}
-    lines = path.read_text(encoding="utf-8").splitlines()
-    header = lines[0].split("\t")
-    return {
-        row["path"]: row
-        for row in (dict(zip(header, line.split("\t"), strict=True)) for line in lines[1:])
-    }
+    raw = path.read_bytes().decode("utf-8").removesuffix("\n")
+    lines = [line.removesuffix("\r") for line in raw.split("\n")]
+    if len(lines) < 2 or lines[0] != f"collection\t{collection}":
+        raise ValueError(f"{path.name} does not belong to this collection")
+    fields = lines[1].split("\t")
+    if fields != FIRSTDIFF_FIELDS:
+        raise ValueError(f"{path.name} has an invalid header")
+    rows: dict[str, dict[str, str]] = {}
+    for line in lines[2:]:
+        row = dict(zip(fields, line.split("\t"), strict=True))
+        if row["path"] in rows:
+            raise ValueError(f"{path.name} repeats a path: {row['path']}")
+        rows[row["path"]] = row
+    return rows
+
+
+FIRSTDIFF_FIELDS = [
+    "path",
+    "language",
+    "line",
+    "fdu_class",
+    "tool_class",
+    "window_start",
+    "class",
+    "text",
+    "window",
+]
+
+
+def valid_attribution(row: Mapping[str, str], language: str, kind: str, corpus: Path) -> bool:
+    name = row.get("class", "")
+    if row.get("language") != language or name not in CLASSES or CLASSES[name].kind != "lines":
+        return False
+    try:
+        start, line = int(row["window_start"]), int(row["line"])
+        if not 1 <= start <= line:
+            return False
+        lines = source_lines(corpus, row["path"])
+        if line > len(lines):
+            return False
+    except (KeyError, OSError, ValueError):
+        return False
+    labels = row.get("fdu_class", ""), row.get("tool_class", "")
+    if labels[0] == labels[1] or any(
+        label != "none" and any(part not in METRIC_NAMES for part in label.split("+"))
+        for label in labels
+    ):
+        return False
+    text = lines[line - 1].decode("utf-8", "replace")
+    window = b"\n".join(lines[start - 1 : line]).decode("utf-8", "replace")
+    if row.get("text") != _cell(text) or row.get("window") != _cell(window):
+        return False
+    witness = FirstDiff(line, *labels, start, text, window)
+    return attribute(witness, language, kind) == name
 
 
 def compare(out: Path, corpus: Path, json_path: Path | None, markdown_path: Path | None) -> int:
-    manifest = json.loads((out / "manifest.json").read_bytes())
-    tools = [name for name in manifest["tools"] if name != "fdu"]
+    try:
+        manifest, tools, collection = read_collection(out, corpus)
+        attributions = {tool: read_firstdiff(out, tool, collection) for tool in tools}
+    except (KeyError, OSError, ValueError) as error:
+        print(f"invalid comparison inputs: {error}", file=sys.stderr)
+        return 1
     fdu_files, fdu_classified = load_fdu_files(out)
     printed = fdu_language_table(out)
     failures: list[str] = []
     languages_out: list[dict[str, object]] = []
     comparisons: dict[str, dict[str, LanguageComparison]] = defaultdict(dict)
-    attributions: dict[str, dict[str, dict[str, str]]] = {}
     for tool in tools:
         tool_files = load_tool(out, tool)
-        attributions[tool] = read_firstdiff(out, tool)
         for language, population in sorted(
             populations(fdu_files, fdu_classified, tool_files).items()
         ):
             comparisons[language][tool] = compare_language(
                 language, tool, population, fdu_files, tool_files
             )
+    if not any(c.matched_files for by_tool in comparisons.values() for c in by_tool.values()):
+        failures.append("no files match a language in both fdu and a peer tool")
+    for language in sorted(printed.keys() - comparisons.keys()):
+        failures.append(f"{language}: fdu's code view has no corresponding file counts")
     for language in sorted(comparisons):
         by_tool = comparisons[language]
         fdu_printed = printed.get(language)
         any_fdu = next(iter(by_tool.values()))
-        if fdu_printed and (
-            fdu_printed["files"],
-            fdu_printed["code"],
-            fdu_printed["comment"],
-            fdu_printed["blank"],
-        ) != (any_fdu.fdu_files, *any_fdu.fdu):
+        printed_counts = tuple(
+            (fdu_printed or {}).get(field, 0) for field in ("files", *METRIC_NAMES)
+        )
+        if printed_counts != (any_fdu.fdu_files, *any_fdu.fdu):
             failures.append(f"{language}: fdu's code view and its file rows disagree")
         verdicts: dict[str, list[str]] = {}
         for metric in METRIC_NAMES:
@@ -658,16 +770,22 @@ def compare(out: Path, corpus: Path, json_path: Path | None, markdown_path: Path
             "within_margin_of": verdicts,
             "tools": {},
         }
+        valid: dict[str, dict[str, str]] = {}
         for tool, c in by_tool.items():
-            classes = Counter(
-                attributions[tool].get(path, {}).get("class", "not probed")
-                for path in c.differing_files
-            )
+            kind = tool_kind(tool)
+            valid[tool] = {}
+            for path in c.differing_files:
+                row = attributions[tool].get(path, {})
+                if valid_attribution(row, language, kind, corpus):
+                    valid[tool][path] = row["class"]
+                elif row.get("class") not in (None, "", "UNATTRIBUTED"):
+                    failures.append(f"{language} vs {tool}: invalid attribution for {path}")
+            classes = Counter(valid[tool].get(path, "not probed") for path in c.differing_files)
             examples = {
                 cls: next(
                     f"{path}:{attributions[tool][path]['line']}"
                     for path in c.differing_files
-                    if attributions[tool].get(path, {}).get("class") == cls
+                    if valid[tool].get(path) == cls
                 )
                 for cls in classes
                 if cls != "not probed"
@@ -698,11 +816,7 @@ def compare(out: Path, corpus: Path, json_path: Path | None, markdown_path: Path
                 continue
             # Out of margin against every tool: each differing file must be attributed.
             for tool, c in by_tool.items():
-                unattributed = [
-                    p
-                    for p in c.differing_files
-                    if attributions[tool].get(p, {}).get("class") in (None, "", "UNATTRIBUTED")
-                ]
+                unattributed = [p for p in c.differing_files if p not in valid[tool]]
                 if unattributed:
                     failures.append(
                         f"{language} {metric}: outside the margin of every tool, and "
@@ -718,7 +832,6 @@ def compare(out: Path, corpus: Path, json_path: Path | None, markdown_path: Path
         "languages": languages_out,
         "failures": failures,
     }
-    del corpus  # Reserved for population rules that read a file's first line.
     text = render(result)
     print(text)
     if json_path:
@@ -974,7 +1087,15 @@ def attribute(diff: FirstDiff, language: str, kind: str) -> str:
 def firstdiff(
     out: Path, corpus: Path, tool: str, languages: Sequence[str], max_files: int | None
 ) -> None:
-    manifest = json.loads((out / "manifest.json").read_bytes())
+    try:
+        manifest, peers, collection = read_collection(out, corpus)
+        if tool not in peers:
+            raise ValueError(f"tool {tool!r} is not in this collection")
+        for name in ("fdu", tool):
+            if sha256_of(manifest["binaries"][name]) != manifest["tools"][name]["sha256"]:
+                raise ValueError(f"binary for {name} differs from collection")
+    except (KeyError, OSError, ValueError) as error:
+        raise SystemExit(f"invalid firstdiff inputs: {error}") from error
     fdu = manifest["binaries"]["fdu"]
     binary = manifest["binaries"][tool]
     kind = tool_kind(tool)
@@ -990,16 +1111,14 @@ def firstdiff(
     )
     if max_files is not None:
         paths = paths[:max_files]
-    header = "path\tlanguage\tline\tfdu_class\ttool_class\twindow_start\tclass\ttext\twindow\n"
+    header = f"collection\t{collection}\n" + "\t".join(FIRSTDIFF_FIELDS) + "\n"
     rows: list[str] = []
     with tempfile.TemporaryDirectory(prefix="fdu-firstdiff-") as probe:
         directory = Path(probe)
         for number, path in enumerate(paths, 1):
             language = fdu_files[path].language
             probe_file = directory / Path(path).name
-            lines = (corpus / path).read_bytes().split(b"\n")
-            if lines and lines[-1] == b"":
-                lines = lines[:-1]
+            lines = source_lines(corpus, path)
 
             def counts(window: Sequence[bytes], target: Path = probe_file) -> tuple[Counts, Counts]:
                 write_bytes_atomic(target, b"".join(line + b"\n" for line in window))
@@ -1027,6 +1146,11 @@ def firstdiff(
                 + "\n"
             )
             print(f"[{number}/{len(paths)}] {path}:{diff.line} {cls}", file=sys.stderr)
+    if read_collection(out, corpus)[2] != collection:
+        raise SystemExit("collection changed during firstdiff")
+    for name in ("fdu", tool):
+        if sha256_of(manifest["binaries"][name]) != manifest["tools"][name]["sha256"]:
+            raise SystemExit(f"binary for {name} changed during firstdiff")
     write_text_atomic(out / f"firstdiff-{tool}.tsv", header + "".join(rows))
     summary = Counter(row.split("\t")[6] for row in rows)
     for name, count in summary.most_common():
@@ -1035,7 +1159,13 @@ def firstdiff(
 
 def _cell(text: str, limit: int = 400) -> str:
     """One TSV cell: tabs and newlines escaped, long windows cut."""
-    escaped = text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\f", "\\f")
+    )
     return escaped if len(escaped) <= limit else escaped[: limit - 1] + "…"
 
 
@@ -1155,6 +1285,126 @@ def python_check(corpus: Path, out: Path) -> int:
 # Self-test
 
 
+def test_comparison_gate() -> None:
+    """Use collected-file shapes to distinguish a comparison from an empty success."""
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+
+    with tempfile.TemporaryDirectory(prefix="fdu-differential-test-") as scratch:
+        out = Path(scratch)
+        corpus = out / "corpus"
+        corpus.mkdir()
+        source = corpus / "x.rs"
+        original = "//!\n" * 60
+        source.write_text(original, encoding="utf-8")
+        manifest_path = out / "manifest.json"
+        firstdiff_path = out / "firstdiff-tokei.tsv"
+
+        def collected(
+            counted: bool = True,
+            peer_counts: Counts | None = (0, 60, 0),
+            peers: Sequence[str] = ("tokei",),
+        ) -> str:
+            firstdiff_path.unlink(missing_ok=True)
+            for metric, count in zip(FDU_METRICS, (0, 60, 0), strict=True):
+                row = {
+                    "kind": "file",
+                    "path": "x.rs",
+                    "classification": {"file_type": "rust", "source": "extension"},
+                    "sort_value": count if counted else None,
+                }
+                report = {"reports": [{"files": [row]}]}
+                write_text_atomic(out / f"fdu-files-{metric}.json", json.dumps(report))
+            fields = ("analyzed_files", "code_lines", "comment_lines", "blank_lines")
+            selected = dict(zip(fields, (1, 0, 60, 0), strict=True))
+            summaries = [{"language": "rust", "selected": selected}] if counted else []
+            report = {"reports": [{"code": {"languages": summaries}}]}
+            write_text_atomic(out / "fdu-code.json", json.dumps(report))
+            rows = []
+            if peer_counts is not None:
+                stats = dict(zip(("code", "comments", "blanks"), peer_counts, strict=True))
+                rows.append({"name": "x.rs", "stats": stats})
+            write_text_atomic(out / "tokei.json", json.dumps({"Rust": {"reports": rows}}))
+            tools = {name: {"kind": name, "version": "fixture"} for name in ("fdu", *peers)}
+            fingerprints = {name: sha256_of(out / name) for name in report_names(peers)}
+            manifest = {
+                "corpus": {"label": "fixture", **corpus_state(corpus)},
+                "tools": tools,
+                "report_sha256": fingerprints,
+            }
+            write_text_atomic(manifest_path, json.dumps(manifest))
+            return sha256_of(manifest_path)
+
+        def check(status: int, diagnostic: str = "") -> None:
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
+                actual = compare(out, corpus, None, None)
+            assert actual == status and diagnostic in errors.getvalue(), errors.getvalue()
+
+        def attributed(collection: str, cls: str) -> None:
+            values = ("x.rs", "rust", "1", "comment", "blank", "1", cls, "//!", "//!")
+            lines = (f"collection\t{collection}", "\t".join(FIRSTDIFF_FIELDS), "\t".join(values))
+            write_text_atomic(firstdiff_path, "\n".join(lines) + "\n")
+
+        collected()
+        check(0)
+        collected(peers=())
+        check(1, "at least one peer")
+        collected(counted=False)
+        check(1, "UNATTRIBUTED population")
+        collected(peer_counts=None)
+        check(1, "UNATTRIBUTED population")
+        collection = collected(peer_counts=(0, 0, 60))
+        attributed(collection, "TYPO-NOT-A-CLASS")
+        check(1, "invalid attribution")
+        attributed(collection, "shebang-script")
+        check(1, "invalid attribution")
+        attributed(collection, "docstring-as-comment")
+        check(1, "invalid attribution")
+        attributed(collection, "doc-comment-markdown")
+        check(0)
+        old_manifest = manifest_path.read_text(encoding="utf-8")
+        manifest = json.loads(old_manifest)
+        manifest["binaries"] = {"fdu": str(source)}
+        manifest["tools"]["fdu"]["sha256"] = "old-binary"
+        write_text_atomic(manifest_path, json.dumps(manifest))
+        try:
+            firstdiff(out, corpus, "tokei", (), None)
+        except SystemExit as error:
+            assert "binary for fdu differs" in str(error), error
+        else:
+            raise AssertionError("firstdiff accepted a stale binary")
+        write_text_atomic(manifest_path, old_manifest)
+        try:
+            collect(corpus, out, "unused", {"tokei": "unused"}, "fixture")
+        except SystemExit as error:
+            assert "fresh output directory" in str(error), error
+        else:
+            raise AssertionError("collect accepted a reused directory")
+        source.write_text(original + "\n", encoding="utf-8")
+        check(1, "corpus differs")
+        source.write_text(original, encoding="utf-8")
+        attributed("older-collection", "doc-comment-markdown")
+        check(1, "does not belong to this collection")
+        attributed(collection, "doc-comment-markdown")
+        (out / "tokei.json").write_text("{}", encoding="utf-8")
+        check(1, "differs from the collected report")
+
+        for path, language, kind, raw, fdu_class, tool_class, cls in (
+            ("crlf.rs", "rust", "tokei", b"//!\r\n", "comment", "blank", "doc-comment-markdown"),
+            ("page.c", "c", "scc", b"\f\n", "blank", "code", "form-feed"),
+        ):
+            (corpus / path).write_bytes(raw)
+            text = _cell(raw[:-1].decode())
+            values = (path, language, "1", fdu_class, tool_class, "1", cls, text, text)
+            lines = (f"collection\t{collection}", "\t".join(FIRSTDIFF_FIELDS), "\t".join(values))
+            write_bytes_atomic(
+                out / f"firstdiff-{kind}.tsv", ("\r\n".join(lines) + "\r\n").encode()
+            )
+            assert valid_attribution(
+                read_firstdiff(out, kind, collection)[path], language, kind, corpus
+            )
+
+
 def self_test() -> int:
     """Check the joins, populations, margins, bisection, and rules on built inputs."""
     tokei = load_tokei(
@@ -1196,6 +1446,7 @@ def self_test() -> int:
     }
     classified = {path: (r.language, r.source or "") for path, r in fdu_files.items()}
     classified["s.css"] = ("css", "extension")
+    classified["m.inl"] = ("unknown:.inl", "unknown")
     tool_files = {
         "a.ts": FileRecord("TypeScript", (11, 2, 0)),
         "t.d.ts": FileRecord("TypeScript Typings", (3, 1, 0)),
@@ -1207,7 +1458,9 @@ def self_test() -> int:
     assert sorted(found["typescript"].matched) == ["a.ts", "t.d.ts"], found["typescript"]
     assert found["shell"].differing == [("run", "shebang-script", "shell", None)]
     assert found["c"].differing == [("x.h", "tool-other-language", "c", "C++ Header")]
-    assert ("m.inl", "extension-unknown-to-fdu", None, "C++ Header") in found["cpp"].differing
+    assert ("m.inl", "extension-unknown-to-fdu", "unknown:.inl", "C++ Header") in found[
+        "cpp"
+    ].differing
     assert population_class("script.inc", "rust", "modeline", None) == "modeline"
     assert "css" not in found, "a language fdu does not count is not compared"
     ts = compare_language("typescript", "tokei", found["typescript"], fdu_files, tool_files)
@@ -1297,6 +1550,7 @@ def self_test() -> int:
     ), "division is not a regular expression"
     for name, _, _, _ in RULES:
         assert name in CLASSES, name
+    test_comparison_gate()
     print("self-test passed")
     return 0
 
@@ -1313,7 +1567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("corpus", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--fdu", required=True)
-    p.add_argument("--tool", action="append", default=[], metavar="NAME=BIN")
+    p.add_argument("--tool", action="append", required=True, metavar="NAME=BIN")
     p.add_argument("--label", help="the corpus's name in the tables (default: its directory)")
 
     p = commands.add_parser("compare")

@@ -1665,6 +1665,18 @@ class CacheStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotClear:
+    """What :func:`fdu.clear_snapshot` removed and left in place.
+
+    ``left`` names unreadable files under the snapshot's sidecar names. They cannot be
+    identified as fdu's own, so they remain even when ``removed`` is true.
+    """
+
+    removed: bool
+    left: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ClearSummary:
     """What one `clear_all_caches` removed.
 

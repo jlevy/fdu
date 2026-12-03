@@ -47,6 +47,10 @@ self-test with `make test-code-analysis-differential`.
 cloc and pygount are not used: neither was installed on the recording host, and the
 survey found nothing either would add for these languages.
 Record each tool’s version and SHA-256; `collect` writes both into its manifest.
+Give each collection a fresh output directory outside its corpus.
+Its manifest binds the relative paths and file contents, binary hashes, and raw report
+hashes. `firstdiff` checks that identity before probing and stamps the table with it.
+`compare` accepts only tables from the same collection.
 
 Run heavy steps under the host’s shared lock if other measurements are in progress, and
 keep corpora, tool output, and the cache directory outside the checkout.
@@ -125,6 +129,12 @@ python3 -I "$script" cache "$work/corpora/$c" --fdu "$fdu" \
 #    suffices; run with the interpreter that has the package installed).
 crates/fdu-py/.venv-parity/bin/python -I "$script" python "$work/corpora/$c" "$work/out/$c"
 ```
+
+The comparison needs at least one peer and at least one matched file.
+A missing count for a recognized language is unattributed.
+A peer’s failure to list an extension alone gives no reason for the omission.
+A first-difference exemption needs a registered line class that applies to the language
+and peer, and a recorded witness.
 
 `firstdiff` runs each tool once per probe, about 40 runs per differing file; on a corpus
 with hundreds of differing files, narrow it with `--language` or `--max-files` first.
