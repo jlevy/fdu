@@ -17,7 +17,7 @@ class AccuracyCell:
     inputs: frozenset[Analyzer]
     language: str
     facet: str
-    dialect: str
+    dialects: frozenset[str]
     mapping: str
     resolver: Analyzer | None
     limits: frozenset[tuple[str, int]]
@@ -39,7 +39,7 @@ class AccuracyIdentityTests(unittest.TestCase):
             inputs=frozenset({self.lines, self.lexer}),
             language="typescript",
             facet="cross_file_edges",
-            dialect="tsx",
+            dialects=frozenset({"typescript", "tsx"}),
             mapping="declaration-and-edge-rules",
             resolver=Analyzer("resolver", 1),
             limits=frozenset({("scope_bindings", 64), ("link_visits", 256)}),
@@ -70,7 +70,7 @@ class AccuracyIdentityTests(unittest.TestCase):
             replace(self.cell, inputs=frozenset({replace(self.lines, version=3), self.lexer})),
             replace(self.cell, language="javascript"),
             replace(self.cell, facet="in_file_edges"),
-            replace(self.cell, dialect="ts"),
+            replace(self.cell, dialects=frozenset({"tsx"})),
             replace(self.cell, mapping="different-rules"),
             replace(self.cell, resolver=None),
             replace(self.cell, resolver=Analyzer("resolver", 2)),

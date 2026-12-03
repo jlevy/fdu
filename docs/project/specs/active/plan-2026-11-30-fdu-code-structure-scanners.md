@@ -719,9 +719,11 @@ Two different questions, answered in the two places fdu already answers them:
   [unit identity](#cache-one-record-set-per-analyzer-unit) to record the scanner and
   every declared analyzer input, including transitive inputs, with their effective
   versions and options.
-  Record the dialect and source-to-entity or edge mapping contract, the resolver for
-  facets that use it, and the limits that can change the measured result.
-  The evidence producer records these values from the run.
+  Record the dialects the cell covers, the source-to-entity or edge mapping contract,
+  the resolver for facets that use it, and the limits that can change the measured
+  result. A language-level cell covering TypeScript and TSX needs evidence for that
+  scope. A report from a TSX-only run leaves the broader cell `unmeasured`. The evidence
+  producer records these values from the run.
   The label generator compares them with the current effective values for that cell.
 
   Reuse a measured label only when the full identity matches and the strict oracle
