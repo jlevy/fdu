@@ -3,7 +3,6 @@
 title: "fdu --watch: live changes"
 terminal: { cols: 104, rows: 30 }
 typing: { seed: 3 }
-path: [../../target/release]
 cwd: /tmp
 setup:
   - rm -rf /tmp/fdu-demo-watch && mkdir -p /tmp/fdu-demo-watch/logs /tmp/fdu-demo-watch/builds /tmp/fdu-demo-watch/cache

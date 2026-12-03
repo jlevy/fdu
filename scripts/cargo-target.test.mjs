@@ -42,6 +42,7 @@ test("every gate that runs a built binary runs the one cargo built (fdu-bi9a, fd
   const consumers = {
     "path-independence": `FDU_BIN="${ELSEWHERE}/debug/fdu"`,
     "test-terminal": `FDU_BIN="\${FDU_BIN:-${ELSEWHERE}/debug/fdu}"`,
+    demo: `PATH="${ELSEWHERE}/release:$PATH"`,
     "test-performance": `CARGO_TARGET_DIR="${ELSEWHERE}"`,
     "release-rehearse": `"${ELSEWHERE}/package/fdu-core-$version.crate"`,
   };
@@ -73,10 +74,13 @@ test("a cargo that cannot answer still leaves CARGO_TARGET_DIR in charge", () =>
 
 test("no gate names a literal target/ build path", () => {
   // `$(CARGO_TARGET)/debug` is the answer; `target/debug` is the assumption it replaced.
-  const literal = /(?<![\w)$}./-])target\/(?:debug|release|profiling|package)\b/;
+  const literal = /(?<![\w)$}./-])(?:\.\.?\/)*target\/(?:debug|release|profiling|package)\b/;
   const joined = /join\(\s*root\s*,\s*['"]target['"]/;
   const sources = [
     "Makefile",
+    ...readdirSync(join(ROOT, "scripts", "demo"))
+      .filter((name) => name.endsWith(".yaml"))
+      .map((name) => join("scripts", "demo", name)),
     ...readdirSync(join(ROOT, "scripts"))
       // cargo-target.mjs holds the one fallback, for a cargo that cannot answer.
       .filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs"))

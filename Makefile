@@ -244,19 +244,25 @@ golden-update: build $(NODE_INSTALL_STAMP)
 # checkout of the submodule is never reset, so a fix made inside it is what gets built.
 # docs/project/guides/demo-videos.md#the-vidtk-transition has the working loop and its end.
 VIDTK_DIR := vendor/vidtk
-VIDTK_BUILD := $(VIDTK_DIR)/dist/src/cli/main.js
-VIDTK_SOURCES = $(wildcard $(VIDTK_DIR)/package.json $(VIDTK_DIR)/tsconfig*.json $(VIDTK_DIR)/src/*.ts $(VIDTK_DIR)/src/*/*.ts $(VIDTK_DIR)/src/*/*/*.ts $(VIDTK_DIR)/stage/* $(VIDTK_DIR)/skills/*/*)
+VIDTK_BUILD := $(VIDTK_DIR)/dist/.fdu-built
+# Include directories so adding or removing a file also invalidates the copy npm installs.
+# A first checkout may have no submodule yet; its missing build stamp then starts the build.
+VIDTK_CODE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,src scripts))
+VIDTK_CODE := $(if $(VIDTK_CODE_DIRS),$(shell find $(VIDTK_CODE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/tsconfig*.json)
+VIDTK_RESOURCE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,stage skills schemas docs/guide macos-host/Sources))
+VIDTK_RESOURCES := $(if $(VIDTK_RESOURCE_DIRS),$(shell find $(VIDTK_RESOURCE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/LICENSE* $(VIDTK_DIR)/README* $(VIDTK_DIR)/macos-host/Package.swift)
 
 $(VIDTK_DIR)/package-lock.json:
 	git submodule update --init $(VIDTK_DIR)
 
-$(VIDTK_DIR)/node_modules/.package-lock.json: $(VIDTK_DIR)/package-lock.json
+$(VIDTK_DIR)/node_modules/.package-lock.json: $(VIDTK_DIR)/package-lock.json $(wildcard $(VIDTK_DIR)/package.json $(VIDTK_DIR)/.npmrc)
 	cd $(VIDTK_DIR) && $(NPM) ci --ignore-scripts
 
-$(VIDTK_BUILD): $(VIDTK_DIR)/node_modules/.package-lock.json $(VIDTK_SOURCES)
-	cd $(VIDTK_DIR) && $(NPM) run build
+$(VIDTK_BUILD): $(VIDTK_DIR)/node_modules/.package-lock.json $(VIDTK_CODE)
+	cd $(VIDTK_DIR) && $(NPM) run build && test -f "$$($(NODE) -p 'require("./package.json").bin.vidtk')"
+	@touch "$@"
 
-$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc $(VIDTK_BUILD)
+$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc $(VIDTK_BUILD) $(VIDTK_RESOURCES)
 	$(NPM) ci
 
 # Everything CI enforces, in the order that fails fastest.
@@ -372,7 +378,7 @@ demo-check: uv-version $(NODE_INSTALL_STAMP)
 # The scenario's header names what it needs, and `node_modules/.bin/vidtk doctor` checks
 # the programs. The release build goes first on PATH, wherever cargo puts it.
 demo: release $(NODE_INSTALL_STAMP)
-	PATH="$(CARGO_TARGET)/release:$$PATH" $(VIDTK) make $(DEMO_SCENARIO) --out $(DEMO_OUT) --gif
+	PATH="$(CARGO_TARGET)/release:$$PATH" $(VIDTK) make "$(DEMO_SCENARIO)" --out "$(DEMO_OUT)" --gif
 
 # Committed test data must not name the machine that recorded it. `tryscript run --update`
 # writes what it saw, so it expands named patterns into literals -- which passes forever

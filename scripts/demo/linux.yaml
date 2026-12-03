@@ -34,7 +34,6 @@ typing: { seed: 9 }
 lead_in: 0
 tail: 0
 video: { margin: 0 }
-path: [../../target/release]
 cwd: $FDU_DEMO_TREES/linux
 setup:
   - fdu . --cache-clear

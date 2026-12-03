@@ -15,6 +15,8 @@ demo tree from its Git history.
 - `make demo` builds the release binary, puts it first on `PATH`, and remakes the README
   demo, [`linux.yaml`](../../../scripts/demo/linux.yaml), into `DEMO_OUT` (`~/fdu-demo`
   by default). `DEMO_SCENARIO` picks another scenario.
+  When running vidtk directly, put the release directory reported by Cargo first on
+  `PATH` so the scenario uses the binary you just built.
   `make demo` verifies what it delivers;
   `node_modules/.bin/vidtk verify <cast> <master>` checks a take again, and
   `node_modules/.bin/vidtk doctor` checks the programs it drives (asciinema, ffmpeg, and
@@ -27,9 +29,8 @@ demo tree from its Git history.
 Until vidtk’s first npm release, fdu builds it from source.
 This is a transition step, not the end state.
 
-- `vendor/vidtk` is a Git submodule of `https://github.com/jlevy/vidtk.git`, pinned to a
-  commit on vidtk’s open pull-request stack.
-  The pin moves to vidtk’s `main` once that stack merges.
+- `vendor/vidtk` is a Git submodule of `https://github.com/jlevy/vidtk.git`. Its
+  committed revision selects the source fdu builds.
 - `package.json` depends on `file:vendor/vidtk`, and `.npmrc` sets `install-links`, so
   `npm ci` copies the build into `node_modules` as a registry install would, and
   `package-lock.json` records vidtk and the same runtime dependencies the published
@@ -37,7 +38,9 @@ This is a transition step, not the end state.
 - The Makefile builds the submodule before installing: `npm ci --ignore-scripts` from
   vidtk’s own `package-lock.json`, then `npm run build`. It checks the submodule out if
   it is missing, and never resets one that is checked out.
-  CI does the same in the jobs that install npm packages.
+  Changes to TypeScript sources rebuild the CLI. Changes to packaged files, including
+  schemas, guides, and stage pages, refresh the installed copy.
+  CI builds the submodule before running the demo checks.
 - `supply-chain-policy.json` lists vidtk under `firstParty` with `vendored` and
   `source`, and `make supply-chain` accepts a `file:` source only for such an entry
   whose submodule `.gitmodules` declares at that path and URL. It then verifies the
@@ -47,16 +50,15 @@ This is a transition step, not the end state.
 
 ### The Working Loop
 
-While the submodule is in place, keep fdu pinned to the newest commit of vidtk’s stack
-that passes here, and fix vidtk where it lives:
+Test vidtk fixes in the submodule, then pin the reviewed upstream commit in fdu:
 
-1. Make the fix inside `vendor/vidtk`, on the branch of the vidtk pull request it
-   belongs to, and build and test it there with vidtk’s own commands.
-2. Commit it and push it to that pull request’s branch in `jlevy/vidtk`.
-3. In fdu, move the pointer: `git -C vendor/vidtk checkout <commit>`, then
-   `git add vendor/vidtk` and commit.
-4. Run `make demo-check`, remake the demos that the fix touches with `make demo`, and
-   check each take with `node_modules/.bin/vidtk verify`.
+1. Make and test the fix in vidtk and merge its pull request in `jlevy/vidtk`.
+2. In fdu, fetch that commit in `vendor/vidtk` and check it out there.
+3. If the new package changes its bin entry, dependencies, or Node requirement, refresh
+   fdu’s lock with
+   `npm install --package-lock-only --ignore-scripts --save-dev vidtk@file:vendor/vidtk`.
+4. Run `make supply-chain demo-check npm-audit`, remake the affected demos with
+   `make demo`, then commit the gitlink and any lockfile change together.
 
 ### Ending the Transition
 
