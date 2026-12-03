@@ -3,13 +3,17 @@ type: is
 id: is-01m8z0yav7278mj5nkt5y9f3n3
 title: Diagnose intermittent macOS handoff failures on external scratch
 kind: bug
-status: open
+status: in_progress
 priority: 3
-version: 1
+version: 2
+delegate: codex@spud10
 labels: []
 dependencies: []
+hold: null
+hold_until: null
 created_at: 2026-12-03T22:38:31.270Z
-updated_at: 2026-12-03T22:38:31.270Z
+updated_at: 2026-12-03T22:43:14.922Z
+started_at: 2026-12-03T22:43:14.921Z
 ---
 On the reviewed #277 commit 1edb68662f2979915e89ec15f29208467a497c39, the macOS local handoff passed the all-build-features test suite, CLI goldens, docs and performance evidence checks. The library-only test build hit an incremental-object copy error. Disabling incremental compilation recovered the compile.
 
