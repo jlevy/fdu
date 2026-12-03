@@ -3,7 +3,6 @@
 title: "fdu vs du: the whole root filesystem, real time"
 terminal: { cols: 176, rows: 30, font_size: 16 }
 typing: { seed: 7 }
-path: [../../../../target/release]
 cwd: /
 env:
   TIMEFORMAT: "\e[2mreal %3Rs\e[0m"
