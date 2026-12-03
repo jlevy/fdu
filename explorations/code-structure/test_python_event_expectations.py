@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import codecs
 import io
+import sys
 import tokenize
 import unittest
 from collections.abc import Callable
@@ -29,6 +30,15 @@ BOUNDARY_SOURCE = (
     Path(__file__).resolve().parents[2]
     / "crates/fdu-core/tests/fixtures/python-literal-boundaries.py"
 )
+
+LAYOUT_SOURCE = BOUNDARY_SOURCE.with_name("python-layout.py")
+LAYOUT_TYPES = {
+    tokenize.NEWLINE,
+    tokenize.NL,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.ENDMARKER,
+}
 
 SCANNER_TOKEN_SOURCE = BOUNDARY_SOURCE.with_name("python-scanner-tokens.py")
 SCANNER_TOKEN_KINDS = {
@@ -140,6 +150,21 @@ def native_scanner_tokens(source: bytes) -> list[tuple[str, int, int]]:
         result.append((kind, offset(event.start), offset(event.end)))
     assert formatted_depth == 0
     return result
+
+
+def native_layout(source: bytes) -> list[tuple[str, int, int]]:
+    """Project normalized native layout events to original UTF-8 byte ranges.
+
+    INDENT includes raw leading whitespace. DEDENT and ENDMARKER are zero-width;
+    the implicit final NEWLINE maps to a zero-width EOF range as well.
+    This is a valid-source oracle; malformed-input recovery is an FDU contract.
+    """
+    offset = original_byte_offsets(source)
+    return [
+        (tokenize.tok_name[event.type], offset(event.start), offset(event.end))
+        for event in tokens(source)
+        if event.type in LAYOUT_TYPES
+    ]
 
 
 class PythonEventExpectations(unittest.TestCase):
@@ -311,6 +336,128 @@ class PythonEventExpectations(unittest.TestCase):
         end = next(i for i, event in enumerate(events) if event.type == FSTRING_END)
         self.assertTrue(any(event.string == "dict" for event in events[start:end]))
         self.assertTrue(any("FakePythonFString" in event.string for event in events[start:end]))
+
+
+class PythonLayoutExpectations(unittest.TestCase):
+    """Native acceptance only; FDU recovery and every-byte-split replay remain separate."""
+
+    @classmethod
+    def setUpClass(cls):
+        if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+            raise RuntimeError("this native acceptance tier requires CPython 3.12")
+
+    def test_layout_matches_the_shared_fixture_in_original_bytes(self):
+        source = LAYOUT_SOURCE.read_bytes()
+        expected = [
+            (kind, int(start), int(end))
+            for kind, start, end in (
+                line.split() for line in LAYOUT_SOURCE.with_suffix(".tsv").read_text().splitlines()
+            )
+        ]
+        self.assertTrue(expected)
+        self.assertFalse(source.endswith(b"\n"))
+        for ending in (b"\n", b"\r\n", b"\r"):
+            for marker in (b"", codecs.BOM_UTF8):
+                with self.subTest(ending=ending, marker=marker):
+                    variant = marker + source.replace(b"\n", ending)
+                    ast.parse(variant)
+                    offsets = {
+                        value: len(marker)
+                        + value
+                        + source.count(b"\n", 0, value) * (len(ending) - 1)
+                        for _, start, end in expected
+                        for value in (start, end)
+                    }
+                    self.assertEqual(
+                        native_layout(variant),
+                        [(kind, offsets[start], offsets[end]) for kind, start, end in expected],
+                    )
+
+    def test_fixture_landmarks_distinguish_physical_and_logical_lines(self):
+        events = tokens(LAYOUT_SOURCE.read_bytes())
+        self.assertEqual(
+            [event.start[0] for event in events if event.type == tokenize.NEWLINE],
+            [4, 5, 7, 14, 16, 17, 23, 24, 25, 26, 28, 29, 30, 31, 33, 34, 35, 36, 38, 39, 40],
+        )
+        self.assertEqual(
+            [event.start[0] for event in events if event.type == tokenize.NL],
+            [1, 2, 3, 8, 9, 10, 11, 12, 13, 18, 19, 20, 21, 22, 27, 32, 37],
+        )
+        self.assertEqual(
+            [(event.start, event.string) for event in events if event.type == tokenize.INDENT],
+            [
+                ((6, 0), "    "),
+                ((25, 0), "        "),
+                ((29, 0), "\t"),
+                ((30, 0), "\t\t"),
+                ((34, 0), " \f    "),
+                ((35, 0), "    \f        "),
+                ((39, 0), "    "),
+                ((40, 0), "        "),
+            ],
+        )
+        self.assertEqual(
+            [event.start for event in events if event.type == tokenize.DEDENT],
+            [(26, 4), (28, 0), (31, 1), (33, 0), (36, 5), (38, 0), (41, 0), (41, 0)],
+        )
+
+    def test_eof_closes_nested_suites_with_and_without_a_final_newline(self):
+        source = b"def pending():\n    if True:\n        pass"
+        for ending in (b"\n", b"\r\n", b"\r"):
+            for final in (b"", ending):
+                with self.subTest(ending=ending, final=final):
+                    variant = source.replace(b"\n", ending) + final
+                    ast.parse(variant)
+                    eof = len(variant)
+                    self.assertEqual(
+                        native_layout(variant)[-4:],
+                        [
+                            ("NEWLINE", eof - len(final), eof),
+                            ("DEDENT", eof, eof),
+                            ("DEDENT", eof, eof),
+                            ("ENDMARKER", eof, eof),
+                        ],
+                    )
+        for source in (b"", codecs.BOM_UTF8, b"# comment", b"  # comment\n\n"):
+            with self.subTest(source=source):
+                events = native_layout(source)
+                self.assertFalse(any(kind == "NEWLINE" for kind, _, _ in events))
+                self.assertEqual(events[-1], ("ENDMARKER", len(source), len(source)))
+
+    def test_original_offsets_keep_formfeed_bom_unicode_and_eof(self):
+        source = codecs.BOM_UTF8 + " \f𐐀\r\nπ\rz".encode()
+        offset = original_byte_offsets(source)
+        coordinates = [(1, 0), (1, 2), (1, 3), (1, 4), (2, 1), (2, 2), (3, 0), (4, 0)]
+        self.assertEqual([offset(point) for point in coordinates], [3, 5, 9, 11, 13, 14, 14, 15])
+
+    def test_raw_cr_bom_and_character_columns_are_negative_controls(self):
+        source = codecs.BOM_UTF8 + "def café():\r\n    pass".encode()
+        native = tokens(source)
+        raw_cr = list(tokenize.generate_tokens(io.StringIO("x = 1\ry = 2").readline))
+        normalized_cr = tokens(b"x = 1\ry = 2")
+        self.assertEqual(
+            [event.start[0] for event in raw_cr if event.type == tokenize.NEWLINE], [1]
+        )
+        self.assertEqual(
+            [event.start[0] for event in normalized_cr if event.type == tokenize.NEWLINE], [1, 2]
+        )
+        raw_bom = list(tokenize.generate_tokens(io.StringIO(source.decode()).readline))
+        self.assertNotEqual(raw_bom[0].string, "def")
+        self.assertEqual(native[0].string, "def")
+        newline = next(event for event in native if event.type == tokenize.NEWLINE)
+        self.assertNotEqual(original_byte_offsets(source)(newline.start), newline.start[1])
+
+    def test_malformed_grouping_and_dedent_have_no_native_recovery_oracle(self):
+        sources = (
+            b"def broken():\n    value = (\nmodule = 2\n",
+            b"def broken():\n    pass\n  module = 2\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                with self.assertRaises(SyntaxError):
+                    ast.parse(source)
+                with self.assertRaises((tokenize.TokenError, IndentationError)):
+                    native_layout(source)
 
 
 if __name__ == "__main__":
