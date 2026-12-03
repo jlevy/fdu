@@ -456,11 +456,8 @@ First-party tools are the documented exceptions, listed once by identity under
 They carry no version, so upgrading one never means editing a waiver.
 The cool-off exists so a compromised upstream release is noticed by somebody else before
 we take it, and that argument does not apply to a package this project’s own authors
-publish. A first-party npm package may be vendored as a submodule and built from source
-while its release is pending; its `firstParty` entry then names the submodule, and
-`make supply-chain` verifies the submodule’s own lockfile as strictly as ours.
-[Demo Videos](docs/project/guides/demo-videos.md#the-vidtk-transition) describes the one
-such package, vidtk, and how its transition ends.
+publish. The demo tooling pins the published `vidtk-cli` package as an npm development
+dependency; [Demo Videos](docs/project/guides/demo-videos.md) describes its use.
 
 Commit `Cargo.lock` when dependencies change, and keep the core crate’s always-on
 dependency list short.

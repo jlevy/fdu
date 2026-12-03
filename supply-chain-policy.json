@@ -30,10 +30,8 @@
     {
       "ecosystem": "npm",
       "name": "vidtk-cli",
-      "reason": "Verified first-party: published from github.com/jlevy, the same authorship as this repository. AGENTS.md exempts first-party tooling from the cool-off, which exists so a compromised upstream release is noticed by somebody else first — not an argument that applies here. Waives release age only; integrity, tarball or artifact hashes, and publication-time provenance are still verified every run. Source: github.com/jlevy/vidtk. Until its first npm release it is vendored as the vendor/vidtk submodule and built from source; its own package-lock.json is then verified like this repository's.",
-      "approvedBy": "Repository maintainers in AGENTS.md",
-      "vendored": "vendor/vidtk",
-      "source": "https://github.com/jlevy/vidtk.git"
+      "reason": "Verified first-party: published from github.com/jlevy, the same authorship as this repository. AGENTS.md exempts first-party tooling from the cool-off, which exists so a compromised upstream release is noticed by somebody else first — not an argument that applies here. Waives release age only; integrity, tarball or artifact hashes, and publication-time provenance are still verified every run. Source: github.com/jlevy/vidtk.",
+      "approvedBy": "Repository maintainers in AGENTS.md"
     },
     {
       "ecosystem": "pypi",

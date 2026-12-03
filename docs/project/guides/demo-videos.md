@@ -1,81 +1,91 @@
-# Demo Videos: Making, Checking, and the vidtk Transition
+# Demo Videos: Making and Checking
 
-fdu’s demo videos, including the README’s, are made by
-[vidtk](https://github.com/jlevy/vidtk), which began as this repository’s
-`packages/cli-animate`. vidtk runs each scenario for real in a recorded terminal,
-renders it frame by frame, and `vidtk verify` checks every picture change against the
-recording. fdu keeps only its own adapter, in [`scripts/demo/`](../../../scripts/demo/):
-the scenarios, whose headers say what each needs, and `commit-mtimes.py`, which dates a
-demo tree from its Git history.
+fdu records terminal demos with [vidtk](https://github.com/jlevy/vidtk).
+Its scenarios run real commands, render the recording frame by frame, and verify every
+picture change against the take.
+The exact `vidtk-cli` release in `package.json` and `package-lock.json` installs the
+`vidtk` command; `npm ci --ignore-scripts` installs it without a source build.
+Its first-party exemption waives release age only;
+[supply-chain checks](../../../SUPPLY-CHAIN-SECURITY.md) still verify integrity and
+publication provenance.
+
+fdu keeps its scenarios and preparation helper in
+[`scripts/demo/`](../../../scripts/demo/). Each scenario’s header names its inputs;
+`commit-mtimes.py` dates a demo tree from its Git history.
 
 ## Making and Checking a Demo
 
 - `make demo-check` validates every scenario as `vidtk make` reads it, without running
-  anything, and tests `commit-mtimes.py`. It is part of `make check` and CI.
-- `make demo` builds the release binary, puts it first on `PATH`, and remakes the README
-  demo, [`linux.yaml`](../../../scripts/demo/linux.yaml), into `DEMO_OUT` (`~/fdu-demo`
-  by default). `DEMO_SCENARIO` picks another scenario.
+  commands, and tests `commit-mtimes.py`. It is part of `make check` and CI.
+- `make demo` builds the release binary, puts it first on `PATH`, and records
+  [`readme.yaml`](../../../scripts/demo/readme.yaml) into `DEMO_OUT` (`~/fdu-demo` by
+  default), delivering MP4, GIF, and WebP. `DEMO_SCENARIO` selects another scenario.
+  Set `FDU_DEMO_TREES` to the directory containing the scenario’s source tree.
   When running vidtk directly, put the release directory reported by Cargo first on
   `PATH` so the scenario uses the binary you just built.
-  `make demo` verifies what it delivers;
-  `node_modules/.bin/vidtk verify <cast> <master>` checks a take again, and
-  `node_modules/.bin/vidtk doctor` checks the programs it drives (asciinema, ffmpeg, and
-  Chrome).
-- The release guide’s [demo video section](release-process.md#the-demo-video) says how a
-  remade demo reaches the README and the release.
+- `make demo` verifies its output; `node_modules/.bin/vidtk verify <cast> <master>`
+  checks a take again.
+  `node_modules/.bin/vidtk doctor` checks asciinema, ffmpeg, and Chrome before a
+  recording.
+- The release guide’s [demo video section](release-process.md#the-demo-video) describes
+  the separate workflow for an MP4 attached to an immutable release.
 
-## The vidtk Transition
+## The README Preview
 
-Until vidtk’s first npm release, fdu builds it from source.
-This is a transition step, not the end state.
+PyPI uses the separate [Python README](../../../crates/fdu-py/README.md) as its package
+description. That document has no demo image; publishing does not rewrite the root
+README’s relative media links.
 
-- `vendor/vidtk` is a Git submodule of `https://github.com/jlevy/vidtk.git`. Its
-  committed revision selects the source fdu builds.
-- `package.json` installs `vidtk-cli` from `file:vendor/vidtk`, and `.npmrc` sets
-  `install-links`, so `npm ci` copies the build into `node_modules` as a registry
-  install would, and `package-lock.json` records `vidtk-cli` and the same runtime
-  dependencies the published package will have.
-- The Makefile builds the submodule before installing: `npm ci --ignore-scripts` from
-  vidtk’s own `package-lock.json`, then `npm run build`. It checks the submodule out if
-  it is missing, and never resets one that is checked out.
-  Changes to TypeScript sources rebuild the CLI. Changes to packaged files, including
-  schemas, guides, and stage pages, refresh the installed copy.
-  CI builds the submodule before running the demo checks.
-- `supply-chain-policy.json` lists `vidtk-cli` under `firstParty` with `vendored` and
-  `source`, and `make supply-chain` accepts a `file:` source only for such an entry
-  whose submodule `.gitmodules` declares at that path and URL and whose checkout matches
-  the staged gitlink. It then verifies the submodule’s own lockfile as strictly as fdu’s:
-  integrity, tarball, and release age for every package.
-  `make npm-audit` audits vidtk’s runtime dependencies; its development tools are
-  installed only to build it, and their advisories are fixed in vidtk.
+The compact README scenario shows directory usage, file types, code analysis, and a
+cached repeat over CPython v3.12.12. Its 112-column terminal is intended to keep reports
+readable at the README’s display width.
+Setup warms filesystem metadata, then clears fdu’s own cache before filming.
+The recording demonstrates reports and the cache; it makes no speed comparison or
+benchmark claim.
 
-### The Working Loop
+For the README, use the latest public FDU release and record its exact version.
+`make demo` tests a local development build separately.
+Set `FDU_RELEASE` to the chosen published version, and `FDU_DEMO_TREES` and `DEMO_OUT`
+to approved scratch locations.
+Prepare the pinned source and an isolated FDU install, then record with the installed
+vidtk package:
 
-Test vidtk fixes in the submodule, then pin the reviewed upstream commit in fdu:
+```shell
+git clone --depth 1 --branch v3.12.12 https://github.com/python/cpython "$FDU_DEMO_TREES/cpython"
+uv venv --python 3.12 "$DEMO_OUT/fdu-env"
+uv pip install --python "$DEMO_OUT/fdu-env/bin/python" "fdu==$FDU_RELEASE"
+"$DEMO_OUT/fdu-env/bin/fdu" --version
+node_modules/.bin/vidtk --version
+node_modules/.bin/vidtk doctor
+PATH="$DEMO_OUT/fdu-env/bin:$PATH" node_modules/.bin/vidtk make scripts/demo/readme.yaml --out "$DEMO_OUT" --webp
+```
 
-1. Make and test the fix in vidtk and merge its pull request in `jlevy/vidtk`.
-2. In fdu, fetch that commit in `vendor/vidtk` and check it out there.
-   Stage the pin with `git add vendor/vidtk` before validating it.
-3. If the new package changes its bin entry, dependencies, or Node requirement, refresh
-   fdu’s lock with
-   `npm install --package-lock-only --ignore-scripts --save-dev vidtk-cli@file:vendor/vidtk`.
-4. Run `make supply-chain demo-check npm-audit`, remake the affected demos with
-   `make demo`, then commit the gitlink and any lockfile change together.
+Keep the cast, master, delivery files, and receipts outside the repository.
+Record the FDU version and CPython commit with the evidence:
 
-### Ending the Transition
+```shell
+git -C "$FDU_DEMO_TREES/cpython" rev-parse HEAD
+node_modules/.bin/vidtk verify "$DEMO_OUT/readme.cast" "$DEMO_OUT/readme.master.mp4"
+```
 
-Once vidtk is published to npm and its CI is green (bead `fdu-zt2x`):
+Review the full animation at about 800 CSS pixels wide: headings, paths, numerical
+columns, and language names must remain legible without zooming.
+Check that every command succeeds, no report is clipped, and the delivered WebP has a
+reasonable size for a tracked README preview.
+Adjust the scenario or export settings and verify again if either check fails.
 
-1. Replace the `vidtk-cli` file dependency with `"vidtk-cli": "<version>"` in
-   `package.json`. The installed command is still `vidtk`. Delete the `install-links`
-   line from `.npmrc`, then run `npm install --package-lock-only --ignore-scripts`.
-2. Remove the submodule (`git submodule deinit -f vendor/vidtk`, then
-   `git rm vendor/vidtk`). Remove `vendored` and `source` from the `vidtk-cli` npm
-   `firstParty` entry.
-3. Remove the Makefile’s `VIDTK_DIR` rules and its vendored audit, and CI’s
-   `submodules: true` and build steps.
-4. Run `make supply-chain npm-audit demo-check` and `make demo`, and delete this
-   section.
+Only after those checks, copy `readme.webp` to `docs/media/fdu-demo.webp` and update the
+README image and caption together.
+The caption names the actual FDU version or preview commit, the CPython tag and commit,
+and credits [vidtk](https://github.com/jlevy/vidtk).
+Keep the existing preview and its caption unchanged until the replacement is ready.
+The README uses WebP; `docs/media/fdu-demo.gif` remains the older Linux recording so
+existing public links continue to work.
+Keep its matching MP4 declaration unchanged unless the release video is also being
+replaced. A README preview needs no upload or new hosting.
+If it links to a full-resolution recording, that link must show the same take; changing
+a release’s MP4 also requires its
+[declaration and draft-release workflow](release-process.md#the-demo-video).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

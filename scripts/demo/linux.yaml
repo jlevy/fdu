@@ -24,9 +24,9 @@
 # Keep the tree and the fdu binary on an internal disk: timed on a USB drive, the
 # recording measures the drive. The intro states the tree's size and file count for that
 # tag; update it if you clone another.
-# The README demo is made with no background around the window (video.margin below), by
+# This Linux recording has no background around the window (video.margin below), by
 # vidtk as package.json installs it:
-#   make demo
+#   make demo DEMO_SCENARIO=scripts/demo/linux.yaml
 title: "fdu: the Linux kernel, real time"
 # 140 columns fit every result row, since grouped rows stack their measures; only the perf lines wrap.
 terminal: { cols: 140, rows: 48, font_size: 14 }
