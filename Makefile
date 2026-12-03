@@ -76,7 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -316,7 +316,7 @@ uv-version:
 
 # Standalone entry points must fail before any recipe asks uv to parse repository
 # configuration. Keep this list aligned with the recipe-coverage test.
-UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
+UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
 	perf-baseline perf-profile perf-content-profile perf-compare perf-content-compare \
 	perf-compare-tools perf-floor perf-record perf-store perf-subjects perf-subjects-check perf-test perf-ledger perf-ledger-check perf-report perf-report-check perf-schema perf-schema-check perf-evidence-check
 
@@ -568,10 +568,13 @@ python-concurrency:
 
 # The explicit --config keeps one lint standard for the package, its examples, and the
 # repository-level release scripts and tests, which have no pyproject of their own.
-PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential
+PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-structure/graph_verify.py ../../explorations/code-structure/test_graph_verify.py
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test
+
+test-graph-export:
+	$(UV) run --no-project --python 3.12 python -I -B -m unittest discover -s explorations/code-structure -p test_graph_verify.py
 
 # pytest imports the editable install, whose compiled half uv rebuilds only when a cache
 # key changes -- by default Python metadata files, never the Rust. A reused .venv then
@@ -580,7 +583,7 @@ test-code-analysis-differential:
 # pyproject.toml, and warns on every run that the adjacent uv.toml overrides them. So the
 # test run always rebuilds the editable extension; cargo decides what is actually stale,
 # and target-owner keeps that decision honest in a shared target directory.
-python-check: test-code-analysis-differential
+python-check: test-code-analysis-differential test-graph-export
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \
 		ruff format --check --config pyproject.toml $(PYTHON_LINT_PATHS)
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \

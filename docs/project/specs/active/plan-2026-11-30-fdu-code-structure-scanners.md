@@ -1622,6 +1622,24 @@ Exercise a large tree through a line-by-line consumer, check the same inventory 
 JSON and JSON Lines, and measure exporter memory and throughput.
 The writer emits records from the retained graph without building another full copy.
 
+##### Verifier Prototype
+
+The [graph verifier](../../../../explorations/code-structure/graph_verify.py) checks the
+draft’s cross-record invariants after structural validation with softschema.
+Run it from the repository root with
+`python3 explorations/code-structure/graph_verify.py jsonl graph.jsonl`, or use `json`
+for a standalone JSON document.
+The prototype accepts JSON and JSON Lines.
+Use softschema for YAML structure.
+
+The JSON Lines reader keeps one record at a time, with a node index for checking
+references and containment.
+Coverage counts each file once per outcome, even if several producers report that
+outcome.
+An unsupported file has no eligible scanner and can appear in a complete export.
+A valid partial export has exit status zero and reports partial coverage.
+A missing terminal summary fails verification.
+
 ### TypeScript Oracle Fixture
 
 The [oxc fixture probe](../../../../explorations/code-structure/typescript-oracle.mjs)
