@@ -1320,8 +1320,9 @@ evidence.
 | Empty sink and shared lexer events | Draft #269 isolates the private counting machine. Verify the [Python input boundaries](#python-scanner-input) with the production event stream and finish the preregistered paired timing matrix before freezing the framework. The refactor, event acceptance and timing have separate beads. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
 | Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. Complete the empty-sink checks before the small design approval PR. The Rust content API transition is implemented and checked in #254. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
 | Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
-| Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-rfl4` |
-| Batch export and adapters | Decide shared capture identity, inventory evidence, producer ownership, and the explicit export request. Then deliver the document and stream writer, followed by field projection and adapters. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee`, `fdu-1blp`, `fdu-gjdc` |
+| Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-1a5s`, `fdu-rfl4`, `fdu-qkpq` |
+| Batch export | Review the shared capture and inventory evidence in #272, the ownership proposal in #267, and the explicit export request. The writer follows those decisions and the linker. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee` |
+| Field projection and adapters | Field projection and the columnar format can proceed once their report and graph tables are ready. Adapters build on those tables and the compact format. | `fdu-1blp`, `fdu-gjdc` |
 | Metabrowser and later analysis | Prepare the row totals, classification, type bounds and parity handoff after #247 lands. Metabrowser #1009 provides the downstream conformance reference. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-uyup`, `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
 
 The foundation evidence can move in parallel with the design:
@@ -1843,8 +1844,8 @@ The full export is a separate request over the same index.
 `fdu extract` is a candidate spelling.
 Test a directory named `extract` before choosing the command or flag.
 Rust and Python can request the same result from a retained index.
-The export uses the inventory’s root-relative file keys and records the scope and
-revision that supplied its facts.
+The export uses the inventory’s root-relative file keys and carries the
+[shared capture](#shared-capture-and-file-identity) that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
 The graph’s separate output contract can evolve independently of report rows.
 
@@ -1912,6 +1913,102 @@ Verify that the report’s function total matches the extracted graph where cove
 complete and both requests select the same population.
 Changing an extractor version should refresh its records and affected consumers while
 preserving unrelated metric caches.
+
+#### Shared Capture and File Identity
+
+An exact join between a report row and a bulk graph fact needs two identifiers.
+A file key identifies a path under a requested root.
+A capture token establishes that both readers used the same immutable metadata, content
+records, and evidence.
+Passing around a file key alone would let a client join facts from before and after a
+file changed.
+
+The proposed contract (`fdu-02p2`) uses one root manifest for both readers.
+Assign `r0`, `r1`, and so on by sorting the validated canonical roots by their
+platform-tagged native path encoding.
+Map each position in the report’s root order to its manifest key.
+Display labels stay independent of identity.
+Reordering the same set of roots preserves their keys.
+Adding or removing a root can change the manifest’s ordinals.
+
+Use `f:<root-key>:<encoding>:<hex>` for files and `d:<root-key>:<encoding>:<hex>` for
+directories. The payload comes from the report’s existing lossless root-relative path.
+Use `b` with `path_raw.encoding=unix-bytes`, `w` with
+`path_raw.encoding=windows-wtf16le`, or `u` with UTF-8 bytes when there is no
+`path_raw`. Use lowercase hex.
+Preserve the existing path’s separators, case, and normalization.
+A root has an empty relative path.
+These keys describe paths, so replacing a file at the same path preserves its key and
+renaming it changes the key.
+
+Allocate a namespaced opaque `snapshot` token for each prepared capture.
+The token carries no path, clock, or data digest.
+The two readers hold the same captured state including the metadata, admitted content,
+effective analyzer inputs, and coverage.
+Hydrating content in an open index can change the captured answer without advancing the
+[metadata clock](../../architecture/fdu-engine-architecture.md#content-index-and-sidecar).
+The next preparation must get a new token while the existing capture keeps its previous
+facts. Independent preparation, including two CLI invocations, does not provide a shared
+token. Use an existing immutable snapshot lifetime if it can pin the required derived
+state. Test the lifetime and incremental writer together before choosing an API that can
+hold state across slow output.
+
+Equal tokens and file keys permit an exact fact join.
+An aggregate comparison also requires an equal normalized population, time reference,
+and relevant analyzer selection.
+The request model supplies these values to both consumers.
+Preview admission may suppress rows without changing which files contribute to totals.
+
+#### Export Coverage and Freshness
+
+The proposed contract (`fdu-knnm`) uses the capture’s normalized request, tree status,
+report provenance and per-tier freshness, and ignore-control evidence.
+Keep the shared status and provenance models and the bounds on retained operational
+issues. Remap root references through the manifest.
+The export reports its unit and link coverage in addition to the captured inventory
+evidence.
+
+For each selected file, the requested unit defines whether that file is applicable and
+whether an applicable result is supported.
+An unsupported source dialect contributes a visible unsupported outcome for a requested
+graph unit. A file outside a unit’s applicable population is explicitly accounted for as
+inapplicable. Metadata-only extraction requests no content unit.
+Carry the effective producer identities, including declared inputs, and the applicable
+analyzer qualification separately.
+
+A valid terminal summary establishes complete framing to the reader.
+The writer returns success only after its required writes and flush succeed.
+If it detects an error before emitting a summary, it stops without sending one.
+A later write or flush failure can happen after summary bytes reach the reader, and the
+writer still returns that failure.
+A receiver that needs confirmation of the operation must also check the writer’s
+completion status or the file publication protocol.
+
+The summary’s `complete` value requires complete requested inventory and control
+evidence, complete applicable requested unit outcomes, and no dropped requested graph
+payload or link work.
+An unsupported applicable dialect, a cap, or an inaccessible directory can therefore
+produce a complete stream with partial evidence.
+Unseen files from a directory that could not be listed have an unknown count even when
+zero known files failed to open.
+A stale capture can supply complete evidence about its earlier state.
+A fresh capture can have partial evidence.
+Neither freshness nor completeness establishes accuracy against an oracle.
+
+| Acceptance case | Required result |
+| --- | --- |
+| Reverse two roots containing the same relative file path | Change their report positions and preserve their distinct file keys. |
+| Render paths with lossy-display collisions, a literal POSIX backslash, and a Windows unpaired surrogate | Keep the original native identities distinct through both readers. |
+| Hydrate content without a metadata commit and prepare again | The original capture stays immutable. The second token differs even though the metadata clock matches. Read slowly and check that the writer holds neither a lock across output nor a second whole graph. |
+| Reopen a root independently, or compare views with different time or ignored populations | Independent tokens do not establish a shared fact join. Within one capture, equal keys survive a different projection, while aggregate equality requires the same selected population. |
+| Leave a subtree unreadable with zero failed file opens. Separately refuse a control file, request an unsupported dialect, and cap retained records. | Keep each cause visible. None can become complete through omitted issue details. Report the unseen-file count as unknown where the inventory cannot establish it. |
+| Export an otherwise complete stale capture from cache only | The successful export preserves stale provenance. |
+| Fail the sink before the summary, then separately fail the last write or flush after the summary bytes are visible | The writer returns an error in both cases. A detected early failure leaves no summary. In the late case the reader may verify framing, while the writer still reports failure. |
+
+These decisions set requirements for the final report/extract contract and writer
+(`fdu-nfox`, `fdu-ijee`). The prototype example and verifier below still exercise the
+earlier draft grammar.
+Replay and validate both schemas after adopting the shared capture fields.
 
 #### Bulk Graph Format
 
