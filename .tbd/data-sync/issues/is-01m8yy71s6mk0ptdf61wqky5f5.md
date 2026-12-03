@@ -3,10 +3,11 @@ type: is
 id: is-01m8yy71s6mk0ptdf61wqky5f5
 title: Replay Python logical lines and suites against CPython
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
@@ -15,8 +16,11 @@ dependencies:
 parent_id: is-01m8yffqk35b52fx94drgjgccw
 child_order_hints:
   - is-01m8z2rtrn9kh1rpe23amxpp4c
+hold: null
+hold_until: null
 created_at: 2026-12-03T21:50:51.172Z
-updated_at: 2026-12-03T23:10:28.116Z
+updated_at: 2026-12-03T23:29:44.029Z
+started_at: 2026-12-03T23:29:44.028Z
 ---
 Use the verified Python input tokens to distinguish physical newlines from statement boundaries and to emit indentation, dedentation, and EOF closure. Handle bracket continuation, explicit backslash continuation, comments, blank lines, semicolons, and tab and formfeed indentation using bounded working state. Do not treat declarations inside a literal or replacement expression as statement starts.
 
