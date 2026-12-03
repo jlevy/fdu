@@ -678,7 +678,11 @@ Joined edges carry the rule that admitted them.
 
 **Encoding size.** The
 [encoding script](../../../explorations/code-structure/encoding_sizes.py) writes one
-tree’s directory names, parents, file names, and sizes in seven encodings.
+tree’s file names and sizes in seven encodings.
+Six also store directories and parentage explicitly.
+The JSON Lines variant carries only file paths and sizes, so it cannot reconstruct empty
+directories. Its row shows the cost of repeated paths and is outside the comparison of
+equivalent inventories.
 On a Rust toolchain directory (`~/.rustup`, 3,427 directories and 73,928 files):
 
 | Encoding | Raw | gzip -6 | zstd -3 | zstd -19 |
@@ -686,12 +690,12 @@ On a Rust toolchain directory (`~/.rustup`, 3,427 directories and 73,928 files):
 | Nested objects with `type` and `attributes` keys (cc.json 1.x style) | 5.75 MB | 0.48 MB | 0.41 MB | 0.28 MB |
 | Nested, minimal d3 `hierarchy` form | 3.55 MB | 0.44 MB | 0.38 MB | 0.26 MB |
 | Nested, files as positional entries (Metabrowser’s compact shape) | 2.47 MB | 0.41 MB | 0.37 MB | 0.26 MB |
-| JSON Lines with full paths | 9.70 MB | 0.52 MB | 0.50 MB | 0.35 MB |
+| JSON Lines with full paths, files only | 9.70 MB | 0.52 MB | 0.50 MB | 0.35 MB |
 | Row arrays with a header | 2.76 MB | 0.44 MB | 0.44 MB | 0.30 MB |
 | Columnar arrays with a parent table | 2.60 MB | 0.36 MB | 0.29 MB | 0.21 MB |
 | SQLite, vacuumed | 2.73 MB | 0.86 MB | 0.83 MB | 0.65 MB |
 
-Once padding keys are removed, the layouts are close: nested positional entries are the
+Among the layouts that retain the complete inventory, nested positional entries are the
 smallest raw, columnar arrays the smallest compressed, by 10–20%. zstd saves another
 20–40% over gzip. Size alone does not choose a layout.
 What argues for columnar tables with a parent table is identity: rows with stable IDs
