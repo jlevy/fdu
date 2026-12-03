@@ -1,0 +1,147 @@
+{
+  "status": "pending_production_scanner",
+  "source": "javascript.js",
+  "language": "javascript",
+  "case": "regex_division_templates_and_asi",
+  "evidence_source": "handwritten_from_scanner_plan",
+  "syntax_evidence": "oxc_parser_0.95.0",
+  "entities": [
+    {
+      "id": "lex",
+      "kind": "function",
+      "name": "lexJs",
+      "parent": null,
+      "span": [
+        87,
+        472
+      ],
+      "lines": [
+        2,
+        12
+      ],
+      "name_at": [
+        2,
+        16
+      ]
+    },
+    {
+      "id": "after_masks",
+      "kind": "function",
+      "name": "actualAfterMasks",
+      "parent": "lex",
+      "span": [
+        332,
+        419
+      ],
+      "lines": [
+        7,
+        9
+      ],
+      "name_at": [
+        7,
+        11
+      ]
+    },
+    {
+      "id": "arrow",
+      "kind": "function",
+      "name": "jsArrow",
+      "parent": null,
+      "span": [
+        474,
+        504
+      ],
+      "lines": [
+        14,
+        14
+      ],
+      "name_at": [
+        14,
+        13
+      ]
+    },
+    {
+      "id": "after_asi",
+      "kind": "class",
+      "name": "JsAfterAsi",
+      "parent": null,
+      "span": [
+        505,
+        571
+      ],
+      "lines": [
+        15,
+        19
+      ],
+      "name_at": [
+        15,
+        13
+      ]
+    },
+    {
+      "id": "method",
+      "kind": "method",
+      "name": "method",
+      "parent": "after_asi",
+      "span": [
+        533,
+        569
+      ],
+      "lines": [
+        16,
+        18
+      ],
+      "name_at": [
+        16,
+        2
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "text": "FakeJsComment",
+      "at": [
+        1,
+        67
+      ],
+      "lexical_context": "comment",
+      "reason": "A line comment contains a fake function declaration."
+    },
+    {
+      "text": "FakeJsRegex",
+      "at": [
+        3,
+        28
+      ],
+      "lexical_context": "regex",
+      "reason": "A regular expression contains declaration keywords and braces."
+    },
+    {
+      "text": "FakeJsString",
+      "at": [
+        5,
+        28
+      ],
+      "lexical_context": "string",
+      "reason": "A quoted string contains a fake function declaration."
+    },
+    {
+      "text": "FakeJsTemplate",
+      "at": [
+        6,
+        24
+      ],
+      "lexical_context": "template_text",
+      "reason": "Template text stays masked around a nested template expression."
+    },
+    {
+      "text": "FakeJsAfterReturn",
+      "at": [
+        11,
+        9
+      ],
+      "lexical_context": "regex",
+      "reason": "ASI ends return before a regex expression on the next line."
+    }
+  ]
+}

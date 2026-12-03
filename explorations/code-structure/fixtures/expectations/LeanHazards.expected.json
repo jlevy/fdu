@@ -1,0 +1,111 @@
+{
+  "status": "pending_production_scanner",
+  "source": "LeanHazards.lean",
+  "language": "lean",
+  "case": "nested_comments_notation_attribute_and_apostrophe",
+  "evidence_source": "handwritten_from_scanner_plan",
+  "syntax_evidence": "manual_only",
+  "entities": [
+    {
+      "id": "lexical",
+      "kind": "namespace",
+      "name": "Lexical",
+      "parent": null,
+      "span": [
+        79,
+        347
+      ],
+      "lines": [
+        2,
+        11
+      ],
+      "name_at": [
+        2,
+        10
+      ]
+    },
+    {
+      "id": "text",
+      "kind": "function",
+      "name": "text",
+      "parent": "lexical",
+      "span": [
+        173,
+        219
+      ],
+      "lines": [
+        5,
+        5
+      ],
+      "name_at": [
+        5,
+        4
+      ]
+    },
+    {
+      "id": "notation",
+      "kind": "macro",
+      "name": "lexicalNat",
+      "parent": "lexical",
+      "span": [
+        221,
+        270
+      ],
+      "lines": [
+        7,
+        7
+      ],
+      "name_at": [
+        7,
+        18
+      ]
+    },
+    {
+      "id": "theorem",
+      "kind": "theorem",
+      "name": "h'",
+      "parent": "lexical",
+      "span": [
+        272,
+        334
+      ],
+      "lines": [
+        9,
+        9
+      ],
+      "name_at": [
+        9,
+        16
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "text": "FakeLeanOuter",
+      "at": [
+        4,
+        7
+      ],
+      "lexical_context": "comment",
+      "reason": "An outer block comment contains a fake def."
+    },
+    {
+      "text": "FakeLeanInner",
+      "at": [
+        4,
+        37
+      ],
+      "lexical_context": "comment",
+      "reason": "A nested block comment contains a fake theorem."
+    },
+    {
+      "text": "FakeLeanString",
+      "at": [
+        5,
+        26
+      ],
+      "lexical_context": "string",
+      "reason": "A string contains a fake def."
+    }
+  ]
+}
