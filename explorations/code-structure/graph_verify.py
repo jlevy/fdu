@@ -78,9 +78,10 @@ class GraphVerifier:
             self.roots[root] = True
 
         outcomes: set[str] = set()
+        coverage_subject = f"coverage on node {key!r}"
         for entry in node.get("coverage", []):
             if entry["producer"] is not None:
-                self.check_producer(entry["producer"], f"coverage on node {key!r}")
+                self.check_producer(entry["producer"], coverage_subject)
             outcomes.add(entry["outcome"])
         if kind == "file":
             for outcome in outcomes.intersection(self.coverage_counts):
