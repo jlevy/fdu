@@ -81,6 +81,8 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Installed CLI QA playbook](../tests/qa/cli-installed-e2e.qa.md): sequential
   PATH-binary views, cache × analyze timings, and bounded large-tree checks
 - [Release process](project/guides/release-process.md)
+- [Demo videos](project/guides/demo-videos.md): making and checking the README demo with
+  vidtk, and the vendored-vidtk transition
 - [First-release verification](project/specs/active/plan-2026-09-18-fdu-first-release-verification.md)
 - [Changelog](../CHANGELOG.md)
 
