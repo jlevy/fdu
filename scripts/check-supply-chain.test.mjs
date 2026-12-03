@@ -12,6 +12,8 @@ import {
   fetchWithRetry,
   parseActionUses,
   parseCargoLock,
+  parseNpmLock,
+  parseNpmVendored,
   parseUvLock,
   RUST_CACHE_REVISION,
   RUST_CACHE_SAVE_IF,
@@ -23,6 +25,7 @@ import {
   validateExceptions,
   validateFirstParty,
   validateRustToolchainPins,
+  validateVendoredNpm,
   selectShellFiles,
   shellFilesUnder,
   validateSupplyChainTestLists,
@@ -1281,4 +1284,48 @@ test("a first-party entry missing approval is rejected", () => {
     () => validateFirstParty([{ ecosystem: "npm", name: "x", reason: "r" }]),
     /firstParty x\.approvedBy must be a non-empty string/,
   );
+});
+
+const VENDORED = {
+  ecosystem: "npm",
+  name: "kit",
+  reason: "r",
+  approvedBy: "m",
+  vendored: "vendor/kit",
+  source: "https://github.com/owner/kit.git",
+};
+const GITMODULES = '[submodule "vendor/kit"]\n\tpath = vendor/kit\n\turl = https://github.com/owner/kit.git\n';
+
+function npmLock(packages) {
+  return JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...packages } });
+}
+
+const REGISTRY_PACKAGE = {
+  version: "1.0.0",
+  resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+  integrity: "sha512-AAAA",
+};
+
+test("a vendored first-party entry names its submodule and repository", () => {
+  validateFirstParty([VENDORED]);
+  assert.throws(() => validateFirstParty([{ ...VENDORED, vendored: "elsewhere/kit" }]), /must be vendor\/kit/);
+  assert.throws(() => validateFirstParty([{ ...VENDORED, source: "git@github.com:owner/kit" }]), /https URL/);
+});
+
+test("an npm source outside the registry fails unless it is a vendored first-party submodule", () => {
+  // A git or tarball source is refused outright rather than skipped as unverifiable.
+  assert.throws(
+    () => parseNpmLock(npmLock({ "node_modules/a": REGISTRY_PACKAGE, "node_modules/b": { version: "1.0.0", resolved: "git+ssh://x" } })),
+    /resolves outside the registry/,
+  );
+  const text = npmLock({ "node_modules/a": REGISTRY_PACKAGE, "node_modules/kit": { version: "0.1.0", resolved: "file:vendor/kit" } });
+  assert.deepEqual(parseNpmLock(text).map((item) => item.name), ["a"]);
+  const vendored = parseNpmVendored(text);
+  assert.deepEqual(validateVendoredNpm(vendored, [VENDORED], GITMODULES), ["vendor/kit"]);
+  assert.throws(() => validateVendoredNpm(vendored, [], GITMODULES), /not a vendored first-party package/);
+  assert.throws(
+    () => validateVendoredNpm(vendored, [VENDORED], GITMODULES.replace("owner/kit", "other/kit")),
+    /must be a submodule of https:\/\/github\.com\/owner\/kit\.git/,
+  );
+  assert.throws(() => validateVendoredNpm(vendored, [VENDORED], ""), /must be a submodule/);
 });
