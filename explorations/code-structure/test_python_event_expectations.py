@@ -26,7 +26,20 @@ HAZARDS = Path(__file__).parent / "fixtures" / "expectations" / "python-hazards.
 
 
 def tokens(source: bytes) -> list[tokenize.TokenInfo]:
-    return list(tokenize.tokenize(io.BytesIO(source).readline))
+    with io.TextIOWrapper(io.BytesIO(source), encoding="utf-8", newline=None) as text:
+        return list(tokenize.generate_tokens(text.readline))
+
+
+def byte_offset(lines: list[bytes], coordinate: tuple[int, int]) -> int:
+    line, column = coordinate
+    prefix = sum(map(len, lines[: line - 1]))
+    if line > len(lines):
+        return prefix
+    original = lines[line - 1]
+    text = original.rstrip(b"\r\n").decode()
+    if column > len(text):
+        return prefix + len(original)
+    return prefix + len(text[:column].encode())
 
 
 class PythonEventExpectations(unittest.TestCase):
@@ -59,21 +72,36 @@ class PythonEventExpectations(unittest.TestCase):
         self.assertEqual(events[-2].start, (3, 0))
 
     def test_original_byte_spans_and_adjacent_literals(self):
-        for ending in ("\n", "\r\n"):
+        for ending in ("\n", "\r\n", "\r"):
             with self.subTest(ending=repr(ending)):
                 source = CONTINUATIONS.replace("\n", ending).encode()
                 events = tokens(source)
                 lines = source.splitlines(keepends=True)
                 name = next(event for event in events if event.string == "café")
-                line, column = name.start
-                prefix = sum(map(len, lines[: line - 1])) + len(
-                    lines[line - 1].decode()[:column].encode()
-                )
-                self.assertEqual(prefix, source.index(b"caf"))
-                self.assertEqual(
-                    source[prefix : prefix + len(name.string.encode())], b"caf\xc3\xa9"
-                )
+                opener = next(event for event in events if event.string == "(")
+                name_start = source.index(b"caf\xc3\xa9(")
+                self.assertEqual(byte_offset(lines, name.start), name_start)
+                self.assertEqual(byte_offset(lines, name.end), name_start + 5)
+                self.assertEqual(byte_offset(lines, opener.start), name_start + 5)
+                self.assertEqual(byte_offset(lines, opener.end), name_start + 6)
                 self.assertEqual(name.end[1] - name.start[1], 4)
+                first_newline = next(event for event in events if event.type == tokenize.NL)
+                self.assertEqual(
+                    source[
+                        byte_offset(lines, first_newline.start) : byte_offset(
+                            lines, first_newline.end
+                        )
+                    ],
+                    ending.encode(),
+                )
+                self.assertEqual(
+                    [event.start[0] for event in events if event.type == tokenize.NEWLINE],
+                    [1, 4, 6, 8, 9, 10, 11],
+                )
+                self.assertEqual(
+                    [event.start for event in events if event.type == tokenize.DEDENT],
+                    [(11, 0)],
+                )
                 self.assertEqual(
                     [event.string for event in events if event.type == tokenize.STRING][1:],
                     ['"a"', '"b"'],
