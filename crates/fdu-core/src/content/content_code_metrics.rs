@@ -40,9 +40,9 @@ trait ClassifierSink {
 
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
-    /// Zero width marks a line or input boundary, rather than a source delimiter.
-    /// `QuoteContextLost` marks an uncertain offset. Later transitions cannot
-    /// confirm new literals until the consumer independently regains context.
+    /// Zero width marks a line or input boundary or a point where context becomes
+    /// uncertain. After `QuoteContextLost`, fragments and transitions require
+    /// independent recovery before they can confirm new literals.
     fn python_boundary(&mut self, _boundary: python::Boundary, _width: usize) {}
 
     /// Subsequent context is opaque; an observer may retain only independently
