@@ -77,6 +77,7 @@ enum Pending {
     Name { start: usize, complete: bool },
     Number { start: usize, state: Number },
     Operator { start: usize, spelling: Operator },
+    Continuation { start: usize },
 }
 
 struct Ordinary {
@@ -182,7 +183,11 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
                         self.pending = Pending::Number { start, state };
                         return;
                     }
-                    self.emit_number(start, offset, state);
+                    if ascii.is_some_and(|byte| state.invalid_radix_digit(byte)) {
+                        self.lose(start);
+                    } else {
+                        self.emit_number(start, offset, state);
+                    }
                 }
                 Pending::Operator { start, spelling } => {
                     if let Some(spelling) = ascii.and_then(|byte| spelling.extend(byte)) {
@@ -203,6 +208,7 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
                     self.emit(Kind::Operator(spelling), start..offset);
                 }
                 Pending::Name { start, complete } => self.emit_name(start..offset, complete),
+                Pending::Continuation { start } => self.lose(start),
             }
             if self.lost {
                 return;
@@ -219,7 +225,7 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
         } else if let Some(byte) = ascii.filter(|&byte| is_operator(byte)) {
             self.pending = Pending::Operator { start, spelling: Operator::new(byte) };
         } else if ascii == Some(b'\\') {
-            self.emit(Kind::Continuation, start..start + 1);
+            self.pending = Pending::Continuation { start };
         } else {
             self.lose(start);
         }
@@ -253,6 +259,7 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
             Pending::Empty => {}
             Pending::Name { start, complete } => self.emit_name(start..offset, complete),
             Pending::Number { start, state } => self.emit_number(start, offset, state),
+            Pending::Continuation { start } => self.lose(start),
             Pending::Operator { start, spelling } if spelling.as_bytes() == b".." => {
                 let dot = Kind::Operator(Operator::new(b'.'));
                 self.emit(dot, start..start + 1);
@@ -307,6 +314,13 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                         break;
                     }
                 }
+            }
+            LexicalContext::LineEnding => {
+                if let Pending::Continuation { start: slash } = self.pending {
+                    self.pending = Pending::Empty;
+                    self.emit(Kind::Continuation, slash..start);
+                }
+                self.finish_pending(start);
             }
             LexicalContext::Opaque => self.lose(start),
             LexicalContext::Whitespace => {

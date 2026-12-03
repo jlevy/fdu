@@ -77,6 +77,11 @@ impl Number {
         }
     }
 
+    pub(super) fn invalid_radix_digit(self, byte: u8) -> bool {
+        matches!(self, Self::Digits(digits @ Digits::Radix(_))
+            if byte.is_ascii_digit() && !digits.accepts(byte))
+    }
+
     pub(super) fn complete(self) -> bool {
         !matches!(self, Self::Required(_) | Self::RadixPrefix(_) | Self::Exponent)
     }

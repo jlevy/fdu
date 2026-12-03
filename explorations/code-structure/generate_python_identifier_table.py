@@ -23,7 +23,7 @@ def intervals(predicate: Callable[[str], bool]) -> Iterator[tuple[int, int]]:
 def emit_table(name: str, ranges: Iterator[tuple[int, int]]) -> None:
     print(f"pub(super) const {name}: &[(u32, u32)] = &[")
     for start, end in ranges:
-        print(f"    (0x{start:X}, 0x{end:X}),")
+        print(f"    (0x{start:_X}, 0x{end:_X}),")
     print("];")
 
 

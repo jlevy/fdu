@@ -188,6 +188,18 @@ class PythonEventExpectations(unittest.TestCase):
                         [(kind, offsets[start], offsets[end]) for kind, start, end in expected],
                     )
 
+    def test_scanner_tokens_match_the_pinned_fdu_rollup_adapter(self):
+        fixture = SCANNER_TOKEN_SOURCE.with_name("python-scanner-fdu-rollup.py")
+        source = fixture.read_bytes()
+        ast.parse(source)
+        expected = [
+            (kind, int(start), int(end))
+            for kind, start, end in (
+                line.split() for line in fixture.with_suffix(".tsv").read_text().splitlines()
+            )
+        ]
+        self.assertEqual(native_scanner_tokens(source), expected)
+
     def test_escaped_triple_quote_does_not_end_the_native_literal(self):
         source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()
         ast.parse(source)

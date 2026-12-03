@@ -61,11 +61,8 @@ fn replay(source: &[u8], split: usize, window: usize) -> Vec<Observed> {
     actual
 }
 
-#[test]
-fn scanner_tokens_match_native_original_bytes_across_every_split() {
-    let canonical = include_bytes!("../../../../../tests/fixtures/python-scanner-tokens.py");
-    let reference = include_str!("../../../../../tests/fixtures/python-scanner-tokens.tsv");
-    let expected: Vec<_> = reference
+fn parse_reference(reference: &str) -> Vec<Observed> {
+    reference
         .lines()
         .map(|line| {
             let mut fields = line.split('\t');
@@ -75,7 +72,14 @@ fn scanner_tokens_match_native_original_bytes_across_every_split() {
             assert!(fields.next().is_none());
             Observed { label, span: start..end }
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn scanner_tokens_match_native_original_bytes_across_every_split() {
+    let canonical = include_bytes!("../../../../../tests/fixtures/python-scanner-tokens.py");
+    let reference = include_str!("../../../../../tests/fixtures/python-scanner-tokens.tsv");
+    let expected = parse_reference(reference);
 
     for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
         for bom in [b"".as_slice(), UTF8_BOM] {
@@ -105,6 +109,21 @@ fn scanner_tokens_match_native_original_bytes_across_every_split() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn scanner_tokens_match_the_pinned_fdu_rollup_adapter() {
+    // Byte-for-byte FDU example crates/fdu-py/examples/rollup_adapter.py at f72082d0.
+    // Blob 390d1885b3126137e0809d8a27f8e75fc55d71ff keeps this witness independent
+    // of later example edits. The native oracle checks the same committed snapshot.
+    let source = include_bytes!("../../../../../tests/fixtures/python-scanner-fdu-rollup.py");
+    let reference = include_str!("../../../../../tests/fixtures/python-scanner-fdu-rollup.tsv");
+    let expected = parse_reference(reference);
+    for split in [0, 1, source.len() / 2, source.len() - 1, source.len()] {
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            assert_eq!(replay(source, split, window), expected, "split {split}, window {window}");
         }
     }
 }
@@ -160,6 +179,11 @@ fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
     for source in [
         b"kept = 0x\nclass Fake: pass".as_slice(),
         b"kept = 1e+\nclass Fake: pass",
+        b"kept = 0b12\nclass Fake: pass",
+        b"kept = 0o78\nclass Fake: pass",
+        b"kept = \\ \nclass Fake: pass",
+        b"kept = \\x\nclass Fake: pass",
+        b"kept = \\",
         b"kept = 'open\nclass Fake: pass",
         b"kept = \xC3\nclass Fake: pass",
         "kept = \u{a0}\nclass Fake: pass".as_bytes(),
@@ -170,6 +194,19 @@ fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
             assert_eq!(result.first().expect("trusted prefix").span, 0..4);
             assert_eq!(result.last().expect("context loss").label, "context_lost");
             assert!(!result.iter().any(|item| &source[item.span.clone()] == b"Fake"));
+        }
+    }
+}
+
+#[test]
+fn explicit_joins_require_an_adjacent_physical_newline() {
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        let source = [b"x = 1 + \\".as_slice(), ending, b"  2"].concat();
+        for split in 0..=source.len() {
+            let actual = replay(&source, split, 1);
+            assert_eq!(actual[4].label, "code.continuation");
+            assert_eq!(&source[actual[4].span.clone()], b"\\");
+            assert_eq!(actual[5].label, "code.number");
         }
     }
 }
