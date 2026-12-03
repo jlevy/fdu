@@ -17,13 +17,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      CANDIDATE: 5f35bff4ed2548b60b415b7498222f7e704554cc
+      CANDIDATE: e686060672df54b637409e29e1ac7683b262bd58
       CARGO_INCREMENTAL: 0
       PYTEST_ADDOPTS: -o tmp_path_retention_policy=failed -o tmp_path_retention_count=1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 5f35bff4ed2548b60b415b7498222f7e704554cc
+          ref: e686060672df54b637409e29e1ac7683b262bd58
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
@@ -70,7 +70,7 @@ jobs:
           export_corpus metabrowser https://github.com/jlevy/metabrowser.git 0047ed0abd7037421d2295b3165a7b24de5b912f
           export_corpus tbd https://github.com/jlevy/tbd.git 0006467fa4533d20aed5640b4cb396cb7d7ff204
           export_corpus mathlib https://github.com/leanprover-community/mathlib4.git 90d586a3d82a9821cf9b5c784a2743cbe1f65b0f
-      - name: Check cached, cold, and Python answers
+      - name: Check cached and cold answers
         if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         run: |
           script=explorations/code-analysis-differential/differential.py
@@ -85,20 +85,15 @@ jobs:
               failed=1
             fi
           done
-          python3 -IB "$script" collect "$WORK/corpora/fdu" "$WORK/out/fdu" --fdu "$fdu" \
-            --label fdu >/dev/null
-          crates/fdu-py/.venv-parity/bin/python -IB "$script" python "$WORK/corpora/fdu" "$WORK/out/fdu" \
-            | tee "$WORK/out/fdu/python-parity.txt" || failed=1
           exit "$failed"
-      - name: Retain cache and parity results first
+      - name: Retain cache results first
         if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fdu-semantic-cache-and-parity-5f35bff4
+          name: fdu-semantic-cache-e6860606
           path: |
             ${{ runner.temp }}/fdu-semantic-qa/out/candidate.txt
             ${{ runner.temp }}/fdu-semantic-qa/out/*/cache.*
-            ${{ runner.temp }}/fdu-semantic-qa/out/fdu/python-parity.txt
           if-no-files-found: error
       - name: Install the pinned reference tools
         id: peers
@@ -120,13 +115,16 @@ jobs:
           failed=0
           for corpus in fdu metabrowser tbd mathlib; do
             root="$WORK/corpora/$corpus"
-            out="$WORK/out/$corpus"
+            out="$WORK/out/$corpus/peer"
             if ! python3 -IB "$script" collect "$root" "$out" --fdu "$fdu" \
               --tool "tokei14=$WORK/tools/tokei-14.0.0/bin/tokei" \
               --tool "tokei15=$WORK/tools/tokei-15.0.0/bin/tokei" \
               --tool "scc=$WORK/tools/scc" --label "$corpus"; then
               failed=1
               continue
+            fi
+            if [[ "$corpus" == fdu ]]; then
+              crates/fdu-py/.venv-parity/bin/python -IB "$script" python "$root" "$out"                 | tee "$out/python-parity.txt" || failed=1
             fi
             for peer in scc tokei14 tokei15; do
               python3 -IB "$script" firstdiff "$out" --corpus "$root" --tool "$peer" \
@@ -140,6 +138,6 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fdu-semantic-corpus-5f35bff4
+          name: fdu-semantic-corpus-e6860606
           path: ${{ runner.temp }}/fdu-semantic-qa/out/
           if-no-files-found: error
