@@ -56,10 +56,11 @@ function oracle(source) {
     if (node.type === "JSXText") events.push(span("jsx_text", node.start, node.end));
     if (node.type === "TemplateElement") {
       // Oxc includes the opening ` or } and closing ` or ${ in each quasi span.
+      // Oxc normalizes CRLF and CR in raw values; bounds still address the original source.
       // Assert that convention before projecting just the raw payload, including empty quasis.
       const rawStart = node.start + 1;
       const rawEnd = node.end - (node.tail ? 1 : 2);
-      assert.equal(source.slice(rawStart, rawEnd), node.value.raw);
+      assert.equal(source.slice(rawStart, rawEnd).replace(/\r\n?/gu, "\n"), node.value.raw);
       events.push(span("template_raw", rawStart, rawEnd));
     }
     if (node.type === "BinaryExpression" && node.operator === "/") {
@@ -85,7 +86,7 @@ function oracle(source) {
 }
 
 function compare(source, records) {
-  assert.ok(records.length > 1, "probe must emit events and a terminal record");
+  assert.ok(records.length >= 1, "probe must emit a terminal record");
   assert.deepEqual(records.at(-1), { kind: "complete", bytes: Buffer.byteLength(source) });
   const events = records.slice(0, -1);
   const canonical = (items) => items.map((item) => JSON.stringify(Object.fromEntries(
@@ -125,7 +126,17 @@ const alternate = [
   'const nested = `outer \\${ + 𐐀 ${`inner ${/[{}]/.test("{")}`} tail`;',
   'const escaped = `\\` \\${stillText} \\n`;',
 ].join("\n");
-const sources = [fixture, moved, alternate];
+const crlfTemplate = 'const text = `𐐀\r\nbefore ${`inner\r\n🦀`} after\r\n`;\r\n';
+const bareCrTemplate = crlfTemplate.replaceAll("\r\n", "\r");
+const emptyJsx = "const empty = <div></div>;";
+const slashContexts = [
+  "const objectDivision = (1) / {} / 2;",
+  "function declared() {}",
+  '/[{}]/.test("{");',
+  "if (true) {}",
+  '/a/.test("a");',
+].join("\n");
+const sources = [fixture, moved, alternate, crlfTemplate, bareCrTemplate, emptyJsx, slashContexts];
 for (const source of sources) compare(source, scan(source));
 
 const records = scan(fixture);
@@ -153,6 +164,8 @@ const unsupported = [
   "const x = <div title='attribute'>text</div>;",
   "const x = <div/>;",
   "const x = <T extends object>(value: T) => value;",
+  "const expression = function () {} / 2 / 3;",
+  "const expression = function named() {} / 2 / 3;",
   "const x = `unterminated ${1",
   "(".repeat(33),
 ];

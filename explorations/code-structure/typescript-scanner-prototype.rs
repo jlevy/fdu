@@ -18,6 +18,8 @@
 //! Type syntax beyond the tested headers, nested declarations, destructuring, methods,
 //! decorators, comments as docs and imports are not extracted. Success means the
 //! bounded lexical probe finished, not that the source is valid TypeScript.
+//! Function expressions and nested `function` declarations fail explicitly: their
+//! body endings need a declaration-versus-expression distinction this probe lacks.
 //!
 //! Input and output stream. Retained state is a 4096-byte input buffer, bounded
 //! lookahead/word buffers, one pending declaration and at most `MAX_NESTING` frames.
@@ -220,7 +222,10 @@ impl<R: Read, W: Write> Probe<R, W> {
                     if closing != tag || self.input.required("JSX closing tag")? != b'>' {
                         return Err("mismatched JSX closing tag".into());
                     }
-                    return span(&mut self.output, "jsx_text", start, end);
+                    if start < end {
+                        span(&mut self.output, "jsx_text", start, end)?;
+                    }
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -284,12 +289,17 @@ impl<R: Read, W: Write> Probe<R, W> {
             }
             return Ok(true);
         }
+        // Whitespace/comments preserve a pending block; every significant token consumes it.
+        let block_next = std::mem::take(&mut self.block_next);
         let text;
         if word_start(byte) || byte.is_ascii_digit() {
             // Put the first byte back so all words share the same bound and UTF-8 path.
             self.input.ahead.push_front(byte);
             self.input.offset -= 1;
             text = self.word()?;
+            if text == "function" && !self.declarations.supports_function(depth) {
+                return Err("unsupported function expression or nested function declaration".into());
+            }
             self.control =
                 matches!(text.as_str(), "if" | "while" | "for" | "switch" | "catch" | "with");
             self.expression = self.control
@@ -363,7 +373,7 @@ impl<R: Read, W: Write> Probe<R, W> {
                     text = "]".into();
                 }
                 b'{' => {
-                    let block = self.block_next || !self.expression || self.previous == "=>";
+                    let block = block_next || !self.expression || self.previous == "=>";
                     self.push(Frame::Brace { block })?;
                     self.expression = true;
                     self.block_next = false;
@@ -439,6 +449,10 @@ struct Declarations {
 }
 
 impl Declarations {
+    fn supports_function(&self, depth: usize) -> bool {
+        depth == 0 && matches!(self.statement, Statement::Start | Statement::Export)
+    }
+
     #[expect(clippy::too_many_lines, reason = "Keep the small declaration state machine together")]
     fn accept(&mut self, token: &Token, output: &mut impl Write) -> Result<()> {
         // Closing a top-level block starts a new statement. Nested tokens do not.
@@ -623,6 +637,17 @@ mod tests {
     }
 
     #[test]
+    fn empty_jsx_element_has_no_text_event() {
+        let source = b"const empty = <div></div>;";
+        let mut output = Vec::new();
+        scan(source.as_slice(), &mut output).expect("empty JSX scans");
+        assert_eq!(
+            String::from_utf8(output).expect("JSON UTF-8"),
+            format!("{{\"kind\":\"complete\",\"bytes\":{}}}\n", source.len()),
+        );
+    }
+
+    #[test]
     fn large_template_payload_streams_without_a_text_buffer_or_file_cap() {
         let prefix = b"const text = `";
         let payload_bytes = 1_000_000;
@@ -652,6 +677,9 @@ mod tests {
             "const x = /unterminated".to_string(),
             "/* unterminated".to_string(),
             "function unfinished(".to_string(),
+            "const expression = function () {} / 2 / 3;".to_string(),
+            "const expression = function named() {} / 2 / 3;".to_string(),
+            "function outer() { function inner() {} }".to_string(),
             format!("{}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1)),
             format!("const arrow = <{}T,>(value: T) => value;", " ".repeat(MAX_LOOKAHEAD)),
             format!("const {} = 1;", "x".repeat(MAX_WORD_BYTES + 1)),
