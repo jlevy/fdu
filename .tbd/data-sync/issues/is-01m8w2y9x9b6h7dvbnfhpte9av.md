@@ -5,7 +5,7 @@ title: Count raw text inside nested JavaScript template literals correctly
 kind: bug
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: claude-code@spud10
 labels:
@@ -15,7 +15,7 @@ parent_id: is-01m8t6sxwt9ykj21bh33jqpqgc
 hold: null
 hold_until: null
 created_at: 2026-12-02T19:15:44.166Z
-updated_at: 2026-12-02T19:31:21.686Z
+updated_at: 2026-12-03T02:57:28.942Z
 started_at: 2026-12-02T19:23:08.954Z
 ---
 The full differential at fdu 7d479b834 exposed a wrong JavaScript count on a nested template in Metabrowser's pinned Mermaid source. At Metabrowser 0047ed0abd7037421d2295b3165a7b24de5b912f, src/metabrowser/static/vendor/mermaid/chunks/mermaid.esm.min/chunk-SVHOGJPR.mjs line 39 is inside the inner template's raw text. Oxc 0.95.0 parses it with zero errors and reports no JavaScript comment there.
@@ -45,3 +45,5 @@ const css = `${(() => { if (ready) {} /[{]/.test(value); return 1; })()}
 ```
 
 The candidate reports 2 code and 1 comment. Expected 3 code because the payload is raw template text. After the control block closes, the existing slash rule permits division instead of a regex. The regex's brace then corrupts interpolation depth. Resolve statement-block versus expression-brace lexical goals before promoting this isolated candidate. Test both a regex after a statement block and division after an expression or object literal, then run chunk, cache, surface, and corpus checks. The experimental patch has not been pushed.
+
+Isolated candidate a5365496 on codex/js-template-corpus-fix preserves the original checkout. The bounded production accumulator passes 21 scanner tests. At the four pinned Mermaid inputs, Oxc 0.95.0 gives code/comment/blank counts 321/18/0, 213/0/0, 129/6/0 and 10/4/0, and the candidate matches each partition. An unreleased function-declaration or labeled-block case followed by a regex inside template interpolation still returns 2 code and 1 comment where the parser gives 3 code and 0 comment. Keep the candidate isolated until lexical goals for these cases are decided and a whole-CLI, cache, wheel, and corpus rerun passes.
