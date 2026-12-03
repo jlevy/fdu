@@ -1322,7 +1322,11 @@ test("the checked-in first-party policy matches its npm lock and declared submod
   const badPolicy = { ...policy, firstParty: [{ ...VENDORED, vendored: "vendor/wrong" }] };
   assert.throws(() => validatePolicy(badPolicy), /must be vendor\/kit/);
   const entries = parseNpmVendored(await read("package-lock.json"));
-  const paths = validateVendoredNpm(entries, policy.firstParty, await read(".gitmodules"));
+  const gitmodules = await read(".gitmodules").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const paths = validateVendoredNpm(entries, policy.firstParty, gitmodules);
   assert.deepEqual(paths, policy.firstParty.filter((entry) => entry.vendored).map((entry) => entry.vendored));
 });
 

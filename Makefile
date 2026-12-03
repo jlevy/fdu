@@ -236,34 +236,9 @@ golden-update: build $(NODE_INSTALL_STAMP)
 	$(NODE) scripts/golden-restore-patterns.mjs
 	$(NPM) run test:golden
 
-# vidtk, the demo-video tool, is vendored as the vendor/vidtk submodule until its first npm
-# release, and built here from source: its dependencies from its own package-lock.json,
-# which `make supply-chain` verifies, without lifecycle scripts. package.json installs it
-# with `file:` and .npmrc's install-links, so node_modules holds a copy of the build, as a
-# registry install would; the stamp below reinstalls it after each rebuild. An existing
-# checkout of the submodule is never reset, so a fix made inside it is what gets built.
-# docs/project/guides/demo-videos.md#the-vidtk-transition has the working loop and its end.
-VIDTK_DIR := vendor/vidtk
-VIDTK_BUILD := $(VIDTK_DIR)/dist/.fdu-built
-# Include directories so adding or removing a file also invalidates the copy npm installs.
-# A first checkout may have no submodule yet; its missing build stamp then starts the build.
-VIDTK_CODE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,src scripts))
-VIDTK_CODE := $(if $(VIDTK_CODE_DIRS),$(shell find $(VIDTK_CODE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/tsconfig*.json)
-VIDTK_RESOURCE_DIRS := $(wildcard $(addprefix $(VIDTK_DIR)/,stage skills schemas docs/guide macos-host/Sources))
-VIDTK_RESOURCES := $(if $(VIDTK_RESOURCE_DIRS),$(shell find $(VIDTK_RESOURCE_DIRS) -print)) $(wildcard $(VIDTK_DIR)/LICENSE* $(VIDTK_DIR)/README* $(VIDTK_DIR)/docs/macos-host.md $(VIDTK_DIR)/macos-host/Package.swift)
-
-$(VIDTK_DIR)/package-lock.json:
-	git submodule update --init $(VIDTK_DIR)
-
-$(VIDTK_DIR)/node_modules/.package-lock.json: $(VIDTK_DIR)/package-lock.json $(wildcard $(VIDTK_DIR)/package.json $(VIDTK_DIR)/.npmrc)
-	cd $(VIDTK_DIR) && $(NPM) ci --ignore-scripts
-
-$(VIDTK_BUILD): $(VIDTK_DIR)/node_modules/.package-lock.json $(VIDTK_CODE)
-	cd $(VIDTK_DIR) && $(NPM) run build && test -f "$$($(NODE) -p 'require("./package.json").bin.vidtk')"
-	@touch "$@"
-
-$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc $(VIDTK_BUILD) $(VIDTK_RESOURCES)
-	$(NPM) ci
+# Development tools, including vidtk's CLI, are installed from the committed npm lockfile.
+$(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
+	$(NPM) ci --ignore-scripts
 
 # Everything CI enforces, in the order that fails fastest.
 check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability demo-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
@@ -365,7 +340,7 @@ golden-observability: $(NODE_INSTALL_STAMP)
 # it, without running anything, and tests the helper. FDU_DEMO_TREES is only expanded
 # there, never read, so a placeholder stands in when it is unset.
 VIDTK := node_modules/.bin/vidtk
-DEMO_SCENARIO ?= scripts/demo/linux.yaml
+DEMO_SCENARIO ?= scripts/demo/readme.yaml
 DEMO_OUT ?= $(HOME)/fdu-demo
 
 demo-check: uv-version $(NODE_INSTALL_STAMP)
@@ -378,7 +353,7 @@ demo-check: uv-version $(NODE_INSTALL_STAMP)
 # The scenario's header names what it needs, and `node_modules/.bin/vidtk doctor` checks
 # the programs. The release build goes first on PATH, wherever cargo puts it.
 demo: release $(NODE_INSTALL_STAMP)
-	PATH="$(CARGO_TARGET)/release:$$PATH" $(VIDTK) make "$(DEMO_SCENARIO)" --out "$(DEMO_OUT)" --gif
+	PATH="$(CARGO_TARGET)/release:$$PATH" $(VIDTK) make "$(DEMO_SCENARIO)" --out "$(DEMO_OUT)" --gif --webp
 
 # Committed test data must not name the machine that recorded it. `tryscript run --update`
 # writes what it saw, so it expands named patterns into literals -- which passes forever
@@ -554,13 +529,8 @@ fix:
 audit:
 	$(CARGO) deny --locked check
 
-# The vendored vidtk's runtime dependencies are already in the root lock and audited with
-# it; its own lock is audited for what it ships. Its development tools (the TypeScript
-# compiler, linters, test runner) are installed only to build it, and their advisories
-# are vidtk's to fix in its own repository, whose CI reports them as a warning.
 npm-audit: $(NODE_INSTALL_STAMP)
 	$(NPM) audit --audit-level=moderate
-	cd $(VIDTK_DIR) && $(NPM) audit --omit=dev --audit-level=moderate
 
 python-concurrency:
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \

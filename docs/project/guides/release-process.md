@@ -332,13 +332,15 @@ A release whose commit declares the demo video also attaches it, as a twelfth fi
 
 ### The Demo Video
 
-The README shows `docs/media/fdu-demo.gif`, fdu on the Linux kernel source, and links it
-to the matching full-resolution video.
-Before publication, a public GitHub attachment can host that recording; the release
-carries it as `fdu-demo.mp4`. The GIF is the only demo file in the repository, because
+The README shows a tracked animated preview from `docs/media/`; the
+[README recording workflow](demo-videos.md#the-readme-preview) keeps it legible and
+credits vidtk. A standalone preview needs no media upload.
+If it links to a full-resolution recording, the link must show that same take.
+Before publication, a public GitHub attachment can host a full-resolution recording; a
+release carries it as `fdu-demo.mp4`. Only the animated preview is tracked, because
 GitHub serves a release asset as a download (`application/octet-stream` with
 `Content-Disposition: attachment`), so an image shown inline cannot come from one.
-The video is never committed.
+The MP4 is never committed.
 Git keeps every committed version for good, and a recording is about 4 MiB (the 0.4.0
 one is 3,784,222 bytes, 3.6 MiB) against a repository of about 30 MiB, so each
 re-recording would grow every clone by about as much again.
@@ -403,40 +405,40 @@ steps print but never take:
   or delete it, keeping the tag, with `gh release delete "v$VERSION" --repo jlevy/fdu`
   (and run step 7 again), and rerun the job.
 
-A README link must open the same recording as its GIF. When main previews an unreleased
-version, link to a public GitHub attachment of the declared video and label the caption
-as a preview. Verify the public attachment’s size and SHA-256 against the declaration.
-Link the GIF to the comment containing that preview; a direct attachment link makes
-GitHub replace the linked image with an inline video player.
+A README link must open the same recording as its animated preview.
+If an unreleased preview links its full-resolution recording, use a public GitHub
+attachment of the declared video and label the caption as a preview.
+Verify the public attachment’s size and SHA-256 against the declaration.
+Link the animated image to the comment containing that preview; a direct attachment link
+makes GitHub replace the linked image with an inline video player.
 After publication, the README may use the matching tagged release asset; use
-`releases/latest/download/fdu-demo.mp4` only while it matches the GIF. A release-notes
-link always uses its own tag, `releases/download/v$VERSION/fdu-demo.mp4`, so it opens
-the video declared with that release.
-Since every release carries its own copy from its draft onward,
+`releases/latest/download/fdu-demo.mp4` only while it matches the animated preview.
+A release-notes link always uses its own tag,
+`releases/download/v$VERSION/fdu-demo.mp4`, so it opens the video declared with that
+release. Since every release carries its own copy from its draft onward,
 `releases/latest/download` keeps working after a release that did not re-record:
 `make release-demo` copies the previous release’s video into the new draft.
 A commit that links the video this way must declare it, and preflight checks that it
 does. It is no registry file: the manifest and `SHA256SUMS` never name it, and no crate
 or wheel carries it.
 
-To re-record the demo, record the scenario
+To replace the MP4 attached to releases, record the Linux scenario
 [`scripts/demo/linux.yaml`](../../../scripts/demo/linux.yaml), whose header names what
 it needs: this repository’s release build and a shallow Linux clone, without its `.git`,
 under `$FDU_DEMO_TREES`, both on an internal disk.
 [vidtk](https://github.com/jlevy/vidtk) records it, and `node_modules/.bin/vidtk doctor`
 checks the programs it drives (asciinema, ffmpeg, and Chrome).
-Until vidtk’s first npm release it is built from the `vendor/vidtk` submodule, a
-transition step that [Demo Videos](demo-videos.md#the-vidtk-transition) describes with
-its working loop and its removal.
 `make demo` builds the release binary and writes the recording outside the checkout, to
 `DEMO_OUT`:
 
 ```shell
-make demo DEMO_OUT=~/fdu-demo
+make demo DEMO_SCENARIO=scripts/demo/linux.yaml DEMO_OUT=~/fdu-demo
 ```
 
-That delivers `~/fdu-demo/linux.mp4` and `~/fdu-demo/linux.gif`. Copy the GIF over
-`docs/media/fdu-demo.gif`, and write the video’s declaration:
+That delivers `~/fdu-demo/linux.mp4`, `~/fdu-demo/linux.gif`, and
+`~/fdu-demo/linux.webp`. Review the WebP at the README’s display width, copy it over
+`docs/media/fdu-demo.webp`, update the README caption, and write the video’s
+declaration:
 
 ```shell
 jq -n --arg sha256 "$(shasum -a 256 ~/fdu-demo/linux.mp4 | cut -d ' ' -f 1)" \

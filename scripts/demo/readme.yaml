@@ -1,0 +1,31 @@
+# A compact README recording of real directory, file-type, and code reports.
+# Needs fdu on PATH (the public release for the README) and CPython v3.12.12:
+#   git clone --depth 1 --branch v3.12.12 https://github.com/python/cpython "$FDU_DEMO_TREES/cpython"
+# For a development check, use the release directory reported by Cargo. Keep inputs on
+# the task's approved scratch volume; this recording demonstrates reports, not a speed benchmark.
+title: "fdu: explore the CPython source tree"
+terminal: { cols: 112, rows: 32, font_size: 16 }
+typing: { seed: 11 }
+video: { margin: 0 }
+cwd: $FDU_DEMO_TREES
+pass_env: [XDG_CACHE_HOME]
+# Warm filesystem metadata before filming, then start with fdu's own cache empty.
+setup:
+  - fdu cpython --cache off > /dev/null
+  - fdu cpython --cache-clear
+steps:
+  - label: directory usage
+    run: fdu cpython --depth 1 --limit 8
+    hold: 4
+  - label: file types
+    clear: true
+    run: fdu cpython --view extensions --limit 7
+    hold: 4
+  - label: code analysis
+    clear: true
+    run: fdu cpython --analyze code --view languages --limit 7
+    hold: 5
+  - label: cached analysis
+    clear: true
+    run: fdu cpython --analyze code --view languages --limit 7
+    hold: 4
