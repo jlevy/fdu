@@ -1,0 +1,418 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Draft FDU graph export",
+  "description": "Permissive structural contract for a standalone graph document.",
+  "$ref": "#/$defs/document",
+  "$defs": {
+    "key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "inventory": {
+      "type": "object",
+      "required": [
+        "roots",
+        "revision",
+        "scope",
+        "producers"
+      ],
+      "properties": {
+        "roots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "label"
+            ],
+            "properties": {
+              "key": {
+                "$ref": "#/$defs/key"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "revision": {
+          "$ref": "#/$defs/key"
+        },
+        "scope": {
+          "type": "object"
+        },
+        "producers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/key"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "key",
+            "kind",
+            "root",
+            "path",
+            "parent"
+          ],
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/key"
+            },
+            "kind": {
+              "enum": [
+                "dir",
+                "file"
+              ]
+            },
+            "root": {
+              "$ref": "#/$defs/key"
+            },
+            "path": {
+              "type": "string"
+            },
+            "path_raw": {
+              "type": "object",
+              "required": [
+                "encoding",
+                "hex"
+              ],
+              "properties": {
+                "encoding": {
+                  "enum": [
+                    "unix-bytes",
+                    "windows-wtf16le"
+                  ]
+                },
+                "hex": {
+                  "type": "string",
+                  "pattern": "^([0-9a-f]{2})+$"
+                }
+              },
+              "if": {
+                "properties": {
+                  "encoding": {
+                    "const": "windows-wtf16le"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "hex": {
+                    "pattern": "^([0-9a-f]{4})+$"
+                  }
+                }
+              }
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coverage": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "producer",
+                  "outcome"
+                ],
+                "properties": {
+                  "producer": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "outcome": {
+                    "enum": [
+                      "complete",
+                      "truncated",
+                      "capped",
+                      "unreliable",
+                      "unsupported",
+                      "unread"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "key",
+            "kind",
+            "file",
+            "parent",
+            "entity_kind",
+            "name",
+            "producer"
+          ],
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/key"
+            },
+            "kind": {
+              "const": "entity"
+            },
+            "file": {
+              "$ref": "#/$defs/key"
+            },
+            "parent": {
+              "$ref": "#/$defs/key"
+            },
+            "entity_kind": {
+              "$ref": "#/$defs/key"
+            },
+            "name": {
+              "type": "string"
+            },
+            "producer": {
+              "$ref": "#/$defs/key"
+            }
+          }
+        }
+      ]
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "from",
+        "kind",
+        "text",
+        "resolution",
+        "producer"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/key"
+        },
+        "to": {
+          "$ref": "#/$defs/key"
+        },
+        "kind": {
+          "$ref": "#/$defs/key"
+        },
+        "text": {
+          "type": "string"
+        },
+        "resolution": {
+          "enum": [
+            "resolved",
+            "ambiguous",
+            "external",
+            "unresolved",
+            "budget_exhausted"
+          ]
+        },
+        "target_omitted": {
+          "type": "boolean"
+        },
+        "producer": {
+          "$ref": "#/$defs/key"
+        }
+      },
+      "if": {
+        "required": [
+          "resolution"
+        ],
+        "properties": {
+          "resolution": {
+            "const": "resolved"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "to"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "to"
+          ]
+        }
+      }
+    },
+    "nonnegative": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "complete",
+        "nodes",
+        "edges",
+        "coverage"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "nodes": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "edges": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "coverage": {
+          "type": "object",
+          "required": [
+            "unread_files",
+            "unsupported_files",
+            "truncated_files",
+            "capped_files",
+            "unreliable_files"
+          ],
+          "properties": {
+            "unread_files": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "unsupported_files": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "truncated_files": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "capped_files": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "unreliable_files": {
+              "$ref": "#/$defs/nonnegative"
+            }
+          }
+        }
+      }
+    },
+    "document": {
+      "type": "object",
+      "required": [
+        "schema",
+        "inventory",
+        "nodes",
+        "edges",
+        "summary"
+      ],
+      "properties": {
+        "schema": {
+          "const": "fdu.graph/1"
+        },
+        "inventory": {
+          "$ref": "#/$defs/inventory"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          }
+        },
+        "summary": {
+          "$ref": "#/$defs/summary"
+        }
+      },
+      "not": {
+        "required": [
+          "record"
+        ]
+      }
+    },
+    "record": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "record",
+            "schema",
+            "inventory"
+          ],
+          "properties": {
+            "record": {
+              "const": "header"
+            },
+            "schema": {
+              "const": "fdu.graph/1"
+            },
+            "inventory": {
+              "$ref": "#/$defs/inventory"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "record",
+            "node"
+          ],
+          "properties": {
+            "record": {
+              "const": "node"
+            },
+            "node": {
+              "$ref": "#/$defs/node"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "record",
+            "edge"
+          ],
+          "properties": {
+            "record": {
+              "const": "edge"
+            },
+            "edge": {
+              "$ref": "#/$defs/edge"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "record",
+            "summary"
+          ],
+          "properties": {
+            "record": {
+              "const": "summary"
+            },
+            "summary": {
+              "$ref": "#/$defs/summary"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
