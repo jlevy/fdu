@@ -1,6 +1,6 @@
 use super::{
-    LINE_WINDOW_BYTES, UTF8_BOM, assert_python_splits, assert_same_lines, python, recorded_by_line,
-    streaming_by_line,
+    LINE_WINDOW_BYTES, LexicalContext, UTF8_BOM, assert_python_splits, assert_same_lines, python,
+    recorded_by_line, streaming_by_line,
 };
 
 fn assert_python_boundaries(parts: &[(&[u8], Option<python::Boundary>)]) {
@@ -221,5 +221,106 @@ fn python_continued_short_literals_preserve_quotes_and_code_counts() {
                 parts.iter().flat_map(|&(bytes, _)| bytes.iter().copied()).collect();
             assert_python_splits(&source, b"cc#");
         }
+    }
+}
+
+fn assert_python_newline_splits(parts: &[(&[u8], Option<python::NewlineMode>)]) {
+    let mut source = Vec::new();
+    let mut expected = Vec::new();
+    let mut expected_endings = Vec::new();
+    for &(bytes, mode) in parts {
+        let start = source.len();
+        source.extend_from_slice(bytes);
+        if let Some(mode) = mode {
+            expected.push((mode, start));
+            expected_endings.extend(start..source.len());
+        }
+    }
+    for split in 0..=source.len() {
+        let chunks = [&source[..split], &source[split..]];
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let (empty, _) = streaming_by_line("python", window, &chunks);
+            let (observed, sink) = recorded_by_line("python", window, &chunks);
+            let label = format!("Python physical newlines: split {split}, window {window}");
+            assert_eq!(sink.source, source, "{label}");
+            assert_eq!(sink.python_newlines, expected, "{label}");
+            let endings: Vec<_> = sink
+                .fragments
+                .iter()
+                .filter(|(context, _)| *context == LexicalContext::LineEnding)
+                .flat_map(|(_, span)| span.clone())
+                .collect();
+            assert_eq!(endings, expected_endings, "{label}");
+            assert_same_lines(&observed, &empty, &label);
+        }
+    }
+}
+
+#[test]
+fn python_physical_newlines_preserve_modes_and_original_byte_offsets() {
+    use python::NewlineMode::{Code, FormatText, FormattedText, OrdinaryLiteral, Replacement};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        assert_python_newline_splits(&[
+            (UTF8_BOM, None),
+            ("café = 1".as_bytes(), None),
+            (ending, Some(Code)),
+            (b"# comment", None),
+            (ending, Some(Code)),
+            (ending, Some(Code)),
+            (b"text = 'before\\", None),
+            (ending, Some(OrdinaryLiteral)),
+            (b"# still literal'", None),
+            (ending, Some(Code)),
+            (b"triple = '''before", None),
+            (ending, Some(OrdinaryLiteral)),
+            (b"after'''", None),
+            (ending, Some(Code)),
+            (b"message = f'''outer", None),
+            (ending, Some(FormattedText)),
+            (b"{(", None),
+            (ending, Some(Replacement)),
+            (b"f'''inner", None),
+            (ending, Some(FormattedText)),
+            (b"{'before\\", None),
+            (ending, Some(OrdinaryLiteral)),
+            (b"after'}'''", None),
+            (ending, Some(Replacement)),
+            (b"):", None),
+            (ending, Some(FormatText)),
+            (b">{width}", None),
+            (ending, Some(FormatText)),
+            (b"} tail'''", None),
+            (ending, Some(Code)),
+            (b"eof = 1", None),
+        ]);
+    }
+    for source in [b"".as_slice(), UTF8_BOM, b"'not closed", b"f'not closed"] {
+        assert_python_newline_splits(&[(source, None)]);
+    }
+}
+
+#[test]
+fn python_physical_newlines_precede_quote_and_format_recovery() {
+    use python::NewlineMode::{
+        Code, FormatText, FormattedText, Opaque, OrdinaryLiteral, Replacement,
+    };
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        assert_python_newline_splits(&[
+            (b"'not closed", None),
+            (ending, Some(OrdinaryLiteral)),
+            (b"after = 1", None),
+            (ending, Some(Code)),
+            (b"f\"{value:fmt", None),
+            (ending, Some(FormatText)),
+            (b"# field comment", None),
+            (ending, Some(Replacement)),
+            (b"}\"", None),
+            (ending, Some(Code)),
+            (b"f'not closed", None),
+            (ending, Some(FormattedText)),
+            (b"opaque", None),
+            (ending, Some(Opaque)),
+            (b"unterminated tail", None),
+        ]);
     }
 }

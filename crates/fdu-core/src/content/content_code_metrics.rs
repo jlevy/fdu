@@ -45,6 +45,13 @@ trait ClassifierSink {
     /// independent recovery before they can confirm new literals.
     fn python_boundary(&mut self, _boundary: python::Boundary, _width: usize) {}
 
+    /// A physical Python newline at the next byte offset, after its line body was
+    /// classified and before line-end recovery changes the lexical mode. The original
+    /// CR/LF fragments follow exactly once. A CRLF pair gets one announcement,
+    /// and EOF leaves synthetic line closure to the consumer. After a reported
+    /// loss, a consumer still needs to establish recovery independently.
+    fn python_newline(&mut self, _mode: python::NewlineMode) {}
+
     /// Subsequent context is opaque; an observer may retain only independently
     /// confirmed prefix facts. Counts on malformed input remain best effort.
     fn context_lost(&mut self);
@@ -466,6 +473,17 @@ impl<S: ClassifierSink> CodeMachine<S> {
 
     fn finish_line(&mut self, has_line_ending: bool) {
         self.scan(true);
+        if S::ENABLED && has_line_ending && self.syntax.language == Language::Python {
+            let mode = match &self.state {
+                State::Normal => python::NewlineMode::Code,
+                State::Quoted { .. } | State::TripleQuoted { .. } => {
+                    python::NewlineMode::OrdinaryLiteral
+                }
+                State::Python(python) => python.newline_mode(),
+                _ => python::NewlineMode::Opaque,
+            };
+            self.sink.python_newline(mode);
+        }
         let ends_with_backslash = self.window.last().copied().or(self.last_dropped) == Some(b'\\');
         if self.syntax.language == Language::C
             && self.line.c_string_opened
@@ -2394,6 +2412,7 @@ mod tests {
         source: Vec<u8>,
         fragments: Vec<(LexicalContext, std::ops::Range<usize>)>,
         python_boundaries: Vec<(python::Boundary, std::ops::Range<usize>)>,
+        python_newlines: Vec<(python::NewlineMode, usize)>,
         lost_contexts: usize,
     }
 
@@ -2423,6 +2442,10 @@ mod tests {
         fn python_boundary(&mut self, boundary: python::Boundary, width: usize) {
             let start = self.source.len();
             self.python_boundaries.push((boundary, start..start + width));
+        }
+
+        fn python_newline(&mut self, mode: python::NewlineMode) {
+            self.python_newlines.push((mode, self.source.len()));
         }
     }
 
