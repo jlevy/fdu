@@ -266,7 +266,7 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
                 self.emit(Kind::Operator(Operator::new(b'.')), start + 1..offset);
             }
             Pending::Operator { start, spelling } => {
-                self.emit(Kind::Operator(spelling), start..offset)
+                self.emit(Kind::Operator(spelling), start..offset);
             }
         }
     }
@@ -357,7 +357,7 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                 self.formatted += 1;
             }
             Boundary::LiteralStart(kind) => {
-                self.ordinary = Some(Ordinary { start: span.start, kind })
+                self.ordinary = Some(Ordinary { start: span.start, kind });
             }
             Boundary::LiteralEnd => {
                 if let Some(ordinary) = self.ordinary.take() {
