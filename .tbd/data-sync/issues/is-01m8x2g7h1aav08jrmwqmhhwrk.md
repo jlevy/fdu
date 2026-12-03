@@ -5,7 +5,7 @@ title: Write the four scanners’ first golden fixture expectations
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,11 @@ parent_id: is-01m8qbdg4t3baejwn1a0g76sem
 hold: null
 hold_until: null
 created_at: 2026-12-03T04:27:17.406Z
-updated_at: 2026-12-03T04:30:17.163Z
+updated_at: 2026-12-03T04:46:58.408Z
 started_at: 2026-12-03T04:30:17.162Z
 ---
 Before freezing the shared scanner contract, hand-classify tier 1 fixtures for Python, TypeScript and JavaScript, Rust, and Lean. Establish definition spans, kinds, parentage, overload/repeated-binding semantics, lexical hazards and bounded outcomes. Mark scanner expectations pending until an implementation passes them.
+
+## Notes
+
+First four-language seed in draft #259. Four handwritten sources and snapshots cover 19 entities, geometry, parentage and selected exclusions; AST evidence for Python and TypeScript, pinned Rust syntax check, manual Lean review. Astra cleared this seed. Keep open for explicit lexical hazards, bounded outcomes and separate JavaScript coverage required for the framework decision.
