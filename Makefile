@@ -580,6 +580,7 @@ test-graph-export:
 test-structure-fixtures:
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/expectations/verify_expectations.py --self-test
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py
+	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_accuracy_identity.py
 
 # pytest imports the editable install, whose compiled half uv rebuilds only when a cache
 # key changes -- by default Python metadata files, never the Rust. A reused .venv then
