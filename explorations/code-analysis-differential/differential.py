@@ -1296,7 +1296,7 @@ def test_comparison_gate() -> None:
         corpus.mkdir()
         source = corpus / "x.rs"
         original = "//!\n" * 60
-        source.write_text(original, encoding="utf-8")
+        write_text_atomic(source, original)
         manifest_path = out / "manifest.json"
         firstdiff_path = out / "firstdiff-tokei.tsv"
 
@@ -1380,20 +1380,20 @@ def test_comparison_gate() -> None:
             assert "fresh output directory" in str(error), error
         else:
             raise AssertionError("collect accepted a reused directory")
-        source.write_text(original + "\n", encoding="utf-8")
+        write_text_atomic(source, original + "\n")
         check(1, "corpus differs")
-        source.write_text(original, encoding="utf-8")
+        write_text_atomic(source, original)
         attributed("older-collection", "doc-comment-markdown")
         check(1, "does not belong to this collection")
         attributed(collection, "doc-comment-markdown")
-        (out / "tokei.json").write_text("{}", encoding="utf-8")
+        write_text_atomic(out / "tokei.json", "{}")
         check(1, "differs from the collected report")
 
         for path, language, kind, raw, fdu_class, tool_class, cls in (
             ("crlf.rs", "rust", "tokei", b"//!\r\n", "comment", "blank", "doc-comment-markdown"),
             ("page.c", "c", "scc", b"\f\n", "blank", "code", "form-feed"),
         ):
-            (corpus / path).write_bytes(raw)
+            write_bytes_atomic(corpus / path, raw)
             text = _cell(raw[:-1].decode())
             values = (path, language, "1", fdu_class, tool_class, "1", cls, text, text)
             lines = (f"collection\t{collection}", "\t".join(FIRSTDIFF_FIELDS), "\t".join(values))

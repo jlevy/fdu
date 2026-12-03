@@ -4682,11 +4682,20 @@ fn root_file_rows(
         let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
         let mut measures = count_members(index, held, measuring, members, paths);
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
-            // A list row's own ignored state does not bound what it counts; a file of
-            // unknown state below it makes its unignored part unknown. Empty counts
-            // still need observed controls before their unignored part is known.
-            row.measures =
-                measures.finish(&row.path, index.observes_controls(), row.kind == EntryKind::Dir);
+            // A directory's own ignored state does not describe the files beneath
+            // it. Use the same selected or unfiltered control coverage as a tree row.
+            let directory = row.kind == EntryKind::Dir;
+            let known = if directory {
+                match walked {
+                    Some(walked) => index
+                        .lookup(&row.path)
+                        .is_some_and(|id| walked.summary_of(id).ignored.is_some()),
+                    None => index.ignored_classification_complete_below(&row.path),
+                }
+            } else {
+                row.ignored.is_some()
+            };
+            row.measures = measures.finish(&row.path, known, directory);
         }
     }
     (rows, total)
@@ -9438,7 +9447,13 @@ mod tests {
             &mut index,
             crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
         );
-        let mut request = query(&[ViewSpec::List, ViewSpec::Tree], Selection::default());
+        let mut request = query(
+            &[ViewSpec::List, ViewSpec::Tree],
+            Selection {
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                ..Selection::default()
+            },
+        );
         request.format = crate::report_format::Format::Json;
         let answer = run(&index, &request);
         let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
@@ -9454,6 +9469,45 @@ mod tests {
             assert_eq!(row.metrics(), node.metrics());
             assert_eq!(row.estimates(), node.estimates());
         }
+    }
+
+    #[test]
+    fn empty_directories_in_refused_control_scopes_agree_across_views() {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir(root.path().join("empty")).expect("empty directory");
+        fs::write(root.path().join(".gitignore"), "*.rs\n").expect("control");
+        let config = crate::ScanConfig {
+            control_limits: crate::control::ControlLimits {
+                line_limit: Some(1),
+                ..crate::control::ControlLimits::default()
+            },
+            ..crate::ScanConfig::default()
+        };
+        let (mut index, _) = crate::scan::scan_into_index(root.path(), &config).expect("scan");
+        let path = Path::new("empty");
+        assert!(!index.ignored_classification_complete_below(path));
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+
+        let mut request = query(
+            &[ViewSpec::List, ViewSpec::Tree],
+            Selection {
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                ..Selection::default()
+            },
+        );
+        request.format = crate::report_format::Format::Json;
+        let answer = run(&index, &request);
+        let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
+        let Section::Tree { root: Some(tree), .. } = &answer.sections[1] else { panic!("tree") };
+        let row = rows.iter().find(|row| row.path == path).expect("directory row");
+        let node = nodes(tree).into_iter().find(|node| node.path == path).expect("directory node");
+        let measures = row.metrics().expect("directory metrics");
+        assert_eq!(measures.all.files, 0);
+        assert!(measures.unignored.is_none());
+        assert_eq!(node.metrics(), Some(measures));
     }
 
     #[test]
