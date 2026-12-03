@@ -3,9 +3,9 @@ type: is
 id: is-01m8z3h6jdt5rved6by8mnfgdh
 title: Replay the bounded prototype on pinned JavaScript and TypeScript source
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -13,9 +13,14 @@ dependencies: []
 parent_id: is-01m8s31xnyv4k0d8tybz9ytyk4
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-03T23:23:46.633Z
-updated_at: 2026-12-03T23:23:52.679Z
+updated_at: 2026-12-03T23:23:56.791Z
 started_at: 2026-12-03T23:23:52.678Z
+closed_at: 2026-12-03T23:23:56.790Z
+close_reason: The existing exact prototype matched its supported Oxc projection on both pinned real project samples. Production coverage stays open.
+resolution: null
+duplicate_of: null
 ---
 The existing prebuilt Rust probe at e00d59826adcc67d7f8cfa5379ffae6fc4af925e matched independent Oxc 0.95.0 projections over its supported event vocabulary on both real project samples. The attested executable SHA-256 is 8294d5e3b8f13521940268407ac5afdc99bbcc03668829866696e047efec44c9. The existing 8 TSX comparison inputs, 9 drift rejections, and 14 explicit failures passed first.
 
