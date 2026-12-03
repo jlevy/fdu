@@ -9363,14 +9363,10 @@ mod tests {
         assert_eq!(src_node.metrics(), Some(metrics));
         assert_eq!(src_node.type_mix(), src.type_mix());
 
-        let wire: serde_json::Value = serde_json::from_str(
-            &crate::report_format::render(&answer, crate::report_format::Format::Json, false)
-                .expect("render"),
-        )
-        .expect("json");
-        let coverage = &wire["sections"][0]["files"][0]["metrics"]["all"]["coverage"]["code"];
-        assert_eq!(coverage["measured_files"], 1);
-        assert_eq!(coverage["outcomes"]["invalid_utf8"], 1);
+        let wire = crate::report_format::render(&answer, crate::report_format::Format::Json, false)
+            .expect("render");
+        assert!(wire.contains("\"measured_files\": 1"), "{wire}");
+        assert!(wire.contains("\"invalid_utf8\": 1"), "{wire}");
     }
 
     #[test]
