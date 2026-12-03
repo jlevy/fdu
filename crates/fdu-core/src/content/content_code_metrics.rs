@@ -434,10 +434,11 @@ impl<S: ClassifierSink> CodeMachine<S> {
         } else if bom_only && S::ENABLED {
             self.sink.fragment(LexicalContext::Bom, &self.window);
         }
-        if let State::Python(python) = &mut self.state {
-            if python.finish_input() && S::ENABLED {
-                self.sink.context_lost();
-            }
+        if let State::Python(python) = &mut self.state
+            && python.finish_input()
+            && S::ENABLED
+        {
+            self.sink.context_lost();
         }
     }
 
@@ -2547,8 +2548,8 @@ mod tests {
         }
     }
 
-    /// These sources were parsed and tokenized by CPython 3.12.13. Its STRING and
-    /// FSTRING_MIDDLE spans contain the apparent comments; its COMMENT tokens identify
+    /// These sources were parsed and tokenized by `CPython` 3.12.13. Its `STRING` and
+    /// `FSTRING_MIDDLE` spans contain the apparent comments. Its `COMMENT` tokens identify
     /// the genuine expression comments. The frozen version-4 oracle predates PEP 701
     /// handling, so these intentionally use hand-classified expectations (fdu-ti1n).
     #[test]
