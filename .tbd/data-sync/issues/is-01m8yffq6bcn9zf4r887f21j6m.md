@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,11 +16,11 @@ parent_id: is-01m8x2g7xndnecanw9j1yazjq7
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-03T17:39:23.545Z
+updated_at: 2026-12-03T17:49:48.278Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
 
 ## Notes
 
-Prepared the preregistered source-only FDU archive at 6973c3e4c8545b05bee536f44f5ba91fd32bd595. The tree baseline observed 1307 files, 226 directories and 42944094 apparent file bytes, engine digest 5ad17797cf38a5ce26bf772eaa01c452cd190a0d50ec7ffd0e8bf90f0ada454c. The retained baseline JSON SHA-256 is 82577f6f529428feb9483650d1d758ff4bbda2b3f037fb845e6e6ae84b56b16d. No timed samples. Build immutable release probes only after the comparison has exact source pins, then drain local gates and run the registered job matrix.
+Preregistered corpus fdu-6973c3e4 has 1307 files, 226 directories, 42944094 bytes, engine digest 5ad17797cf38a5ce26bf772eaa01c452cd190a0d50ec7ffd0e8bf90f0ada454c and baseline JSON SHA-256 82577f6f529428feb9483650d1d758ff4bbda2b3f037fb845e6e6ae84b56b16d. Before taking any samples, built immutable release probes with rustc 1.100.0 aarch64-apple-darwin: control 6973c3e4 at SHA-256 27b8d9bbe0f1463d2414a03797725b5f22d9896ea35c02ec366c913d439f9221 and candidate #269 6de5a87e at SHA-256 a773297352de9d465affe62140c3a4f3edc4b25d26a62b33fc54e060ed25d789. Claim-grade manifest f4008c269561876a647458f844005faf50558c988b0d4ad557bbcd146cbb456f captures clean pins/lockfile/build argument and AC, normal thermal, solid-state APFS. Only the lexer Rust diff affects the probes. Both builds have completed before sampling.
