@@ -5,7 +5,7 @@ title: "Plan: code structure from fdu-owned scanners (design review)"
 kind: task
 status: in_progress
 priority: 2
-version: 21
+version: 22
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -24,7 +24,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:38.507Z
-updated_at: 2026-12-02T23:54:02.906Z
+updated_at: 2026-12-03T00:24:29.604Z
 started_at: 2026-12-02T07:37:17.923Z
 ---
 The plan is docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, landed as a Draft by PR #229 (the base of stack 240). Close this bead when the external design review approves the plan, after its open questions are answered or deferred in the plan itself, in a small change of its own that marks the plan approved; #229 does not close it. Until then, layer 4 and above (from fdu-7osi) do not start; phase 1 work that needs nothing from the review (fdu-e1nf, fdu-l3eo, fdu-mla0, fdu-ew7q) may. The review waits on nothing else: the harness (fdu-mxr2) grades scanners that come after it, the cache work (fdu-mla0) is a prerequisite of fdu-7osi rather than of the review, and the semantic-join spikes (fdu-q4hv, fdu-3nno) no longer gate the schema, since the plan fixes the key, positions, and edge granularity from the scanners' own output (research recommendation 4 is superseded).
@@ -56,3 +56,5 @@ Expanded the published guided reviews for all five PRs in stack 240. The top PR 
 PR #229 at 68ee6b33 adds the Decision Register. Tentative scope: fixed versioned scanner caps, four direct relationship kinds, explicit structure opt-in, and a shared graph for one-shot reports and retained Python indexes. Open decisions have evidence gates and tracking beads for contract approval, CPython/Mathlib caps and sidecar granularity, accuracy and CPU budget, Q16 and graph admission, link work and configuration support, and live opened-root serving. The row-metric questions remain in #247. Node 24 with oxc-parser 0.95.0 passed the reproducible TSX fixture, including the UTF-16 to UTF-8 span conversion, and rejected four deliberate mutations. This prepares the oracle side of the prototype gate. Keep this review bead open for explicit disposition and scanner comparison.
 
 The stack now includes main through #253. The only manual merge resolution kept the new fdu-core quick start and placed the Lean SLOC mention under content analysis. The decision register is on #229 at e8c35fb0 and in the stack review at #247 at 8a063562. CI runs on all five PRs, and #239 and #241 also run the full path-independence workflows. Release and scanner disposition are independent.
+
+Independent Astra max design passes are published in PR #229 review E and PR #247 review B. The graph schema roots, staged preset normalization and complete Windows path units were repaired in #247 and rechecked. Open before scanner work: shared row/export inventory keys and pin identity (fdu-02p2), explicit coverage and freshness (fdu-knnm), and deterministic producer ownership (fdu-jx8n), plus #229’s target resolution and evidence qualifications. The verified six-PR guide is carried by PR #247 in GitHub native stack 240.

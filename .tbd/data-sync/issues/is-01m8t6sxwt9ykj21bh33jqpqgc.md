@@ -5,7 +5,7 @@ title: "Finish the code-analysis differential: record runs on fdu, Metabrowser, 
 kind: task
 status: in_progress
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: claude-code@spud10.local
 labels:
@@ -22,7 +22,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-02T01:44:46.233Z
-updated_at: 2026-12-03T00:04:32.200Z
+updated_at: 2026-12-03T00:24:30.887Z
 started_at: 2026-12-02T01:54:48.651Z
 ---
 Continue branch claude/structure-e2e-differential (stacked on #241). The runbook (docs/project/guides/code-analysis-differential-runbook.md), script (explorations/code-analysis-differential/differential.py, --self-test passes, ruff clean), and a smoke run on tbd with a dirty dev build are committed; no recorded run exists. Remaining steps, in order:
@@ -34,3 +34,7 @@ Continue branch claude/structure-e2e-differential (stacked on #241). The runbook
 6. cache subcommand on every corpus (both arms; second cached run must report content tier revalidated; --analyze=all must leave the code section unchanged). python subcommand on at least one corpus via make parity-venv's crates/fdu-py/.venv-parity.
 7. Replace the smoke run in docs/project/research/evidence/code-analysis-differential-2026-12-01.md with recorded tables, class counts and examples, margins met/missed; fill in the runbook's Last Recorded Run and drop its draft status; confirm or revise the proposed margins (code 2%, comment/blank 5%, floor 10 lines).
 8. Optional: wire --self-test or a unittest into CI (Makefile and ci.yml), since only ruff covers the script today. make docs-format, push, update the PR and its guided review.
+
+## Notes
+
+Hardened hosted run 47000814615 used fdu e6860606 across 14,269 tracked files. FDU, tbd and Mathlib passed attributed comparisons. All 40 cache checks passed and installed-wheel and CLI counts matched across 16 FDU languages. Metabrowser still has comment and blank discrepancies in the four known vendored Mermaid JavaScript files (fdu-x189). The follow-on 3d0e07a7 changed only writes in the self-test fixtures and passes the atomic-write check and Python 3.12 and 3.14 self-tests.
