@@ -1,0 +1,28 @@
+---
+type: is
+id: is-01m8ywy0f7zvxjfchx1pqe49xt
+title: Preserve Python short strings across escaped physical newlines
+kind: bug
+status: open
+priority: 2
+version: 2
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+labels:
+  - structure
+dependencies:
+  - type: blocks
+    target: is-01m8yffqk35b52fx94drgjgccw
+parent_id: is-01m8yffqk35b52fx94drgjgccw
+created_at: 2026-12-03T21:28:26.342Z
+updated_at: 2026-12-03T21:28:27.315Z
+---
+A valid short Python string with a backslash followed by a physical newline stays in string context. CPython 3.12.13 parses and tokenizes the following as one string and reports no comment token.
+
+```python
+part = 'continued\
+# literal'
+```
+
+The verified FDU code-analyzer-v5 CLI currently reports two physical lines, one code line, and one comment line. The shared classifier drops the ordinary short-quote mode at the physical newline. The initial lexer-boundary observer records a quote-context loss for this case, so structure can avoid asserting later statements from uncertain context.
+
+Preserve the ordinary Python short-string mode across a continued LF, CRLF, or lone CR. Verify escapes, matching quotes, raw and bytes prefixes, real comments after the close, a dangling final backslash, byte splits and bounded source windows. Confirm the physical/code/comment counts in the CLI and the original literal spans in both the lexer and CPython. Decide the code analyzer identity based on changed counts and selective cache invalidation, then sync any affected report assertions and release notes.
