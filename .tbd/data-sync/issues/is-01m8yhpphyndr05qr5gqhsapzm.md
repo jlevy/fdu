@@ -3,9 +3,9 @@ type: is
 id: is-01m8yhpphyndr05qr5gqhsapzm
 title: Preserve Python lexical context in same-quote f-string fields
 kind: bug
-status: in_progress
+status: closed
 priority: 2
-version: 8
+version: 10
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,10 +18,10 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-03T18:12:12.477Z
-updated_at: 2026-12-03T19:28:04.363Z
+updated_at: 2026-12-03T19:50:36.862Z
 started_at: 2026-12-03T18:13:43.498Z
-closed_at: null
-close_reason: null
+closed_at: 2026-12-03T19:50:36.861Z
+close_reason: "Corrected the repository self-check and verified it on the reviewed #273 commit and integrated stack. All 21 hosted CI jobs passed on the corrected #273."
 resolution: null
 duplicate_of: null
 ---
@@ -47,3 +47,7 @@ https://github.com/jlevy/fdu/actions/runs/47178256784
 https://github.com/jlevy/fdu/pull/273#issuecomment-7388818846
 
 Reopened: The full local handoff gate found a stale code analyzer version in content-selfcheck.
+
+The full local run initially found a stale version-4 assertion in the repository self-check. The only change from the prior reviewed #273 head updates that assertion. On a9fe252ed6607dd5a9557d60df03640eaa746d54, make content-selfcheck passed on 1,310 tracked files, all 21 hosted CI jobs succeeded, and Astra confirmed the assertion matches production. On the integrated 9a1e8795 tip, the same self-check, all 275 CLI goldens, and the Rust core test suite passed. This closes the f-string correctness fix; production scanner events remain tracked in fdu-og5l.
+https://github.com/jlevy/fdu/actions/runs/47185514241
+https://github.com/jlevy/fdu/pull/273#issuecomment-7389829627
