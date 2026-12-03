@@ -1840,8 +1840,8 @@ The full export is a separate request over the same index.
 `fdu extract` is a candidate spelling.
 Test a directory named `extract` before choosing the command or flag.
 Rust and Python can request the same result from a retained index.
-The export uses the inventory’s root-relative file keys and records the scope and
-revision that supplied its facts.
+The export uses the inventory’s root-relative file keys and carries the
+[shared capture](#shared-capture-and-file-identity) that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
 The graph’s separate output contract can evolve independently of report rows.
 
@@ -1909,6 +1909,93 @@ Verify that the report’s function total matches the extracted graph where cove
 complete and both requests select the same population.
 Changing an extractor version should refresh its records and affected consumers while
 preserving unrelated metric caches.
+
+#### Shared Capture and File Identity
+
+An exact join between a report row and a bulk graph fact needs two identifiers.
+A file key identifies a path under a requested root.
+A capture token establishes that both readers used the same immutable metadata, content
+records, and evidence.
+Passing around a file key alone would let a client join facts from before and after a
+file changed.
+
+The proposed contract (`fdu-02p2`) uses one root manifest for both readers.
+Assign `r0`, `r1`, and so on by sorting the validated canonical roots by their
+platform-tagged native path encoding.
+Map each position in the report’s root order to its manifest key.
+Display labels stay independent of identity.
+Reordering the same set of roots preserves their keys.
+Adding or removing a root can change the manifest’s ordinals.
+
+Use `f:<root-key>:<encoding>:<hex>` for files and `d:<root-key>:<encoding>:<hex>` for
+directories. The payload comes from the report’s existing lossless root-relative path.
+Use `b` with `path_raw.encoding=unix-bytes`, `w` with
+`path_raw.encoding=windows-wtf16le`, or `u` with UTF-8 bytes when there is no
+`path_raw`. Use lowercase hex.
+Preserve the existing path’s separators, case, and normalization.
+A root has an empty relative path.
+These keys describe paths, so replacing a file at the same path preserves its key and
+renaming it changes the key.
+
+Allocate a namespaced opaque `snapshot` token for each prepared capture.
+The token carries no path, clock, or data digest.
+The two readers hold the same captured state including the metadata, admitted content,
+effective analyzer inputs, and coverage.
+Hydrating content in an open index can change the captured answer without advancing the
+[metadata clock](../../architecture/fdu-engine-architecture.md#content-index-and-sidecar).
+The next preparation must get a new token while the existing capture keeps its previous
+facts. Independent preparation, including two CLI invocations, does not provide a shared
+token. Use an existing immutable snapshot lifetime if it can pin the required derived
+state. Test the lifetime and incremental writer together before choosing an API that can
+hold state across slow output.
+
+Equal tokens and file keys permit an exact fact join.
+An aggregate comparison also requires an equal normalized population, time reference,
+and relevant analyzer selection.
+The request model supplies these values to both consumers.
+Preview admission may suppress rows without changing which files contribute to totals.
+
+#### Export Coverage and Freshness
+
+The proposed contract (`fdu-knnm`) uses the capture’s normalized request, tree status,
+report provenance and per-tier freshness, and ignore-control evidence.
+Keep the shared status and provenance models and the bounds on retained operational
+issues. Remap root references through the manifest.
+The export reports its unit and link coverage in addition to the captured inventory
+evidence.
+
+For each selected file, the requested unit defines whether that file is applicable and
+whether an applicable result is supported.
+An unsupported source dialect contributes a visible unsupported outcome for a requested
+graph unit. A file outside a unit’s applicable population is explicitly accounted for as
+inapplicable. Metadata-only extraction requests no content unit.
+Carry the effective producer identities, including declared inputs, and the applicable
+analyzer qualification separately.
+
+A terminal summary establishes that the writer reached the end.
+Its `complete` value requires complete requested inventory and control evidence,
+complete applicable requested unit outcomes, and no dropped requested graph payload or
+link work. An unsupported applicable dialect, a cap, or an inaccessible directory can
+therefore produce a complete stream with partial evidence.
+Unseen files from a directory that could not be listed have an unknown count even when
+zero known files failed to open.
+A stale capture can supply complete evidence about its earlier state.
+A fresh capture can have partial evidence.
+Neither freshness nor completeness establishes accuracy against an oracle.
+
+| Acceptance case | Required result |
+| --- | --- |
+| Reverse two roots containing the same relative file path | Change their report positions and preserve their distinct file keys. |
+| Render paths with lossy-display collisions, a literal POSIX backslash, and a Windows unpaired surrogate | Keep the original native identities distinct through both readers. |
+| Hydrate content without a metadata commit and prepare again | The original capture stays immutable. The second token differs even though the metadata clock matches. Read slowly and check that the writer holds neither a lock across output nor a second whole graph. |
+| Reopen a root independently, or compare views with different time or ignored populations | Independent tokens do not establish a shared fact join. Within one capture, equal keys survive a different projection, while aggregate equality requires the same selected population. |
+| Leave a subtree unreadable with zero failed file opens. Separately refuse a control file, request an unsupported dialect, and cap retained records. | Keep each cause visible. None can become complete through omitted issue details. Report the unseen-file count as unknown where the inventory cannot establish it. |
+| Export an otherwise complete cache-only capture, then repeat with write failure | The successful export preserves stale provenance. A failed stream has no terminal summary and the writer reports the error. |
+
+These decisions set requirements for the final report/extract contract and writer
+(`fdu-nfox`, `fdu-ijee`). The prototype example and verifier below still exercise the
+earlier draft grammar.
+Replay and validate both schemas after adopting the shared capture fields.
 
 #### Bulk Graph Format
 
