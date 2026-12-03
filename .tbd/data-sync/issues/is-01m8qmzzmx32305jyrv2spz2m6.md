@@ -3,11 +3,11 @@ type: is
 id: is-01m8qmzzmx32305jyrv2spz2m6
 title: Configuration records, cross-file link pass, and imports preset
 kind: task
-status: open
+status: in_progress
 priority: 3
-version: 9
+version: 10
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
-delegate: null
+delegate: claude-code@spud10
 labels:
   - structure
 dependencies:
@@ -17,7 +17,7 @@ parent_id: is-01m8q1vznwtwy1xk310k9zvt3f
 hold: null
 hold_until: null
 created_at: 2026-12-01T01:55:01.403Z
-updated_at: 2026-12-03T03:25:24.104Z
+updated_at: 2026-12-03T03:25:53.403Z
 started_at: 2026-12-03T03:22:58.179Z
 ---
 Layer 10 of the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md, sections Relationships and Link Pass).
