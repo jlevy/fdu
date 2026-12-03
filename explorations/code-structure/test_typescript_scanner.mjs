@@ -1,15 +1,17 @@
 // Independent Oxc projection for the standalone bounded Rust fixture probe.
-// Usage: node test_typescript_scanner.mjs OXC_PACKAGE_DIRECTORY SCANNER_BINARY
-// Both paths must already exist; this script never installs or builds dependencies.
+// Usage: node test_typescript_scanner.mjs OXC_PACKAGE_DIRECTORY SCANNER_BINARY [SOURCE_FILE ...]
+// All paths must already exist; this script never installs or builds dependencies.
 // This fixture-level experiment does not close the scanner design gate or measure
 // corpus accuracy. See the Rust module comment for the deliberately missing grammar.
 import assert from "node:assert/strict";
+import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [packageDirectory, binary] = process.argv.slice(2);
+const [packageDirectory, binary, ...sourcePaths] = process.argv.slice(2);
 assert.ok(packageDirectory && binary, "Pass the installed Oxc package directory and compiled probe");
 const manifest = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
 assert.equal(manifest.name, "oxc-parser");
@@ -23,9 +25,10 @@ const reference = spawnSync(process.execPath, [
 assert.equal(reference.status, 0, reference.stderr);
 process.stdout.write(reference.stdout);
 
-function oracle(source) {
-  const { program, errors, comments } = parseSync("probe.tsx", source);
-  assert.deepEqual(errors, [], "comparison inputs must be valid TSX");
+function oracle(source, filename = "probe.tsx") {
+  // Use one AST span convention while the filename selects the source grammar.
+  const { program, errors, comments } = parseSync(filename, source, { astType: "ts" });
+  assert.deepEqual(errors, [], `${filename}: comparison input must be valid for its source dialect`);
   const byte = (offset) => Buffer.byteLength(source.slice(0, offset));
   const events = [];
   const span = (kind, start, end) => ({ kind, start: byte(start), end: byte(end) });
@@ -55,9 +58,8 @@ function oracle(source) {
     if (node.type === "Literal" && node.regex) events.push(span("regex", node.start, node.end));
     if (node.type === "JSXText") events.push(span("jsx_text", node.start, node.end));
     if (node.type === "TemplateElement") {
-      // Oxc includes the opening ` or } and closing ` or ${ in each quasi span.
-      // Oxc normalizes CRLF and CR in raw values; bounds still address the original source.
-      // Assert that convention before projecting just the raw payload, including empty quasis.
+      // The TypeScript AST range includes the opening and closing delimiters.
+      // Oxc normalizes CRLF and CR in raw values while the span addresses source bytes.
       const rawStart = node.start + 1;
       const rawEnd = node.end - (node.tail ? 1 : 2);
       assert.equal(source.slice(rawStart, rawEnd).replace(/\r\n?/gu, "\n"), node.value.raw);
@@ -85,14 +87,14 @@ function oracle(source) {
   return events;
 }
 
-function compare(source, records) {
+function compare(source, records, filename = "probe.tsx") {
   assert.ok(records.length >= 1, "probe must emit a terminal record");
   assert.deepEqual(records.at(-1), { kind: "complete", bytes: Buffer.byteLength(source) });
   const events = records.slice(0, -1);
   const canonical = (items) => items.map((item) => JSON.stringify(Object.fromEntries(
     Object.entries(item).sort(([left], [right]) => left.localeCompare(right)),
   ))).sort();
-  assert.deepEqual(canonical(events), canonical(oracle(source)), "scanner events differ from Oxc");
+  assert.deepEqual(canonical(events), canonical(oracle(source, filename)), `${filename}: scanner events differ from Oxc`);
 }
 
 function scan(source) {
@@ -191,3 +193,27 @@ for (const source of unsupported) {
   assert.ok(!result.stdout.includes('"kind":"complete"'), source);
 }
 console.log(`Bounded Rust probe matches Oxc ${manifest.version}: ${sources.length} TSX inputs, ${mutations.length} comparator drift rejections, ${unsupported.length} explicit failures.`);
+
+// Oxc's default template coordinates differ between JS and TS ASTs.
+const dialectTemplate = '// 𐐀\nconst text = `before\r\n${value} after`; const empty = `${value}`;\n';
+for (const extension of ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]) {
+  compare(dialectTemplate, scan(dialectTemplate), `template.${extension}`);
+}
+
+// Project files run only after every fixture, drift control and explicit failure above.
+if (sourcePaths.length > 0) {
+  console.log("Project replay compares the prototype’s supported scanner events with Oxc.");
+}
+for (const sourcePath of sourcePaths) {
+  try {
+    const bytes = readFileSync(sourcePath);
+    assert.ok(isUtf8(bytes), `${sourcePath}: source must be valid UTF-8`);
+    const source = bytes.toString("utf8");
+    const records = scan(source);
+    compare(source, records, sourcePath);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    console.log(`${sourcePath}  sha256=${digest}  ${bytes.length} bytes  ${records.length - 1} supported events match Oxc ${manifest.version}`);
+  } catch (cause) {
+    throw new Error(`Project replay failed for ${sourcePath}`, { cause });
+  }
+}
