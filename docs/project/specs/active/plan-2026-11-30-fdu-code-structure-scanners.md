@@ -721,10 +721,31 @@ Two different questions, answered in the two places fdu already answers them:
   versions and options.
   Record the dialects the cell covers, the source-to-entity or edge mapping contract,
   the resolver for facets that use it, and the limits that can change the measured
-  result. A language-level cell covering TypeScript and TSX needs evidence for that
-  scope. A report from a TSX-only run leaves the broader cell `unmeasured`. The evidence
-  producer records these values from the run.
+  result. Evidence from a TSX-only run cannot grade a TypeScript cell or stand in for a
+  cell covering both dialects.
+  The language/facet label rolls up separately registered dialect cells; it can report a
+  measured failure in TSX while the TypeScript cell remains unmeasured.
+  The evidence producer records these values from the run.
   The label generator compares them with the current effective values for that cell.
+
+  Register the applicable language, dialect, facet and kind cells, their required
+  measures and thresholds before measuring a corpus.
+  Entity applicability follows the [entity model](#entity-model); edge applicability
+  follows the supported relationship kinds for each language and facet.
+  Record an explicit reason for an inapplicable cell, and pin the corpus aggregation and
+  sampling plan before the run.
+  An applicable kind with no corpus examples remains required; an empty measurement
+  cannot remove it from the denominator or turn it into an inapplicable kind.
+  Unsupported oracle coverage leaves the required cell `unmeasured`.
+
+  Grade each required measure independently under the
+  [tier 3 sample rule](#tier-3-external-corpora).
+  A cell is `below_target` if any adequately sampled required measure misses its target,
+  even when another measure is missing or sparse.
+  Otherwise it is `at_target` only when every required measure qualifies, and
+  `unmeasured` otherwise.
+  Keep the kind and dialect detail in the committed evidence and accuracy report; the
+  public shape remains one label per language and facet.
 
   Reuse a measured label only when the full identity matches and the strict oracle
   evidence qualifies. A missing identity component, changed lexer option or version, or
@@ -748,6 +769,17 @@ Two different questions, answered in the two places fdu already answers them:
   Cross-file relationship edges stay `unmeasured` for every language but Lean until a
   resolved oracle exists (`fdu-q4hv`), and the label says exactly that rather than
   assigning one accuracy label to the whole language.
+
+Roll up the fixed required cells after the identity check:
+
+| Required cells for a language and facet | Facet label |
+| --- | --- |
+| At least one cell with a matching effective identity is `below_target` | `below_target`, including when other required cells are unmeasured |
+| A nonempty set, with every required cell `at_target` | `at_target` |
+| Missing cells, zero or insufficient samples, unsupported oracle coverage, or an empty required set, without a measured failure | `unmeasured` |
+
+Qualified functions cannot qualify an unmeasured namespace, axiom or macro cell, and
+evidence for one dialect cannot qualify another.
 
 #### Bounds and Defaults
 
@@ -1431,15 +1463,28 @@ The harness checks thresholds on the measured corpora.
 The standard check regenerates the labels from the committed evidence and checks them
 against the generated table without fetching or rerunning the corpora.
 Replay the identity-mismatch cases from
-`explorations/code-structure/test_accuracy_identity.py` through the production label
-generator in the accuracy harness (`fdu-mxr2`). The accuracy target fails when a
-threshold is missed:
+`explorations/code-structure/test_accuracy_identity.py` and the missing-kind, empty,
+sparse and failing-measure cases from
+`explorations/code-structure/test_accuracy_rollup.py` through the production label
+generator in the accuracy harness (`fdu-mxr2`). These standard-library candidate
+contract checks do not qualify a scanner.
+The accuracy target fails when a required measured cell misses a threshold, and reports
+unmeasured cells separately without treating them as passing.
+Every emitted entity kind has a recall and precision target:
 
-- 99% recall and precision for every type and callable kind (`class`, `interface`,
-  `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`,
-  `constructor`, `theorem`).
-- 98% for members and values (`field`, `variant`, `constant`, `variable`), doc
-  attachment, relations, and imports.
+| Entity kinds | Recall and precision target |
+| --- | --- |
+| `namespace`, `class`, `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`, `constructor`, `theorem`, `axiom`, `macro` | 99% |
+| `field`, `variant`, `constant`, `variable` | 98% |
+
+Named source-declared macros are graded; generated expansions remain outside the shared
+entity scope. Missing oracle kinds remain unmeasured rather than being dropped from the
+registered applicability set.
+The other targets remain:
+
+- 98% recall and precision for doc attachment, relations, and imports.
+  Doc attachment remains a separate measure in the accuracy report and does not
+  substitute for entity or relationship evidence.
 - 95% precision for edges marked `resolved`, with in-file and cross-file edges measured
   separately, since their oracles differ:
   - **In-file edges:** against `oxc_semantic` for JavaScript and TypeScript, `symtable`
@@ -1476,9 +1521,21 @@ reason, and an example, as `known-violations.toml` does for path independence.
 Keep known limits in the strict denominators.
 Exclude only declarations outside the source-declared scope shared by the scanner and
 oracle. Report counts and reasons for those exclusions.
-Require at least 300 oracle instances for recall and 300 emitted predictions for
-precision in a graded cell.
-Smaller cells remain `unmeasured` even when all available examples match.
+A recall measure needs at least 300 oracle instances; a precision measure needs at least
+300 emitted predictions, including 300 resolved predictions for the separate
+resolved-edge precision measure.
+Zero, missing and smaller denominators are `unmeasured`, even when every available
+example matches; never define a zero denominator as 100%. Compare integer match counts
+against the target without rounding a near miss up.
+A cell reaches `at_target` only when all its required measures have adequate samples and
+meet their thresholds.
+One adequately sampled failing measure suffices for `below_target`, even when its
+counterpart is unavailable: 300 oracle declarations and zero scanner predictions prove
+failed recall, and 300 false predictions with no applicable oracle declarations prove
+failed precision. If no adequately sampled measure fails and any required measure is
+unmeasured, the cell remains `unmeasured`. Apply the same rule to each registered
+dialect and kind before the [facet roll-up](#coverage-and-accuracy); pooling common
+kinds cannot qualify sparse ones.
 Pin Python to an interpreter new enough for its pinned corpus, and run Lean/doc-gen4 on
 an approved toolchain with recorded provenance.
 Fetched corpus configuration and binary caches are never executed or installed by
