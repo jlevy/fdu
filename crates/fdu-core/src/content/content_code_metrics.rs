@@ -2745,6 +2745,11 @@ mod tests {
             ("javascript", b"if (ok &&\n check(x)) /[/*]/.test(value);\nnext();\n", (3, 0, 0)),
             ("javascript", b"if (ok) fn(value) / count;\n/* comment */\n", (1, 1, 0)),
             ("javascript", b"const ratio = object.if(value) / count;\n/* comment */\n", (1, 1, 0)),
+            ("typescript", br"assert.match(text, /--notes`\s+replaces/i);
+assert.match(text, /write messages with `tbd update item`/i);
+
+it();
+", (3, 0, 1)),
         ];
         for (language, source, expected) in cases {
             for split in 0..=source.len() {

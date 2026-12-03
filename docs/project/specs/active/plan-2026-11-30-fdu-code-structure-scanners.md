@@ -1251,7 +1251,15 @@ have.
 
 ### Tier 3: External Corpora
 
-Each language is measured on at least two public repositories, pinned by commit and
+The end-to-end corpora come first.
+The
+[code analysis differential runbook](../../guides/code-analysis-differential-runbook.md)
+already measures `--analyze=code` against tokei and scc on fdu, Metabrowser, and
+Mathlib, with tbd for TypeScript, from exported tracked files; symbol and import
+extraction is differential-tested on the same corpora, so a scanner’s first accuracy run
+reuses their pinned commits, export steps, and divergence classes.
+
+Each language is also measured on at least two public repositories, pinned by commit and
 chosen for permissive licenses, size, and coverage of the language’s modern syntax:
 
 | Language | Corpora | Why these | Oracle |
@@ -1342,7 +1350,9 @@ Drawing a corpus’s graph is the visual form of the same check.
 
 ### Tier 4: Cache and Speed on Real Trees
 
-On the tier 3 corpora, with `FDU_COUNTERS=1`:
+On the tier 3 corpora, with `FDU_COUNTERS=1`, beside the differential runbook’s cache
+check, which holds the code unit to cold-equals-cached and to an unchanged answer under
+`--analyze=all`:
 
 - A warm `--analyze=structure` run reads no file, and touching one file rescans exactly
   that file. Compared by `key`, not by `id` (ids are positions, so a changed entity count

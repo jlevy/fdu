@@ -46,6 +46,10 @@ The short answers:
   tokei 15.0.0’s 2.17 s, and a repeated run 0.55 s, on the same tree and arm
   ([performance measurements](../../performance-measurements.md)). The cold-path CPU gap
   is still open as `fdu-xpwv`; 0.6.0 has not been timed against these tools.
+- **A standing procedure:** the
+  [code analysis differential runbook](../guides/code-analysis-differential-runbook.md)
+  repeats this comparison by language on fdu, Metabrowser, tbd, and Mathlib, with
+  margins, and keeps this survey’s divergence class names.
 - **Still 15 counted languages** as of 0.6.0, and Lean is not among the recognized
   types. The
   [code structure research](research-2026-11-30-code-structure-and-semantic-indexes.md)
