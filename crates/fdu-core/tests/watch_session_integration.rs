@@ -12,8 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fdu_core::content::AnalysisSet;
 use fdu_core::query::{
-    AxisNames, Basis, Query, ReadSpec, Request, RequestSpec, Selection, SizeMetric, ViewSpec,
-    WatchDelivery,
+    AxisNames, Basis, Query, Request, RequestSpec, Selection, SizeMetric, ViewSpec, WatchDelivery,
 };
 // The module's own `Delivery` is how a change reached this process; the request model's is
 // how an answer is carried out. Two different questions, so the import names the crate.
@@ -27,11 +26,7 @@ fn open(
     delivery: &RequestDelivery,
 ) -> fdu_core::Result<(fdu_core::Index, fdu_core::OpenReport)> {
     fdu_core::open(
-        &Basis {
-            root: root.to_path_buf(),
-            scope: fdu_core::query::Scope::default(),
-            content: AnalysisSet::NONE,
-        },
+        &Basis::new(root.to_path_buf(), fdu_core::query::Scope::default(), AnalysisSet::NONE),
         delivery,
     )
 }
@@ -65,7 +60,7 @@ fn watching(delivery: &RequestDelivery) -> RequestDelivery {
 /// The request a watch answers: the basis its index was opened under, and this query.
 fn request(root: &Path, content: AnalysisSet, query: Query) -> Request {
     Request::new(
-        Basis { root: root.to_path_buf(), scope: fdu_core::query::Scope::default(), content },
+        Basis::new(root.to_path_buf(), fdu_core::query::Scope::default(), content),
         query,
         std::time::SystemTime::now(),
     )
@@ -404,11 +399,7 @@ fn a_session_refuses_an_analyzed_index() {
     let lines = AnalysisSet::NONE.with_lines();
     let config = RequestDelivery::new(CachePolicy::Off, None);
     let (index, _report) = fdu_core::open(
-        &Basis {
-            root: dir.path().to_path_buf(),
-            scope: fdu_core::query::Scope::default(),
-            content: lines,
-        },
+        &Basis::new(dir.path().to_path_buf(), fdu_core::query::Scope::default(), lines),
         &config,
     )
     .expect("open");
@@ -484,11 +475,11 @@ fn a_session_refuses_what_its_callers_delivery_cannot_carry() {
     // is asked what scope it was taken under: both are true of this call, and the one the
     // caller can act on is the one that speaks.
     let narrowed = Request::new(
-        Basis {
-            root: dir.path().to_path_buf(),
-            scope: fdu_core::query::Scope { max_depth: Some(2), ..Default::default() },
-            content: AnalysisSet::NONE,
-        },
+        Basis::new(
+            dir.path().to_path_buf(),
+            fdu_core::query::Scope { max_depth: Some(2), ..Default::default() },
+            AnalysisSet::NONE,
+        ),
         Query::default(),
         std::time::SystemTime::now(),
     );
@@ -518,10 +509,8 @@ fn a_watchs_time_window_is_fixed_when_its_request_is_built() {
     let (index, _report) = open(dir.path(), &config).expect("open");
 
     let started = SystemTime::now();
-    let spec = RequestSpec {
-        read: ReadSpec { since: Some("2h"), ..ReadSpec::new() },
-        ..RequestSpec::new(dir.path())
-    };
+    let mut spec = RequestSpec::new(dir.path());
+    spec.read.since = Some("2h");
     let request = Request::build(&spec, started, &AxisNames::FIELDS).expect("the spec parses");
     let session =
         Session::new(IndexHandle::new(index), request, &watching(&config), WatchConfig::default())

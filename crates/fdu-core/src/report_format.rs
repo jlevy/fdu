@@ -1282,7 +1282,7 @@ fn emit_measure(sink: &mut impl Sink, measure: &Measure) {
                     emit_field(sink, Field::always("outcomes"), true, |sink| {
                         sink.event(Event::BeginMap(Shape::Inline));
                         for (reason, count) in coverage.outcomes() {
-                            emit_u64_field(sink, coverage_label(reason), count);
+                            emit_u64_field(sink, reason.as_str(), count);
                         }
                         sink.event(Event::EndMap);
                     });
@@ -1557,7 +1557,7 @@ fn emit_coverage_map(
 ) {
     sink.event(Event::BeginMap(Shape::Inline));
     for (reason, count) in coverage {
-        emit_u64_field(sink, coverage_label(*reason), *count);
+        emit_u64_field(sink, reason.as_str(), *count);
     }
     sink.event(Event::EndMap);
 }
@@ -3031,19 +3031,6 @@ fn metric_group_label(group: MetricGroup) -> &'static str {
     match group {
         MetricGroup::Type => "type",
         MetricGroup::Family => "family",
-    }
-}
-
-fn coverage_label(reason: CoverageReason) -> &'static str {
-    match reason {
-        CoverageReason::Analyzed => "analyzed",
-        CoverageReason::Binary => "binary",
-        CoverageReason::InvalidUtf8 => "invalid_utf8",
-        CoverageReason::UnsupportedEncoding => "unsupported_encoding",
-        CoverageReason::Unsupported => "unsupported",
-        CoverageReason::IoError => "io_error",
-        CoverageReason::ChangedDuringRead => "changed_during_read",
-        CoverageReason::TextOnly => "text_only",
     }
 }
 

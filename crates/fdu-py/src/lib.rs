@@ -645,16 +645,14 @@ fn build_basis(
     ignored: Option<&str>,
 ) -> PyResult<Basis> {
     let scan_depth = max_depth.map(|depth| depth.to_string());
-    let spec = RequestSpec {
-        scan_depth: scan_depth.as_deref(),
-        one_filesystem,
-        read_controls: Some(read_controls),
-        control_budget,
-        control_line_limit,
-        analyze: Some(analyze),
-        read: ReadSpec { ignored, ..ReadSpec::new() },
-        ..RequestSpec::new(root)
-    };
+    let mut spec = RequestSpec::new(root);
+    spec.scan_depth = scan_depth.as_deref();
+    spec.one_filesystem = one_filesystem;
+    spec.read_controls = Some(read_controls);
+    spec.control_budget = control_budget;
+    spec.control_line_limit = control_line_limit;
+    spec.analyze = Some(analyze);
+    spec.read.ignored = ignored;
     Basis::build(&spec, &AxisNames::FIELDS).map_err(|error| value_error(&error))
 }
 
@@ -928,27 +926,26 @@ fn build_request(
     // Typed by this API and read back through `Display`, exactly as the command line's
     // typed flags are, so both doors hand the model the same words.
     let words_per_page = words_per_page.to_string();
-    let spec = ReadSpec {
-        views: views.as_deref(),
-        format,
-        words_per_page: Some(&words_per_page),
-        include: &include,
-        exclude: &exclude,
-        min_size,
-        since,
-        before,
-        time,
-        kinds: kinds.as_deref(),
-        ignored,
-        depth,
-        limit,
-        breadth,
-        type_mix,
-        min_share,
-        sort,
-        reverse,
-        size,
-    };
+    let mut spec = ReadSpec::new();
+    spec.views = views.as_deref();
+    spec.format = format;
+    spec.words_per_page = Some(&words_per_page);
+    spec.include = &include;
+    spec.exclude = &exclude;
+    spec.min_size = min_size;
+    spec.since = since;
+    spec.before = before;
+    spec.time = time;
+    spec.kinds = kinds.as_deref();
+    spec.ignored = ignored;
+    spec.depth = depth;
+    spec.limit = limit;
+    spec.breadth = breadth;
+    spec.type_mix = type_mix;
+    spec.min_share = min_share;
+    spec.sort = sort;
+    spec.reverse = reverse;
+    spec.size = size;
     match basis {
         RequestBasis::Held(basis) => Request::read(basis.clone(), &spec, now, &AxisNames::FIELDS),
         RequestBasis::Opened => Request::read_opened(&spec, now, &AxisNames::FIELDS),
@@ -1104,15 +1101,13 @@ fn report_once(
     // Several roots share one request, built for the first and rooted at each by the
     // engine; an empty list is the engine's refusal, after the request's own.
     let first = roots.first().cloned().unwrap_or_default();
-    let fresh = RequestSpec {
-        scan_depth: scan_depth.as_deref(),
-        one_filesystem,
-        read_controls: Some(read_controls),
-        control_budget,
-        control_line_limit,
-        analyze: Some(analyze),
-        ..RequestSpec::new(&first)
-    };
+    let mut fresh = RequestSpec::new(&first);
+    fresh.scan_depth = scan_depth.as_deref();
+    fresh.one_filesystem = one_filesystem;
+    fresh.read_controls = Some(read_controls);
+    fresh.control_budget = control_budget;
+    fresh.control_line_limit = control_line_limit;
+    fresh.analyze = Some(analyze);
     // Refused before any scan, in the API's own names; the engine refuses the same request
     // with the same typed value for a Rust caller.
     let request = build_request(
@@ -1674,11 +1669,11 @@ mod tests {
                 py,
                 PyIndex {
                     inner: fdu_core::Index::new("/unused"),
-                    basis: Basis {
-                        root: PathBuf::from("/unused"),
-                        scope: fdu_core::query::Scope::default(),
-                        content: AnalysisSet::NONE,
-                    },
+                    basis: Basis::new(
+                        PathBuf::from("/unused"),
+                        fdu_core::query::Scope::default(),
+                        AnalysisSet::NONE,
+                    ),
                     delivery: Delivery {
                         cache: CachePolicy::Off,
                         stale_ok: false,

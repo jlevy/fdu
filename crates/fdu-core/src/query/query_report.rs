@@ -1174,6 +1174,7 @@ impl ShareMetric {
 
 /// One stable group in a metric-summary section.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct ReportMetricValues {
     /// Physical lines, present with the lines unit.
     pub physical_lines: Option<u64>,
@@ -1243,6 +1244,7 @@ fn add_optional(total: &mut Option<u64>, value: Option<u64>) {
 
 /// One stable group in a metric-summary section.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct MetricRow {
     /// Analyzer units requested for this row.
     pub analysis: AnalysisSet,

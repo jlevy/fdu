@@ -636,11 +636,11 @@ fn report_for_render(arguments: &Arguments) -> ProbeResult<(Index, fdu_core::que
     query.selection.limit = Some(Bound::All);
     let now = std::time::SystemTime::now();
     let request = Request::new(
-        Basis {
-            root: index.root_path().to_path_buf(),
-            scope: arguments.scan.clone().into(),
-            content: index.content_set(),
-        },
+        Basis::new(
+            index.root_path().to_path_buf(),
+            arguments.scan.clone().into(),
+            index.content_set(),
+        ),
         query,
         now,
     );
@@ -717,8 +717,7 @@ fn open_plan(
     cache_path: Option<PathBuf>,
     analysis: AnalysisRequest,
 ) -> (Basis, Delivery) {
-    let basis =
-        Basis { root: root.to_path_buf(), scope: scan.clone().into(), content: analysis.profile };
+    let basis = Basis::new(root.to_path_buf(), scan.clone().into(), analysis.profile);
     let mut delivery = Delivery::new(policy, cache_path);
     delivery.workers = Workers { scan: scan.threads, analysis: analysis.workers };
     delivery.batch_size = scan.batch_size;
@@ -727,17 +726,17 @@ fn open_plan(
 }
 
 fn basic_request() -> AnalysisRequest {
-    AnalysisRequest { profile: AnalysisSet::NONE.with_lines(), ..AnalysisRequest::default() }
+    AnalysisRequest::new(AnalysisSet::NONE.with_lines(), 0)
 }
 
 /// Every unit, as `--analyze all` asks: one sidecar per unit, each restored on a warm
 /// open.
 fn all_units_request() -> AnalysisRequest {
-    AnalysisRequest { profile: AnalysisSet::ALL, ..AnalysisRequest::default() }
+    AnalysisRequest::new(AnalysisSet::ALL, 0)
 }
 
 fn code_request() -> AnalysisRequest {
-    AnalysisRequest { profile: AnalysisSet::NONE.with_code(), ..AnalysisRequest::default() }
+    AnalysisRequest::new(AnalysisSet::NONE.with_code(), 0)
 }
 
 /// The words analyzer, with its shared line pass.
@@ -747,7 +746,7 @@ fn code_request() -> AnalysisRequest {
 /// them. That job analyzed lines only before this change, so its timings before and after
 /// are different regimes; the performance runbook's pickup records it.
 fn document_request() -> AnalysisRequest {
-    AnalysisRequest { profile: AnalysisSet::NONE.with_words(), ..AnalysisRequest::default() }
+    AnalysisRequest::new(AnalysisSet::NONE.with_words(), 0)
 }
 
 fn content_analysis(arguments: &Arguments, request: AnalysisRequest) -> ProbeResult<ProbeOutput> {
@@ -814,11 +813,11 @@ fn content_query(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
         ..Query::default()
     };
     let read = Request::new(
-        Basis {
-            root: index.root_path().to_path_buf(),
-            scope: arguments.scan.clone().into(),
-            content: index.content_set(),
-        },
+        Basis::new(
+            index.root_path().to_path_buf(),
+            arguments.scan.clone().into(),
+            index.content_set(),
+        ),
         query,
         std::time::SystemTime::now(),
     );
@@ -1951,11 +1950,11 @@ fn index_second_report(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
     let query = Query { views: vec![ViewSpec::Tree], ..Query::default() };
     let now = std::time::SystemTime::now();
     let request = Request::new(
-        Basis {
-            root: index.root_path().to_path_buf(),
-            scope: arguments.scan.clone().into(),
-            content: index.content_set(),
-        },
+        Basis::new(
+            index.root_path().to_path_buf(),
+            arguments.scan.clone().into(),
+            index.content_set(),
+        ),
         query,
         now,
     );
@@ -2336,16 +2335,7 @@ fn attach_content_summary(summary: &mut Summary, index: &Index) {
         ("words", &root.total.words.coverage),
     ] {
         for (reason, count) in coverage {
-            let reason = match reason {
-                CoverageReason::Analyzed => "analyzed",
-                CoverageReason::Binary => "binary",
-                CoverageReason::InvalidUtf8 => "invalid_utf8",
-                CoverageReason::UnsupportedEncoding => "unsupported_encoding",
-                CoverageReason::Unsupported => "unsupported",
-                CoverageReason::IoError => "io_error",
-                CoverageReason::ChangedDuringRead => "changed_during_read",
-                CoverageReason::TextOnly => "text_only",
-            };
+            let reason = reason.as_str();
             let _ = write!(record, "\0{unit}.{reason}={count}");
         }
     }
@@ -2952,10 +2942,8 @@ mod tests {
             std::fs::write(root.path().join(name), []).expect("empty file");
             let (mut index, _) =
                 fdu_core::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan");
-            let report = fdu_core::content::analyze_index(
-                &mut index,
-                AnalysisRequest { profile, workers: 1 },
-            );
+            let report =
+                fdu_core::content::analyze_index(&mut index, AnalysisRequest::new(profile, 1));
             assert!(report.is_complete());
             let total = &index.content().expect("content").rollup(Path::new("")).unwrap().total;
             assert_eq!(total.lines.metrics, Default::default());
@@ -3528,11 +3516,11 @@ mod tests {
         let views =
             vec![ViewSpec::Types, ViewSpec::Families, ViewSpec::Languages, ViewSpec::Documents];
         let request = Request::new(
-            Basis {
-                root: index.root_path().to_path_buf(),
-                scope: ScanConfig::default().into(),
-                content: index.content_set(),
-            },
+            Basis::new(
+                index.root_path().to_path_buf(),
+                ScanConfig::default().into(),
+                index.content_set(),
+            ),
             Query { views, ..Query::default() },
             std::time::SystemTime::now(),
         );

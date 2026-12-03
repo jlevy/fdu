@@ -25,8 +25,8 @@ use fdu_core::query::IgnoredEntries;
 #[cfg(feature = "watch")]
 use fdu_core::query::parse_when;
 use fdu_core::query::{
-    AxisNames, Delivery, ReadSpec, Report, ReportSource, Request, RequestError, RequestSpec,
-    RootsRequest, SizeMetric, WatchDelivery, parse_cache_policy,
+    AxisNames, Delivery, Report, ReportSource, Request, RequestError, RequestSpec, RootsRequest,
+    SizeMetric, WatchDelivery, parse_cache_policy,
 };
 use fdu_core::report_format;
 use fdu_core::report_format::human_count;
@@ -1776,38 +1776,35 @@ impl Cli {
         root: &'a Path,
         typed: &'a TypedValues,
     ) -> anyhow::Result<RequestSpec<'a>> {
-        Ok(RequestSpec {
-            root,
-            scan_depth: typed.scan_depth.as_deref(),
-            one_filesystem: self.one_filesystem,
-            // The flag says what it turns off, so only its presence is an instruction; the
-            // default belongs to the model.
-            read_controls: self.no_gitignore.then_some(false),
-            control_budget: self.gitignore_budget.as_deref(),
-            control_line_limit: self.gitignore_line_limit.as_deref(),
-            analyze: Some(&self.analyze),
-            read: ReadSpec {
-                views: self.view.as_deref(),
-                format: Some(self.parse_format()?.label()),
-                words_per_page: Some(&typed.words_per_page),
-                include: &self.include,
-                exclude: &self.exclude,
-                min_size: self.min_size.as_deref(),
-                since: self.since.as_deref(),
-                before: self.before.as_deref(),
-                time: self.time.as_deref(),
-                kinds: self.kind.as_deref(),
-                ignored: self.ignored.as_deref(),
-                depth: self.depth.as_deref().or(self.full.then_some("all")),
-                limit: self.limit.as_deref().or(self.full.then_some("all")),
-                breadth: self.breadth.as_deref().or(self.full.then_some("all")),
-                min_share: self.min_share.as_deref().or(self.full.then_some("0%")),
-                sort: self.sort.as_deref(),
-                reverse: self.reverse,
-                size: Some(&self.size),
-                type_mix: self.type_mix.as_deref(),
-            },
-        })
+        let mut spec = RequestSpec::new(root);
+        spec.scan_depth = typed.scan_depth.as_deref();
+        spec.one_filesystem = self.one_filesystem;
+        // The flag says what it turns off, so only its presence is an instruction; the
+        // default belongs to the model.
+        spec.read_controls = self.no_gitignore.then_some(false);
+        spec.control_budget = self.gitignore_budget.as_deref();
+        spec.control_line_limit = self.gitignore_line_limit.as_deref();
+        spec.analyze = Some(&self.analyze);
+        spec.read.views = self.view.as_deref();
+        spec.read.format = Some(self.parse_format()?.label());
+        spec.read.words_per_page = Some(&typed.words_per_page);
+        spec.read.include = &self.include;
+        spec.read.exclude = &self.exclude;
+        spec.read.min_size = self.min_size.as_deref();
+        spec.read.since = self.since.as_deref();
+        spec.read.before = self.before.as_deref();
+        spec.read.time = self.time.as_deref();
+        spec.read.kinds = self.kind.as_deref();
+        spec.read.ignored = self.ignored.as_deref();
+        spec.read.depth = self.depth.as_deref().or(self.full.then_some("all"));
+        spec.read.limit = self.limit.as_deref().or(self.full.then_some("all"));
+        spec.read.breadth = self.breadth.as_deref().or(self.full.then_some("all"));
+        spec.read.min_share = self.min_share.as_deref().or(self.full.then_some("0%"));
+        spec.read.sort = self.sort.as_deref();
+        spec.read.reverse = self.reverse;
+        spec.read.size = Some(&self.size);
+        spec.read.type_mix = self.type_mix.as_deref();
+        Ok(spec)
     }
 
     /// Whether this run is a watch, and how often it repaints.

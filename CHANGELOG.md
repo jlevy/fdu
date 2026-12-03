@@ -60,6 +60,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking, Rust API.** The content request, coverage, provenance and rollup types
+  planned for extension are non-exhaustive.
+  Use `Basis::new` or `AnalysisRequest::new` to construct a basis or analysis request.
+  Start with `RequestSpec::new` or `ReadSpec::new` and assign the public option fields.
+  Match content `CoverageReason` with a fallback for future outcomes.
+
 - **Breaking:** Machine reports are `fdu.report/14`. Besides the row measures above,
   every tree node has `classification`, the object a list row carries, null on a
   directory, and the request echoes `type_mix` when set, null meaning `all`. In Rust,
