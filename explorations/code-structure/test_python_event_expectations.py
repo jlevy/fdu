@@ -1,4 +1,4 @@
-"""Check Python tokenizer boundaries before the shared lexer exposes scanner events."""
+"""Check scanner-facing Python facts against CPython's tokenizer."""
 
 from __future__ import annotations
 
@@ -28,6 +28,13 @@ BOUNDARY_SOURCE = (
     Path(__file__).resolve().parents[2]
     / "crates/fdu-core/tests/fixtures/python-literal-boundaries.py"
 )
+
+SCANNER_TOKEN_SOURCE = BOUNDARY_SOURCE.with_name("python-scanner-tokens.py")
+SCANNER_TOKEN_KINDS = {
+    tokenize.NAME: "name",
+    tokenize.NUMBER: "number",
+    tokenize.OP: "operator",
+}
 
 
 def tokens(source: bytes) -> list[tokenize.TokenInfo]:
@@ -94,6 +101,29 @@ def native_literal_boundaries(source: bytes) -> list[tuple[str, int, int]]:
     return result
 
 
+def native_scanner_tokens(source: bytes) -> list[tuple[str, int, int]]:
+    """Project the CPython scanner tokens to original byte spans."""
+    lines = source.splitlines(keepends=True)
+    result: list[tuple[str, int, int]] = []
+    formatted_depth = 0
+    for event in tokens(source):
+        start = byte_offset(lines, event.start)
+        end = byte_offset(lines, event.end)
+        context = "expression" if formatted_depth else "code"
+        if event.type == FSTRING_START:
+            result.append((f"{context}.formatted_start", start, end))
+            formatted_depth += 1
+        elif event.type == FSTRING_END:
+            result.append(("formatted_end", start, end))
+            formatted_depth -= 1
+        elif event.type == tokenize.STRING:
+            result.append((f"{context}.string", start, end))
+        elif kind := SCANNER_TOKEN_KINDS.get(event.type):
+            result.append((f"{context}.{kind}", start, end))
+    assert formatted_depth == 0
+    return result
+
+
 class PythonEventExpectations(unittest.TestCase):
     def test_literal_boundaries_match_the_shared_fixture(self):
         source = BOUNDARY_SOURCE.read_bytes()
@@ -106,6 +136,34 @@ class PythonEventExpectations(unittest.TestCase):
             )
         ]
         self.assertEqual(native_literal_boundaries(source), expected)
+
+    def test_scanner_tokens_match_the_shared_fixture(self):
+        source = SCANNER_TOKEN_SOURCE.read_bytes()
+        ast.parse(source)
+        expected = [
+            (kind, int(start), int(end))
+            for kind, start, end in (
+                line.split()
+                for line in SCANNER_TOKEN_SOURCE.with_suffix(".tsv").read_text().splitlines()
+            )
+        ]
+        for ending in (b"\n", b"\r\n", b"\r"):
+            for marker in (b"", codecs.BOM_UTF8):
+                with self.subTest(ending=ending, marker=marker):
+                    normalized = marker + source.replace(b"\n", ending)
+                    actual = native_scanner_tokens(normalized)
+
+                    offsets = {
+                        value: len(marker)
+                        + value
+                        + source.count(b"\n", 0, value) * (len(ending) - 1)
+                        for _, start, end in expected
+                        for value in (start, end)
+                    }
+                    self.assertEqual(
+                        actual,
+                        [(kind, offsets[start], offsets[end]) for kind, start, end in expected],
+                    )
 
     def test_escaped_triple_quote_does_not_end_the_native_literal(self):
         source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()
