@@ -447,7 +447,9 @@ string, comment, or continuation as a real declaration.
 | Logical lines and suites | Separate physical newlines from statement endings. Continuations through brackets or backslashes do not start a new statement. Report suite entry and exit from Python indentation after a logical line, with explicit end-of-file dedents. A semicolon separates simple statements where Python permits it. |
 | Loss of context | Identify the last confirmed boundary. If lexical or protective limits prevent recognizing a boundary, mark the affected structure evidence incomplete. Keep counting through the existing code-only path and use the recovery rules above. |
 
-Token spans refer to original bytes, including CRLF and multi-byte identifiers.
+Token spans refer to original bytes, including LF, CRLF, lone CR, and multi-byte
+identifiers. Normalize physical newlines for the CPython oracle and map its coordinates
+back to the original bytes.
 Synthetic EOF events have an empty span at EOF. The producer must emit the same events
 in source order for a whole input and for every byte split, including inside a
 multi-byte character, a newline, a token, or a quoted delimiter.
@@ -459,8 +461,8 @@ The consumer may validate declaration syntax or maintain bounded scopes, while t
 shared lexer owns quotes, comments, and logical line boundaries.
 
 Check that `async def` inside a decorated suite has the same context under every split.
-Repeat with CRLF, an explicit continuation, a multiline bracketed header, adjacent
-strings, and declaration-looking text inside a nested f-string.
+Repeat with CRLF and lone CR, an explicit continuation, a multiline bracketed header,
+adjacent strings, and declaration-looking text inside a nested f-string.
 Use the existing
 [recovery cases](../../../../explorations/code-structure/fixtures/bounds/README.md) for
 a missing delimiter and a verified return to module scope.
