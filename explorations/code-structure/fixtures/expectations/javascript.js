@@ -3,7 +3,7 @@ export function lexJs(value = 8) {
   const pattern = /function FakeJsRegex\(\) \{\}|[{}\/]/u;
   const quotient = value / 2 / 2;
   const escaped = "function FakeJsString() {}";
-  const nested = `class FakeJsTemplate {} ${`${value / 2}`} tail`;
+  const nested = `class FakeJsTemplate {} ${`function FakeJsNestedText() {} ${value / 2}`} class FakeJsAfterNested {}`;
   function actualAfterMasks() {
     return pattern.test(escaped) ? quotient : nested;
   }

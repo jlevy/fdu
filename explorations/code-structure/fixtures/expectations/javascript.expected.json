@@ -13,7 +13,7 @@
       "parent": null,
       "span": [
         87,
-        472
+        525
       ],
       "lines": [
         2,
@@ -30,8 +30,8 @@
       "name": "actualAfterMasks",
       "parent": "lex",
       "span": [
-        332,
-        419
+        385,
+        472
       ],
       "lines": [
         7,
@@ -48,8 +48,8 @@
       "name": "jsArrow",
       "parent": null,
       "span": [
-        474,
-        504
+        527,
+        557
       ],
       "lines": [
         14,
@@ -66,8 +66,8 @@
       "name": "JsAfterAsi",
       "parent": null,
       "span": [
-        505,
-        571
+        558,
+        624
       ],
       "lines": [
         15,
@@ -84,8 +84,8 @@
       "name": "method",
       "parent": "after_asi",
       "span": [
-        533,
-        569
+        586,
+        622
       ],
       "lines": [
         16,
@@ -133,6 +133,24 @@
       ],
       "lexical_context": "template_text",
       "reason": "Template text stays masked around a nested template expression."
+    },
+    {
+      "text": "FakeJsNestedText",
+      "at": [
+        6,
+        54
+      ],
+      "lexical_context": "template_text",
+      "reason": "Inner template text masks a fake function while the outer template is suspended."
+    },
+    {
+      "text": "FakeJsAfterNested",
+      "at": [
+        6,
+        97
+      ],
+      "lexical_context": "template_text",
+      "reason": "The outer template resumes masking a fake class after the nested template closes."
     },
     {
       "text": "FakeJsAfterReturn",
