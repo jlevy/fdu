@@ -1282,7 +1282,7 @@ fn emit_measure(sink: &mut impl Sink, measure: &Measure) {
                     emit_field(sink, Field::always("outcomes"), true, |sink| {
                         sink.event(Event::BeginMap(Shape::Inline));
                         for (reason, count) in coverage.outcomes() {
-                            emit_u64_field(sink, coverage_label(reason), count);
+                            emit_u64_field(sink, reason.as_str(), count);
                         }
                         sink.event(Event::EndMap);
                     });
