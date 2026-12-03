@@ -1974,11 +1974,19 @@ inapplicable. Metadata-only extraction requests no content unit.
 Carry the effective producer identities, including declared inputs, and the applicable
 analyzer qualification separately.
 
-A terminal summary establishes that the writer reached the end.
-Its `complete` value requires complete requested inventory and control evidence,
-complete applicable requested unit outcomes, and no dropped requested graph payload or
-link work. An unsupported applicable dialect, a cap, or an inaccessible directory can
-therefore produce a complete stream with partial evidence.
+A valid terminal summary establishes complete framing to the reader.
+The writer returns success only after its required writes and flush succeed.
+If it detects an error before emitting a summary, it stops without sending one.
+A later write or flush failure can happen after summary bytes reach the reader, and the
+writer still returns that failure.
+A receiver that needs confirmation of the operation must also check the writer’s
+completion status or the file publication protocol.
+
+The summary’s `complete` value requires complete requested inventory and control
+evidence, complete applicable requested unit outcomes, and no dropped requested graph
+payload or link work.
+An unsupported applicable dialect, a cap, or an inaccessible directory can therefore
+produce a complete stream with partial evidence.
 Unseen files from a directory that could not be listed have an unknown count even when
 zero known files failed to open.
 A stale capture can supply complete evidence about its earlier state.
@@ -1992,7 +2000,8 @@ Neither freshness nor completeness establishes accuracy against an oracle.
 | Hydrate content without a metadata commit and prepare again | The original capture stays immutable. The second token differs even though the metadata clock matches. Read slowly and check that the writer holds neither a lock across output nor a second whole graph. |
 | Reopen a root independently, or compare views with different time or ignored populations | Independent tokens do not establish a shared fact join. Within one capture, equal keys survive a different projection, while aggregate equality requires the same selected population. |
 | Leave a subtree unreadable with zero failed file opens. Separately refuse a control file, request an unsupported dialect, and cap retained records. | Keep each cause visible. None can become complete through omitted issue details. Report the unseen-file count as unknown where the inventory cannot establish it. |
-| Export an otherwise complete cache-only capture, then repeat with write failure | The successful export preserves stale provenance. A failed stream has no terminal summary and the writer reports the error. |
+| Export an otherwise complete stale capture from cache only | The successful export preserves stale provenance. |
+| Fail the sink before the summary, then separately fail the last write or flush after the summary bytes are visible | The writer returns an error in both cases. A detected early failure leaves no summary. In the late case the reader may verify framing, while the writer still reports failure. |
 
 These decisions set requirements for the final report/extract contract and writer
 (`fdu-nfox`, `fdu-ijee`). The prototype example and verifier below still exercise the
