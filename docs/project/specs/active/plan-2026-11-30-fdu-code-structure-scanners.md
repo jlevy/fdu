@@ -1063,7 +1063,8 @@ other analyses do:
 
 **Presets.** `--view=full` selects summary views.
 Request enumerations such as `files`, `graph`, `symbols`, and `imports` by name.
-`--analyze=metrics` selects lines, code and words.
+`--analyze=all` stays fixed to lines, code and words.
+`--analyze=metrics` is an alias for the same normalized request and default views.
 `--analyze=graph` selects the structure unit and defaults to a bounded graph view once
 that view ships. An explicit view chooses the projection.
 The request echo names the normalized analyzer units.
@@ -1253,7 +1254,8 @@ The decisions `fdu-ew7q` builds on, recorded before its code:
   `inputs` and `accuracy` ([coverage and accuracy](#coverage-and-accuracy)). The report
   compatibility decision for each released shape follows the
   [version rubric](../../guides/release-process.md#machine-output-schema-versions).
-- **Command line.** `--analyze=metrics` for lines, code and words.
+- **Command line.** Retain `--analyze=all` for lines, code and words.
+  Add `--analyze=metrics` as an alias for the same normalized request and default views.
   `--analyze=graph` selects structure, which `symbols` and `imports` also imply.
   A bare `--view=graph` uses the metadata index.
   Selection gains `--entity-kind`, `--edges`, `--resolution`, and `--entity-depth`. The
@@ -1328,6 +1330,7 @@ evidence.
 | Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. Complete the empty-sink checks before the small design approval PR. The Rust content API transition is implemented and checked in #254. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
 | Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
 | Native reference and speed evidence | Compare FDU with a pinned frontend on identical source and metrics, first on fixtures and then on corpora. Put each language through the paired performance loop with a code-only control and a comparable frontend baseline. | `fdu-i1ac`, `fdu-fsan`, `fdu-mxr2` |
+| Metrics preset acceptance | Keep the released `--analyze=all` preset fixed to lines, code and words. Add `--analyze=metrics` as an equivalent alias and verify ordinary requests before and after explicit graph work. | `fdu-25n3` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-1a5s`, `fdu-rfl4`, `fdu-qkpq` |
 | Batch export | Review the shared capture and inventory evidence in #272, the ownership proposal in #267, and the explicit export request. The writer follows those decisions and the linker. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee` |
 | Field projection and adapters | Field projection and the columnar format can proceed once their report and graph tables are ready. Adapters build on those tables and the compact format. | `fdu-1blp`, `fdu-gjdc` |
@@ -1778,8 +1781,16 @@ Drawing a corpus’s graph is the visual form of the same check.
 Run the cache checks on the tier 3 corpora alongside the differential runbook’s
 cold-versus-cached check.
 Use `FDU_COUNTERS=1` to collect attribution separately from paired wall-time samples.
-Existing fixtures use `--analyze=all`; replay the same units through `--analyze=metrics`
-across the rename.
+Keep the existing `--analyze=all` fixtures and replay the same units through the
+proposed `--analyze=metrics` alias.
+Acceptance (`fdu-25n3`) requires equal normalized requests, default views, rendered
+answers, cache identities and work counters through Rust, the command line and Python,
+before and after an explicit graph request.
+
+The registered empty-sink comparison (`fdu-7oxa`) isolates the observer seam.
+Measure the full delivery separately (`fdu-i15j`). The initial warm-cache regression
+predates the positional join.
+The current sidecar implementation needs paired evidence (`fdu-j5jh`).
 
 - A warm `--analyze=graph` run reads no file, and touching one file rescans exactly that
   file. Compared by `key`, not by `id` (ids are positions, so a changed entity count
@@ -1871,8 +1882,9 @@ when requested. Release notes call out:
 - **Phase 2:** the accuracy report per language, and each language’s facets labelled
   `at_target`, `below_target`, or `unmeasured` in the analyzer’s `accuracy`; the report
   graph projection and its report schema decision; and the new `--analyze=graph` preset.
-  Explain the limited command-line rename from `--analyze=all` to `--analyze=metrics`
-  and that both names refer to lines, code and words across the migration.
+  Add `--analyze=metrics` as an alias for the retained `--analyze=all` preset, with the
+  same lines, code and words request and default views.
+  Structure stays explicit.
 - **Phase 3.** Describe the bulk graph schema and how batch tools identify a complete
   stream and read coverage.
 - **Every structure analyzer change** re-analyzes the structure set once, and every
@@ -1892,7 +1904,7 @@ when each choice affects users.
 | 4. Scanner caps | Fix record and protective caps by scanner version. Report a per-file outcome when a cap is hit. | A cap can limit retained detail or stop recognition. The outcome lets consumers distinguish exact counts from lower bounds. User-adjustable limits would also change cache identity and retained-index behavior. |
 | 5. Relationships | Start with imports, inheritance, implementation and type edges. Defer call edges and Lean body references. | Those first edges come from declaration or import syntax. Calls and body references would need their own oracle, work and storage limits, and cache identity. |
 | 8. Metabrowser | Share a graph shape between one-shot reports and retained Python indexes. Use Q16 for metadata treemaps. | Both report paths have analyzed content available. An opened root needs a separate design for live retention and stays under `fdu-77wc`. |
-| 9. Analysis presets | Move lines, code and words from `--analyze=all` to `--analyze=metrics` in the feature release. Select structure explicitly with `--analyze=graph`. | The two names describe specific results and costs. New analyzers can be enabled explicitly. See [Reports and Extraction](#reports-and-extraction). |
+| 9. Analysis presets | Keep `--analyze=all` fixed to lines, code and words. Add `--analyze=metrics` as an equivalent alias. Select structure explicitly with `--analyze=graph`. | Existing requests retain their meaning and defaults. New analyzers are enabled explicitly. Acceptance is tracked in `fdu-25n3`. See [Reports and Extraction](#reports-and-extraction). |
 
 ### Open Decisions
 
@@ -1914,22 +1926,23 @@ and cost.
 
 | Request | Output | Work |
 | --- | --- | --- |
-| `--analyze=metrics` | The existing lines, code and words reports | The same analyzer units as the old `--analyze=all` preset |
+| `--analyze=all` or `--analyze=metrics` | The existing lines, code and words reports and default views | The same normalized request over the fixed lines, code and words analyzer units |
 | `--analyze=graph --view=tree` | Graph-derived measures by file and directory, such as function counts and, when requested and supported, cyclomatic complexity | Read summary records. Use separately named totals and maxima for complexity. |
 | `--analyze=graph` | A bounded graph by default, for outlines and relationship views | Load the entity and relationship records the chosen view needs. An explicit `--view` chooses a different projection. |
 | Explicit bulk extraction | The available graph across the requested roots and selection, with record-level coverage | Read the retained records and link the available graph. Emit the export incrementally. |
 
-Retire `--analyze=all` in the feature release and point users to `--analyze=metrics`. A
-literal all-analyzers preset would inherit new I/O and linking costs whenever an
-analyzer ships. The named presets give scripts a way to choose that work.
-The rename preserves the normalized unit list, cache identity, and answers when a caller
-switches spellings. Bare `--view=graph` still produces a metadata projection.
+Keep the released `--analyze=all` preset fixed to lines, code and words.
+Add `--analyze=metrics` as an alias with identical normalized requests, default views,
+answers, cache identities and work counters.
+Both spellings reuse the same cache records before and after explicit graph requests.
+New analyzers require explicit selection.
+Bare `--view=graph` still produces a metadata projection.
 
 | Stage | Preset handling and defaults |
 | --- | --- |
 | Before the feature release | The released `--analyze=all` spelling selects lines, code and words. |
-| Layers 4 through 8 | Exercise structure summaries through explicit views. These layers are integration checkpoints for the new preset. The public graph default first ships with layer 9. |
-| Feature release with layer 9 | `--analyze=metrics` selects the former `--analyze=all` workload and its existing default views. Reject `--analyze=all` with the replacement spelling. `--analyze=graph` selects structure and chooses the bounded graph when the view is implicit. |
+| Layers 4 through 8 | Exercise structure summaries through explicit views. These layers are integration checkpoints for explicit structure requests and the equivalent metrics alias. The public graph default first ships with layer 9. |
+| Feature release with layer 9 | Retain `--analyze=all` and add `--analyze=metrics` as an alias for the same fixed lines, code and words request and default views. `--analyze=graph` selects structure and chooses the bounded graph when the view is implicit. |
 
 Combine graph with named units such as `--analyze=graph,words` by taking their
 normalized union. The graph is still the implicit projection.

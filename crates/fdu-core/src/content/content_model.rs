@@ -189,8 +189,11 @@ impl AnalysisSet {
     pub const CODE_ONLY: Self = Self(Self::LINES | Self::CODE);
     /// Word unit, including its shared line pass.
     pub const WORDS_ONLY: Self = Self(Self::LINES | Self::WORDS);
-    /// Every registered analyzer.
-    pub const ALL: Self = Self(Self::KNOWN);
+    /// The released metrics preset: lines, code, and words.
+    ///
+    /// Keep this bitset fixed when adding registered analyzers. Existing requests
+    /// using the preset must keep their workload and cache identity.
+    pub const ALL: Self = Self(Self::LINES | Self::CODE | Self::WORDS);
 
     /// Add physical, blank, and nonblank line counts.
     #[must_use]
@@ -966,6 +969,16 @@ mod tests {
         AnalysisRequest, AnalysisSet, AnalyzerOutcome, AnalyzerVersion, CODE_SLOC,
         ContentProvenance, ContentUnit, CoverageReason, LogicalWordStats, METRICS,
     };
+
+    #[test]
+    fn legacy_all_is_the_fixed_metrics_workload() {
+        assert_eq!(
+            AnalysisSet::parse("all"),
+            Ok(AnalysisSet::LINES_ONLY
+                .union(AnalysisSet::CODE_ONLY)
+                .union(AnalysisSet::WORDS_ONLY)),
+        );
+    }
 
     /// Every unit's label parses back to it, and the labels are the ones a request, a
     /// report, and a sidecar's name carry. `ALL` is what the Python package's `ContentUnit`
