@@ -38,7 +38,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisSet, ContentIndex,
-    ContentRollUp, RestoreCandidate,
+    ContentRollUp, RestoreCandidate, RestoreCandidates,
 };
 use crate::engine_contract::{
     Attrs, Clock, Commit, Coverage, CoverageReason, DiscoveryProgress, EffectiveChange,
@@ -5274,6 +5274,13 @@ impl Index {
         attrs: Attrs,
         relative_path: PathBuf,
     ) -> AnalysisCandidate {
+        // Only outcomes of this very file revision are joined to the read: a staged record
+        // of another fingerprint describes other bytes.
+        let cached = self
+            .content()
+            .and_then(|content| content.staged(&relative_path))
+            .filter(|partial| partial.fingerprint == attrs.fingerprint())
+            .cloned();
         AnalysisCandidate {
             entry_id,
             revision,
@@ -5281,29 +5288,34 @@ impl Index {
             classification: self.classify(&relative_path),
             relative_path,
             attrs,
+            cached,
         }
     }
 
     /// File identities restore matches against sidecar records, without classifying.
     ///
-    /// The `HashMap` is keyed by relative path because load looks up each decoded record
-    /// that way. Classification is omitted: cache-only restore commits the sidecar's
-    /// stored classification, and the apply-path self-check cannot change that answer.
-    pub(crate) fn restore_analysis_candidates(
+    /// Each file's `slot` sits at a position, and the map from relative path to position
+    /// is how load finds the file a decoded record names. Positions rather than values in
+    /// the map, so load can carry a position from one unit's set to the next without
+    /// hashing the path again, and keep beside each candidate the outcomes every unit's
+    /// set restores for it. Classification is omitted: cache-only restore commits the
+    /// sidecar's stored classification, and the apply-path self-check cannot change that
+    /// answer.
+    pub(crate) fn restore_analysis_candidates<T>(
         &self,
         profile: AnalysisSet,
-    ) -> (HashMap<PathBuf, RestoreCandidate>, u64) {
-        let root_files = self.entry(EntryId::ROOT).rollup().files;
-        let mut candidates = HashMap::with_capacity(usize::try_from(root_files).unwrap_or(0));
+        mut slot: impl FnMut(RestoreCandidate) -> T,
+    ) -> RestoreCandidates<T> {
+        let root_files = usize::try_from(self.entry(EntryId::ROOT).rollup().files).unwrap_or(0);
+        let mut slots = Vec::with_capacity(root_files);
+        let mut by_path = HashMap::with_capacity(root_files);
         let mut visited = 0_u64;
         self.for_each_analysis_file(profile, |id, revision, attrs, relative_path| {
             visited = visited.saturating_add(1);
-            candidates.insert(
-                relative_path.clone(),
-                RestoreCandidate { entry_id: id, revision, relative_path, attrs },
-            );
+            by_path.insert(relative_path.clone(), slots.len());
+            slots.push(slot(RestoreCandidate { entry_id: id, revision, relative_path, attrs }));
         });
-        (candidates, visited)
+        RestoreCandidates { slots, by_path, visited }
     }
 
     fn for_each_analysis_file(
@@ -5527,6 +5539,33 @@ impl Index {
     pub(crate) fn rebuild_content_rollups(&mut self) {
         if let Some(content) = self.content.as_mut() {
             content.rebuild_rollups();
+        }
+    }
+
+    /// Stage the outcomes some unit sets restored for `candidate`'s file, for the next
+    /// analysis pass to complete with a read of the units that missed. Nothing is staged
+    /// for an entry that is no longer the file `candidate` captured.
+    pub(crate) fn stage_restored_analysis(
+        &mut self,
+        candidate: RestoreCandidate,
+        partial: crate::content::FileAnalysis,
+    ) -> bool {
+        let Some(entry) = self.try_entry(candidate.entry_id) else { return false };
+        if entry.kind != EntryKind::File
+            || entry.revision != candidate.revision
+            || entry.attrs.fingerprint() != partial.fingerprint
+        {
+            return false;
+        }
+        let Some(content) = self.content.as_mut() else { return false };
+        content.stage(candidate.relative_path, partial);
+        true
+    }
+
+    /// Forget every staged partial record ([`Self::stage_restored_analysis`]).
+    pub(crate) fn clear_staged_content(&mut self) {
+        if let Some(content) = self.content.as_mut() {
+            content.clear_staged();
         }
     }
 
@@ -11137,10 +11176,11 @@ mod tests {
                 .insert_loaded_child(EntryId::ROOT, OsString::from("a/"), EntryKind::File, attrs)
                 .is_some()
         );
-        let (candidates, visited) =
-            index.restore_analysis_candidates(AnalysisSet::NONE.with_lines());
-        assert_eq!(visited, 2, "each visited regular file is a completeness slot");
-        assert_eq!(candidates.len(), 1, "PathBuf keys merge trailing-separator aliases");
+        let candidates = index
+            .restore_analysis_candidates(AnalysisSet::NONE.with_lines(), std::convert::identity);
+        assert_eq!(candidates.visited, 2, "each visited regular file is a completeness slot");
+        assert_eq!(candidates.slots.len(), 2, "each visited regular file has a slot");
+        assert_eq!(candidates.by_path.len(), 1, "PathBuf keys merge trailing-separator aliases");
     }
 
     #[test]
@@ -11156,16 +11196,19 @@ mod tests {
         ]));
         let profile = AnalysisSet::NONE.with_lines();
         let live = index.analysis_candidates(profile);
-        let (restore, visited) = index.restore_analysis_candidates(profile);
-        assert_eq!(restore.len(), live.len());
-        assert_eq!(visited, u64::try_from(live.len()).expect("candidate count fits u64"));
-        assert_eq!(restore.len(), 2);
+        let restore = index.restore_analysis_candidates(profile, std::convert::identity);
+        assert_eq!(restore.slots.len(), live.len());
+        assert_eq!(restore.by_path.len(), live.len());
+        assert_eq!(restore.visited, u64::try_from(live.len()).expect("candidate count fits u64"));
+        assert_eq!(restore.slots.len(), 2);
         for candidate in &live {
             assert_eq!(
                 index.path_of(candidate.entry_id).as_deref(),
                 Some(candidate.relative_path.as_path())
             );
-            let restored = restore.get(&candidate.relative_path).expect("same relative path");
+            let position = restore.by_path[&candidate.relative_path];
+            let restored = &restore.slots[position];
+            assert_eq!(restored.relative_path, candidate.relative_path);
             assert_eq!(restored.entry_id, candidate.entry_id);
             assert_eq!(restored.revision, candidate.revision);
             assert_eq!(restored.attrs.fingerprint(), candidate.attrs.fingerprint());

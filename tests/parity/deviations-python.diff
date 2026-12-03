@@ -42,7 +42,7 @@
 # This file shrinks as the API closes. Extra hunks mean drift; missing hunks mean a gap
 # was fixed and the file should be re-recorded so the change is visible in review.
 
-# 83 sessions differ, and every one of them has a named cause.
+# 87 sessions differ, and every one of them has a named cause.
 #
 #  39  Portable golden spelling of the same fixture path  [portable-golden-pattern]
 #      The CLI golden uses [SCAN_PATH] for the known fixture root, [SEP] for a
@@ -58,7 +58,7 @@
 #      Only the four setter and value pairs the shared report renderer emits, in its
 #      fixed order, are accepted; every other line remains identical.
 #
-#  28  Each surface names its own parameter  [surface-label]
+#  32  Each surface names its own parameter  [surface-label]
 #      There is no --view or --analyze in Python, so its diagnostics name the parameter.
 #      Everything after the label is identical, and that is the part encoding behaviour:
 #      the rule the caller hits is the same rule, proven line by line rather than assumed.
@@ -1370,6 +1370,31 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
 -tip: show it: --view documents
 +warn: stale answer: served from the snapshot without filesystem verification; drop stale_ok for a fresh answer
 +tip: show it: view documents
+  ✗ Each Analyzer Unit Keeps Its Own Sidecar
+    stderr:
+@@ -1,2 +1,2 @@
+ note: code analysis not shown by summary
+-tip: show it: --view code
++tip: show it: view code
+  ✗ Each Analyzer Unit Keeps Its Own Sidecar
+    stderr:
+@@ -1,2 +1,2 @@
+ note: words analysis not shown by summary
+-tip: show it: --view documents
++tip: show it: view documents
+  ✗ Each Analyzer Unit Keeps Its Own Sidecar
+    stderr:
+@@ -1,2 +1,2 @@
+ note: code analysis not shown by summary
+-tip: show it: --view code
++tip: show it: view code
+  ✗ Each Analyzer Unit Keeps Its Own Sidecar
+    stderr:
+@@ -1,3 +1,3 @@
+ note: percentages are shares of code lines (CODE), document words (DOCUMENTS)
+ note: 2 languages analyzed
+-warn: stale answer: served from the snapshot without filesystem verification; drop --stale-ok for a fresh answer
++warn: stale answer: served from the snapshot without filesystem verification; drop stale_ok for a fresh answer
   ✓ Common-Language SLOC Is a Complete Partition
   ✗ Metric Order, Reverse, and Share Threshold Compose
     stderr:
@@ -1893,7 +1918,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-overview.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,335 +1,1 @@
+@@ -1,337 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -2147,8 +2172,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  Analysis streams every eligible file through EOF; files are never size-truncated.
 -  --workers bounds content-analysis concurrency; directory scanning uses its own pool.
 -  --words-per-page changes only report-time page derivation.
--  Unchanged results are restored from a separate sidecar written by the same
--  analyzer set; any other set, wider or narrower, reads the files again.
+-  Unchanged results are restored from one sidecar per analyzer unit (lines, code,
+-  words), so a request reads only the files a unit it names has no current record
+-  for: alternating code and words runs read each file once per unit, not per run.
 -  --stale-ok never opens source files and fails if requested content is absent.
 -
 -CACHE BEHAVIOR
@@ -2170,8 +2196,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -
 -  macOS and Linux default to ~/.cache/fdu; Windows uses %LOCALAPPDATA%/fdu.
 -  --cache-dir overrides FDU_CACHE_DIR, then XDG_CACHE_HOME/fdu and native defaults.
--  Each root has <key>.metadata.bin and optional <key>.analysis.bin. The latter
--  stores derived metrics, not source bodies. Status and clear use the same directory.
+-  Each root has <key>.metadata.bin and an optional <key>.<unit>.analysis.bin per
+-  analyzer unit, each storing derived metrics, not source bodies, and each written
+-  only when that unit's results change. Status and clear use the same directory.
 -
 -IGNORE RULES
 -  Fresh scans read applicable .gitignore files by default; --stale-ok uses retained
@@ -2201,7 +2228,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  when a time bound admitted everything, `note: selected all M files, SIZE`.
 -  A multi-root report has root: null and roots; its tree section has tree: null,
 -  a combined total, and trees. Read the machine contract before parsing it.
--  Cache status is its own document in every machine format: fdu.cache/3.
+-  Cache status is its own document in every machine format: fdu.cache/4.
 -  Summary, tree, extension, and file rows carry `ignored`: null under --no-gitignore.
 -  Text language rows use canonical names; machine formats retain lowercase IDs.
 -  Metric rows include detection source, confidence, origin flags, and coverage.

@@ -389,8 +389,9 @@ CONTENT ANALYSIS
   Analysis streams every eligible file through EOF; files are never size-truncated.
   --workers bounds content-analysis concurrency; directory scanning uses its own pool.
   --words-per-page changes only report-time page derivation.
-  Unchanged results are restored from a separate sidecar written by the same
-  analyzer set; any other set, wider or narrower, reads the files again.
+  Unchanged results are restored from one sidecar per analyzer unit (lines, code,
+  words), so a request reads only the files a unit it names has no current record
+  for: alternating code and words runs read each file once per unit, not per run.
   --stale-ok never opens source files and fails if requested content is absent.
 
 CACHE BEHAVIOR
@@ -412,8 +413,9 @@ CACHE BEHAVIOR
 
   macOS and Linux default to ~/.cache/fdu; Windows uses %LOCALAPPDATA%/fdu.
   --cache-dir overrides FDU_CACHE_DIR, then XDG_CACHE_HOME/fdu and native defaults.
-  Each root has <key>.metadata.bin and optional <key>.analysis.bin. The latter
-  stores derived metrics, not source bodies. Status and clear use the same directory.
+  Each root has <key>.metadata.bin and an optional <key>.<unit>.analysis.bin per
+  analyzer unit, each storing derived metrics, not source bodies, and each written
+  only when that unit's results change. Status and clear use the same directory.
 
 IGNORE RULES
   Fresh scans read applicable .gitignore files by default; --stale-ok uses retained
@@ -443,7 +445,7 @@ OUTPUT AND AUTOMATION
   when a time bound admitted everything, `note: selected all M files, SIZE`.
   A multi-root report has root: null and roots; its tree section has tree: null,
   a combined total, and trees. Read the machine contract before parsing it.
-  Cache status is its own document in every machine format: fdu.cache/3.
+  Cache status is its own document in every machine format: fdu.cache/4.
   Summary, tree, extension, and file rows carry `ignored`: null under --no-gitignore.
   Text language rows use canonical names; machine formats retain lowercase IDs.
   Metric rows include detection source, confidence, origin flags, and coverage.
@@ -1652,10 +1654,11 @@ impl Cli {
                 }
                 (CacheScope::Root, _) => {
                     let path = default_cache_path_in(root, self.cache_dir.as_deref())?;
-                    let removed = match &path {
-                        Some(path) => fdu_core::clear_cache(path)?,
-                        None => false,
+                    let cleared = match &path {
+                        Some(path) => fdu_core::clear_snapshot(path)?,
+                        None => fdu_core::SnapshotClear::default(),
                     };
+                    let removed = cleared.removed;
                     if let Some(path) = &path {
                         writeln!(out, "Cache file: {}", path.display())?;
                     }
@@ -1670,6 +1673,14 @@ impl Cli {
                     };
                     if left == CacheState::Unrecognized {
                         writeln!(out, "Left in place: the file is not an fdu snapshot.")?;
+                    }
+                    // What a clear cannot read it cannot tell is fdu's, so it stays, named.
+                    for sidecar in &cleared.left {
+                        writeln!(
+                            out,
+                            "Left in place: {}, which fdu may not read to tell it is its own.",
+                            sidecar.display()
+                        )?;
                     }
                 }
                 (CacheScope::All, None) => writeln!(out, "Cache already empty.")?,

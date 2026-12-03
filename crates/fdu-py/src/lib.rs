@@ -1342,6 +1342,26 @@ fn clear_cache(root: PathBuf, cache_dir: Option<PathBuf>) -> PyResult<bool> {
     }
 }
 
+/// Clear one root's snapshot, reporting sidecars that could not be identified and stayed.
+#[pyfunction]
+#[pyo3(signature = (root, *, cache_dir = None))]
+#[allow(clippy::needless_pass_by_value)]
+fn clear_snapshot(
+    py: Python<'_>,
+    root: PathBuf,
+    cache_dir: Option<PathBuf>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let cleared =
+        match fdu_core::default_cache_path_in(&root, cache_dir.as_deref()).map_err(to_py_err)? {
+            Some(path) => fdu_core::clear_snapshot(&path).map_err(to_py_err)?,
+            None => fdu_core::SnapshotClear::default(),
+        };
+    let dict = PyDict::new(py);
+    dict.set_item("removed", cleared.removed)?;
+    dict.set_item("left", cleared.left)?;
+    Ok(dict)
+}
+
 /// Remove every fdu snapshot, current or stale, and reclaim the files fdu left behind,
 /// leaving unrecognized files alone. Returns the two counts as a dict.
 #[pyfunction]
@@ -1554,6 +1574,12 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     contract.set_item("cache_scopes", fdu_core::CacheScope::LABELS)?;
     contract.set_item("cache_states", fdu_core::CacheState::LABELS)?;
     contract.set_item("content_states", fdu_core::ContentState::LABELS)?;
+    // Derived like the issue kinds: `fdu.ContentUnit` decodes each label by value, and
+    // reads one it lacks as a later build's plain label, so a unit the engine adds fails
+    // public_smoke until Python lists it, rather than reaching a caller as a `str`.
+    let content_units: Vec<&str> =
+        fdu_core::content::ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
+    contract.set_item("content_units", content_units)?;
     contract.set_item("stale_reasons", fdu_core::StaleReason::LABELS)?;
     contract.set_item("leftover_kinds", fdu_core::LeftoverKind::LABELS)?;
     Ok(contract)
@@ -1584,6 +1610,7 @@ fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOneShot>()?;
     m.add_function(wrap_pyfunction!(list_caches, m)?)?;
     m.add_function(wrap_pyfunction!(clear_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(clear_all_caches, m)?)?;
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;

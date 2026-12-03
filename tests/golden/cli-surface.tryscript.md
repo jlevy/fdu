@@ -430,7 +430,7 @@ None of them reads regular-file contents.
 One-shot metadata reports under `auto` neither load a snapshot, which cannot avoid the
 current metadata walk, nor write one; `--cache on` writes one.
 Any analyzer, named by `--analyze` or implied by `--view code` or `--view documents`,
-opts into a separate content sidecar.
+opts into content sidecars, one per analyzer unit.
 fdu reads eligible files whose requested result is absent or stale; a compatible
 repeated run reuses unchanged records.
 Coverage is scoped to the analyzers too: an unsupported deeper analyzer leaves byte
@@ -851,7 +851,7 @@ Use a retained index and reconciliation when maintaining an inventory.
 Check the process exit status and these fields:
 
 - `schema` before parsing anything else: reports carry `fdu.report/13`, watch change
-  records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/3`. A Files
+  records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/4`. A Files
   watch first emits an ordinary report, then change records; aggregate views repaint
   reports. An `invalidate` change requires rebuilding or resynchronizing the inventory.
   Treat unknown schemas as unsupported instead of guessing at fields.
@@ -900,9 +900,11 @@ still writes none, so `--stale-ok` has nothing from that run to answer from.
 
 Content analysis is where ordinary repeated runs benefit most.
 The first compatible run reads eligible bodies; a later run restores unchanged records
-from the content sidecar and reads only changed or newly eligible files.
-A stored analyzer set answers only the same set: a different one, wider or narrower,
-reads the files again and replaces it.
+from the content sidecars and reads only changed or newly eligible files.
+Each analyzer unit (lines, code, words) keeps its own sidecar, so a request reads a file
+only for the units it names that hold no current record of it: alternating
+`--analyze code` and `--analyze words` runs read each file once per unit, and neither
+replaces the other’s results.
 The performance footer reports fresh and cached analysis separately.
 
 `--stale-ok` is a distinct contract: it never verifies the source tree, labels the
@@ -915,17 +917,19 @@ wins. Otherwise `XDG_CACHE_HOME/fdu` overrides the platform default.
 Status and clear use the same destination.
 
 Each root has a `<16-hex-key>.metadata.bin` filesystem snapshot and, when analyzed, a
-matching `<16-hex-key>.analysis.bin` file of derived metrics.
-The key identifies the canonical root.
+matching `<16-hex-key>.<unit>.analysis.bin` file of derived metrics for each analyzer
+unit run. The key identifies the canonical root.
 Analysis files store counts and classifications, not copies of source bodies.
 These binary files are disposable; use cache status to inspect them.
 `--cache-status` maps a hash-named file back to the tree it describes, and
 `--cache-clear` removes it; both run without scanning.
-Cache status is its own document, carrying the `fdu.cache/3` schema in every machine
+Cache status is its own document, carrying the `fdu.cache/4` schema in every machine
 format rather than a report schema.
 A current snapshot’s row carries the `identity` of the entry and `.gitignore` tiers it
-holds, and every row a `content` object for the sidecar beside it, with its own `state`
-and a current sidecar’s `identity`, or `null` when there is none.
+holds, and every row a `content` list with one object per sidecar beside it, naming its
+`unit` (`null` for one an older format wrote; a unit only a later build knows keeps its
+label and is `stale`) with its own `state` and a current sidecar’s `identity`; the list
+is empty when there is none.
 Each status row carries a `state`: `current`, `stale` for a snapshot another fdu version
 wrote or one this build cannot read, `leftover` for a file fdu left behind, with a
 `leftover_kind`, `unrecognized` for a file that is not fdu’s, or `absent`. Clearing
@@ -1233,8 +1237,9 @@ CONTENT ANALYSIS
   Analysis streams every eligible file through EOF; files are never size-truncated.
   --workers bounds content-analysis concurrency; directory scanning uses its own pool.
   --words-per-page changes only report-time page derivation.
-  Unchanged results are restored from a separate sidecar written by the same
-  analyzer set; any other set, wider or narrower, reads the files again.
+  Unchanged results are restored from one sidecar per analyzer unit (lines, code,
+  words), so a request reads only the files a unit it names has no current record
+  for: alternating code and words runs read each file once per unit, not per run.
   --stale-ok never opens source files and fails if requested content is absent.
 
 CACHE BEHAVIOR
@@ -1256,8 +1261,9 @@ CACHE BEHAVIOR
 
   macOS and Linux default to ~/.cache/fdu; Windows uses %LOCALAPPDATA%/fdu.
   --cache-dir overrides FDU_CACHE_DIR, then XDG_CACHE_HOME/fdu and native defaults.
-  Each root has <key>.metadata.bin and optional <key>.analysis.bin. The latter
-  stores derived metrics, not source bodies. Status and clear use the same directory.
+  Each root has <key>.metadata.bin and an optional <key>.<unit>.analysis.bin per
+  analyzer unit, each storing derived metrics, not source bodies, and each written
+  only when that unit's results change. Status and clear use the same directory.
 
 IGNORE RULES
   Fresh scans read applicable .gitignore files by default; --stale-ok uses retained
@@ -1287,7 +1293,7 @@ OUTPUT AND AUTOMATION
   when a time bound admitted everything, `note: selected all M files, SIZE`.
   A multi-root report has root: null and roots; its tree section has tree: null,
   a combined total, and trees. Read the machine contract before parsing it.
-  Cache status is its own document in every machine format: fdu.cache/3.
+  Cache status is its own document in every machine format: fdu.cache/4.
   Summary, tree, extension, and file rows carry `ignored`: null under --no-gitignore.
   Text language rows use canonical names; machine formats retain lowercase IDs.
   Metric rows include detection source, confidence, origin flags, and coverage.

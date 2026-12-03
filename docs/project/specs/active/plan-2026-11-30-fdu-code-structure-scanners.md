@@ -951,9 +951,10 @@ directory, appears beside them.
   `unit: Option<SidecarUnit>`, `ContentUnit` and `SidecarUnit` are public,
   `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
   take the metadata snapshot path, and `CachePaths::analysis` is a method taking the
-  unit. In Python, `CacheStatus.content` is a tuple of `ContentStatus`, each with a
-  `unit` (`ContentUnit | str | None`), and `ContentUnit` (`LINES`, `CODE`, `WORDS`) is
-  new.
+  unit. Both enums are `#[non_exhaustive]` and `ContentUnit::ALL` is a slice, so layer
+  4’s unit, and a shard should a set be split, are additive.
+  In Python, `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
+  (`ContentUnit | str | None`), and `ContentUnit` (`LINES`, `CODE`, `WORDS`) is new.
 - **Engine, layers 3 to 11:** every requested metric on every row (layer 3);
   `AnalysisSet::STRUCTURE` and `ContentUnit::STRUCTURE`, analyzer `code-structure-v1`
   with its declared input, and the structure sidecar; `METRICS` entries for the
@@ -1026,7 +1027,7 @@ The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 Valuable without any structure: treemaps from report rows, Lean repositories legible,
 and an end to re-reading the tree when the requested analysis changes.
 
-- [ ] Per-analyzer content record sets, with the path-independence and cached-against-
+- [x] Per-analyzer content record sets, with the path-independence and cached-against-
   cold tests extended (`fdu-mla0`).
 - [ ] Every requested metric on every list and tree row, file types on tree nodes, and
   per-population content totals (`fdu-ew7q`).

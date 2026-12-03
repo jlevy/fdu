@@ -43,15 +43,19 @@ default. Both macOS and Linux default to `~/.cache/fdu`; Windows uses
 `fdu` component except for `XDG_CACHE_HOME`. Status and clearing use this same resolver.
 
 Each canonical root maps to a 16-digit hexadecimal key.
-Its filesystem snapshot is `<key>.metadata.bin`; derived analysis records are
-`<key>.analysis.bin`. The metadata file retains filesystem facts and ignore controls,
-while the analysis file retains counts and classification evidence, not source-file
-bodies. Both are binary, disposable cache data.
-`CachePaths` owns the pair so reading, writing, status, and clearing agree.
-An explicit metadata path outside the conventional name shape gets its sidecar by
-appending `.derived.bin` to the whole path.
+Its filesystem snapshot is `<key>.metadata.bin`; derived analysis records are one
+`<key>.<unit>.analysis.bin` per analyzer unit (`lines`, `code`, `words`). The metadata
+file retains filesystem facts and ignore controls, while each analysis file retains one
+unit’s counts and classification evidence, not source-file bodies.
+All are binary, disposable cache data.
+`CachePaths` owns the names so reading, writing, status, and clearing agree.
+An explicit metadata path outside the conventional name shape gets its sidecars by
+appending `.<unit>.derived.bin` to the whole path.
 This keeps arbitrary names distinct from each other and from conventional
 `.analysis.bin` sidecars.
+Format 8 and earlier wrote one `<key>.analysis.bin` for every unit at once; status
+reports it stale beside its snapshot, the first content write of this format removes it,
+and clearing the snapshot removes it as it removes the others.
 
 It holds entry records from which loading rebuilds per-directory roll-ups, and it is
 invalidated wholesale by an engine fingerprint of the crate version, the format version,
@@ -139,8 +143,8 @@ contents that are not it leave the file unrecognized rather than sending it on t
 identified some other way — otherwise a snapshot image stored under a sidecar’s name
 would be read as a snapshot and cleared under a name no snapshot is ever given.
 
-Clearing a snapshot also removes its matching `.analysis.bin` sidecar if the sidecar
-starts with the sidecar magic.
+Clearing a snapshot also removes each matching `.analysis.bin` sidecar, every unit’s and
+any earlier format’s, that starts with the sidecar magic.
 Symbolic links and directories in the cache directory are reported as unrecognized,
 never followed or descended into, and never removed.
 They are also reported without a byte count: what a filesystem calls a directory’s size
@@ -155,10 +159,12 @@ listing by something that is not fdu’s survives.
 Two files here are fdu’s without being a snapshot in place.
 A writer killed between staging and rename leaves `.{16 hex}.metadata.bin.tmp.{…}`,
 which begins with the snapshot magic; removing a snapshot whose sidecar removal is
-interrupted leaves a `{16 hex}.analysis.bin` with no snapshot.
-Both used to be reported as “not an fdu snapshot”, which told the user to leave fdu’s
-own debris alone, and nothing collected either one — the temporary only when the same
-root is written again, the sidecar never.
+interrupted leaves a `{16 hex}.{unit}.analysis.bin` with no snapshot.
+Any lowercase unit label of up to 32 bytes is read as a sidecar name, so a sidecar a
+later build writes for a unit this one does not know is still recognized as fdu’s. Both
+used to be reported as “not an fdu snapshot”, which told the user to leave fdu’s own
+debris alone, and nothing collected either one — the temporary only when the same root
+is written again, the sidecar never.
 
 `--cache-clear=all` reclaims them, under rules that make removal safe without asking the
 operating system a question it cannot answer:
@@ -187,7 +193,7 @@ names and magic, not clocks — so when it lists a staging file it says that one
 until it is too old to be a running writer’s, rather than promising a count the clear
 will then decline and explain.
 
-Machine formats carry the `fdu.cache/3` schema — its own document identity, not a report
+Machine formats carry the `fdu.cache/4` schema — its own document identity, not a report
 schema, because cache status is a fact about the cache directory rather than about a
 tree. Every row carries `path`, `bytes`, `state`, and `content`; a `current` row adds
 `root`, `entries`, and the `identity` of every tier the snapshot holds, a `stale` row a
@@ -198,17 +204,34 @@ control tier as `ignore_rules`: `null` when no `.gitignore` was read, otherwise 
 `limits` it was read under.
 The entry `scope` exposes `population` and `control_fingerprint`; the latter is zero for
 `include` and binds a narrowed entry tier to its governing control limits.
-`content` is `null` when no sidecar with the sidecar magic sits beside the file, and
-otherwise its `bytes` and its own `state`: `current`, with its `records` and an
-`identity` that adds to the entry tier, which alone carries the type-rules fingerprint,
-the analyzer set, the options fingerprint, and the analyzers under the names a report’s
-`analysis` object uses, or `stale`, with its `stale_reason` and `format_version`.
-Whether the sidecar is grouped with its snapshot and cleared with it is still decided by
+`content` is a list with one entry per sidecar with the sidecar magic beside the file,
+in the order of the units this build knows, then any a later build added, by label, then
+any earlier format’s, and is empty when there is none.
+Each entry names its `unit` (the label of a unit a later build added, which this build
+reports `stale`, or `null` for the one sidecar format 8 and earlier wrote), its `bytes`,
+and its own `state`: `current`, with its `records` and an `identity` that adds to the
+entry tier, which alone carries the type-rules fingerprint, the unit’s analyzer set, its
+options fingerprint, and its analyzers under the names a report’s `analysis` object
+uses, or `stale`, with its `stale_reason` and `format_version`. `fdu.cache/3` had one
+`content` object or `null`, because there was one sidecar.
+Whether a sidecar is grouped with its snapshot and cleared with it is still decided by
 its magic, so a stale sidecar is labelled and removed like a current one.
-Every fingerprint in either identity is a full 64-bit integer, written as a JSON number,
-and a consumer has to parse it exactly: a reader that converts numbers to IEEE doubles —
-JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and a rounded
-identity field makes two different stores compare equal.
+The exceptions are the names where two snapshots’ names meet.
+The unlabelled name can be another snapshot’s unit sidecar (that of `foo.lines` is the
+lines set of `foo`), so a file there is grouped with this snapshot only when its format
+version is 8 or earlier.
+The name of a unit this build does not know can be another snapshot’s unlabelled one
+(that of `tree.backup` is the unit `backup` of `tree`), so a file there is grouped only
+when its format version is 9 or later, as every later build’s is.
+A file under a sidecar’s name that this process may not read shows no magic, so it is
+listed beside its snapshot as `stale` with the reason `unreadable`, and a clear removes
+everything else and leaves it, naming it; once its snapshot is gone it is
+`unrecognized`. A run that wants its unit takes it, like a directory at that name, as a
+miss for that unit alone, and the set the run then writes replaces it or, where nothing
+can, warns. Every fingerprint in either identity is a full 64-bit integer, written as a
+JSON number, and a consumer has to parse it exactly: a reader that converts numbers to
+IEEE doubles — JavaScript’s `JSON.parse`, jq before 1.7 — rounds values above 2^53, and
+a rounded identity field makes two different stores compare equal.
 One encoding rule for fingerprints across `fdu.report`, `fdu.stream`, and `fdu.cache` is
 decided once, with the answer model’s field schema (`fdu-cggg`), rather than per
 document. An empty cache directory is an empty sequence in every machine format, never a
@@ -228,20 +251,31 @@ the index it writes.
 
 Content-derived metrics — line counts, word counts, hashes, and future plugin analyzers
 — do **not** belong in the core snapshot.
-They live in a separately checksummed analysis file beside the snapshot,
-`<key>.analysis.bin`, recording the engine fingerprint, the entry tier identity the
-records were analyzed over (the snapshot’s scope, type-rule fingerprint, and reducer
-set), the stored analyzer set, an options fingerprint, ordered analyzer IDs and
-versions, and the root.
-The type-rule fingerprint is recorded once, in the entry tier.
-It holds one analyzer set per root.
-Each sparse file record carries its classification and a fingerprint of size, mtime,
-ctime, inode, and device, so a reconciled metadata change rejects only the stale record.
-In memory the content tier holds records of exactly one content tier identity: preparing
-it for another identity clears it, and a record produced under another is refused.
-The current analysis format is version 8; an absent, corrupt, oversized, foreign, or
-version-mismatched sidecar is a clean analyzer-cache miss and never invalidates the core
-snapshot.
+They live in separately checksummed analysis files beside the snapshot, one per analyzer
+unit, `<key>.<unit>.analysis.bin`, each recording the engine fingerprint, the entry tier
+identity the records were analyzed over (the snapshot’s scope, type-rule fingerprint,
+and reducer set), that unit’s analyzer set, its options fingerprint, its ordered
+analyzer IDs and versions, and the root.
+The type-rule fingerprint is recorded once per file, in the entry tier.
+Each sparse file record carries a fingerprint of size, mtime, ctime, inode, and device,
+so a reconciled metadata change rejects only the stale record; a `lines` record also
+carries the file’s bytes and classification, which every unit shares, and a `code` or
+`words` record carries only its own outcome.
+A request loads the sets of the units it names and composes each file’s record from
+them; a file current in the `lines` set but missing from another needed set is read once
+for the units that missed, and write-back replaces only the sets that changed.
+One save lists every set’s records in one order, so load carries each path from the
+first set it reads to the later ones by position, and decodes, checks, and looks up a
+path again only where a later set lists different bytes there.
+Each named set is still read and checksummed whole, so a request pays for the units it
+names and for no other.
+[The engine architecture](../architecture/fdu-engine-architecture.md#content-index-and-sidecar)
+gives the rule that joins a cached part to a fresh read, and the design this replaced.
+In memory the content tier holds records of exactly one content tier identity, the
+request’s: preparing it for another identity clears it, and a record produced under
+another is refused. The current analysis format is version 9; an absent, corrupt,
+oversized, foreign, or version-mismatched sidecar is a clean miss for its unit alone and
+never invalidates the core snapshot or another unit’s set.
 
 Four analyzer dialects ship: streaming physical lines and raw words, common-language
 SLOC, normalized plain-text volume, and reader-visible Markdown prose.
@@ -251,15 +285,19 @@ Keeping them separate from metadata remains load-bearing rather than tidy:
   An analyzer’s output can be far larger than the tree’s metadata, and paying for it on
   every open would penalize the common query.
 - Content-sidecar invalidation never touches tree truth.
-  A sidecar is usable when its format version and root match and its content tier
-  identity equals the requested one: the engine fingerprint, the entry tier (whose
-  type-rule fingerprint is the registry in use), the analyzer set, the options
-  fingerprint, and each analyzer’s ID and version.
-  Equality, not containment: a wider sidecar holds metrics a narrower request did not
-  ask for, so it misses, and the narrower run reads every file and replaces it.
-  A mismatch is a clean content-cache miss and never invalidates metadata sizes.
-- The layer is loaded only for an explicitly requested analysis profile, bounded before
-  allocation, and removed through the same cache lifecycle as its recognized snapshot.
+  A unit’s sidecar is usable when its format version and root match and its identity
+  equals that unit’s part of the request: the engine fingerprint, the entry tier (whose
+  type-rule fingerprint is the registry in use), the unit’s analyzer set, its options
+  fingerprint, and each of its analyzers’ ID and version.
+  Equality per unit, and composition across units: a request for `code` loads the
+  `lines` and `code` sets whichever runs wrote them, and a later `words` run neither
+  reads nor replaces either.
+  A mismatch is a clean miss for that unit and never invalidates metadata sizes.
+- The layer is loaded only for an explicitly requested analysis profile and removed
+  through the same cache lifecycle as its recognized snapshot.
+  Its sets are read one at a time, each bounded before allocation and released before
+  the next is read, so a load holds at most one set’s image, of at most 512 MiB, beside
+  the records it has restored.
   A metadata-only run never opens it and never pays for content structures.
 
 The payback is largest here.
@@ -374,8 +412,14 @@ What each path writes, in more detail:
   identity; the sidecar includes only reusable records whose files this pass verified.
   Failed or unverified records remain misses and are retried on a later request.
   A partial pass under another entry identity preserves the existing snapshot and its
-  sidecar. A run with another analyzer set misses the stored sidecar, because the stored
-  one is another identity, and replaces it.
+  sidecars. A run writes only the sets of the units it names that gained records or held
+  stale ones, so the other units’ sets stay as they were.
+  Each set has its own bound of 512 MiB and 5,000,000 records; a set over it is not
+  written, and the warning names the unit, so the next run reads those files again for
+  that unit alone. The lines unit is the exception: every other unit’s records are
+  composed onto a lines record, so without a new lines set the next run reads those
+  files again for every unit and rewrites the other units’ sets, and the warning says
+  so.
 
 A stale answer is the one tier that can be stale, and it says so: its report carries
 `source: cache_only` and `freshness: stale`. It fails outright when no usable snapshot
@@ -408,12 +452,12 @@ cacheable.
 
 ### Potential Improvements
 
-- **Stores keyed by identity.** One snapshot and one sidecar per root means a request in
-  another scope or analyzer set misses and rescans, then replaces the stored one
-  (`fdu-w3l5`), so alternating analyzer sets re-reads every file each time.
-  That costs time, never correctness, so keying stores by tier identity, or serving a
-  narrower set from a wider one through a projection proven to reproduce the cold
-  answer, is a performance improvement rather than a semantic fix.
+- **Stores keyed by identity.** One snapshot per root means a request in another scope
+  misses and rescans, then replaces the stored one (`fdu-w3l5`). Content no longer has
+  this cost across analyzer units, since each unit keeps its own set (`fdu-mla0`), but a
+  change of entry scope still replaces every unit’s set with the snapshot.
+  That costs time, never correctness, so keying stores by tier identity is a performance
+  improvement rather than a semantic fix.
 - **The block snapshot format.** Today’s flat image is read and rebuilt in full.
   Persisted aggregates and indexed blocks could make bounded summary queries avoid
   materializing every entry; that cost must be measured with validation and persistence

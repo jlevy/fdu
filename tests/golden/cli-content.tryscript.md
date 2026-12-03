@@ -725,6 +725,65 @@ Focused content-model, Markdown, aggregation, and sidecar round-trip tests own t
 relational invariants; a golden does not parse those reports back down to selected
 scalars.
 
+## Each Analyzer Unit Keeps Its Own Sidecar
+
+Lines, code, and words results are cached in a sidecar per unit, so a code run after the
+words runs above reads each file once for the code unit and leaves the words results in
+place. Alternating back to words, then to code, reads nothing.
+
+```console
+$ fdu --analyze code --view summary --size apparent content-project
+     256 B  7 files, 4 directories
+! note: code analysis not shown by summary
+! tip: show it: --view code
+! perf: took [PERF_TIME] to walk 7 files (256 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 176 B at [BYTE_RATE]; analysis 7 fresh at [FILE_RATE], 0 cached; warm revalidation
+? 0
+```
+
+```console
+$ fdu --analyze words --view summary --size apparent content-project
+     256 B  7 files, 4 directories
+! note: words analysis not shown by summary
+! tip: show it: --view documents
+! perf: took [PERF_TIME] to walk 7 files (256 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 0 B; analysis 0 fresh, 7 cached (256 B); warm revalidation
+? 0
+```
+
+```console
+$ fdu --analyze code --view summary --size apparent content-project
+     256 B  7 files, 4 directories
+! note: code analysis not shown by summary
+! tip: show it: --view code
+! perf: took [PERF_TIME] to walk 7 files (256 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 0 B; analysis 0 fresh, 7 cached (256 B); warm revalidation
+? 0
+```
+
+A request naming both units is answered from the sidecars the separate runs wrote, even
+from the cache alone, with the numbers a cold run of both gives.
+
+```console
+$ fdu --stale-ok --view code,documents --size apparent content-project
+CODE
+Code lines   Share  Comments  Blank  Analyzed files  Language
+         3   75.0%         0      1             1/1  Rust     (0 gitignored)
+         1   25.0%         1      1             1/1  Python   (0 gitignored)
+         4  100.0%         1      2             2/2  TOTAL    (0 gitignored)
+
+DOCUMENTS
+      42 B   66.7%  markdown           1 file
+                                         5 lines (3 nonblank, 2 blank)
+                                         6 words (0.0 pages)
+      35 B   33.3%  text               2 files
+                                         3 lines (2 nonblank, 1 blank)
+                                         3 words (0.0 pages)
+                                         1 binary
+! note: percentages are shares of code lines (CODE), document words (DOCUMENTS)
+! note: 2 languages analyzed
+! warn: stale answer: served from the snapshot without filesystem verification; drop --stale-ok for a fresh answer
+! perf: took [PERF_TIME] to walk 0 files (0 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 0 B; analysis 0 fresh, 7 cached (256 B); cache only
+? 0
+```
+
 ## Common-Language SLOC Is a Complete Partition
 
 The adversarial fixture covers every v1 language.

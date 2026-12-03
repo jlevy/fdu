@@ -1427,6 +1427,12 @@ mod tests {
     use crate::query::{IgnoredEntries, Pattern, Query, Section, report};
     use crate::{OpenFixture, ScanConfig};
 
+    /// Every analyzer unit, as a caller that changed every unit's set passes it.
+    #[cfg(unix)]
+    fn every_unit() -> crate::content::ContentUnits {
+        crate::content::ContentUnits::of(crate::content::AnalysisSet::ALL)
+    }
+
     /// H188: the byte-wise parent, name, and ancestors of a walked path are the ones
     /// `Path` parses, for every shape a normalized relative path takes, including the
     /// root itself, names with dots, and bytes that are not UTF-8.
@@ -1686,7 +1692,7 @@ mod tests {
         let nonwriting_plan =
             super::plan(&request, &nonwriting, Route::Refresh).expect("nonwriting plan");
         assert!(
-            !crate::persist_index_changes(&index, &nonwriting_plan, true, true)
+            !crate::persist_index_changes(&index, &nonwriting_plan, true, every_unit())
                 .expect("nonwriting policy never reads the header")
         );
         fs::write(root.path().join("fresh.txt"), b"fresh").expect("mutation");
@@ -1696,7 +1702,7 @@ mod tests {
             &Delivery { cache: CachePolicy::Off, ..delivery.clone() },
         )
         .expect("off refresh does not inspect cache state");
-        let result = crate::persist_index_changes(&index, &plan, true, true);
+        let result = crate::persist_index_changes(&index, &plan, true, every_unit());
         fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o600)).expect("restore");
         assert!(
             result.is_err(),

@@ -33,6 +33,7 @@ from ._models import (
     Report,
     RollUp,
     ScanOptions,
+    SnapshotClear,
     SortKey,
     Status,
     TimeBasis,
@@ -823,8 +824,16 @@ def list_caches(*, cache_dir: str | Path | None = None) -> tuple[CacheStatus, ..
 
 
 def clear_cache(root: str | Path, *, cache_dir: str | Path | None = None) -> bool:
-    """Remove a root's snapshot, current or stale; return whether one was removed."""
+    """Remove a root's snapshot; use :func:`clear_snapshot` to also see unreadable sidecars."""
     return bool(_call(_native.clear_cache, root, cache_dir=cache_dir))
+
+
+def clear_snapshot(root: str | Path, *, cache_dir: str | Path | None = None) -> SnapshotClear:
+    """Remove a root's snapshot and identify sidecars left because fdu could not read them."""
+    cleared = _call(_native.clear_snapshot, root, cache_dir=cache_dir)
+    return SnapshotClear(
+        removed=bool(cleared["removed"]), left=tuple(Path(path) for path in cleared["left"])
+    )
 
 
 def clear_all_caches(*, cache_dir: str | Path | None = None) -> ClearSummary:

@@ -60419,6 +60419,7 @@
  "index_jobs": {
   "adaptive-scan-index": "cold-cache",
   "aggregate-summary": "summary",
+  "all-units-cache-hit": "warm-content-code",
   "cli-default-tree": "default-tree",
   "code-sloc": "code",
   "code-sloc-cache-hit": "warm-content-code",

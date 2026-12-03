@@ -205,7 +205,7 @@ Agents get cache observability without a second schema style.
 ```console
 $ fdu --cache-status --format json project
 {
-  "schema": "fdu.cache/3",
+  "schema": "fdu.cache/4",
   "caches": [
     {
       "path": "[CACHE_FILE]",
@@ -233,7 +233,7 @@ $ fdu --cache-status --format json project
           }
         }
       },
-      "content": null
+      "content": []
     }
   ]
 }
@@ -246,7 +246,7 @@ every machine format.
 
 ```console
 $ fdu --cache-status --format yaml project
-schema: fdu.cache/3
+schema: fdu.cache/4
 caches:
   -
     path: [CACHE_FILE_SCALAR]
@@ -270,18 +270,20 @@ caches:
         limits:
           budget: 4194304
           line_limit: 16384
-    content: null
+    content: []
 
 ? 0
 ```
 
 ## A Content Sidecar Is Reported Beside Its Snapshot
 
-Analysis is stored in a sidecar of its own, invalidated separately from the snapshot, so
-status reports it as the snapshot’s `content` rather than as another file.
-It carries how many file records the sidecar holds and the identity that decides which
-requests they may serve: the entry tier the records were analyzed over, which alone
-carries the type rules, then the analyzer set, the options fingerprint, and each
+Each analyzer unit’s results are stored in a sidecar of their own, invalidated
+separately from the snapshot and from one another, so status lists each in the
+snapshot’s `content`, named by its `unit`, rather than as another file.
+A lines run writes only the lines sidecar.
+Each entry carries how many file records the sidecar holds and the identity that decides
+which requests they may serve: the entry tier the records were analyzed over, which
+alone carries the type rules, then the analyzer set, the options fingerprint, and each
 analyzer with its version.
 
 ```console
@@ -307,7 +309,7 @@ $ fdu --cache-status project
 ```console
 $ fdu --cache-status --format json project
 {
-  "schema": "fdu.cache/3",
+  "schema": "fdu.cache/4",
   "caches": [
     {
       "path": "[CACHE_FILE]",
@@ -335,35 +337,38 @@ $ fdu --cache-status --format json project
           }
         }
       },
-      "content": {
-        "bytes": [BYTES],
-        "state": "current",
-        "records": 7,
-        "identity": {
-          "entries": {
-            "engine": [FINGERPRINT],
-            "max_depth": null,
-            "follow_symlinks": false,
-            "one_filesystem": false,
-            "hidden_fingerprint": 0,
-            "exclude_special": false,
-            "population": "include",
-            "control_fingerprint": 0,
-            "type_rules_fingerprint": [FINGERPRINT],
-            "reducers_fingerprint": 1
-          },
-          "analyze": [
-            "lines"
-          ],
-          "options_fingerprint": 12638152016183539244,
-          "analyzers": [
-            {
-              "id": "content-basic-v1",
-              "version": 1
-            }
-          ]
+      "content": [
+        {
+          "unit": "lines",
+          "bytes": [BYTES],
+          "state": "current",
+          "records": 7,
+          "identity": {
+            "entries": {
+              "engine": [FINGERPRINT],
+              "max_depth": null,
+              "follow_symlinks": false,
+              "one_filesystem": false,
+              "hidden_fingerprint": 0,
+              "exclude_special": false,
+              "population": "include",
+              "control_fingerprint": 0,
+              "type_rules_fingerprint": [FINGERPRINT],
+              "reducers_fingerprint": 1
+            },
+            "analyze": [
+              "lines"
+            ],
+            "options_fingerprint": 12638152016183539244,
+            "analyzers": [
+              {
+                "id": "content-basic-v1",
+                "version": 1
+              }
+            ]
+          }
         }
-      }
+      ]
     }
   ]
 }
@@ -373,7 +378,7 @@ $ fdu --cache-status --format json project
 
 ```console
 $ fdu --cache-status --format yaml project
-schema: fdu.cache/3
+schema: fdu.cache/4
 caches:
   -
     path: [CACHE_FILE_SCALAR]
@@ -398,28 +403,30 @@ caches:
           budget: 4194304
           line_limit: 16384
     content:
-      bytes: [BYTES]
-      state: current
-      records: 7
-      identity:
-        entries:
-          engine: [FINGERPRINT]
-          max_depth: null
-          follow_symlinks: false
-          one_filesystem: false
-          hidden_fingerprint: 0
-          exclude_special: false
-          population: include
-          control_fingerprint: 0
-          type_rules_fingerprint: [FINGERPRINT]
-          reducers_fingerprint: 1
-        analyze:
-          - lines
-        options_fingerprint: 12638152016183539244
-        analyzers:
-          -
-            id: content-basic-v1
-            version: 1
+      -
+        unit: lines
+        bytes: [BYTES]
+        state: current
+        records: 7
+        identity:
+          entries:
+            engine: [FINGERPRINT]
+            max_depth: null
+            follow_symlinks: false
+            one_filesystem: false
+            hidden_fingerprint: 0
+            exclude_special: false
+            population: include
+            control_fingerprint: 0
+            type_rules_fingerprint: [FINGERPRINT]
+            reducers_fingerprint: 1
+          analyze:
+            - lines
+          options_fingerprint: 12638152016183539244
+          analyzers:
+            -
+              id: content-basic-v1
+              version: 1
 
 ? 0
 ```
@@ -529,7 +536,7 @@ nothing to a figure that is meant to say how much a clear would leave behind.
 ```console
 $ fdu --cache-status=all --format json project
 {
-  "schema": "fdu.cache/3",
+  "schema": "fdu.cache/4",
   "caches": [
     {
       "path": "[CACHE_FILE]",
@@ -537,7 +544,7 @@ $ fdu --cache-status=all --format json project
       "state": "stale",
       "stale_reason": "older_format",
       "format_version": 1,
-      "content": null
+      "content": []
     },
     {
       "path": "[CACHE_FILE]",
@@ -545,7 +552,7 @@ $ fdu --cache-status=all --format json project
       "state": "stale",
       "stale_reason": "other_engine",
       "format_version": null,
-      "content": null
+      "content": []
     },
     {
       "path": "[CACHE_FILE]",
@@ -553,13 +560,13 @@ $ fdu --cache-status=all --format json project
       "state": "stale",
       "stale_reason": "unreadable",
       "format_version": null,
-      "content": null
+      "content": []
     },
     {
       "path": "[CACHE_FILE]",
       "bytes": 0,
       "state": "unrecognized",
-      "content": null
+      "content": []
     },
     {
       "path": "[CACHE_FILE]",
@@ -587,13 +594,13 @@ $ fdu --cache-status=all --format json project
           }
         }
       },
-      "content": null
+      "content": []
     },
     {
       "path": "[CACHE_DIR]notes.txt",
       "bytes": 15,
       "state": "unrecognized",
-      "content": null
+      "content": []
     }
   ]
 }

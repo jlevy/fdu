@@ -10,7 +10,7 @@ use crate::classify::{ContentFamily, TypeRegistry, classify_with};
 
 use super::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisRequest, AnalyzerOutcome,
-    BasicAccumulator, BasicMetrics, CodeAccumulator, CodeMetrics, ContentProvenance,
+    BasicAccumulator, BasicMetrics, CodeAccumulator, CodeMetrics, ContentProvenance, ContentUnits,
     CoverageReason, FileAnalysis, TextAdmission, WordMetrics,
     content_markdown_metrics::analyze_markdown,
 };
@@ -158,10 +158,12 @@ impl AnalyzerCoverage {
 /// through the index's own apply step, which is crate-private until the request model
 /// decides the public analysis surface.
 pub fn analyze_index(index: &mut Index, request: AnalysisRequest) -> AnalysisReport {
-    analyze_index_observed(index, request, None)
+    analyze_index_observed(index, request, None).0
 }
 
-/// [`analyze_index`], reporting the pass through `progress` when one is attached.
+/// [`analyze_index`], reporting the pass through `progress` when one is attached, and
+/// returning beside its report the analyzer units it committed records for afresh: the
+/// unit sets this pass changed, and so the ones a save writes.
 ///
 /// The candidate total is known before the first file is read, so this is the one
 /// phase with an exact denominator. Each result is counted as it reaches the caller's
@@ -172,14 +174,20 @@ pub(crate) fn analyze_index_observed(
     index: &mut Index,
     request: AnalysisRequest,
     progress: Option<&crate::Progress>,
+) -> (AnalysisReport, ContentUnits) {
+    analyze_pass(index, request, progress, ANALYSIS_BATCH_CANDIDATES, AnalysisLimits::default())
+}
+
+/// [`analyze_index`], walking `batch` candidates at a time under `limits`.
+#[cfg(test)]
+pub(crate) fn analyze_index_in_batches(
+    index: &mut Index,
+    request: AnalysisRequest,
+    progress: Option<&crate::Progress>,
+    batch: usize,
+    limits: AnalysisLimits,
 ) -> AnalysisReport {
-    analyze_index_in_batches(
-        index,
-        request,
-        progress,
-        ANALYSIS_BATCH_CANDIDATES,
-        AnalysisLimits::default(),
-    )
+    analyze_pass(index, request, progress, batch, limits).0
 }
 
 /// [`analyze_index_observed`], walking `batch` candidates at a time.
@@ -190,15 +198,15 @@ pub(crate) fn analyze_index_observed(
 /// denominator is exact before the first read. Every result is still applied
 /// conditionally on the revision and fingerprint its candidate carried, and nothing else
 /// changes ([`analyze_candidates`]).
-pub(crate) fn analyze_index_in_batches(
+fn analyze_pass(
     index: &mut Index,
     request: AnalysisRequest,
     progress: Option<&crate::Progress>,
     batch: usize,
     limits: AnalysisLimits,
-) -> AnalysisReport {
+) -> (AnalysisReport, ContentUnits) {
     if !request.profile.is_enabled() {
-        return AnalysisReport::default();
+        return (AnalysisReport::default(), ContentUnits::NONE);
     }
     let pass_started_at_ns =
         crate::query::system_time_to_nanos(std::time::SystemTime::now()).unwrap_or(0);
@@ -214,9 +222,10 @@ pub(crate) fn analyze_index_in_batches(
         progress.enter(crate::ProgressPhase::Analyzing);
         progress.begin_analysis(report.candidates);
     }
+    let mut fresh = ContentUnits::NONE;
     if report.candidates == 0 {
         finish_content_tier(index, &report, previous_state, pass_started_at_ns);
-        return report;
+        return (report, fresh);
     }
 
     let started = std::time::Instant::now();
@@ -226,10 +235,10 @@ pub(crate) fn analyze_index_in_batches(
     let workers =
         worker_count(request.workers, usize::try_from(report.candidates).unwrap_or(usize::MAX));
     let pass = Pass { request, limits, workers, batch: batch.max(1) };
-    analyze_candidates(index, &types, pass, &mut report, progress);
+    analyze_candidates(index, &types, pass, (&mut report, &mut fresh), progress);
     report.elapsed_ns = elapsed_ns(started);
     finish_content_tier(index, &report, previous_state, pass_started_at_ns);
-    report
+    (report, fresh)
 }
 
 /// What one analysis pass reads under, and how it schedules the reads.
@@ -264,7 +273,7 @@ fn analyze_candidates(
     index: &mut Index,
     types: &Arc<TypeRegistry>,
     pass: Pass,
-    report: &mut AnalysisReport,
+    (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
 ) {
     // The channel allocates its bound up front, so a caller's larger batch is not its size.
@@ -318,14 +327,14 @@ fn analyze_candidates(
                 // The queue is full, so a worker has a candidate: wait for a result. None
                 // arrives only once every worker has stopped, which a panic alone does.
                 let Ok(result) = results.recv() else { break };
-                apply_result(index, report, progress, result);
+                apply_result(index, (report, fresh), progress, result);
             }
         }
         // Closing the queue lets the workers finish what it holds and stop, and the
         // results end when the last of them has.
         drop(work);
         for result in results {
-            apply_result(index, report, progress, result);
+            apply_result(index, (report, fresh), progress, result);
         }
     });
 }
@@ -333,14 +342,17 @@ fn analyze_candidates(
 /// Count one worker result and apply it conditionally, on the caller's thread.
 fn apply_result(
     index: &mut Index,
-    report: &mut AnalysisReport,
+    (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
-    (observation, bytes_read): (AnalysisObservation, u64),
+    (observation, bytes_read, units): (AnalysisObservation, u64, ContentUnits),
 ) {
     report.bytes_read = report.bytes_read.saturating_add(bytes_read);
     count_coverage(report, &observation.analysis);
     match index.apply_analysis(observation) {
-        AnalysisApplyOutcome::Applied => report.applied = report.applied.saturating_add(1),
+        AnalysisApplyOutcome::Applied => {
+            report.applied = report.applied.saturating_add(1);
+            *fresh = fresh.union(units);
+        }
         AnalysisApplyOutcome::Stale => report.stale = report.stale.saturating_add(1),
     }
     // Per result, on this thread, beside the index apply each result already costs: the
@@ -378,6 +390,9 @@ fn finish_content_tier(
         Some(pass_started_at_ns)
     };
     index.set_content_tier_state(source, freshness, observed_at_ns);
+    // Every staged partial record was joined to a read or belongs to a file that left the
+    // pass, and none may outlive the request it was staged for.
+    index.clear_staged_content();
 }
 
 fn elapsed_ns(started: std::time::Instant) -> u64 {
@@ -390,17 +405,76 @@ fn worker_count(requested: usize, candidates: usize) -> usize {
     requested.clamp(1, candidates.max(1))
 }
 
+/// Read one candidate for `request`, and return its observation, the bytes read, and the
+/// units whose outcomes the read produced rather than joined from the unit sets.
+///
+/// A candidate with [`AnalysisCandidate::cached`] outcomes is read for the units that
+/// missed alone, with the lines pass every unit runs on. The read's lines outcome, bytes,
+/// and detection must then equal the cached ones; the record is the read's outcomes joined
+/// with the cached ones. Lawful because no unit's outcome depends on which others ran
+/// beside it. When they differ, the file changed under one fingerprint, and it is read
+/// again for every unit the request names.
+///
+/// That comparison is a consistency check on this read, not a guarantee across sets. The
+/// trust boundary is the fingerprint, as for every cached record: a set of a unit this
+/// request does not name keeps its record under the live fingerprint, and a later request
+/// composes it whole, so a content change that keeps a file's size and modification time
+/// can still leave sets that describe two contents. Equal outcomes also do not prove equal
+/// bytes; they only catch the changes the lines pass and the content probe can see.
 fn analyze_candidate(
     types: &TypeRegistry,
-    candidate: AnalysisCandidate,
+    mut candidate: AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
-) -> (AnalysisObservation, u64) {
-    let (analysis, bytes_read) = if candidate.classification.family == ContentFamily::Binary {
+) -> (AnalysisObservation, u64, ContentUnits) {
+    let requested = ContentUnits::of(request.profile);
+    let cached = candidate.cached.take().filter(|cached| {
+        cached.fingerprint == candidate.attrs.fingerprint()
+            && cached.units().without(requested).is_empty()
+    });
+    let (mut analysis, mut bytes_read, mut fresh) = (None, 0, requested);
+    if let Some(cached) = cached {
+        let missing = requested.without(cached.units());
+        let run = AnalysisRequest { profile: missing.run(), ..request };
+        let (partial, read) = read_candidate(types, &candidate, run, limits);
+        bytes_read = read;
+        match join_cached(partial, &cached, request.profile) {
+            Joined::Record(joined) => {
+                analysis = Some(joined);
+                fresh = missing;
+            }
+            // Not reusable, so no set keeps it; every set the request reads drops the
+            // file, as a read of every unit failing alike would have.
+            Joined::Failed(failed) => analysis = Some(failed),
+            Joined::OtherBytes => {}
+        }
+    }
+    let analysis = analysis.unwrap_or_else(|| {
+        let (analysis, read) = read_candidate(types, &candidate, request, limits);
+        bytes_read = bytes_read.saturating_add(read);
+        analysis
+    });
+    let provenance = ContentProvenance::for_request(request, types.fingerprint());
+    (
+        AnalysisObservation { candidate, profile: request.profile, provenance, analysis },
+        bytes_read,
+        fresh,
+    )
+}
+
+/// Read one candidate's file for `request`'s units, or classify it as binary by name
+/// without reading.
+fn read_candidate(
+    types: &TypeRegistry,
+    candidate: &AnalysisCandidate,
+    request: AnalysisRequest,
+    limits: AnalysisLimits,
+) -> (FileAnalysis, u64) {
+    if candidate.classification.family == ContentFamily::Binary {
         (
             record(
                 types,
-                &candidate,
+                candidate,
                 request,
                 candidate.classification.clone(),
                 CoverageReason::Binary,
@@ -409,10 +483,51 @@ fn analyze_candidate(
             0,
         )
     } else {
-        analyze_open_file(types, &candidate, request, limits)
-    };
-    let provenance = ContentProvenance::for_request(request, types.fingerprint());
-    (AnalysisObservation { candidate, profile: request.profile, provenance, analysis }, bytes_read)
+        analyze_open_file(types, candidate, request, limits)
+    }
+}
+
+/// What a read of some units makes of the cached outcomes of the rest.
+enum Joined {
+    /// The read describes the bytes the cached outcomes do, and the record of the request
+    /// joins them.
+    Record(FileAnalysis),
+    /// The read failed, and the record of the request says so for every unit, as a read
+    /// of all of them failing alike does.
+    Failed(FileAnalysis),
+    /// The read's lines outcome, bytes, or detection differ from the cached ones: the
+    /// file changed under one fingerprint, and no cached outcome describes it.
+    OtherBytes,
+}
+
+/// Join a `read` of some of `profile`'s units to the `cached` outcomes of the rest, when
+/// the read is reusable and its lines outcome, bytes, and detection equal the cached ones.
+fn join_cached(
+    mut read: FileAnalysis,
+    cached: &FileAnalysis,
+    profile: crate::content::AnalysisSet,
+) -> Joined {
+    if let Some(failure) = read.operational_failure() {
+        read.code = profile
+            .includes_code()
+            .then(|| read.code.unwrap_or_else(|| AnalyzerOutcome::unavailable(failure)));
+        read.words = profile
+            .includes_words()
+            .then(|| read.words.unwrap_or_else(|| AnalyzerOutcome::unavailable(failure)));
+        return Joined::Failed(read);
+    }
+    let describes_cached = read.error.is_none()
+        && read.is_reusable()
+        && read.fingerprint == cached.fingerprint
+        && read.bytes == cached.bytes
+        && read.detection == cached.detection
+        && read.lines == cached.lines;
+    if !describes_cached {
+        return Joined::OtherBytes;
+    }
+    read.code = read.code.or(cached.code);
+    read.words = read.words.or(cached.words);
+    if read.matches_profile(profile) { Joined::Record(read) } else { Joined::OtherBytes }
 }
 
 fn analyze_open_file(

@@ -20,6 +20,8 @@ mod content_code_metrics;
 mod content_index;
 mod content_markdown_metrics;
 mod content_model;
+#[cfg(test)]
+mod content_unit_sets_tests;
 
 pub use content_analysis::{AnalysisReport, AnalyzerCoverage, analyze_index};
 pub(crate) use content_analysis::{MARKDOWN_EXACT_BYTES, analyze_index_observed};
@@ -27,16 +29,19 @@ pub use content_basic_metrics::{BasicAccumulator, TextAdmission};
 pub use content_cache::{
     ContentCacheLoad, content_cache_path, load_content_cache, save_content_cache,
 };
-pub(crate) use content_cache::{content_sidecar_bytes, identify_sidecar};
+pub(crate) use content_cache::{
+    SidecarPrologue, content_sidecar_bytes, identify_sidecar, paired_sidecar, save_content_units,
+};
 pub use content_code_metrics::CodeAccumulator;
 pub(crate) use content_index::ContentTierState;
 pub use content_index::{AnalyzerTally, ContentIndex, ContentRollUp, MetricTally};
 pub(crate) use content_model::{
-    AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, RestoreCandidate,
+    AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentUnits, RestoreCandidate,
+    RestoreCandidates,
 };
 pub use content_model::{
     AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome, AnalyzerVersion, BasicMetrics,
-    CODE_SLOC, CONTENT_BASIC, CodeMetrics, ContentDetection, ContentProvenance, CoverageReason,
-    FileAnalysis, LogicalWordStats, MARKDOWN_PROSE, METRICS, MetricDef, MetricValues,
-    OptionsFingerprint, TEXT_LOGICAL, WordMetrics,
+    CODE_SLOC, CONTENT_BASIC, CodeMetrics, ContentDetection, ContentProvenance, ContentUnit,
+    CoverageReason, FileAnalysis, LogicalWordStats, MARKDOWN_PROSE, METRICS, MetricDef,
+    MetricValues, OptionsFingerprint, TEXT_LOGICAL, WordMetrics,
 };

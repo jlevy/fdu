@@ -761,7 +761,7 @@ Naming analysis without a view chooses one that displays it: `code` selects `cod
 `words` selects `documents`, `lines` selects `families`, and `code,words` or `all`
 select both `code` and `documents`. Naming `code` or `documents` as a view runs the
 analyzer that selects it, so `fdu . --view=code` and `fdu . --analyze=code` are one
-request, with one cache sidecar and one answer.
+request, with the same cache sidecars and one answer.
 An explicit `--view` always wins.
 If it displays no content metric, fdu still performs the requested analysis and names
 the view that would show it: `fdu . --analyze=code --view=summary` ends with
@@ -821,11 +821,14 @@ still writes none, so `--stale-ok` has nothing from that run to answer from; an 
 complete snapshot, if there is one, stays in place.
 
 Content results are different.
-They live in a sidecar keyed by analyzer identities and semantic options.
+They live in one sidecar per analyzer unit (`lines`, `code`, `words`), each keyed by
+that unit’s analyzers and semantic options.
 After the metadata check, fdu restores compatible results for unchanged files and opens
 only changed or newly eligible bodies.
-The sidecar answers only the analyzer set that wrote it: a different set, wider or
-narrower, reads the files again and replaces it.
+A request uses the sidecars of the units it names, whichever runs wrote them, and
+replaces only those it changed: `--analyze=code` then `--analyze=words` then
+`--analyze=code` reads each file once for code and once for words, and the third run
+reads nothing.
 
 Run the same analysis twice to see the distinction:
 
@@ -878,8 +881,9 @@ Overrides name the exact directory.
 Status and clear use this same resolution.
 
 Each canonical root has `<16-hex-key>.metadata.bin`, holding filesystem facts and ignore
-controls, and optional `<16-hex-key>.analysis.bin`, holding derived counts and
-classifications. These disposable binary files do not store source-file bodies.
+controls, and an optional `<16-hex-key>.<unit>.analysis.bin` per analyzer unit, holding
+derived counts and classifications.
+These disposable binary files do not store source-file bodies.
 Use cache status to inspect their roots, scope, and freshness.
 Human cache status uses the same binary size units as reports, such as
 `57 MiB metadata, 115 MiB content`; JSON and YAML retain exact byte counts.

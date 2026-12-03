@@ -81,6 +81,8 @@ fn main() -> ExitCode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
+    AllUnitsCacheHit,
+    AllUnitsSeed,
     CodeSloc,
     CodeSlocCacheHit,
     CodeSlocSeed,
@@ -129,6 +131,8 @@ enum Mode {
 impl Mode {
     fn parse(value: &str) -> ProbeResult<Self> {
         match value {
+            "all-units-cache-hit" => Ok(Self::AllUnitsCacheHit),
+            "all-units-seed" => Ok(Self::AllUnitsSeed),
             "code-sloc" => Ok(Self::CodeSloc),
             "code-sloc-cache-hit" => Ok(Self::CodeSlocCacheHit),
             "code-sloc-seed" => Ok(Self::CodeSlocSeed),
@@ -178,6 +182,8 @@ impl Mode {
 
     const fn name(self) -> &'static str {
         match self {
+            Self::AllUnitsCacheHit => "all-units-cache-hit",
+            Self::AllUnitsSeed => "all-units-seed",
             Self::CodeSloc => "code-sloc",
             Self::CodeSlocCacheHit => "code-sloc-cache-hit",
             Self::CodeSlocSeed => "code-sloc-seed",
@@ -510,6 +516,12 @@ fn execute_repeated(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
 
 fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
     match arguments.mode {
+        Mode::AllUnitsCacheHit => content_open(arguments, true, all_units_request()),
+        Mode::AllUnitsSeed => {
+            let mut output = content_open(arguments, false, all_units_request())?;
+            output.summary.complete = true;
+            Ok(output)
+        }
         Mode::CodeSloc => content_analysis(arguments, code_request()),
         Mode::CodeSlocCacheHit => content_open(arguments, true, code_request()),
         Mode::CodeSlocSeed => {
@@ -716,6 +728,12 @@ fn open_plan(
 
 fn basic_request() -> AnalysisRequest {
     AnalysisRequest { profile: AnalysisSet::NONE.with_lines(), ..AnalysisRequest::default() }
+}
+
+/// Every unit, as `--analyze all` asks: one sidecar per unit, each restored on a warm
+/// open.
+fn all_units_request() -> AnalysisRequest {
+    AnalysisRequest { profile: AnalysisSet::ALL, ..AnalysisRequest::default() }
 }
 
 fn code_request() -> AnalysisRequest {
@@ -3184,6 +3202,8 @@ mod tests {
 
     /// Every probe mode but opened-discovery, which refuses walk flags on its own terms.
     const ALL_MODES: &[&str] = &[
+        "all-units-cache-hit",
+        "all-units-seed",
         "code-sloc",
         "code-sloc-cache-hit",
         "code-sloc-seed",

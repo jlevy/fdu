@@ -249,7 +249,9 @@ default: `~/.cache/fdu` on macOS and Linux, `%LOCALAPPDATA%/fdu` on Windows.
 `list_caches` and `clear_all_caches` take a keyword cache directory, independently of a
 scan root. `cache_directory(cache_dir=...)` resolves that destination without a root.
 `cache_path(root, cache_dir=...)` identifies the root’s `.metadata.bin` file; a matching
-`.analysis.bin` stores derived metrics without source bodies.
+`.<unit>.analysis.bin` per analyzer unit (`lines`, `code`, `words`) stores derived
+metrics without source bodies, and `CacheStatus.content` lists one `ContentStatus` for
+each, whose `unit` is a `ContentUnit`, or the plain label of a unit a later build added.
 
 ## Directory Inventories and Formats
 

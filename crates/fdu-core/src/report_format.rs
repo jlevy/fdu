@@ -132,7 +132,11 @@ pub const REPORT_SCHEMA: &str = "fdu.report/13";
 /// `fdu.cache/3` adds the identity of every tier a store holds: a current snapshot's
 /// `identity`, and a `content` object for the sidecar beside any snapshot, in place of
 /// `content_bytes`.
-pub const CACHE_SCHEMA: &str = "fdu.cache/3";
+///
+/// `fdu.cache/4` makes `content` a list, one object per analyzer unit's sidecar, each
+/// naming its `unit` (`null` for the single sidecar of an older format), and empty where
+/// `fdu.cache/3` had `null`.
+pub const CACHE_SCHEMA: &str = "fdu.cache/4";
 
 /// How a report is serialized.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -3334,8 +3338,9 @@ fn cache_row(status: &crate::CacheStatus) -> CacheField {
         CacheState::Unrecognized | CacheState::Absent => {}
     }
     // Every row carries it, whatever the state, so a consumer reads one shape rather than
-    // discovering which keys this row happens to have.
-    fields.push(("content", status.content.as_ref().map_or(CacheField::Null, content_field)));
+    // discovering which keys this row happens to have: one sidecar per analyzer unit that
+    // has a set, and empty when none does.
+    fields.push(("content", CacheField::List(status.content.iter().map(content_field).collect())));
     CacheField::Map(fields)
 }
 
@@ -3347,12 +3352,18 @@ fn stale_fields(reason: crate::StaleReason) -> [(&'static str, CacheField); 2] {
     ]
 }
 
-/// The content sidecar beside a snapshot: its size and state, and a current one's identity
-/// and record count.
+/// One content sidecar beside a snapshot: the analyzer unit whose set it holds, `null` for
+/// the single sidecar of format 8 and earlier, its size and state, and a current one's
+/// identity and record count.
 fn content_field(content: &crate::ContentStatus) -> CacheField {
     use crate::ContentState;
 
+    let unit = content
+        .unit
+        .as_ref()
+        .map_or(CacheField::Null, |unit| CacheField::Text(unit.label().into()));
     let mut fields = vec![
+        ("unit", unit),
         ("bytes", CacheField::Count(content.bytes)),
         ("state", CacheField::Text(content.state.label().to_string())),
     ];
@@ -3455,19 +3466,12 @@ fn render_cache_status_text(
         match &status.state {
             CacheState::Current(info) => {
                 current += 1;
-                // A sidecar this build cannot serve is named, so the bytes are not read as a
-                // usable content cache.
-                let stale_content = status
-                    .content
-                    .as_ref()
-                    .is_some_and(|content| matches!(content.state, crate::ContentState::Stale(_)));
                 lines.push(format!(
-                    "{}  {} entries, {} metadata, {} {}content  {}",
+                    "{}  {} entries, {} metadata, {}  {}",
                     status.path.display(),
                     human_count(info.entries),
                     styled_bytes(status.bytes, 0, color, false),
-                    styled_bytes(content_bytes, 0, color, false),
-                    if stale_content { "stale " } else { "" },
+                    content_sizes(&status.content, color),
                     info.root.display()
                 ));
             }
@@ -3588,6 +3592,31 @@ fn render_cache_status_text(
     lines.join("\n")
 }
 
+/// The content sidecars beside a current snapshot, as one size per state: what this build
+/// serves, and what it cannot, which is named so those bytes are not read as a usable
+/// content cache. `0 B content` when there is none.
+fn content_sizes(content: &[crate::ContentStatus], color: bool) -> String {
+    let (mut current, mut stale) = (None::<u64>, None::<u64>);
+    for sidecar in content {
+        let total = match sidecar.state {
+            crate::ContentState::Current(_) => &mut current,
+            crate::ContentState::Stale(_) => &mut stale,
+        };
+        *total = Some(total.unwrap_or(0).saturating_add(sidecar.bytes));
+    }
+    match (current, stale) {
+        (current, None) => {
+            format!("{} content", styled_bytes(current.unwrap_or(0), 0, color, false))
+        }
+        (None, Some(stale)) => format!("{} stale content", styled_bytes(stale, 0, color, false)),
+        (Some(current), Some(stale)) => format!(
+            "{} content, {} stale content",
+            styled_bytes(current, 0, color, false),
+            styled_bytes(stale, 0, color, false)
+        ),
+    }
+}
+
 fn cache_size_detail(bytes: u64, color: bool) -> String {
     format!("{}{}{}", detail("(", color), styled_bytes(bytes, 0, color, true), detail(")", color))
 }
@@ -3643,11 +3672,15 @@ mod tests {
 
     fn cache_file(name: &str, bytes: u64, state: crate::CacheState) -> crate::CacheStatus {
         // A stale snapshot here keeps the sidecar an older format wrote beside it.
-        let content =
-            matches!(state, crate::CacheState::Stale(_)).then_some(crate::ContentStatus {
+        let content = if matches!(state, crate::CacheState::Stale(_)) {
+            vec![crate::ContentStatus {
+                unit: None,
                 bytes: 5,
                 state: crate::ContentState::Stale(crate::StaleReason::OlderFormat { version: 4 }),
-            });
+            }]
+        } else {
+            Vec::new()
+        };
         crate::CacheStatus { path: PathBuf::from(name), bytes, content, state }
     }
 
@@ -3785,44 +3818,46 @@ mod tests {
                 CacheScope::All,
                 Format::Jsonl
             ),
-            "{\"schema\": \"fdu.cache/3\"}\n\
-             {\"path\": \"a.fdu\", \"bytes\": 10, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 2, \"content\": {\"bytes\": 5, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 4}}\n\
-             {\"path\": \"f.fdu\", \"bytes\": 0, \"state\": \"absent\", \"content\": null}\n\
-             {\"path\": \"notes.txt\", \"bytes\": 14, \"state\": \"unrecognized\", \"content\": null}\n\
-             {\"path\": \".g.fdu.tmp.1.2.3\", \"bytes\": 60, \"state\": \"leftover\", \"leftover_kind\": \"staging_temporary\", \"content\": null}"
+            "{\"schema\": \"fdu.cache/4\"}\n\
+             {\"path\": \"a.fdu\", \"bytes\": 10, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 2, \"content\": [{\"unit\": null, \"bytes\": 5, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 4}]}\n\
+             {\"path\": \"f.fdu\", \"bytes\": 0, \"state\": \"absent\", \"content\": []}\n\
+             {\"path\": \"notes.txt\", \"bytes\": 14, \"state\": \"unrecognized\", \"content\": []}\n\
+             {\"path\": \".g.fdu.tmp.1.2.3\", \"bytes\": 60, \"state\": \"leftover\", \"leftover_kind\": \"staging_temporary\", \"content\": []}"
         );
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Jsonl),
-            "{\"schema\": \"fdu.cache/3\"}"
+            "{\"schema\": \"fdu.cache/4\"}"
         );
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Json),
-            "{\n  \"schema\": \"fdu.cache/3\",\n  \"caches\": []\n}\n"
+            "{\n  \"schema\": \"fdu.cache/4\",\n  \"caches\": []\n}\n"
         );
         // An empty sequence in both formats: a bare `caches:` is YAML null, and a reader
         // of one schema should not have to tell null from a list it can iterate.
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Yaml),
-            "schema: fdu.cache/3\ncaches: []\n"
+            "schema: fdu.cache/4\ncaches: []\n"
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Json)
-                .starts_with("{\n  \"schema\": \"fdu.cache/3\",\n  \"caches\": [\n    {")
+                .starts_with("{\n  \"schema\": \"fdu.cache/4\",\n  \"caches\": [\n    {")
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Yaml)
-                .starts_with("schema: fdu.cache/3\ncaches:\n  -\n    path: c.fdu")
+                .starts_with("schema: fdu.cache/4\ncaches:\n  -\n    path: c.fdu")
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Yaml).ends_with(
                 "state: stale\n    stale_reason: other_engine\n    format_version: null\n    \
-                 content:\n      bytes: 5\n      state: stale\n      stale_reason: older_format\n      \
-                 format_version: 4\n"
+                 content:\n      -\n        unit: null\n        bytes: 5\n        state: stale\n        \
+                 stale_reason: older_format\n        format_version: 4\n"
             )
         );
-        assert!(render_cache_status(&leftovers[1..], CacheScope::All, Format::Yaml).ends_with(
-            "state: leftover\n    leftover_kind: orphaned_content\n    content: null\n"
-        ));
+        assert!(
+            render_cache_status(&leftovers[1..], CacheScope::All, Format::Yaml).ends_with(
+                "state: leftover\n    leftover_kind: orphaned_content\n    content: []\n"
+            )
+        );
     }
 
     /// A current snapshot carries the identity of every tier it holds, and the sidecar
@@ -3849,10 +3884,11 @@ mod tests {
         let status = crate::CacheStatus {
             path: PathBuf::from("e.fdu"),
             bytes: 50,
-            content: Some(ContentStatus {
+            content: vec![ContentStatus {
+                unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Lines)),
                 bytes: 9,
                 state: ContentState::Current(ContentInfo { identity: content, records: 2 }),
-            }),
+            }],
             state: CacheState::Current(crate::SnapshotInfo {
                 root: PathBuf::from("/tree"),
                 identity: snapshot,
@@ -3866,13 +3902,13 @@ mod tests {
         assert_eq!(
             render_cache_status(std::slice::from_ref(&status), CacheScope::Root, Format::Jsonl),
             format!(
-                "{{\"schema\": \"fdu.cache/3\"}}\n\
+                "{{\"schema\": \"fdu.cache/4\"}}\n\
                  {{\"path\": \"e.fdu\", \"bytes\": 50, \"state\": \"current\", \"root\": \"/tree\", \
                  \"entries\": 3, \"identity\": {{\"entries\": {entries}, \"ignore_rules\": \
-                 {{\"limits\": {{\"budget\": 10, \"line_limit\": null}}}}}}, \"content\": {{\"bytes\": 9, \
+                 {{\"limits\": {{\"budget\": 10, \"line_limit\": null}}}}}}, \"content\": [{{\"unit\": \"lines\", \"bytes\": 9, \
                  \"state\": \"current\", \"records\": 2, \"identity\": {{\"entries\": {entries}, \
                  \"analyze\": [\"lines\"], \"options_fingerprint\": 5, \
-                 \"analyzers\": [{{\"id\": \"content-basic-v1\", \"version\": 1}}]}}}}}}"
+                 \"analyzers\": [{{\"id\": \"content-basic-v1\", \"version\": 1}}]}}}}]}}"
             )
         );
         let entries = "\n          engine: 1\n          max_depth: null\n          \
@@ -3883,19 +3919,20 @@ mod tests {
         assert_eq!(
             render_cache_status(std::slice::from_ref(&status), CacheScope::Root, Format::Yaml),
             format!(
-                "schema: fdu.cache/3\ncaches:\n  -\n    path: e.fdu\n    bytes: 50\n    state: current\n    \
+                "schema: fdu.cache/4\ncaches:\n  -\n    path: e.fdu\n    bytes: 50\n    state: current\n    \
                  root: /tree\n    entries: 3\n    identity:\n      entries:{}\n      \
                  ignore_rules:\n        limits:\n          budget: 10\n          line_limit: null\n    \
-                 content:\n      bytes: 9\n      state: current\n      records: 2\n      identity:\n        \
-                 entries:{entries}\n        analyze:\n          - lines\n        \
-                 options_fingerprint: 5\n        analyzers:\n          -\n            id: content-basic-v1\n            \
-                 version: 1\n",
-                entries.replace("\n  ", "\n")
+                 content:\n      -\n        unit: lines\n        bytes: 9\n        state: current\n        \
+                 records: 2\n        identity:\n          entries:{}\n          analyze:\n            - lines\n          \
+                 options_fingerprint: 5\n          analyzers:\n            -\n              \
+                 id: content-basic-v1\n              version: 1\n",
+                entries.replace("\n  ", "\n"),
+                entries.replace('\n', "\n  ")
             )
         );
         let mut large = status.clone();
         large.bytes = 60_696_111;
-        large.content.as_mut().expect("fixture has a content sidecar").bytes = 120_783_062;
+        large.content[0].bytes = 120_783_062;
         assert_eq!(
             render_cache_status(std::slice::from_ref(&large), CacheScope::Root, Format::Text),
             "e.fdu  3 entries, 57 MiB metadata, 115 MiB content  /tree"
@@ -3919,7 +3956,7 @@ mod tests {
         assert!(!zero.contains("\x1b["), "positive sub-GiB sizes stay unstyled: {zero:?}");
         let mut zero_and_gib = status.clone();
         zero_and_gib.bytes = 0;
-        zero_and_gib.content.as_mut().expect("fixture has a content sidecar").bytes = 1 << 30;
+        zero_and_gib.content[0].bytes = 1 << 30;
         let colored = render_cache_status_with_options(
             std::slice::from_ref(&zero_and_gib),
             CacheScope::Root,
@@ -3941,16 +3978,34 @@ mod tests {
             );
         }
         // A sidecar this build cannot serve is named in text too.
-        let stale_content = crate::CacheStatus {
-            content: Some(ContentStatus {
-                bytes: 9,
-                state: ContentState::Stale(crate::StaleReason::OtherEngine),
-            }),
-            ..status
+        let stale = ContentStatus {
+            unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Code)),
+            bytes: 9,
+            state: ContentState::Stale(crate::StaleReason::OtherEngine),
         };
+        let stale_content = crate::CacheStatus { content: vec![stale.clone()], ..status.clone() };
         assert_eq!(
             render_cache_status(&[stale_content], CacheScope::Root, Format::Text),
             "e.fdu  3 entries, 50 B metadata, 9 B stale content  /tree"
+        );
+        // Each unit has its own sidecar, so some can be current and some stale: the sizes
+        // are summed per state, and the stale ones still named.
+        let legacy = ContentStatus {
+            unit: None,
+            bytes: 30,
+            state: ContentState::Stale(crate::StaleReason::OlderFormat { version: 8 }),
+        };
+        let mut mixed = status.clone();
+        mixed.content.extend([stale, legacy]);
+        assert_eq!(
+            render_cache_status(&[mixed], CacheScope::Root, Format::Text),
+            "e.fdu  3 entries, 50 B metadata, 9 B content, 39 B stale content  /tree"
+        );
+        let mut two_units = status;
+        two_units.content.push(two_units.content[0].clone());
+        assert_eq!(
+            render_cache_status(&[two_units], CacheScope::Root, Format::Text),
+            "e.fdu  3 entries, 50 B metadata, 18 B content  /tree"
         );
     }
 
@@ -3960,7 +4015,7 @@ mod tests {
     /// for — `recognized` to `state` — cannot happen again without a version to key on.
     #[test]
     fn the_cache_schema_constant_is_the_versioning_promise() {
-        assert_eq!(CACHE_SCHEMA, "fdu.cache/3");
+        assert_eq!(CACHE_SCHEMA, "fdu.cache/4");
         for format in [Format::Json, Format::Jsonl, Format::Yaml] {
             let rendered = render_cache_status(&[], crate::CacheScope::All, format);
             assert!(rendered.contains(CACHE_SCHEMA), "{format:?} carries no schema: {rendered}");
@@ -3977,7 +4032,7 @@ mod tests {
         let status = crate::CacheStatus {
             path: path.clone(),
             bytes: 3,
-            content: None,
+            content: Vec::new(),
             state: crate::CacheState::Unrecognized,
         };
         for format in [Format::Json, Format::Jsonl, Format::Yaml] {
