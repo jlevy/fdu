@@ -20,6 +20,10 @@
 //! bounded lexical probe finished, not that the source is valid TypeScript.
 //! Function expressions and nested `function` declarations fail explicitly: their
 //! body endings need a declaration-versus-expression distinction this probe lacks.
+//! Keyword-like words after `.` and explicit object-literal keys followed by `:`
+//! are names. Only keyword-like keys need lookahead, which skips ASCII whitespace/
+//! comments within `MAX_LOOKAHEAD`; ordinary-key trivia remains streamed without it.
+//! `function` in shorthand keys or object methods remains unsupported.
 //!
 //! Input and output stream. Retained state is a 4096-byte input buffer, bounded
 //! lookahead/word buffers, one pending declaration and at most `MAX_NESTING` frames.
@@ -72,6 +76,37 @@ impl<R: Read> Input<R> {
 
     fn required(&mut self, context: &str) -> Result<u8> {
         self.take()?.ok_or_else(|| format!("unterminated {context}"))
+    }
+
+    fn next_significant(&mut self) -> Result<Option<u8>> {
+        let mut index = 0;
+        loop {
+            match self.peek(index)? {
+                Some(byte) if byte.is_ascii_whitespace() => index += 1,
+                Some(b'/') if self.peek(index + 1)? == Some(b'/') => {
+                    index += 2;
+                    while self.peek(index)?.is_some_and(|byte| !matches!(byte, b'\r' | b'\n')) {
+                        index += 1;
+                    }
+                }
+                Some(b'/') if self.peek(index + 1)? == Some(b'*') => {
+                    index += 2;
+                    loop {
+                        match self.peek(index)? {
+                            Some(b'*') if self.peek(index + 1)? == Some(b'/') => {
+                                index += 2;
+                                break;
+                            }
+                            Some(_) => index += 1,
+                            None => {
+                                return Err("unterminated block comment in key lookahead".into());
+                            }
+                        }
+                    }
+                }
+                byte => return Ok(byte),
+            }
+        }
     }
 }
 
@@ -274,7 +309,7 @@ impl<R: Read, W: Write> Probe<R, W> {
             return Ok(true);
         }
         if byte == b'/' && self.input.peek(0)? == Some(b'/') {
-            while self.input.take()?.is_some_and(|byte| byte != b'\n') {}
+            while self.input.take()?.is_some_and(|byte| !matches!(byte, b'\r' | b'\n')) {}
             return Ok(true);
         }
         if byte == b'/' && self.input.peek(0)? == Some(b'*') {
@@ -297,25 +332,35 @@ impl<R: Read, W: Write> Probe<R, W> {
             self.input.ahead.push_front(byte);
             self.input.offset -= 1;
             text = self.word()?;
-            if text == "function" && !self.declarations.supports_function(depth) {
-                return Err("unsupported function expression or nested function declaration".into());
-            }
-            self.control =
+            let control_keyword =
                 matches!(text.as_str(), "if" | "while" | "for" | "switch" | "catch" | "with");
-            self.expression = self.control
-                || matches!(
-                    text.as_str(),
-                    "return"
-                        | "throw"
-                        | "new"
-                        | "delete"
-                        | "void"
-                        | "typeof"
-                        | "in"
-                        | "instanceof"
-                        | "else"
+            let expression_keyword = matches!(
+                text.as_str(),
+                "return"
+                    | "throw"
+                    | "new"
+                    | "delete"
+                    | "void"
+                    | "typeof"
+                    | "in"
+                    | "instanceof"
+                    | "else"
+            );
+            let block_keyword = matches!(text.as_str(), "else" | "try" | "finally");
+            let keyword_like =
+                text == "function" || control_keyword || expression_keyword || block_keyword;
+            let key_position = matches!(self.frames.last(), Some(Frame::Brace { block: false }))
+                && matches!(self.previous.as_str(), "{" | ",");
+            let property_name = self.previous == "."
+                || (keyword_like && key_position && self.input.next_significant()? == Some(b':'));
+            if text == "function" && !property_name && !self.declarations.supports_function(depth) {
+                return Err(
+                    "unsupported function syntax outside top-level named declaration".into()
                 );
-            self.block_next = matches!(text.as_str(), "else" | "try" | "finally");
+            }
+            self.control = !property_name && control_keyword;
+            self.expression = !property_name && (control_keyword || expression_keyword);
+            self.block_next = !property_name && block_keyword;
         } else {
             match byte {
                 b'\'' | b'"' => {
@@ -392,6 +437,12 @@ impl<R: Read, W: Write> Probe<R, W> {
                     self.input.take()?;
                     self.expression = true;
                     text = "=>".into();
+                }
+                b'.' if self.input.peek(0)? == Some(b'.') && self.input.peek(1)? == Some(b'.') => {
+                    self.input.take()?;
+                    self.input.take()?;
+                    self.expression = true;
+                    text = "...".into();
                 }
                 b'+' | b'-' if self.input.peek(0)? == Some(byte) => {
                     return Err("unsupported increment/decrement slash context".into());
@@ -648,6 +699,19 @@ mod tests {
     }
 
     #[test]
+    fn property_names_and_trivia_survive_one_byte_reads() {
+        let source = b"const x = { function /*c*/ : 1, nested: { function //x\r : 2 } }; const divided = x. /*m*/ function() / 2;";
+        let mut buffered = Vec::new();
+        scan(source.as_slice(), &mut buffered).expect("property names scan");
+        let mut fragmented = Vec::new();
+        scan(Fragmented(source), &mut fragmented).expect("fragmented property names scan");
+        assert_eq!(buffered, fragmented);
+        let output = String::from_utf8(buffered).expect("JSON UTF-8");
+        assert_eq!(output.lines().count(), 2);
+        assert!(output.lines().next().expect("division event").contains("division"));
+    }
+
+    #[test]
     fn large_template_payload_streams_without_a_text_buffer_or_file_cap() {
         let prefix = b"const text = `";
         let payload_bytes = 1_000_000;
@@ -680,6 +744,10 @@ mod tests {
             "const expression = function () {} / 2 / 3;".to_string(),
             "const expression = function named() {} / 2 / 3;".to_string(),
             "function outer() { function inner() {} }".to_string(),
+            "const x = { function: function () {} };".to_string(),
+            "const x = { ...function () {} };".to_string(),
+            "const x = { function() {} };".to_string(),
+            format!("const x = {{ function{}: 1 }};", " ".repeat(MAX_LOOKAHEAD)),
             format!("{}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1)),
             format!("const arrow = <{}T,>(value: T) => value;", " ".repeat(MAX_LOOKAHEAD)),
             format!("const {} = 1;", "x".repeat(MAX_WORD_BYTES + 1)),

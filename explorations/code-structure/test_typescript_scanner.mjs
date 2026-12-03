@@ -136,7 +136,16 @@ const slashContexts = [
   "if (true) {}",
   '/a/.test("a");',
 ].join("\n");
-const sources = [fixture, moved, alternate, crlfTemplate, bareCrTemplate, emptyJsx, slashContexts];
+const propertyNames = [
+  "function f() { return obj.function(); }",
+  "const x = { function: 1 };",
+  "function trivia() { return obj. /* member trivia */ function(); }",
+  "const keys = { first: 1, function /* key trivia */ : 2, nested: { function // line trivia\r\n : 3 } };",
+  "const divided = obj.function() / 2;",
+  "const controlName = obj.if() / 2;",
+  `const ordinary = { normal${" ".repeat(200)}: 1 };`,
+].join("\n");
+const sources = [fixture, moved, alternate, crlfTemplate, bareCrTemplate, emptyJsx, slashContexts, propertyNames];
 for (const source of sources) compare(source, scan(source));
 
 const records = scan(fixture);
@@ -157,7 +166,7 @@ for (const [description, mutate] of mutations) {
   assert.throws(() => compare(fixture, copy), { name: "AssertionError" }, description);
 }
 
-// Unsupported JSX and protective limits must fail visibly, with no success record.
+// Unsupported lexical contexts and protective limits must fail with no success record.
 const unsupported = [
   "const x = <div>{value}</div>;",
   "const x = <div><b>nested</b></div>;",
@@ -166,6 +175,11 @@ const unsupported = [
   "const x = <T extends object>(value: T) => value;",
   "const expression = function () {} / 2 / 3;",
   "const expression = function named() {} / 2 / 3;",
+  "const x = { function: function () {} };",
+  "const x = { ...function () {} };",
+  "function outer() { function inner() {} }",
+  "const x = { function() {} };",
+  `const x = { function${" ".repeat(132)}: 1 };`,
   "const x = `unterminated ${1",
   "(".repeat(33),
 ];
