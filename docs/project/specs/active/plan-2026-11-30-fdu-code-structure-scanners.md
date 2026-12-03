@@ -711,11 +711,29 @@ Two different questions, answered in the two places fdu already answers them:
   Readers can distinguish a measured zero from an unmeasured file.
   Directory coverage sums file outcomes.
 
-- **Measured accuracy** is per scanner version, language, and facet (`entities`,
-  `in_file_edges`, `imports`, and `cross_file_edges`). The analyzer’s `accuracy` entries
-  are `at_target`, `below_target`, or `unmeasured`. Generate them from committed strict
-  oracle results and fail `make check` on drift.
-  A scanner version or cell with no qualifying report stays `unmeasured`.
+- **Measured accuracy** is per effective analyzer identity, language, and facet
+  (`entities`, `in_file_edges`, `imports`, and `cross_file_edges`). The analyzer’s
+  `accuracy` entries are `at_target`, `below_target`, or `unmeasured`. Generate them
+  from committed strict oracle results and fail `make check` on drift.
+  Use the registry that determines the
+  [unit identity](#cache-one-record-set-per-analyzer-unit) to record the scanner and
+  every declared analyzer input, including transitive inputs, with their effective
+  versions and options.
+  Record the dialects the cell covers, the source-to-entity or edge mapping contract,
+  the resolver for facets that use it, and the limits that can change the measured
+  result. A language-level cell covering TypeScript and TSX needs evidence for that
+  scope. A report from a TSX-only run leaves the broader cell `unmeasured`. The evidence
+  producer records these values from the run.
+  The label generator compares them with the current effective values for that cell.
+
+  Reuse a measured label only when the full identity matches and the strict oracle
+  evidence qualifies. A missing identity component, changed lexer option or version, or
+  other mismatch leaves the cell `unmeasured`, even if the scanner’s version stayed the
+  same. Comparison uses the effective option values and treats the declared inputs as a
+  set keyed by analyzer identity.
+  Presentation settings that cannot change the measured entities or relations do not
+  enter the identity. This lets unrelated report changes preserve evidence while a lexer
+  change invalidates it alongside cached structure records.
 
   For TypeScript once its scanner is graded at target, the entry would read:
 
@@ -1219,7 +1237,7 @@ Cache outcomes compare normalized cold and warm answers across the same sources.
 | Storage composition | Mix code-only, tally-only structure and graph requests in both orders. Verify zero content reads after the first structure scan on unchanged files. Corrupt, remove, and replace one payload with a same-fingerprint record from different content. The digest check must refuse the mismatch. |
 | Bounds and recovery | Exceed the symbol, reference, signature and doc caps individually and verify `truncated` with exact tallies. Exceed stack and look-ahead caps and check `capped` lower bounds. Fill the identity table, then repeat both a retained name and a name beyond the cap. Assert lower-bound counting with no duplicated name. Drop a closer, then supply another top-level declaration; assert safe recovery where the dialect defines it and `unreliable` otherwise. |
 | Malformed and chunked input | In `make check`, run deterministic seeded mutations and byte input through every scanner and supported configuration reader. Assert no panic, capped state, chunk-invariant outcomes, and linear work using operation counters. Double long synthetic inputs around protective limits to catch quadratic rescans. |
-| API and identity | Validate node keys are unique, parent ids precede children, and byte positions are stable across cache hits and pre-order changes. Check null versus zero, selected versus unselected ancestry, and the named refusal for entity admission without structure in Rust, Python and the CLI. |
+| API and identity | Validate node keys are unique, parent ids precede children, and byte positions are stable across cache hits and pre-order changes. Check null versus zero, selected versus unselected ancestry, and the named refusal for entity admission without structure in Rust, Python and the CLI. Verify that changing only a declared input’s version or effective option returns `unmeasured` at the same scanner version. |
 | Performance | Before layer 4 lands, run paired default metadata, code cold and warm, words, and warm `all` gates. Register the no-regression margin and corpus before measuring. Later language layers repeat those gates to detect work in other languages. |
 
 Testing runs in four tiers, from small hand-written files whose answers are known
@@ -1407,8 +1425,15 @@ parent, and start line, and edge sets by kind and endpoints.
 
 **What it writes.** A JSON result per corpus and a generated Markdown accuracy report,
 committed as evidence the way the performance ledger is, with recall and precision per
-language and per kind, per edge kind, and the speed figures from tier 4. The target
-fails when a threshold is missed:
+language and per kind, per edge kind, and the speed figures from tier 4. Record the
+[effective identity](#coverage-and-accuracy) with every graded cell.
+The harness checks thresholds on the measured corpora.
+The standard check regenerates the labels from the committed evidence and checks them
+against the generated table without fetching or rerunning the corpora.
+Replay the identity-mismatch cases from
+`explorations/code-structure/test_accuracy_identity.py` through the production label
+generator in the accuracy harness (`fdu-mxr2`). The accuracy target fails when a
+threshold is missed:
 
 - 99% recall and precision for every type and callable kind (`class`, `interface`,
   `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`,
