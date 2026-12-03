@@ -1,10 +1,42 @@
 # Research: Accurate, Concise Codebase Analysis
 
-**Date:** 2026-09-26
+**Date:** 2026-09-26 (last updated 2026-11-30)
 
 **Author:** Codex, with delegated empirical analysis
 
-**Status:** Complete research; implementation proposed
+**Status:** Complete; implemented.
+The parser fixes, unified `--ignored` population, code overview, and metric sorting
+shipped by 0.2.0; 0.4.0 made `--view=code` run its own analysis.
+See [Outcome](#outcome) for what landed and which documents continue the work.
+
+## Outcome
+
+Increments 1 to 3 in [Next Steps](#next-steps) have shipped, and the beads they name are
+closed. Increment 4, language and classification coverage, has not: fdu still counts 15
+languages, and the
+[source-line counters survey](research-2026-09-29-sloc-tools-survey.md#since-this-survey)
+carries that gap, with Lean taken up separately.
+Increment 5, the optional branching estimate, has not started.
+
+- Analyzer v3 fixed the Rust, multiline-literal, heredoc, and JavaScript regex cases
+  (`fdu-ov8o`, `fdu-lr38`, `fdu-f1m3`).
+- `--ignored=include|exclude|only` replaced the ignored booleans and prunes excluded
+  subtrees (`fdu-gdg0`, `fdu-a0kr`).
+- `--view=code` is the code overview, and `--sort=code_lines` ranks files and
+  directories (`fdu-zdbq`).
+- The cache can now be relocated with `--cache-dir` or `FDU_CACHE_DIR`, and defaults to
+  `~/.cache/fdu` on macOS as well as Linux; retention (`fdu-558j`) is still open.
+
+Successor documents:
+
+- [Source-line counters survey](research-2026-09-29-sloc-tools-survey.md) measures the
+  shipped counter against scc and tokei on the Linux kernel, and holds the current
+  language-coverage and speed gaps.
+- [Code structure, symbols, and semantic indexes](research-2026-11-30-code-structure-and-semantic-indexes.md)
+  takes up the deferred structural tier: treemap-ready rollups, symbol extraction,
+  language servers, and an export format.
+
+The sections below are the research as written on 2026-09-26.
 
 ## Overview
 
@@ -701,10 +733,15 @@ itself does not implement those replacements.
 
 ## Related Operational Decision: Cache Location
 
-Current fdu cache defaults are `~/.cache/fdu` on Linux, `~/Library/Caches/fdu` on macOS,
-and `%LOCALAPPDATA%\\fdu` on Windows.
-`XDG_CACHE_HOME` overrides the base directory on all platforms.
-There is currently no app-specific `FDU_CACHE_DIR` override.
+*Since resolved:* the cache now defaults to `~/.cache/fdu` on macOS and Linux, and
+`--cache-dir` or `FDU_CACHE_DIR` names it exactly; see
+[the usage guide](../../usage.md).
+The analysis below is as written on 2026-09-26.
+
+At the time, fdu cache defaults were `~/.cache/fdu` on Linux, `~/Library/Caches/fdu` on
+macOS, and `%LOCALAPPDATA%\\fdu` on Windows.
+`XDG_CACHE_HOME` overrode the base directory on all platforms.
+There was no app-specific `FDU_CACHE_DIR` override.
 See [cache path resolution](../../../crates/fdu-core/src/lib.rs).
 
 uv uses XDG-style `~/.cache/uv` on both Linux and macOS, and `%LOCALAPPDATA%\\uv\\cache`
@@ -763,6 +800,10 @@ No new dependency is needed when those tool versions are already installed.
 ## References
 
 - [Fast file-type and content metrics](research-2026-08-12-fast-file-content-metrics.md)
+  (predecessor)
+- [Source-line counters survey](research-2026-09-29-sloc-tools-survey.md) and
+  [code structure, symbols, and semantic indexes](research-2026-11-30-code-structure-and-semantic-indexes.md)
+  (successors)
 - [Interactive browser use case](research-2026-08-11-interactive-browser-use-case.md)
 - [fdu usage: content analysis](../../usage.md#analyze-file-contents)
 - [fdu design principles](../architecture/fdu-design-principles.md)
