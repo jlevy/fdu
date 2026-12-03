@@ -5,12 +5,14 @@ title: Write the four scanners’ first golden fixture expectations
 kind: task
 status: open
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01m8qbdg4t3baejwn1a0g76sem
 parent_id: is-01m8qbdg4t3baejwn1a0g76sem
 created_at: 2026-12-03T04:27:17.406Z
-updated_at: 2026-12-03T04:27:17.406Z
+updated_at: 2026-12-03T04:27:35.143Z
 ---
 Before freezing the shared scanner contract, hand-classify tier 1 fixtures for Python, TypeScript and JavaScript, Rust, and Lean. Establish definition spans, kinds, parentage, overload/repeated-binding semantics, lexical hazards and bounded outcomes. Mark scanner expectations pending until an implementation passes them.
