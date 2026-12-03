@@ -431,6 +431,45 @@ counter, with this contract:
   Classification, the `languages` view, and the type-rules fingerprint do not change,
   and a cached record already belongs to one path, extension included.
 
+#### Python Scanner Input
+
+The first Python scanner needs source boundaries in addition to the committed lexical
+fragments in #269. Test these boundaries against CPython’s tokenizer before freezing the
+shared interface (`fdu-og5l`). A counter can classify a physical line as code without
+knowing where a Python statement ends or a suite starts.
+A scanner that treats those lines as statements would interpret a declaration-looking
+string, comment, or continuation as a real declaration.
+
+| Input to the scanner | Required information |
+| --- | --- |
+| Normal-code tokens | Identifier and keyword spellings, literal and punctuation boundaries, and half-open byte spans in the input. Keep enough operator information to distinguish delimiter nesting, semicolons, decorators, and header colons. A soft keyword is an identifier until its statement context establishes its role. |
+| String and comment boundaries | Lexical mode and source span. Keep adjacent literals distinct. For an f-string, distinguish literal text from replacement fields and nested strings. A name inside a replacement field has expression context and cannot start a statement. The scanner can distinguish a first-statement string from a comment without reparsing quote delimiters. |
+| Logical lines and suites | Separate physical newlines from statement endings. Continuations through brackets or backslashes do not start a new statement. Report suite entry and exit from Python indentation after a logical line, with explicit end-of-file dedents. A semicolon separates simple statements where Python permits it. |
+| Loss of context | Identify the last confirmed boundary. If lexical or protective limits prevent recognizing a boundary, mark the affected structure evidence incomplete. Keep counting through the existing code-only path and use the recovery rules above. |
+
+Token spans refer to original bytes, including LF, CRLF, lone CR, and multi-byte
+identifiers. Normalize physical newlines for the CPython oracle and map its coordinates
+back to the original bytes.
+Preserve offsets across an initial UTF-8 byte-order mark.
+Synthetic EOF events have an empty span at EOF. The producer must emit the same events
+in source order for a whole input and for every byte split, including inside a
+multi-byte character, a newline, a token, or a quoted delimiter.
+Temporary token memory is bounded.
+When a token spelling exceeds its limit, report that identification is incomplete and
+keep its source span if the end is known.
+An incomplete prefix cannot serve as a complete name.
+The consumer may validate declaration syntax or maintain bounded scopes, while the
+shared lexer owns quotes, comments, and logical line boundaries.
+
+Check that `async def` inside a decorated suite has the same context under every split.
+Repeat with CRLF and lone CR, an explicit continuation, a multiline bracketed header,
+adjacent strings, and declaration-looking text inside a nested f-string.
+Use the existing
+[recovery cases](../../../../explorations/code-structure/fixtures/bounds/README.md) for
+a missing delimiter and a verified return to module scope.
+The candidate CPython checks establish which input boundaries a production lexer replay
+must match. Entity recognition and output comparisons remain in `fdu-7osi`.
+
 #### Language Scanners
 
 | Language | Declarations | Docs | Edges as written | Known hazards |
@@ -1278,12 +1317,12 @@ evidence.
 | Foundations | Research, Lean line counts, per-analyzer caching, differential validation, and report rows are implemented in open PRs #229, #239, #241, #244, and #247. Rust API extensibility is in draft #254. Finish the measurements and corpus checks below before making release claims. | `fdu-e1nf`, `fdu-l3eo`, `fdu-mla0`, `fdu-54v2`, `fdu-ew7q`, `fdu-m4ox` |
 | Draft graph acceptance | Draft #255 checks that an export can be joined and reconciled internally. The writer has its own delivery item. | `fdu-m0td`, `fdu-ijee` |
 | Scanner feasibility evidence | The TypeScript probe has an oxc comparison in #258. Candidate fixture expectations are in #259, #262, #263 and #265. Carry the same expectations into production replay, byte-split and cross-surface tests. | `fdu-s5dg`, `fdu-plbz`, `fdu-7osi` |
-| Empty sink and shared lexer events | Isolate the private counting machine first. Verify scanner-facing boundaries and run the preregistered paired timing matrix before freezing the framework. The mechanical refactor, interface acceptance and timing have separate beads so one accepted result cannot stand in for the others. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
-| Scanner design disposition | Resolve lexical shadowing, incomplete target knowledge and ownership for declarations and edges. Draft #266 defines how effective analyzer inputs qualify accuracy evidence. The Rust content API and the empty-sink checks are also prerequisites for the small design approval PR. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
+| Empty sink and shared lexer events | Draft #269 isolates the private counting machine. Verify the [Python input boundaries](#python-scanner-input) with the production event stream and finish the preregistered paired timing matrix before freezing the framework. The refactor, event acceptance and timing have separate beads. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
+| Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. Complete the empty-sink checks before the small design approval PR. The Rust content API transition is implemented and checked in #254. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
 | Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-rfl4` |
 | Batch export and adapters | Decide shared capture identity, inventory evidence, producer ownership, and the explicit export request. Then deliver the document and stream writer, followed by field projection and adapters. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee`, `fdu-1blp`, `fdu-gjdc` |
-| Metabrowser and later analysis | First evaluate row totals, type classification and partial coverage against the provider contract. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
+| Metabrowser and later analysis | Prepare the row totals, classification, type bounds and parity handoff after #247 lands. Metabrowser #1009 provides the downstream conformance reference. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-uyup`, `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
 
 The foundation evidence can move in parallel with the design:
 
