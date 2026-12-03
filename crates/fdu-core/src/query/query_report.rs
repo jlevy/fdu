@@ -3261,6 +3261,7 @@ fn walk(
 ) -> Walked {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to be filtered");
     let observed = index.observes_controls();
+    let unfiltered = selection.is_unfiltered();
     let mut walked = Walked {
         observed,
         per_directory: BTreeMap::new(),
@@ -3335,6 +3336,12 @@ fn walk(
         // Whether a child's ignore classification is known depends on its directory alone
         // ([`Index::ignored_classification_of`]), so it is asked once here, not per child.
         let children_known = index.children_classification_known(&path);
+        // An unfiltered walk can be requested solely by a neighboring flat view.
+        // Its summaries carry the same control coverage as retained subtree rollups,
+        // even when a refused or unreadable rule governs an empty directory.
+        if unfiltered && observed && !children_known {
+            walked.unknown_ignored.insert(id);
+        }
 
         for (name, child) in children {
             let (Some(kind), Some(attrs)) = (index.kind_of(child), index.attrs_of(child)) else {
@@ -4679,14 +4686,12 @@ fn root_file_rows(
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
         let paths = rows.iter().filter(|row| counts(row.kind)).map(|row| row.path.as_path());
         let mut measures = count_members(index, held, measuring, members, paths);
-        // A flat layout needs a walk even when its population is unfiltered.
-        let filtered_walk = walked.filter(|_| !query.selection.is_unfiltered());
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
             // A directory's own ignored state does not describe the files beneath
             // it. Use the same selected or unfiltered control coverage as a tree row.
             let directory = row.kind == EntryKind::Dir;
             let known = if directory {
-                match filtered_walk {
+                match walked {
                     Some(walked) => index
                         .lookup(&row.path)
                         .is_some_and(|id| walked.summary_of(id).ignored.is_some()),
@@ -4911,7 +4916,7 @@ fn tree_section(
             .pop()
             .expect("a positive row cap keeps the root");
     }
-    finish_tree_rows(read, query, content, measuring, members.as_deref(), &mut root);
+    finish_tree_rows(read, content, measuring, members.as_deref(), &mut root);
     (Some(root), top)
 }
 
@@ -4954,7 +4959,7 @@ fn root_trees(
                 let children =
                     expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
                 *examined = examined.saturating_add(children);
-                finish_tree_rows(read, query, content, measuring, members.as_deref(), &mut node);
+                finish_tree_rows(read, content, measuring, members.as_deref(), &mut node);
             }
             (node, read.root)
         })
@@ -5059,7 +5064,6 @@ fn tree_metric_values(
 /// and the measures the request asked for, counted from `members` into these rows alone.
 fn finish_tree_rows(
     read: &RootRead<'_>,
-    query: &Query,
     content: AnalysisSet,
     measuring: Option<RowMeasuring>,
     members: Option<&[FileRow]>,
@@ -5075,22 +5079,15 @@ fn finish_tree_rows(
         }
         count_members(read.index, held, measuring, members, paths.into_iter())
     });
-    let unfiltered = query.selection.is_unfiltered();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         if node.kind == EntryKind::File {
             node.classification = Some(file_detection(read.index, held, &node.path));
         }
         if let Some(measures) = &mut measures {
-            let directory = node.kind == EntryKind::Dir;
-            // An unfiltered directory has the same coverage whether a neighboring view
-            // asked the engine to walk the index or let the tree read its rollups.
-            let known = if directory && unfiltered {
-                read.index.ignored_classification_complete_below(&node.path)
-            } else {
-                node.ignored.is_some()
-            };
-            node.measures = measures.finish(&node.path, known, directory);
+            // A row's unignored part is unknown exactly where its ignored tally is.
+            let known = node.ignored.is_some();
+            node.measures = measures.finish(&node.path, known, node.kind == EntryKind::Dir);
         }
         pending.extend(node.children.iter_mut());
     }
@@ -9515,12 +9512,14 @@ mod tests {
         let measures = row.metrics().expect("directory metrics");
         assert_eq!(measures.all.files, 0);
         assert!(measures.unignored.is_none());
+        assert!(node.ignored.is_none());
         assert_eq!(node.metrics(), Some(measures));
 
         request.views = vec![ViewSpec::Tree];
         let tree_only = run(&index, &request);
         let Section::Tree { root: Some(tree), .. } = &tree_only.sections[0] else { panic!("tree") };
         let node = nodes(tree).into_iter().find(|node| node.path == path).expect("directory node");
+        assert!(node.ignored.is_none());
         assert_eq!(node.metrics(), Some(measures));
     }
 
