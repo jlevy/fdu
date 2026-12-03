@@ -132,7 +132,11 @@ def test_empty_directories_have_unknown_unignored_populations_without_controls(
         (links / "link").symlink_to("../empty", target_is_directory=True)
     report = fdu.report(
         tmp_path,
-        fdu.Query(views=(fdu.View.LIST, fdu.View.TREE), format=fdu.Format.JSON),
+        fdu.Query(
+            views=(fdu.View.LIST, fdu.View.TREE),
+            format=fdu.Format.JSON,
+            selection=fdu.Selection(min_share="0%"),
+        ),
         scan=fdu.ScanOptions(read_controls=False),
         analysis=ANALYSIS,
         cache=fdu.CachePolicy.OFF,

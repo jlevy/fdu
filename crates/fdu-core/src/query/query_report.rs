@@ -9436,7 +9436,13 @@ mod tests {
             &mut index,
             crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
         );
-        let mut request = query(&[ViewSpec::List, ViewSpec::Tree], Selection::default());
+        let mut request = query(
+            &[ViewSpec::List, ViewSpec::Tree],
+            Selection {
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                ..Selection::default()
+            },
+        );
         request.format = crate::report_format::Format::Json;
         let answer = run(&index, &request);
         let Section::Files { rows, .. } = &answer.sections[0] else { panic!("list") };
