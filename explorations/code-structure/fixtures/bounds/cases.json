@@ -12,7 +12,7 @@
       "source": "annotations.py",
       "limit": 2,
       "outcome": "truncated",
-      "tally": {"facet": "distinct_type_references", "precision": "exact", "count": 3},
+      "tally": {"facet": "entities", "precision": "exact", "count": 1},
       "retained_references": {"Alpha": 2, "Beta": 1}
     },
     "signature_bytes": {

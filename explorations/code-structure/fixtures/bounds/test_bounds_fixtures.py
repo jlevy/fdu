@@ -52,11 +52,12 @@ class BoundsFixtureTests(unittest.TestCase):
 
     def test_reference_cap_preserves_a_repeated_kept_reference(self):
         case = CASES["reference_records"]
-        declaration = ast.parse(source_for("reference_records")).body[0]
-        counts = Counter(parameter.annotation.id for parameter in declaration.args.args)
+        (declaration,) = ast.parse(source_for("reference_records")).body
+        references = [parameter.annotation.id for parameter in declaration.args.args]
+        self.assertEqual(references, ["Alpha", "Beta", "Gamma", "Alpha"])
+        counts = Counter(references)
         self.assertGreater(len(counts), case["limit"])
-        self.assertEqual(case["tally"]["facet"], "distinct_type_references")
-        self.assertEqual(case["tally"]["count"], len(counts))
+        self.assertEqual(case["tally"], {"facet": "entities", "precision": "exact", "count": 1})
         self.assertEqual(case["retained_references"], dict(list(counts.items())[: case["limit"]]))
         self.assertGreater(case["retained_references"]["Alpha"], 1)
 
@@ -81,8 +82,15 @@ class BoundsFixtureTests(unittest.TestCase):
         self.assertEqual(nesting["retained_names"], [before.targets[0].id])
         self.assertEqual(after.targets[0].id, "after")
         self.assertIsInstance(block, ast.If)
-        levels = sum(token.type == tokenize.INDENT for token in tokenize.tokenize(io.BytesIO(source).readline))
-        self.assertEqual(levels, nesting["limit"] + 1)
+        depth = 0
+        max_depth = 0
+        for token in tokenize.tokenize(io.BytesIO(source).readline):
+            if token.type == tokenize.INDENT:
+                depth += 1
+                max_depth = max(depth, max_depth)
+            elif token.type == tokenize.DEDENT:
+                depth -= 1
+        self.assertEqual(max_depth, nesting["limit"] + 1)
         self.assertEqual(nesting["tally"], {"facet": "entities", "precision": "lower_bound", "count": 1})
 
         lookahead = CASES["pending_header_bytes"]

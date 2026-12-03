@@ -11,7 +11,7 @@ The scanner plan keeps shipped limits fixed per scanner version.
 | --- | --- | --- |
 | `identities.py` | `truncated` with symbol record limit | Three distinct names still count with space to keep only two records. |
 | `identities.py` | `capped` with identity table limit | The same input gives a lower bound of two. Repeating `alpha` or the unadmitted `gamma` cannot add another name. |
-| `annotations.py` | `truncated` with reference record limit | Two `Alpha` occurrences share one kept reference. `Gamma` contributes to the exact distinct count beyond the retained records. |
+| `annotations.py` | `truncated` with reference record limit | The declaration still counts. The second `Alpha` occurrence updates the kept reference after `Gamma` cannot be retained. |
 | `text.py` | `truncated` with either text limit | An intact declaration still counts. A three-byte doc limit falls inside a UTF-8 character, so the retained prefix must end before that character. |
 | `nesting.py` | `capped` with indentation limit | A third indentation level exceeds the test limit. The tally includes the trusted module binding before that point. |
 | `arrow-header.ts` | `capped` with pending-header limit | The arrow that determines the binding’s function kind lies beyond the look-ahead limit. The binding cannot become a function in the lower-bound tally. |
@@ -31,10 +31,10 @@ facet. `trusted_names` and `excluded_names` apply to the named tally facet.
 The two text cases also require a valid UTF-8 prefix no longer than the named byte
 limit. These fields describe internal test expectations.
 
-From the checkout root, run:
+From the checkout root, run the fixture checks used by `make python-check`:
 
 ```sh
-python3 -I -B explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py
+make test-structure-fixtures
 ```
 
 The tests check the input shapes and the expected counts against the source using
