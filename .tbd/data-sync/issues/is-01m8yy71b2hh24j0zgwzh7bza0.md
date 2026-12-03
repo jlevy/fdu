@@ -5,9 +5,9 @@ title: Stream scanner-ready Python names and punctuation
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
-delegate: claude-code@spud10
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
@@ -19,7 +19,7 @@ parent_id: is-01m8yffqk35b52fx94drgjgccw
 hold: null
 hold_until: null
 created_at: 2026-12-03T21:50:50.720Z
-updated_at: 2026-12-03T22:12:38.200Z
+updated_at: 2026-12-03T22:15:06.740Z
 started_at: 2026-12-03T22:12:38.197Z
 ---
 Produce bounded Python names and punctuation from the shared classifier’s committed code fragments and literal transitions. Keep half-open offsets in the original bytes and distinguish statement code from replacement expressions. Combine ordinary-string prefixes with their following quote only at a verified token boundary. Keep soft keywords as names until the scanner has statement context.
