@@ -420,15 +420,19 @@ does. It is no registry file: the manifest and `SHA256SUMS` never name it, and n
 or wheel carries it.
 
 To re-record the demo, record the scenario
-[`packages/cli-animate/examples/fdu/linux.yaml`](../../../packages/cli-animate/examples/fdu/linux.yaml),
-whose header names what it needs: this repository’s release build and a shallow Linux
-clone, without its `.git`, under `$FDU_DEMO_TREES`, both on an internal disk.
-With cli-animate built and aliased as its
-[README](../../../packages/cli-animate/README.md#use) shows, write the recording outside
-the checkout:
+[`scripts/demo/linux.yaml`](../../../scripts/demo/linux.yaml), whose header names what
+it needs: this repository’s release build and a shallow Linux clone, without its `.git`,
+under `$FDU_DEMO_TREES`, both on an internal disk.
+[vidtk](https://github.com/jlevy/vidtk) records it, and `node_modules/.bin/vidtk doctor`
+checks the programs it drives (asciinema, ffmpeg, and Chrome).
+Until vidtk’s first npm release it is built from the `vendor/vidtk` submodule, a
+transition step that [Demo Videos](demo-videos.md#the-vidtk-transition) describes with
+its working loop and its removal.
+`make demo` builds the release binary and writes the recording outside the checkout, to
+`DEMO_OUT`:
 
 ```shell
-cli-animate make packages/cli-animate/examples/fdu/linux.yaml --out ~/fdu-demo --gif --margin 0
+make demo DEMO_OUT=~/fdu-demo
 ```
 
 That delivers `~/fdu-demo/linux.mp4` and `~/fdu-demo/linux.gif`. Copy the GIF over

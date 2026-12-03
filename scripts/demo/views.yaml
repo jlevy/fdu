@@ -4,7 +4,6 @@
 title: "fdu: views over the CPython source tree"
 terminal: { cols: 216, rows: 30, font_size: 14 }
 typing: { seed: 11 }
-path: [../../../../target/release]
 cwd: $FDU_DEMO_TREES
 setup: [fdu cpython --cache-clear]
 steps:

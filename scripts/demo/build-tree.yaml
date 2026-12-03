@@ -7,8 +7,7 @@
 title: "fdu: its own repository and build, 14 GiB"
 terminal: { cols: 176, rows: 20, font_size: 16 }
 typing: { seed: 4 }
-path: [../../../../target/release]
-cwd: ../../../..
+cwd: ../..
 steps:
   - label: intro
     comment: "# fdu's own repository, with every build it has made under target/."

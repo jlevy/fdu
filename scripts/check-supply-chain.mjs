@@ -83,7 +83,66 @@ export function validateFirstParty(firstParty) {
     if ("version" in entry) {
       fail(`firstParty ${entry.name} must not pin a version`);
     }
+    // A first-party npm package may be vendored as a Git submodule, built from source, while
+    // a release is pending. It names the submodule and the repository it comes from, which
+    // .gitmodules must match, and its own lockfile is then verified like this one.
+    if ("vendored" in entry || "source" in entry) {
+      if (entry.ecosystem !== "npm" || entry.vendored !== `vendor/${entry.name}`) {
+        fail(`firstParty ${entry.name}.vendored must be vendor/${entry.name}, for an npm package`);
+      }
+      if (typeof entry.source !== "string" || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\.git$/.test(entry.source)) {
+        fail(`firstParty ${entry.name}.source must be the https URL of its GitHub repository`);
+      }
+    }
   }
+}
+
+//: The `file:` sources a package-lock.json installs from, which bypass the registry.
+export function parseNpmVendored(text) {
+  const lock = JSON.parse(text);
+  const vendored = [];
+  for (const [packagePath, record] of Object.entries(lock.packages ?? {})) {
+    if (packagePath && record.resolved?.startsWith("file:")) {
+      vendored.push({ name: packagePath.split("node_modules/").at(-1), resolved: record.resolved });
+    }
+  }
+  return vendored;
+}
+
+//: Each `file:` source must be a first-party package vendored as a submodule from the
+// repository its firstParty entry names. Returns the vendored directories, whose own
+// lockfiles the caller verifies.
+export function validateVendoredNpm(vendored, firstParty, gitmodulesText) {
+  const submodules = new Map();
+  let current = null;
+  for (const line of gitmodulesText.split("\n")) {
+    const header = line.match(/^\s*\[submodule "([^"]+)"\]\s*$/);
+    if (header) {
+      current = {};
+      submodules.set(header[1], current);
+      continue;
+    }
+    const setting = line.match(/^\s*(path|url)\s*=\s*(\S+)\s*$/);
+    if (setting && current) {
+      current[setting[1]] = setting[2];
+    }
+  }
+  return vendored.map((item) => {
+    const entry = firstParty.find(
+      (candidate) => candidate.ecosystem === "npm" && candidate.name === item.name && candidate.vendored,
+    );
+    if (!entry || item.resolved !== `file:${entry.vendored}`) {
+      fail(
+        `npm package ${item.name} resolves to ${item.resolved}, outside the registry, ` +
+          "and is not a vendored first-party package",
+      );
+    }
+    const submodule = [...submodules.values()].find((candidate) => candidate.path === entry.vendored);
+    if (!submodule || submodule.url !== entry.source) {
+      fail(`${entry.vendored} must be a submodule of ${entry.source} in .gitmodules`);
+    }
+    return entry.vendored;
+  });
 }
 
 export function assertAged(item, now, minimumAgeDays, exceptions, firstParty = []) {
@@ -192,8 +251,12 @@ export function parseNpmLock(text) {
   }
   const packages = [];
   for (const [packagePath, record] of Object.entries(lock.packages)) {
-    if (!packagePath || !record.resolved?.startsWith("https://registry.npmjs.org/")) {
+    if (!packagePath || record.resolved === undefined || record.resolved.startsWith("file:")) {
+      // The root, links, and `file:` sources, which validateVendoredNpm holds to the policy.
       continue;
+    }
+    if (!record.resolved.startsWith("https://registry.npmjs.org/")) {
+      fail(`npm package ${packagePath} resolves outside the registry: ${record.resolved}`);
     }
     const name = packagePath.split("node_modules/").at(-1);
     const version = requiredString(record.version, `npm package ${name} version`);
@@ -1439,6 +1502,20 @@ async function main() {
   ]);
   const cargo = parseCargoLock(cargoText);
   const npm = parseNpmLock(npmText);
+  // A vendored first-party package is built from its own lockfile, so CI installs that
+  // tree too: verify it as strictly as this one. A missing lockfile means the submodule
+  // was not checked out, which would otherwise pass as an empty tree.
+  const gitmodulesText = await readFile(path.join(ROOT, ".gitmodules"), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  for (const directory of validateVendoredNpm(parseNpmVendored(npmText), context.firstParty, gitmodulesText)) {
+    const lockPath = path.join(ROOT, directory, "package-lock.json");
+    const vendoredText = await readFile(lockPath, "utf8").catch((error) => {
+      throw new Error(`${directory}/package-lock.json is missing; check out submodules first`, { cause: error });
+    });
+    npm.push(...parseNpmLock(vendoredText));
+  }
   const python = uvTexts.flatMap((text) => parseUvLock(text));
   const actions = parseActionUses(workflows);
   validateWorkflowSecurity(workflows);

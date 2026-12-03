@@ -55,6 +55,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.18.0
@@ -110,6 +111,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          submodules: true
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
           toolchain: 1.100.0
@@ -126,6 +128,15 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-bin: "false"
+      # vidtk is vendored as a submodule until its first npm release and built from its own
+      # lock, which the provenance job verified, before the install copies the build into
+      # node_modules as a registry install would.
+      - name: Install the vendored vidtk's locked dependencies
+        working-directory: vendor/vidtk
+        run: npm ci --ignore-scripts
+      - name: Build the vendored vidtk
+        working-directory: vendor/vidtk
+        run: npm run build
       - run: npm ci --ignore-scripts
       - name: Test Rust module filename policy
         run: node --test scripts/check-rust-module-names.test.mjs
@@ -139,10 +150,11 @@ jobs:
         run: node scripts/check-golden-invocations.mjs
       - name: Check golden sessions expose complete product behavior
         run: npm run check:golden-observability
-      # cli-animate assumes a POSIX shell and asciinema, so it is checked where both exist.
-      - name: Typecheck and unit-test cli-animate
+      # The demo scenarios, validated by the vidtk that package.json installs, and the helper
+      # that dates a demo tree. Both assume a POSIX shell, so they are checked where one is.
+      - name: Check the demo scenarios and their helper
         if: runner.os != 'Windows'
-        run: npm run test --workspace cli-animate
+        run: make demo-check
       - name: Check committed test data names no machine
         run: node scripts/check-portability.mjs
       # The Makefile's target-directory guard against the pinned cargo's build layout
@@ -322,12 +334,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.18.0
       - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=moderate
       - run: npm audit signatures
+      # The vendored vidtk's own lock, for what it ships; the Makefile's npm-audit says why
+      # its build-only development tools are left to vidtk.
+      - name: Audit the vendored vidtk's runtime dependencies
+        working-directory: vendor/vidtk
+        run: npm audit --omit=dev --audit-level=moderate
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           arguments: "--all-features --locked"
@@ -341,6 +359,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          submodules: true
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
         with:
           toolchain: 1.100.0

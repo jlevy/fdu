@@ -3,11 +3,8 @@
   "private": true,
   "description": "Development-only tooling for the fdu workspace",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
-  "workspaces": [
-    "packages/cli-animate"
-  ],
   "scripts": {
     "check:supply-chain": "node scripts/check-supply-chain.mjs",
     "check:admission-sites": "node --test scripts/check-admission-sites.test.mjs && node scripts/check-admission-sites.mjs",
@@ -21,6 +18,7 @@
   },
   "devDependencies": {
     "tryscript": "0.3.1",
+    "vidtk": "file:vendor/vidtk",
     "yaml": "2.9.0"
   },
   "overrides": {
