@@ -64,9 +64,9 @@ Test vidtk fixes in the submodule, then pin the reviewed upstream commit in fdu:
 
 Once vidtk is published to npm and its CI is green (bead `fdu-zt2x`):
 
-1. Replace the `vidtk` file dependency with `"vidtk-cli": "<version>"` in `package.json`.
-   The installed command is still `vidtk`. Delete the `install-links` line from `.npmrc`,
-   then run `npm install --package-lock-only --ignore-scripts`.
+1. Replace the `vidtk` file dependency with `"vidtk-cli": "<version>"` in
+   `package.json`. The installed command is still `vidtk`. Delete the `install-links`
+   line from `.npmrc`, then run `npm install --package-lock-only --ignore-scripts`.
 2. Remove the submodule (`git submodule deinit -f vendor/vidtk`, then
    `git rm vendor/vidtk`). Rename the npm `firstParty` entry to `vidtk-cli` and remove
    `vendored` and `source` from that entry.
