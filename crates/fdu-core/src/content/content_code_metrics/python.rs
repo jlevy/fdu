@@ -8,14 +8,29 @@ const FSTRING_LEVELS: usize = 150;
 /// The same tokenizer's global grouping bound (`MAXLEVEL`), including field braces.
 const GROUPING_LEVELS: usize = 200;
 
-#[derive(Clone, Copy, Debug)]
-enum StringKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StringKind {
     Text,
     RawText,
     Bytes,
     RawBytes,
     Formatted,
     RawFormatted,
+}
+
+/// Transitions whose boundaries cannot be recovered by coalescing lexical fragments.
+/// `QuoteStart` starts an ordinary top-level literal at its opening quote. Its
+/// optional prefix precedes that quote in the code fragments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Boundary {
+    QuoteStart,
+    LiteralStart(StringKind),
+    LiteralEnd,
+    QuoteContextLost,
+    FieldStart,
+    FormatStart,
+    FormatResume,
+    FieldEnd,
 }
 
 impl StringKind {
@@ -63,6 +78,12 @@ pub(super) struct Opening {
     literal: Literal,
 }
 
+impl Opening {
+    pub(super) fn boundary(self) -> Boundary {
+        Boundary::LiteralStart(self.literal.kind)
+    }
+}
+
 pub(super) enum Probe {
     Wait,
     Open(Opening),
@@ -73,16 +94,28 @@ pub(super) struct Step {
     pub(super) consumed: usize,
     pub(super) context: LexicalContext,
     pub(super) lost_context: bool,
+    pub(super) boundary: Option<Boundary>,
 }
 
 impl Step {
     fn bytes(consumed: usize, context: LexicalContext) -> Self {
-        Self { consumed, context, lost_context: false }
+        Self { consumed, context, lost_context: false, boundary: None }
+    }
+
+    fn at(mut self, boundary: Boundary) -> Self {
+        self.boundary = Some(boundary);
+        self
     }
 
     fn wait() -> Self {
         Self::bytes(0, LexicalContext::Code)
     }
+}
+
+pub(super) enum LineEnd {
+    WithinMode,
+    ResumeExpression,
+    LostContext,
 }
 
 /// Lookahead is at most two prefix bytes and three quote bytes, never an identifier.
@@ -237,7 +270,7 @@ impl FString {
                     self.formatted += 1;
                 }
                 self.modes.push(Mode::Literal(open.literal));
-                return Step::bytes(open.consumed, LexicalContext::String);
+                return Step::bytes(open.consumed, LexicalContext::String).at(open.boundary());
             }
             Probe::Other => {}
         }
@@ -259,12 +292,14 @@ impl FString {
                 self.closing.pop();
                 if self.closing.len() == base {
                     self.modes.pop();
+                    return Step::bytes(1, LexicalContext::Code).at(Boundary::FieldEnd);
                 }
             }
             b':' if self.closing.len() == base + 1 => {
                 let text = self.enclosing_literal();
                 *self.modes.last_mut().expect("the expression being formatted") =
                     Mode::Format { text, base };
+                return Step::bytes(1, LexicalContext::Code).at(Boundary::FormatStart);
             }
             _ => {}
         }
@@ -323,7 +358,7 @@ impl FString {
                 }
                 self.modes.pop();
                 self.formatted -= usize::from(text.kind.formatted());
-                return Step::bytes(text.width, LexicalContext::String);
+                return Step::bytes(text.width, LexicalContext::String).at(Boundary::LiteralEnd);
             }
         }
         if text.kind.formatted() && matches!(byte, b'{' | b'}') {
@@ -340,14 +375,14 @@ impl FString {
             } else if byte == b'}' {
                 self.closing.pop();
                 self.modes.pop();
-                return Step::bytes(1, LexicalContext::Code);
+                return Step::bytes(1, LexicalContext::Code).at(Boundary::FieldEnd);
             }
             let base = self.closing.len();
             if !self.push_close(b'}') {
                 return self.lose(1);
             }
             self.modes.push(Mode::Expression { base });
-            return Step::bytes(1, LexicalContext::Code);
+            return Step::bytes(1, LexicalContext::Code).at(Boundary::FieldStart);
         }
         Step::bytes(1, LexicalContext::String)
     }
@@ -381,19 +416,20 @@ impl FString {
         self.opaque = true;
         self.modes.clear();
         self.closing.clear();
-        Step { consumed, context: LexicalContext::Opaque, lost_context }
+        Step { consumed, context: LexicalContext::Opaque, lost_context, boundary: None }
     }
 
-    pub(super) fn finish_line(&mut self) -> bool {
+    pub(super) fn finish_line(&mut self) -> LineEnd {
         if self.opaque {
-            return false;
+            return LineEnd::WithinMode;
         }
         let mode = *self.modes.last().expect("an active f-string has a mode");
         match mode {
-            Mode::Expression { .. } => false,
+            Mode::Expression { .. } => LineEnd::WithinMode,
             Mode::Literal(mut text) | Mode::Format { mut text, .. } => {
                 if text.named_escape {
-                    return self.lose(0).lost_context;
+                    self.lose(0);
+                    return LineEnd::LostContext;
                 }
                 if text.width == 1 && !text.continued {
                     if let Mode::Format { base, .. } = mode {
@@ -402,9 +438,10 @@ impl FString {
                         // is a comment. Triple-quoted format text stays literal.
                         *self.modes.last_mut().expect("the format being ended") =
                             Mode::Expression { base };
-                        return false;
+                        return LineEnd::ResumeExpression;
                     }
-                    return self.lose(0).lost_context;
+                    self.lose(0);
+                    return LineEnd::LostContext;
                 }
                 text.continued = false;
                 let base = match mode {
@@ -412,7 +449,7 @@ impl FString {
                     _ => None,
                 };
                 self.set_text(text, base);
-                false
+                LineEnd::WithinMode
             }
         }
     }

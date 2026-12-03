@@ -470,8 +470,12 @@ adjacent strings, and declaration-looking text inside a nested f-string.
 Use the existing
 [recovery cases](../../../../explorations/code-structure/fixtures/bounds/README.md) for
 a missing delimiter and a verified return to module scope.
-The candidate CPython checks establish which input boundaries a production lexer replay
-must match. Entity recognition and output comparisons remain in `fdu-7osi`.
+The classifier reports literal and f-string field boundaries in source order.
+The shared literal fixture checks the same original delimiter spans against CPython and
+the FDU stream. A short ordinary quote that crosses a physical newline still loses its
+context until `fdu-qoav` handles escaped continuations.
+Normal-code tokens, logical lines, and suite transitions still need production replay in
+`fdu-og5l`. Entity recognition and output comparisons remain in `fdu-7osi`.
 
 #### Language Scanners
 

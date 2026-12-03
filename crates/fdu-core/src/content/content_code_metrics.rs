@@ -38,6 +38,13 @@ trait ClassifierSink {
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]);
 
+    /// A Python transition at the next byte offset, after all earlier fragments. A
+    /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
+    /// Zero width marks a line or input boundary or a point where context becomes
+    /// uncertain. After `QuoteContextLost`, fragments and transitions require
+    /// independent recovery before they can confirm new literals.
+    fn python_boundary(&mut self, _boundary: python::Boundary, _width: usize) {}
+
     /// Subsequent context is opaque; an observer may retain only independently
     /// confirmed prefix facts. Counts on malformed input remain best effort.
     fn context_lost(&mut self);
@@ -169,6 +176,9 @@ struct LineScan {
     /// backslash, which the whole-line classifier read when the string opened and a
     /// piece scan can only read at the line's end.
     c_string_opened: bool,
+    /// The Python observer cannot certify a triple-quote close after an odd run of
+    /// backslashes. The parity survives compaction and resets at the next line.
+    python_triple_escape: bool,
     /// The last character scanned in normal state was part of a Lean identifier, or a
     /// `.` that continues one, so a `'` here is a prime, as in `h'`, and an `r` cannot
     /// open a raw string. Only Lean's instance of the scan reads or writes it.
@@ -409,12 +419,12 @@ impl<S: ClassifierSink> CodeMachine<S> {
             }
             match byte {
                 b'\r' => {
-                    self.finish_line();
+                    self.finish_line(true);
                     self.fragment(LexicalContext::LineEnding, b"\r");
                     self.previous_cr = true;
                 }
                 b'\n' => {
-                    self.finish_line();
+                    self.finish_line(true);
                     self.fragment(LexicalContext::LineEnding, b"\n");
                 }
                 _ => {
@@ -430,7 +440,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
     fn finish_unterminated(&mut self) {
         let bom_only = self.consumed == 0 && self.window == UTF8_BOM;
         if self.consumed + self.window.len() > 0 && !bom_only {
-            self.finish_line();
+            self.finish_line(false);
         } else if bom_only && S::ENABLED {
             self.sink.fragment(LexicalContext::Bom, &self.window);
         }
@@ -440,6 +450,12 @@ impl<S: ClassifierSink> CodeMachine<S> {
         {
             self.sink.context_lost();
         }
+        if S::ENABLED
+            && self.syntax.language == Language::Python
+            && matches!(self.state, State::TripleQuoted { .. })
+        {
+            self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
+        }
     }
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
@@ -448,7 +464,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
         }
     }
 
-    fn finish_line(&mut self) {
+    fn finish_line(&mut self, has_line_ending: bool) {
         self.scan(true);
         let ends_with_backslash = self.window.last().copied().or(self.last_dropped) == Some(b'\\');
         if self.syntax.language == Language::C
@@ -465,14 +481,19 @@ impl<S: ClassifierSink> CodeMachine<S> {
                     State::Quoted { quote: b'"', escaped: false, multiline: false, doubled: false };
             }
             State::Quoted { multiline: false, .. } | State::Regex { .. } => {
+                if S::ENABLED && self.syntax.language == Language::Python {
+                    self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
+                }
                 self.state = State::Normal;
             }
             State::Quoted { multiline: true, escaped, .. } => *escaped = false,
-            State::Python(python) => {
-                if python.finish_line() && S::ENABLED {
-                    self.sink.context_lost();
+            State::Python(python) => match python.finish_line() {
+                python::LineEnd::LostContext if S::ENABLED => self.sink.context_lost(),
+                python::LineEnd::ResumeExpression if S::ENABLED && has_line_ending => {
+                    self.sink.python_boundary(python::Boundary::FormatResume, 0);
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
         self.metrics.physical_lines = self.metrics.physical_lines.saturating_add(1);
@@ -803,6 +824,9 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                             continue;
                         }
                     }
+                    if S::ENABLED && syntax.language == Language::Python {
+                        sink.python_boundary(python::Boundary::LiteralEnd, 1);
+                    }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
                         javascript.regex_allowed = false;
@@ -816,6 +840,13 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             State::TripleQuoted { quote, width } => {
                 line.code = true;
                 if rest.len() >= width && rest[..width].iter().all(|b| *b == quote) {
+                    if S::ENABLED && syntax.language == Language::Python {
+                        if line.python_triple_escape {
+                            sink.python_boundary(python::Boundary::QuoteContextLost, 0);
+                        } else {
+                            sink.python_boundary(python::Boundary::LiteralEnd, width);
+                        }
+                    }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
                         javascript.regex_allowed = false;
@@ -824,6 +855,9 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 } else if !final_piece && rest.len() < width && rest.iter().all(|b| *b == quote) {
                     break;
                 } else {
+                    if S::ENABLED && syntax.language == Language::Python {
+                        line.python_triple_escape = rest[0] == b'\\' && !line.python_triple_escape;
+                    }
                     index += 1;
                 }
             }
@@ -906,8 +940,13 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 } else if context != LexicalContext::Whitespace {
                     line.code = true;
                 }
-                if step.lost_context && S::ENABLED {
-                    sink.context_lost();
+                if S::ENABLED {
+                    if let Some(boundary) = step.boundary {
+                        sink.python_boundary(boundary, step.consumed);
+                    }
+                    if step.lost_context {
+                        sink.context_lost();
+                    }
                 }
                 if python.is_complete() {
                     *state = State::Normal;
@@ -928,6 +967,9 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                     match python::formatted_open(rest, previous, final_piece) {
                         python::Probe::Wait => break,
                         python::Probe::Open(open) => {
+                            if S::ENABLED {
+                                sink.python_boundary(open.boundary(), open.consumed);
+                            }
                             context = LexicalContext::String;
                             line.code = true;
                             index += open.consumed;
@@ -1223,6 +1265,10 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                         break;
                     }
                     if rest.starts_with(&[byte, byte, byte]) {
+                        if S::ENABLED && syntax.language == Language::Python {
+                            line.python_triple_escape = false;
+                            sink.python_boundary(python::Boundary::QuoteStart, 3);
+                        }
                         line.code = true;
                         line.whitespace_boundary = false;
                         context = LexicalContext::String;
@@ -1258,6 +1304,9 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                             Language::Ruby | Language::Shell | Language::Sql
                         );
                     context = LexicalContext::String;
+                    if S::ENABLED && syntax.language == Language::Python {
+                        sink.python_boundary(python::Boundary::QuoteStart, 1);
+                    }
                     *state = State::Quoted {
                         quote: byte,
                         escaped: false,
@@ -1584,6 +1633,8 @@ fn heredoc_open(language: Language, input: &[u8]) -> Option<(Vec<u8>, bool, bool
 
 #[cfg(test)]
 mod tests {
+    mod python_boundaries;
+
     use super::*;
 
     /// The whole-line classifier the streaming one replaced, verbatim, as the oracle
@@ -2310,6 +2361,7 @@ mod tests {
     struct RecordingSink {
         source: Vec<u8>,
         fragments: Vec<(LexicalContext, std::ops::Range<usize>)>,
+        python_boundaries: Vec<(python::Boundary, std::ops::Range<usize>)>,
         lost_contexts: usize,
     }
 
@@ -2334,6 +2386,11 @@ mod tests {
 
         fn context_lost(&mut self) {
             self.lost_contexts += 1;
+        }
+
+        fn python_boundary(&mut self, boundary: python::Boundary, width: usize) {
+            let start = self.source.len();
+            self.python_boundaries.push((boundary, start..start + width));
         }
     }
 
@@ -2447,7 +2504,10 @@ mod tests {
             for window in [1, 3, LINE_WINDOW_BYTES] {
                 let (lines, actual) = recorded_by_line(language, window, &chunks);
                 assert_same_lines(&lines, baseline, "hand-classified fragments");
-                assert_eq!(actual, expected, "{language}: split {split}, window {window}");
+                let label = format!("{language}: split {split}, window {window}");
+                assert_eq!(actual.source, expected.source, "{label}");
+                assert_eq!(actual.fragments, expected.fragments, "{label}");
+                assert_eq!(actual.lost_contexts, expected.lost_contexts, "{label}");
             }
         }
     }
