@@ -85,7 +85,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   new, a measure’s content metrics in its `values` mapping and enabled-unit coverage in
   its `coverage` mapping.
 
-- `code-sloc-v1` is version 5, and the compiled file-type rules have a new fingerprint.
+- `code-sloc-v1` is version 6, and the compiled file-type rules have a new fingerprint.
   Neither adds to the cost of upgrading from a release: the crate version moves the
   engine fingerprint, so each cached tree’s first run after upgrading scans cold anyway,
   and its first analyzed run reads every file again.
@@ -95,8 +95,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Under a supplied registry that already named `.lean`, whose fingerprint did not move
   and whose version-3 records call Lean unsupported, only code records are counted
   again, once, in every language.
-  A build with version-4 code records also recounts them to pick up the Python fix
-  below. Machine output names version 5 in `analysis.analyzers`.
+  A build with version-4 or version-5 code records also recounts them to pick up the
+  Python fixes below. Machine output names version 6 in `analysis.analyzers`.
 
 - **Breaking:** Content analysis is cached in one sidecar per analyzer unit,
   `<key>.lines.analysis.bin`, `<key>.code.analysis.bin`, and `<key>.words.analysis.bin`
@@ -160,6 +160,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `#` line inside a nested string in a Python f-string counts as code even when the
   two strings use the same quote delimiter.
   A comment-only line in a replacement expression still counts as a comment.
+
+- A backslash followed by a physical newline continues a short Python string.
+  A `#` on the following line stays inside the string up to its closing quote.
 
 - A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
   or `--cache-clear`, and a directory or other special file at a sidecar’s name no

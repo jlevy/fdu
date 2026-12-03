@@ -1,5 +1,6 @@
 use super::{
-    LINE_WINDOW_BYTES, UTF8_BOM, assert_same_lines, python, recorded_by_line, streaming_by_line,
+    LINE_WINDOW_BYTES, UTF8_BOM, assert_python_splits, assert_same_lines, python, recorded_by_line,
+    streaming_by_line,
 };
 
 fn assert_python_boundaries(parts: &[(&[u8], Option<python::Boundary>)]) {
@@ -148,19 +149,40 @@ fn python_boundaries_report_quotes_whose_end_was_never_verified() {
     use python::Boundary::{QuoteContextLost, QuoteStart};
     assert_python_boundaries(&[
         (b"'", Some(QuoteStart)),
-        (b"not closed", None),
+        (b"not closed\\\\", None),
         (b"", Some(QuoteContextLost)),
         (b"\r\n", None),
         (b"\"\"\"", Some(QuoteStart)),
         (b"also not closed\r\n", None),
         (b"", Some(QuoteContextLost)),
     ]);
-    // The ordinary short-string counter drops its mode at the physical newline.
-    // A continued Python literal needs explicit loss until the counter models it.
     assert_python_boundaries(&[
         (b"'", Some(QuoteStart)),
         (b"continued\\", None),
         (b"", Some(QuoteContextLost)),
-        (b"\r\n# still literal in Python'", None),
     ]);
+}
+
+#[test]
+fn python_continued_short_literals_preserve_quotes_and_code_counts() {
+    use python::Boundary::{LiteralEnd, QuoteStart};
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for prefix in [b"".as_slice(), b"r", b"b", b"br", b"rb", b"u"] {
+            let parts = [
+                (prefix, None),
+                (b"'", Some(QuoteStart)),
+                (b"before\\", None),
+                (ending, None),
+                (b"# literal", None),
+                (b"'", Some(LiteralEnd)),
+                (ending, None),
+                (b"# real comment", None),
+                (ending, None),
+            ];
+            assert_python_boundaries(&parts);
+            let source: Vec<_> =
+                parts.iter().flat_map(|&(bytes, _)| bytes.iter().copied()).collect();
+            assert_python_splits(&source, b"cc#");
+        }
+    }
 }

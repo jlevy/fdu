@@ -472,8 +472,7 @@ Use the existing
 a missing delimiter and a verified return to module scope.
 The classifier reports literal and f-string field boundaries in source order.
 The shared literal fixture checks the same original delimiter spans against CPython and
-the FDU stream. A short ordinary quote that crosses a physical newline still loses its
-context until `fdu-qoav` handles escaped continuations.
+the FDU stream. Ordinary quotes preserve escaped physical newlines (`fdu-qoav`).
 Normal-code tokens, logical lines, and suite transitions still need production replay in
 `fdu-og5l`. Entity recognition and output comparisons remain in `fdu-7osi`.
 

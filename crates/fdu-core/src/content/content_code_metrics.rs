@@ -11,7 +11,7 @@ mod python;
 /// longest token a piece cannot yet decide, never the line (fdu-1zb6).
 const LINE_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 5).
+/// Streaming `code-sloc-v1` counter for a supported language (analyzer version 6).
 ///
 /// The counter retains parser state, the per-line facts the classifier reads, and a
 /// bounded window of the current line: a line is classified in pieces as it arrives,
@@ -474,6 +474,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
             {
                 self.state =
                     State::Quoted { quote: b'"', escaped: false, multiline: false, doubled: false };
+            }
+            State::Quoted { multiline: false, escaped, .. }
+                if self.syntax.language == Language::Python && has_line_ending && *escaped =>
+            {
+                // The backslash protects the physical newline. The next byte still
+                // belongs to the literal, and it has no pending escape.
+                *escaped = false;
             }
             State::Quoted { multiline: false, .. } | State::Regex { .. } => {
                 if S::ENABLED && self.syntax.language == Language::Python {
