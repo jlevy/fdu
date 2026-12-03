@@ -84,7 +84,7 @@ class AccuracyRollupTests(unittest.TestCase):
         plan = (
             Path(__file__).resolve().parents[2]
             / "docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md"
-        ).read_text()
+        ).read_text(encoding="utf-8")
         entity_table = plan.split("Kinds are one vocabulary", 1)[1].split("**Scope rule.**", 1)[0]
         emitted_kinds = set(re.findall(r"^\| `(\w+)` \|", entity_table, flags=re.MULTILINE))
         self.assertEqual(set(ENTITY_TARGETS), emitted_kinds)
