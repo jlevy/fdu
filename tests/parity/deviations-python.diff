@@ -1917,6 +1917,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-overview.tryscript.md
  note: display limits: below 1% of root
 -tip: show more: --min-share=0%
 +tip: show more: min_share=0%
+PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
+  ✓ Bounded Type Mix Keeps Partial Counts and an Exact Remainder
+  ✓ Bounded Type Mix Keeps Partial Counts and an Exact Remainder
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
