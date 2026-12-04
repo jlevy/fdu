@@ -81,14 +81,17 @@ jobs:
           ' "$work/build.jsonl")"
           driver=explorations/code-structure/compare_python_corpus.py
           scanner="$(git rev-parse HEAD)"
+          declaration_limit=256
           corpus_status=0
           uv run --no-project --python 3.12.13 python -I -B "$driver" \
             --repo "$work/metabrowser.git" --commit "$metabrowser_source" \
             --scanner-commit "$scanner" --observer "$observer" \
+            --declaration-limit "$declaration_limit" \
             --check-observed --source-manifest-sha256 ea01a80938b0252ed944bff9e458e6197e880cb2c8413c99ac176ae96b269b03 \
             --output-dir "$work/metabrowser" src/metabrowser || corpus_status=$?
           uv run --no-project --python 3.12.13 python -I -B "$driver" \
             --repo . --commit "$fdu_source" --scanner-commit "$scanner" \
+            --declaration-limit "$declaration_limit" \
             --check-observed --source-manifest-sha256 4a5006cc3e6ed59936f04be194ef584a4b0d4b7b7af505fac823d2ffae60dbfd \
             --observer "$observer" --output-dir "$work/fdu" \
             crates/fdu-py/python/fdu explorations tests scripts || corpus_status=$?

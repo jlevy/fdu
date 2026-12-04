@@ -30,6 +30,8 @@ TRIVIA = {
     tokenize.NL,
 }
 FIELDS = ["kind", "name", "parent", "start", "end", "name_start", "name_end", "header_end"]
+DEFAULT_DECLARATION_LIMIT = 128
+DECLARATION_LIMIT_ENV = "FDU_PYTHON_CORPUS_DECLARATION_LIMIT"
 
 
 def entries(repo, commit, directories):
@@ -152,10 +154,19 @@ def native(source, filename):
         )
 
 
-def read_observer(path):
+def read_observer(path, requested_declaration_limit=None):
     files = {}
+    declaration_limit = None
     for line in path.read_text(encoding="utf-8").splitlines():
-        row, index, window, *fields = line.split("\t")
+        row, *columns = line.split("\t")
+        if row == "LIMIT":
+            if declaration_limit is not None or files or len(columns) != 1:
+                raise ValueError("invalid declaration limit attestation in observer output")
+            declaration_limit = int(columns[0])
+            if declaration_limit < 1:
+                raise ValueError("nonpositive declaration limit attested by observer")
+            continue
+        index, window, *fields = columns
         key = int(index), int(window)
         match row:
             case "F":
@@ -176,7 +187,18 @@ def read_observer(path):
                 files[key]["declarations"].append(record)
             case _:
                 raise ValueError(f"unexpected observer row {row!r}")
-    return files
+    if requested_declaration_limit is not None and declaration_limit is None:
+        raise ValueError("observer did not attest the requested declaration limit")
+    expected = (
+        DEFAULT_DECLARATION_LIMIT
+        if requested_declaration_limit is None
+        else requested_declaration_limit
+    )
+    if declaration_limit is not None and declaration_limit != expected:
+        raise ValueError(
+            f"observer attested declaration limit {declaration_limit}, expected {expected}"
+        )
+    return files, declaration_limit
 
 
 def identity(record):
@@ -263,6 +285,14 @@ def main():
     parser.add_argument("--observer", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--source-manifest-sha256", help="Require this registered source inventory")
+    parser.add_argument(
+        "--declaration-limit",
+        type=int,
+        help=(
+            "Maximum retained declarations per file in the diagnostic observer "
+            f"(default: {DEFAULT_DECLARATION_LIMIT})"
+        ),
+    )
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument(
         "--require-exact", action="store_true", help="Fail unless every file is exact and complete"
@@ -274,6 +304,8 @@ def main():
     )
     parser.add_argument("directories", nargs="+")
     args = parser.parse_args()
+    if args.declaration_limit is not None and args.declaration_limit < 1:
+        parser.error("--declaration-limit must be positive")
     if not __debug__:
         parser.error("run without optimization so evidence checks stay enabled")
     if sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
@@ -319,17 +351,24 @@ def main():
         assert status == 0
 
     raw = args.output_dir / "observer.tsv"
+    observer_env = os.environ | {
+        "FDU_PYTHON_CORPUS_INPUT": str(input_dir),
+        "FDU_PYTHON_CORPUS_COUNT": str(len(records)),
+        "FDU_PYTHON_CORPUS_OUTPUT": str(raw),
+    }
+    if args.declaration_limit is None:
+        observer_env.pop(DECLARATION_LIMIT_ENV, None)
+    else:
+        observer_env[DECLARATION_LIMIT_ENV] = str(args.declaration_limit)
     subprocess.run(
         [str(args.observer), "--ignored", "python_declaration_corpus"],
-        env=os.environ
-        | {
-            "FDU_PYTHON_CORPUS_INPUT": str(input_dir),
-            "FDU_PYTHON_CORPUS_COUNT": str(len(records)),
-            "FDU_PYTHON_CORPUS_OUTPUT": str(raw),
-        },
+        env=observer_env,
         check=True,
     )
-    outputs = read_observer(raw)
+    try:
+        outputs, declaration_limit = read_observer(raw, args.declaration_limit)
+    except ValueError as error:
+        parser.error(str(error))
     summary = Counter(
         {
             "stop_reasons": Counter(),
@@ -360,6 +399,8 @@ def main():
         "metric_fields": ["physical_lines", "code_lines", "comment_lines", "code_blank_lines"],
         "schedules": [{"chunk": 137, "window": 1}, {"chunk": 65536, "window": 65536}],
     }
+    if declaration_limit is not None:
+        manifest["declaration_limit"] = declaration_limit
     output = {"manifest": manifest, "summary": summary, "files": records}
     write_text_atomic(
         args.output_dir / "comparison.json",
