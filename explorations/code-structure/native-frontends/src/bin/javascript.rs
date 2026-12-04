@@ -30,6 +30,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+#[path = "javascript/class_expressions.rs"]
+mod class_expressions;
 #[path = "javascript/commonjs.rs"]
 mod commonjs;
 #[path = "javascript/interface_members.rs"]
@@ -886,6 +888,7 @@ enum ProbeProjection {
     InterfaceMembers,
     CommonJsRequires,
     ModuleArrows,
+    ClassExpressions,
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -928,6 +931,7 @@ fn run() -> io::Result<()> {
         Some("--interface-members") => (ProbeProjection::InterfaceMembers, arguments.next()),
         Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
         Some("--module-arrows") => (ProbeProjection::ModuleArrows, arguments.next()),
+        Some("--class-expressions") => (ProbeProjection::ClassExpressions, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -945,7 +949,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --interface-members | --commonjs-requires | --module-arrows] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --interface-members | --commonjs-requires | --module-arrows | --class-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -969,6 +973,9 @@ fn run() -> io::Result<()> {
         }
         ProbeProjection::ModuleArrows => {
             serde_json::to_writer(&mut output, &module_arrows::project(&source, path)?)
+        }
+        ProbeProjection::ClassExpressions => {
+            serde_json::to_writer(&mut output, &class_expressions::project(&source, path)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }
