@@ -8,6 +8,7 @@ The optional tier uses final Lean `4.36.0`, commit
 from each existing `Lean.lean` and `LeanHazards.lean` fixture, plus four imports from
 `MathlibDefsHeader.lean`. [cases.json](cases.json) pins the unchanged input bytes and
 half-open name and command ranges.
+The isolated modules use standard notation from the pinned release’s `Init` library.
 The header is exactly bytes `[0, 345)` from
 [the registered Mathlib source](https://github.com/leanprover-community/mathlib4/blob/90d586a3d82a9821cf9b5c784a2743cbe1f65b0f/Mathlib/GroupTheory/Congruence/Defs.lean).
 

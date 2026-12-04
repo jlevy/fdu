@@ -40,7 +40,10 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "header mode refuses a non-header suffix")
       pure #[]
     | "module" => do
-      let env ← mkEmptyEnvironment
+      -- Load the pinned standard notation table, independently of the input's imports.
+      initSearchPath (← findSysroot)
+      enableInitializersExecution
+      let env ← importModules #[{ module := `Init }] {} (loadExts := true)
       Parser.testParseModuleAux env input state messages #[]
     | _ => throw (IO.userError "unknown parser mode")
   let result := Json.mkObj [
