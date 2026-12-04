@@ -9,6 +9,11 @@ on:
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
+      - explorations/code-structure/compare_rust_corpus.py
+      - explorations/code-structure/*rust_native_candidate.py
+      - explorations/code-structure/test_rust_function_records.py
+      - explorations/code-structure/test_rust_native_oracle.py
+      - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - crates/fdu-core/**
@@ -79,6 +84,7 @@ jobs:
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
+          uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
@@ -108,6 +114,44 @@ jobs:
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
             "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
+      - name: Compare complete Rust function records on original files
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          mkdir -p "$work/results"
+          archive="$work/rust-analyzer.gz"
+          analyzer="$work/rust-analyzer"
+          curl --fail --location --retry 3 \
+            https://github.com/rust-lang/rust-analyzer/releases/download/2026-09-14/rust-analyzer-x86_64-unknown-linux-gnu.gz \
+            --output "$archive"
+          printf '%s  %s\n' \
+            7609ba53f85cd80a3bde77a4b2e94e304d0f94650e4f4cffc061b9bca454ba75 \
+            "$archive" | sha256sum --check --strict -
+          gzip -dc -- "$archive" > "$analyzer"
+          chmod +x "$analyzer"
+          git fetch --no-tags --depth=1 origin f400fc843e329301ba5c3e252a4afa2762ec5427
+          git init --bare "$work/eza.git"
+          git -C "$work/eza.git" fetch --no-tags --depth=1 \
+            https://github.com/eza-community/eza 0e544f764cfd8e774f5c602a690d677bc3f15315
+          rustfmt="$(rustup which rustfmt)"
+          reference="$work/results/rust-function-reference.json"
+          candidate="$CARGO_TARGET_DIR/release/rust-probe"
+          python3 -I -B explorations/code-structure/test_rust_function_records.py \
+            --repo "$GITHUB_WORKSPACE" --source-commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
+            --eza-repo "$work/eza.git" --eza-commit 0e544f764cfd8e774f5c602a690d677bc3f15315 \
+            --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test --output "$reference"
+          python3 -I -B explorations/code-structure/test_compare_rust_native_candidate.py \
+            --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \
+            --output "$work/results/rust-function-controls.json"
+          python3 -I -B explorations/code-structure/compare_rust_native_candidate.py \
+            --candidate "$candidate" --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
+            --eza-repo "$work/eza.git" --output "$work/results/rust-function-candidate.json"
       - name: Compare pinned JSX, TSX, and authored enum sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
