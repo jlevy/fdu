@@ -42,7 +42,19 @@ fn observed(token: Token<'_>) -> Observed {
     Observed { label, span: token.span }
 }
 
+impl Observed {
+    fn is_layout(&self) -> bool {
+        matches!(self.label.as_str(), "NEWLINE" | "NL" | "INDENT" | "DEDENT" | "ENDMARKER")
+    }
+}
+
 fn replay(source: &[u8], split: usize, window: usize, layout: bool) -> Vec<Observed> {
+    let mut actual = replay_events(source, split, window, layout);
+    actual.retain(|token| token.is_layout() == layout || token.label == "context_lost");
+    actual
+}
+
+fn replay_events(source: &[u8], split: usize, window: usize, layout: bool) -> Vec<Observed> {
     let mut actual = Vec::new();
     let observe = |token: Token<'_>| {
         let original = &source[token.span.clone()];
@@ -52,11 +64,7 @@ fn replay(source: &[u8], split: usize, window: usize, layout: bool) -> Vec<Obser
         if let Kind::Operator(operator) = &token.kind {
             assert_eq!(operator.as_bytes(), original);
         }
-        if matches!(token.kind, Kind::Layout(_)) == layout
-            || matches!(token.kind, Kind::ContextLost)
-        {
-            actual.push(observed(token));
-        }
+        actual.push(observed(token));
     };
     let sink = if layout { TokenSink::with_layout(observe) } else { TokenSink::new(observe) };
     let mut machine = CodeMachine::new("python", window, sink).expect("Python classifier");
@@ -379,6 +387,33 @@ fn scanner_layout_applies_native_grouping_limit_across_formatted_fields() {
                 if fits { "ENDMARKER" } else { "context_lost" },
                 "outer {outer}, literal {literal}, split {split}"
             );
+        }
+    }
+}
+
+#[test]
+fn scanner_preserves_combined_token_and_layout_order() {
+    let source = b"if True:\r\n    \"\"\"doc\r\n    continued\"\"\"\r\n    result = f\"\"\"{(\r\n        value\r\n    )}\"\"\"\r\nafter = result\r\n";
+    let ordinary = replay_events(source, 0, LINE_WINDOW_BYTES, false);
+    for split in 0..=source.len() {
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let events = replay_events(source, split, window, true);
+            let layout_disabled = events.iter().filter(|event| !event.is_layout());
+            assert!(ordinary.iter().eq(layout_disabled), "split {split}, window {window}");
+            assert!(events.windows(2).all(|pair| pair[0].span.start <= pair[1].span.start));
+
+            let indent = events.iter().position(|event| event.label == "INDENT").unwrap();
+            assert_eq!(events[indent - 1].label, "NEWLINE");
+            assert_eq!(&source[events[indent - 1].span.clone()], b"\r\n");
+            assert_eq!(events[indent + 1].label, "code.string");
+
+            let field = events.iter().position(|event| event.label == "NL").unwrap();
+            assert_eq!(events[field + 1].label, "expression.name");
+            assert_eq!(&source[events[field + 1].span.clone()], b"value");
+
+            let dedent = events.iter().position(|event| event.label == "DEDENT").unwrap();
+            assert_eq!(events[dedent - 1].label, "NEWLINE");
+            assert_eq!(&source[events[dedent + 1].span.clone()], b"after");
         }
     }
 }
