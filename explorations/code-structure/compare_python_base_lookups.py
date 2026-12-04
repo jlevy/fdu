@@ -13,9 +13,17 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from atomic_write import write_text_atomic
-from collect_python_binding_oracle import class_base_loads
+from collect_python_binding_oracle import original_base_evidence, read_refusal_baseline
 from compare_python_corpus import read_blob
 from compare_python_source_resolution import source_inventory
+
+EXACT_OUTCOMES = {"exact", "exact_attribute", "exact_subscript"}
+
+
+def qualification_passed(counts):
+    return bool(counts.keys() & EXACT_OUTCOMES) and counts.keys() <= (
+        EXACT_OUTCOMES | {"unsupported_expression"}
+    )
 
 
 def expected_lookup(oracle):
@@ -114,7 +122,7 @@ def compare_rows(oracle, actual):
     return rows
 
 
-def compare_inventory(candidate, repo, inventory, oracle):
+def compare_inventory(candidate, repo, inventory, oracle, refusals):
     files = []
     counts = Counter()
     oracle_files = oracle["files"]
@@ -129,7 +137,8 @@ def compare_inventory(candidate, repo, inventory, oracle):
         stdout=subprocess.PIPE,
     ) as git:
         for file in oracle_files:
-            blob = inventory[PurePosixPath(file["path"])]
+            path = PurePosixPath(file["path"])
+            blob = inventory[path]
             source = read_blob(git, blob)
             if (
                 blob != file["git_blob"]
@@ -138,12 +147,18 @@ def compare_inventory(candidate, repo, inventory, oracle):
                 raise ValueError(f"oracle source differs: {file['path']}")
             # The oracle is a durable receipt, not an authority over altered rows.
             # Replay it against the pinned interpreter before testing the candidate.
-            same_source_oracle = class_base_loads(source, file["path"])
-            if same_source_oracle != file["bases"]:
+            evidence = original_base_evidence(source, file["path"], refusals.get(path))
+            if evidence["bases"] != file["bases"] or evidence.get(
+                "refusal"
+            ) != file.get("refusal"):
                 raise ValueError(f"compiler oracle record differs: {file['path']}")
-            rows = compare_source(candidate, source, same_source_oracle)
+            record = {"path": file["path"], "git_blob": blob}
+            if "refusal" in evidence:
+                files.append({**record, "refusal": evidence["refusal"], "records": []})
+                continue
+            rows = compare_source(candidate, source, evidence["bases"])
             counts.update(row["status"] for row in rows)
-            files.append({"path": file["path"], "git_blob": blob, "records": rows})
+            files.append({**record, "records": rows})
         git.stdin.close()
         if git.wait() != 0:
             raise RuntimeError("Git source read failed")
@@ -157,6 +172,7 @@ def main():
     parser.add_argument("--oracle", required=True, type=Path)
     parser.add_argument("--import-root", required=True, type=PurePosixPath)
     parser.add_argument("--inventory-prefix", required=True, type=PurePosixPath)
+    parser.add_argument("--refusal-baseline", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if (
@@ -179,9 +195,16 @@ def main():
     ).hexdigest()
     if inventory_digest != oracle["source_manifest_sha256"]:
         parser.error("qualified source inventory differs from the compiler receipt")
+    refusals = read_refusal_baseline(
+        args.refusal_baseline, revision, inventory_digest, inventory
+    )
     candidate = args.candidate.resolve(strict=True)
-    files, counts = compare_inventory(candidate, args.repo, inventory, oracle)
+    files, counts = compare_inventory(candidate, args.repo, inventory, oracle, refusals)
     summary = {"files": len(files), "bases": sum(counts.values()), "outcomes": counts}
+    if refusals:
+        summary["file_refusals"] = Counter(
+            file["refusal"] for file in files if "refusal" in file
+        )
     report = {
         "projection": "python-class-base-references-v1",
         "source_commit": revision,
@@ -195,7 +218,7 @@ def main():
     }
     write_text_atomic(args.output, json.dumps(report, indent=2) + "\n")
     print(json.dumps(summary, sort_keys=True))
-    return int(counts["mismatch"] > 0 or counts["exact"] == 0)
+    return int(not qualification_passed(counts))
 
 
 if __name__ == "__main__":

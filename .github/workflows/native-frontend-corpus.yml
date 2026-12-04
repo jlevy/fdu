@@ -8,7 +8,9 @@ on:
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
+      - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
+      - explorations/code-structure/*compare_typescript_heritage.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
@@ -95,6 +97,9 @@ jobs:
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             node --test explorations/code-structure/test_compare_typescript_relative_targets.mjs
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            node --test explorations/code-structure/test_compare_typescript_heritage.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
@@ -216,6 +221,50 @@ jobs:
           compare_base_lookups fdu "$GITHUB_WORKSPACE" crates/fdu-py/python crates/fdu-py/python/fdu 52 51 0 1
           compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436 7 7
           compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292 19 19
+          refusals=explorations/code-structure/native-frontends/python-cpython-lib-refusals.json
+          "$PYTHON312" -I -B "$base_loads" --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --import-root . --inventory-prefix Lib --refusal-baseline "$refusals" \
+            --source-manifest-sha256 7d8db72f5206cc9f4e4e22172afe8f1dc0cf5ce04402a328d1fe31b62548cf44 \
+            --output "$work/results/python-cpython-lib-base-loads.json"
+          stdlib_receipt="$work/results/python-cpython-lib-base-reference-comparison.json"
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_base_lookups.py \
+            --candidate "$python_probe" --repo "$work/cpython.git" --import-root . \
+            --inventory-prefix Lib --refusal-baseline "$refusals" \
+            --oracle "$work/results/python-cpython-lib-base-loads.json" --output "$stdlib_receipt"
+          jq -e '.summary == {
+            files:1807, bases:12587,
+            file_refusals:{compiler_refused:17,unsupported_encoding:3},
+            outcomes:{exact:7718,exact_attribute:4534,exact_subscript:263,unsupported_expression:72}
+          }' "$stdlib_receipt"
+      - name: Compare CommonJS written calls on pinned ESLint sources
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          commit=e2772811a8595d161870835ff04822b25a2cdf45
+          mkdir -p "$work/eslint-originals" "$work/results"
+          git init --bare "$work/eslint.git"
+          git -C "$work/eslint.git" fetch --no-tags --depth=1 https://github.com/eslint/eslint "$commit"
+          git -C "$work/eslint.git" archive "$commit" package.json lib | tar -xf - -C "$work/eslint-originals"
+          jq -e '.type == "commonjs"' "$work/eslint-originals/package.json"
+          export TYPESCRIPT_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/typescript"
+          export JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe"
+          node --test explorations/code-structure/test_compare_javascript_commonjs_requires.mjs
+          receipt="$work/results/javascript-eslint-commonjs-requires.json"
+          node explorations/code-structure/compare_javascript_commonjs_requires.mjs \
+            "$TYPESCRIPT_DIR" "$JAVASCRIPT_PROBE" "$work/eslint-originals/lib" \
+            83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 "$receipt"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithCalls:262, calls:819,
+            arguments:{quoted:816,expression:3,spread:0,missing:0},
+            optional:0, multipleArguments:0, failures:{}
+          }' "$receipt"
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash

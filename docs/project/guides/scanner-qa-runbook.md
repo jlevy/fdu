@@ -342,6 +342,15 @@ A class namespace may still fall back at runtime.
 The graph must preserve that uncertainty when its admitted facts cannot determine a
 target.
 
+The larger check covers all 1,807 tracked `.py` files under the pinned CPython `Lib/`
+tree, including the test suite.
+It compares 12,515 supported bases and records 72 expressions outside the supported
+receiver shapes. The file baseline pins the Git blob of each of 17 compiler refusal
+fixtures and three unsupported encoding fixtures.
+Every other file must compile, and each listed refusal must recur.
+The test fails if a supported record is missing, extra, mismatched, or lacks a compiler
+lookup witness.
+
 Use this evidence when checking that an extractor recognizes shadowing by local values
 before emitting graph targets.
 An opcode describes lookup behavior.
@@ -437,6 +446,72 @@ node "$oracle" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" typescript \
 Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
+
+#### TypeScript Heritage References
+
+The TypeScript compiler and Oxc compare each written `extends` and `implements`
+reference on a named class declaration or interface.
+Records carry the declaring identifier’s byte anchor, the relationship kind, the
+authored reference shape and range, and the ranges of its top-level type arguments.
+The comparison includes nested declaration owners.
+An anonymous class or class expression contributes an exclusion count for its
+references. An expression in an admitted `extends` clause is preserved as written.
+Resolving it to a declaration requires separate binding evidence.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_heritage.mjs
+node explorations/code-structure/compare_typescript_heritage.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-heritage.json"
+```
+
+Hosted checks cover 693 references in 400 original files from tbd, Radix, TypeScript,
+and VS Code. The total is 106 class extensions, three implementations, and 584 interface
+extensions, with 27 type arguments across 19 references.
+Every original reference in these inventories uses an identifier.
+The held-out TSX and refusal cases exercise qualified names, expressions, Unicode
+ranges, anonymous or expression carriers, and malformed clauses.
+
+#### CommonJS Written Calls
+
+Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
+The oracle compiles the function body with the CommonJS wrapper’s parameters before
+collecting written call facts from the TypeScript AST. Compilation checks the source
+without evaluating the body or loading its modules.
+
+The proof compares calls whose callee is the identifier `require`, including an
+optionally parenthesized identifier.
+Records include the complete call and identifier byte ranges, argument count, optional
+call flag, and the first argument’s shape.
+For quoted strings they preserve the exact source text and decoded value.
+Member calls such as `module.require(...)` and constructed calls are outside this
+projection. A written call can refer to a shadowing parameter or a reassigned function.
+Use separate binding and target evidence before admitting an import edge.
+
+The hosted run exports `package.json` and `lib/` from ESLint commit
+`e2772811a8595d161870835ff04822b25a2cdf45`, verifies the package’s CommonJS role, and
+requires all 392 original files to match.
+The denominator is 819 written calls, including 816 quoted arguments and three other
+expressions. Controls exercise optional and spread calls, missing and extra arguments,
+shadowed names, Unicode and malformed source.
+Node validates strict mode before the comparison accepts legacy literal syntax.
+The TypeScript oracle refuses some Node-admitted sources with Annex B HTML comments.
+Those refusals fail a corpus comparison and supply no partial records.
+
+```shell
+mkdir -p "$qa/eslint" "$qa/results"
+git -C "$ESLINT_REPO" archive e2772811a8595d161870835ff04822b25a2cdf45 \
+  package.json lib | tar -xf - -C "$qa/eslint"
+jq -e '.type == "commonjs"' "$qa/eslint/package.json"
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" JAVASCRIPT_PROBE="$javascript_probe" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_requires.mjs
+node explorations/code-structure/compare_javascript_commonjs_requires.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-requires.json"
+```
 
 ### Lean Import Headers
 

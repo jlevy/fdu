@@ -70,7 +70,15 @@ compare_javascript() {
         node "$scripts/compare_typescript_relative_targets.mjs" "$references/typescript" "$root" \
             "$source_inventory" "$imports" "$targets" || return
         jq -e '.summary | .files == 391 and .written == 2550 and .resolved == 1486 and .disagreements == 0' \
-            "$targets"
+            "$targets" || return
+        local heritage="$reports/tbd-typescript-heritage.json"
+        node "$scripts/compare_typescript_heritage.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$heritage" || return
+        jq -e '.summary | .files == 391 and .exactFiles == 391 and .disagreements == 0 and
+            .references == 120 and .withTypeArguments == 3 and .typeArguments == 6 and
+            .byKind == {class_extends:106,class_implements:2,interface_extends:12} and
+            .byShape == {identifier:120,qualified_name:0,expression:0} and
+            .excluded == {classExpression:0,anonymousClass:0}' "$heritage"
     elif [[ "$language" == javascript && -z "$verified_test" ]]; then
         local targets="$reports/javascript-esm-relative-targets.json"
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \

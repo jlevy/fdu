@@ -1,12 +1,18 @@
 """Require compiler witnesses for Python class-base scope and original positions."""
 
 import codecs
+import json
 import sys
+import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from collect_python_binding_oracle import class_base_loads
+from collect_python_binding_oracle import (
+    class_base_loads,
+    original_base_evidence,
+    read_refusal_baseline,
+)
 
 SCOPE_SOURCE = b"""
 class Base: pass
@@ -108,6 +114,62 @@ class BindingCompilerOracle(unittest.TestCase):
             class_base_loads(
                 b"# coding: latin-1\nclass Child(Base): pass\n", "latin.py"
             )
+
+    def test_refusals_require_original_file_identity_and_expected_reason(self):
+        rejected = b"class MissingColon\n"
+        with self.assertRaises(SyntaxError):
+            original_base_evidence(rejected, "bad.py", None)
+        with self.assertRaises(SyntaxError):
+            original_base_evidence(rejected, "bad.py", "unsupported_encoding")
+        self.assertEqual(
+            original_base_evidence(rejected, "bad.py", "compiler_refused"),
+            {"bases": [], "refusal": "compiler_refused"},
+        )
+        with self.assertRaisesRegex(ValueError, "but CPython accepted"):
+            original_base_evidence(b"pass\n", "bad.py", "compiler_refused")
+
+        name = PurePosixPath("bad.py")
+        refusal = {
+            "path": name.as_posix(),
+            "git_blob": "fixture-blob",
+            "reason": "compiler_refused",
+        }
+        baseline = {
+            "source_commit": "fixture-commit",
+            "source_manifest_sha256": "fixture-manifest",
+            "refusals": [refusal],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            path.write_text(json.dumps(baseline))
+            self.assertEqual(
+                read_refusal_baseline(
+                    path, "fixture-commit", "fixture-manifest", {name: "fixture-blob"}
+                ),
+                {name: "compiler_refused"},
+            )
+            with self.assertRaisesRegex(ValueError, "does not identify"):
+                read_refusal_baseline(
+                    path, "fixture-commit", "changed-manifest", {name: "fixture-blob"}
+                )
+            with self.assertRaisesRegex(ValueError, "invalid refusal baseline record"):
+                read_refusal_baseline(
+                    path, "fixture-commit", "fixture-manifest", {name: "changed-blob"}
+                )
+            baseline["refusals"].append(refusal)
+            path.write_text(json.dumps(baseline))
+            with self.assertRaisesRegex(ValueError, "invalid refusal baseline record"):
+                read_refusal_baseline(
+                    path, "fixture-commit", "fixture-manifest", {name: "fixture-blob"}
+                )
+            baseline["refusals"] = [
+                {"path": "missing.py", "git_blob": None, "reason": "compiler_refused"}
+            ]
+            path.write_text(json.dumps(baseline))
+            with self.assertRaisesRegex(ValueError, "invalid refusal baseline record"):
+                read_refusal_baseline(
+                    path, "fixture-commit", "fixture-manifest", {name: "fixture-blob"}
+                )
 
 
 if __name__ == "__main__":
