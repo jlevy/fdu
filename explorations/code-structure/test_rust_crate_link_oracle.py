@@ -59,8 +59,13 @@ path = "src/library.rs"
 
             cargo = os.environ.get("CARGO", "cargo")
             manifest = ["--manifest-path", str(root / "Cargo.toml")]
-            # Each generated workspace owns the target directory for its Cargo jobs.
-            env = {**os.environ, "CARGO_TARGET_DIR": str(root / "target"), "CARGO_INCREMENTAL": "0"}
+            # Keep both Cargo artifact directories owned by the generated workspace.
+            env = {
+                **os.environ,
+                "CARGO_TARGET_DIR": str(root / "target"),
+                "CARGO_BUILD_BUILD_DIR": str(root / "build"),
+                "CARGO_INCREMENTAL": "0",
+            }
             cases = {
                 "custom_provider": 'provider-package = { path = "../provider" }',
                 "local_alias": 'local-alias = { package = "provider-package", path = "../provider" }',
