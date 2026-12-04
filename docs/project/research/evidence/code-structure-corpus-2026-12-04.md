@@ -1,0 +1,129 @@
+# Whole-Source Scanner Results
+
+The fixture tests isolate syntax rules.
+This pass checks how often those rules still produce a complete answer in real projects,
+where an unsupported construct near the top of a file can hide many valid records later
+in the file. The completed native comparisons use original whole inputs on both sides.
+They keep facts after a scanner stop in the native denominator and count native
+rejections separately.
+
+## Results
+
+An exact file reached EOF and matched every fact in the stated projection.
+The parenthetical count requires at least one native fact.
+Missing and extra facts compare original half-open byte spans on all native-accepted
+files, including partial reads.
+
+| Projection and corpus | Files | Input bytes | Exact files (with facts) | Native rejections | Matched / native facts | Missing | Extra |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust function names, FDU core | 83 | 5,548,485 | 83 (80) | 0 | 4,507 / 4,507 | 0 | 0 |
+| Rust function names, eza | 66 | 651,242 | 66 (61) | 0 | 688 / 688 | 0 | 0 |
+| Python declarations, Metabrowser | 269 | 5,188,292 | 67 (43) | 0 | 1,431 / 5,745 | 4,314 | 0 |
+| Python declarations, FDU | 181 | 3,369,032 | 78 (70) | 0 | 811 / 3,901 | 3,090 | 0 |
+| JavaScript template spans, Metabrowser | 538 | 15,260,935 | 170 (87) | 0 | 10,464 / 62,838 | 52,374 | 0 |
+| TypeScript template spans, tbd | 391 | 4,755,522 | 85 (29) | 0 | 1,983 / 24,279 | 22,296 | 0 |
+| TypeScript declarations, tbd | 391 | 4,755,522 | 220 (112) | 0 | 785 / 1,491 | 706 | 0 |
+
+The TypeScript rows measure different facts on the same input.
+The declaration and template probes use distinct scanner implementations.
+These counts describe their source projections and do not measure calls, bindings,
+cyclomatic complexity, or graph completeness.
+
+### Rust Function Names
+
+The observer matched both trees on Rust-analyzer’s unexpanded `FN` nodes, including
+methods, nested items, and conditionally compiled items.
+Macro token-tree text and macro expansion are outside the projection.
+A raw name excludes the `r#` introducer from its identity span.
+All 149 files had identical observations, stop state, and per-line and total metrics
+across nine chunk and window settings and matched the corresponding empty sink.
+Rustfmt provided a separate syntax check.
+Full function envelopes have a separate fixture replay.
+
+### Python Declarations
+
+CPython AST and tokenizer projections compared class, function, and asynchronous
+function identities, parents, name spans, and declaration and header ranges.
+The observer stopped in 305 files at an unsupported header.
+The first stop involved a bare keyword-only separator in 131 files, a simple default
+literal in 66, an ellipsis in 46, and a variadic parameter in 26. These frequencies can
+guide fixture selection.
+Each complete source had identical observations and counters in the two read schedules,
+and its counters matched the corresponding empty sink.
+A repeated run reproduced the two comparison JSON files byte for byte.
+
+### JavaScript and TypeScript Templates
+
+The shared-classifier candidate compared template delimiters, replacement delimiters,
+and raw template spans to Oxc.
+It emitted no extra facts in the two corpora.
+Source context stopped observation in 674 files.
+The first stops were an angle token in 415 files, a root slash in 245, a hashbang in 8,
+a slash within a replacement in 5, and unverified template context in 1. An unfinished
+outer template can discard earlier boundary facts.
+Of the 74,670 missing native spans, 24 end at or before the first stop offset.
+
+The JavaScript corpus includes 161 application source files outside the vendor
+directory, 112 vendored assets, and 265 DOM tests.
+Those groups respectively matched 1,437 of 11,568, 762 of 18,807, and 8,265 of 32,463
+native template facts.
+All files agreed between the two replay schedules and the corresponding empty sink.
+
+### TypeScript Declaration Prototype
+
+The standalone probe compared top-level named functions and generic variable arrows.
+The comparison also checked the role and grouping of matched function overloads.
+Of the 171 incomplete files, 148 stopped at function syntax outside the prototype’s
+top-level form, 22 at increment or decrement slash context, and one at a JSX expression
+child. One missing declaration ended before the stop.
+The project replay counted incomplete outputs and retained records separately from the
+fixture-only exactness tests.
+
+### Lean Import Headers
+
+The whole-input replay covers the 508 Lean files under `Init/Data` in Lean 4.36.0,
+totaling 7,043,301 bytes.
+The scanner emitted 1,875 import spans and completed 64 inputs.
+It explicitly stopped in 444 files, including 443 at unsupported commands and one at
+non-ASCII code. All files agreed across three read schedules and matched the
+corresponding empty sink.
+The native corpus job compares import syntax on these same bytes.
+Module bodies can depend on syntax installed by imports and have their own qualification
+scope.
+
+## Source and Tool Pins
+
+Each corpus includes regular tracked files with the selected source extension.
+No outside source is vendored for this pass.
+
+| Source | Scope | Commit |
+| --- | --- | --- |
+| [FDU](https://github.com/jlevy/fdu) | Rust under `crates/fdu-core/src`; Python under `crates/fdu-py/python/fdu`, `explorations`, `tests` and `scripts` | `f400fc843e329301ba5c3e252a4afa2762ec5427` |
+| [eza](https://github.com/jlevy/eza) | Rust under `src` | `0e544f764cfd8e774f5c602a690d677bc3f15315` |
+| [Metabrowser](https://github.com/jlevy/metabrowser) | Python under `src/metabrowser`; JavaScript under `src/metabrowser` and `tests/dom` | `0047ed0abd7037421d2295b3165a7b24de5b912f` |
+| [tbd](https://github.com/jlevy/tbd) | TypeScript under `packages/tbd` | `0006467fa4533d20aed5640b4cb396cb7d7ff204` |
+| [Lean](https://github.com/leanprover/lean4) | Lean under `src/Init/Data` | `611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9` |
+
+FDU and tbd use MIT, eza uses EUPL-1.2 with additional source attributions, Metabrowser
+uses AGPL-3.0 with per-asset notices, and Lean uses Apache-2.0. The reference frontends
+are CPython 3.12.13, Oxc 0.95.0, Rust-analyzer 0.3.3049 (`682a84e95b`) with rustfmt
+1.11.0 (`0ef1bc3860`), and Lean 4.36.0. All FDU observers use the FDU pin above except
+the shared JavaScript and TypeScript template candidate at local experimental commit
+`6862c7c73bca1182a3958ee58f19f80b4d72d177`.
+
+Use the ignored Python library test and
+[corpus driver](../../../../explorations/code-structure/compare_python_corpus.py) to
+replay the pinned Python trees.
+Build the FDU library test target, then pass the resulting test executable as
+`--observer`. The driver exports regular Git blobs, prints the summary, and writes
+per-file comparisons outside the checkout.
+
+The [native Lean workflow](../../../../.github/workflows/lean-native.yml) checks the
+release archive digest before running the native adapter and corpus replay.
+The
+[scanner plan](../../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#tier-3-external-corpora)
+defines the separate fixture, corpus accuracy, and speed gates.
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->

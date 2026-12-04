@@ -1612,6 +1612,9 @@ Keep the frontend adapter independent of the FDU implementation.
 Use the same projection on the pinned corpora, with separate coverage for each dialect
 and construct. Backfill this evidence for the existing line-count languages as their
 adapters are ready. Publish which comparisons each language can currently support.
+The
+[whole-source scanner results](../../research/evidence/code-structure-corpus-2026-12-04.md)
+record the first multi-file pass and the constructs that most often stop observation.
 
 | Language | Reference for lexical facts | Reference for structure |
 | --- | --- | --- |

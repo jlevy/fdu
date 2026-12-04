@@ -58,6 +58,48 @@ fn check_splits_with_mode(source: &[u8], expected: &[Event], complete: bool, mod
 }
 
 #[test]
+#[ignore = "requires the pinned upstream Lean corpus; run via the native corpus harness"]
+fn lean_large_header_corpus() {
+    use std::fmt::Write as _;
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(std::env::var_os("FDU_LEAN_CORPUS_ROOT").expect("source root"));
+    let manifest = std::env::var_os("FDU_LEAN_CORPUS_MANIFEST").expect("path manifest");
+    let output = std::env::var_os("FDU_LEAN_CORPUS_OUTPUT").expect("replay output");
+    let paths = std::fs::read_to_string(manifest).expect("read path manifest");
+    assert!(!paths.is_empty(), "empty Lean corpus");
+    let mut rows = String::new();
+    for name in paths.lines() {
+        let source =
+            std::fs::read(root.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = replay(&[&source], LINE_WINDOW_BYTES);
+        for (chunk_size, window) in [(13, 1), (257, 3)] {
+            let chunks: Vec<_> = source.chunks(chunk_size).collect();
+            assert_eq!(replay(&chunks, window), expected, "{name}, chunk {chunk_size}");
+        }
+        let (events, complete) = expected;
+        writeln!(rows, "file\t{name}\t{}\t{complete}", source.len()).expect("write file row");
+        for event in events {
+            match event {
+                Event::Import { name, command } => writeln!(
+                    rows,
+                    "import\t{}\t{}\t{}\t{}",
+                    name.start, name.end, command.start, command.end
+                )
+                .expect("write import row"),
+                Event::Stopped { offset, reason } => {
+                    writeln!(rows, "stop\t{offset}\t{reason:?}").expect("write stop row");
+                }
+                Event::Declaration { .. } => {
+                    panic!("header observer emitted a declaration: {name}")
+                }
+            }
+        }
+    }
+    std::fs::write(output, rows).expect("write corpus replay");
+}
+
+#[test]
 fn fixed_init_module_replays_the_first_public_definition() {
     let expected: Vec<_> = MODULE_SPANS
         .lines()

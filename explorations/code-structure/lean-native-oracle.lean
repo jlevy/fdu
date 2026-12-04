@@ -32,9 +32,26 @@ private unsafe def fixtureEnvironment : IO Environment := do
   enableInitializersExecution
   importModules #[{ module := `Init }] {} (loadExts := true)
 
+private def headerPrefix (filename : String) : IO Json := do
+  let source ← IO.FS.readFile filename
+  let input := Parser.mkInputContext source filename (normalizeLineEndings := false)
+  let (header, state, messages) ← Parser.parseHeader input
+  return Json.mkObj [
+    ("file", toJson filename),
+    ("bytes", toJson source.rawEndPos.byteIdx),
+    ("rejected", toJson messages.hasUnreported),
+    ("bodyOffset", toJson state.pos.byteIdx),
+    ("header", syntaxJson header.raw)]
+
 unsafe def main (args : List String) : IO Unit := do
+  if let "header-corpus" :: files := args then
+    if files.isEmpty then
+      throw (IO.userError "expected at least one header corpus path")
+    for filename in files do
+      IO.println (← headerPrefix filename).compress
+    return
   let [mode, filename] := args
-    | throw (IO.userError "expected: header|module filename; source arrives on stdin")
+    | throw (IO.userError "expected: header|module filename with stdin, or header-corpus paths")
   if mode == "keywords" then
     let env ← fixtureEnvironment
     IO.println (toJson (Parser.getTokenTable env).values).compress

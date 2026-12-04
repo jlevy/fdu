@@ -594,3 +594,6 @@ impl Proof {
 
 #[cfg(test)]
 mod declaration_replay;
+
+#[cfg(test)]
+mod corpus_replay;

@@ -573,7 +573,8 @@ PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../s
 	../../explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py ../../explorations/code-structure/test_accuracy_identity.py \
 	../../explorations/code-structure/test_accuracy_rollup.py ../../explorations/code-structure/test_python_event_expectations.py \
 	../../explorations/code-structure/test_extractor_ownership.py \
-	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py
+	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py \
+	../../explorations/code-structure/compare_python_corpus.py
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test
