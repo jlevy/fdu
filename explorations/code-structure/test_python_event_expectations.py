@@ -311,6 +311,9 @@ class PythonEventExpectations(unittest.TestCase):
             "hazards": HAZARDS,
             "identifiers": BOUNDARY_SOURCE.with_name("python-declaration-identifiers.py"),
             "layout": LAYOUT_SOURCE,
+            "parameter_markers": BOUNDARY_SOURCE.with_name(
+                "python-declaration-parameter-markers.py"
+            ),
             "real": SCANNER_TOKEN_SOURCE.with_name("python-scanner-fdu-rollup.py"),
             "scope": HAZARDS.with_name("python.py"),
         }
@@ -321,6 +324,12 @@ class PythonEventExpectations(unittest.TestCase):
                 actual.append("\t".join(values))
         expected = BOUNDARY_SOURCE.with_name("python-declaration-proof.tsv")
         self.assertEqual(actual, expected.read_text().splitlines())
+
+    def test_cpython_rejects_malformed_parameter_markers(self):
+        fixture = BOUNDARY_SOURCE.with_name("python-declaration-parameter-markers.invalid")
+        for header in fixture.read_text().splitlines():
+            with self.subTest(header=header), self.assertRaises(SyntaxError):
+                compile(f"{header}: pass\n", fixture.name, "exec")
 
     def test_escaped_triple_quote_does_not_end_the_native_literal(self):
         source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()

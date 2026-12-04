@@ -1,0 +1,94 @@
+name: Python structure corpus
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/python-structure-corpus.yml
+      - Cargo.lock
+      - crates/fdu-core/src/content/content_code_metrics.rs
+      - crates/fdu-core/src/content/content_code_metrics/python.rs
+      - crates/fdu-core/src/content/content_code_metrics/python/**
+      - crates/fdu-core/tests/fixtures/python-declaration-*
+      - explorations/code-structure/compare_python_corpus.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-structure-corpus-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  supply-chain:
+    name: Supply-chain provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.18.0
+      - run: node --test scripts/check-supply-chain.test.mjs scripts/check-uv-version.test.mjs scripts/check-warnings-policy.test.mjs scripts/cargo-target.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  corpus:
+    name: CPython 3.12.13 whole-source declarations
+    needs: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
+        with:
+          toolchain: 1.100.0
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.12.1"
+          enable-cache: false
+      - name: Compare the tested observer with the pinned native frontend
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-python-corpus-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-python-corpus-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-python-structure"
+          fdu_source=f400fc843e329301ba5c3e252a4afa2762ec5427
+          metabrowser_source=0047ed0abd7037421d2295b3165a7b24de5b912f
+          mkdir -p "$work"
+          git fetch --no-tags --depth=1 origin "$fdu_source"
+          git init --bare "$work/metabrowser.git"
+          git -C "$work/metabrowser.git" fetch --no-tags --depth=1 \
+            https://github.com/jlevy/metabrowser "$metabrowser_source"
+          cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+            --message-format=json > "$work/build.jsonl"
+          observer="$(jq -sr '
+            [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+              and .profile.test and .executable != null) | .executable]
+            | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+          ' "$work/build.jsonl")"
+          driver=explorations/code-structure/compare_python_corpus.py
+          scanner="$(git rev-parse HEAD)"
+          uv run --no-project --python 3.12.13 python -I -B "$driver" \
+            --repo "$work/metabrowser.git" --commit "$metabrowser_source" \
+            --scanner-commit "$scanner" --observer "$observer" \
+            --output-dir "$work/metabrowser" src/metabrowser
+          uv run --no-project --python 3.12.13 python -I -B "$driver" \
+            --repo . --commit "$fdu_source" --scanner-commit "$scanner" \
+            --observer "$observer" --output-dir "$work/fdu" \
+            crates/fdu-py/python/fdu explorations tests scripts
+      - name: Preserve original-file comparison reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-declaration-corpora
+          path: ${{ runner.temp }}/fdu-python-structure/*/comparison.json
+          if-no-files-found: ignore

@@ -72,6 +72,7 @@ fn declarations_match_native_spans_and_lexical_parents_at_every_split() {
         ("identifiers", include_bytes!("../../../../../../tests/fixtures/python-declaration-identifiers.py").as_slice()),
         ("generics", include_bytes!("../../../../../../tests/fixtures/python-declaration-generics.py").as_slice()),
         ("class_bases", include_bytes!("../../../../../../tests/fixtures/python-declaration-class-bases.py").as_slice()),
+        ("parameter_markers", include_bytes!("../../../../../../tests/fixtures/python-declaration-parameter-markers.py").as_slice()),
     ];
     for (case, source) in cases {
         let wanted = expected(case);
@@ -147,6 +148,10 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
         "def bad(x: ): pass\nclass After: pass\n",
         "def bad(x: pkg.): pass\nclass After: pass\n",
         "def bad(x = Path(1)): pass\nclass After: pass\n",
+        "def bad(x = 01): pass\nclass After: pass\n",
+        "def unsupported(x = 1): pass\nclass After: pass\n",
+        "def unsupported(x = 'text'): pass\nclass After: pass\n",
+        "def unsupported(x = None.value): pass\nclass After: pass\n",
         "def bad(x = Path(), y): pass\nclass After: pass\n",
         "def bad() -> T | : pass\nclass After: pass\n",
         "def bad(f, 𝒇): pass\nclass After: pass\n",
@@ -160,6 +165,25 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
         let (records, stop) = replay(source.as_bytes(), 1, 1, Limits::default(), None);
         assert!(stop.is_some(), "{source}");
         assert_eq!(records, [], "{source}");
+    }
+}
+
+#[test]
+fn malformed_parameter_markers_stop_without_leaking_later_declarations() {
+    let headers = include_str!(
+        "../../../../../../tests/fixtures/python-declaration-parameter-markers.invalid"
+    );
+    for header in headers.lines() {
+        let source = format!("class Before: pass\n{header}: pass\nclass After: pass\n");
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (records, stop) =
+                    replay(source.as_bytes(), split, window, Limits::default(), None);
+                assert_eq!(stop, Some(Stop::UnsupportedHeader), "{header}");
+                assert_eq!(records.len(), 1, "{header}");
+                assert_eq!(records[0].name, "Before", "{header}");
+            }
+        }
     }
 }
 

@@ -137,6 +137,10 @@ fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
         (b"module\nimport Init.Other\n".as_slice(), 1),
         (b"module\nimport Init\nimport Other\n", 2),
         (b"module\nimport Init\nimport Init\n", 2),
+        (b"module\nimport all Init\n", 1),
+        (b"module\nmeta import Init\n", 1),
+        (b"module\nmeta import all Init\n", 1),
+        (b"module\npublic meta import Init\n", 1),
         (b"module\nprelude\n", 0),
         (b"import Init\n", 1),
     ] {
@@ -201,6 +205,51 @@ fn prelude_and_eof_keep_exact_import_boundaries() {
 }
 
 #[test]
+fn module_import_modifiers_and_qualified_keywords_keep_original_ranges() {
+    check_splits(
+        b"module\nprelude\n\
+          import all Demo.Private -- private names\n\
+          meta import Demo.Runtime\n\
+          meta import all Demo.More\n\
+          public meta import Demo.Public\n\
+          public import Demo.Sort.Basic\n\
+          import Demo.Sort",
+        &[
+            Event::Import { name: 26..38, command: 15..38 },
+            Event::Import { name: 68..80, command: 56..80 },
+            Event::Import { name: 97..106, command: 81..106 },
+            Event::Import { name: 126..137, command: 107..137 },
+            Event::Import { name: 152..167, command: 138..167 },
+            Event::Import { name: 175..184, command: 168..184 },
+        ],
+        true,
+    );
+}
+
+#[test]
+fn invalid_import_modifiers_stop_before_later_imports() {
+    for line in [
+        b"public import all Demo.Invalid\n".as_slice(),
+        b"public meta import all Demo.Invalid\n",
+        b"meta public import Demo.Invalid\n",
+        b"meta meta import Demo.Invalid\n",
+        b"import all all Demo.Invalid\n",
+        b"meta import all Demo. Sort\n",
+    ] {
+        let source =
+            [b"module\nimport Demo.Valid\n".as_slice(), line, b"import Demo.Later\n"].concat();
+        check_splits(
+            &source,
+            &[
+                Event::Import { name: 14..24, command: 7..24 },
+                Event::Stopped { offset: 25, reason: Stop::UnsupportedCommand },
+            ],
+            false,
+        );
+    }
+}
+
+#[test]
 fn trailing_line_comments_preserve_import_ranges_and_mask_their_contents() {
     check_splits(
         b"import Demo.Core -- import Fake /- \"\nimport Demo.Last-- EOF",
@@ -223,7 +272,7 @@ fn comments_do_not_complete_malformed_imports_or_other_commands() {
         b"import -- missing name\n".as_slice(),
         b"import Name. -- missing component\n",
         b"import Name Other -- extra name\n",
-        b"import all Name -- unsupported import\n",
+        b"import all Name -- requires module\n",
         b"import Name /- -- block comment -/\n",
         b"import Name /-- doc comment -/\n",
         b"import Name /-! module docs -/\n",
@@ -275,6 +324,8 @@ fn unsupported_and_malformed_headers_never_resume() {
         b"import Name. Part\n",
         b"import .Name\n",
         b"import all\n",
+        b"import all Later\n",
+        b"public meta import Later\n",
         b"meta import Later\n",
         b"prelude\n",
         b"module\n",

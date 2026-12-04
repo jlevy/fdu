@@ -1,5 +1,5 @@
 // Compare an extracted project tree with the standalone bounded fixture probe.
-// node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON
+// node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact]
 // The root must already contain only the intended scopes. Symlinks are skipped.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
@@ -15,8 +15,10 @@ const languages = new Map([
   ["javascript", new Set([".js", ".jsx", ".mjs", ".cjs"])],
   ["typescript", new Set([".ts", ".tsx", ".mts", ".cts"])],
 ]);
-assert.ok(packageDirectory && binary && corpusRoot && languages.has(language) && output && !extraArguments.length,
-  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON");
+const requireExact = extraArguments.length === 1 && extraArguments[0] === "--require-exact";
+assert.ok(packageDirectory && binary && corpusRoot && languages.has(language) && output &&
+  (extraArguments.length === 0 || requireExact),
+  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact]");
 
 const pkg = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
 assert.equal(pkg.name, "oxc-parser");
@@ -232,3 +234,10 @@ const report = {
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(summary, null, 2));
+
+if (requireExact && [summary.declarations, summary.templateRaw].some(
+  (facet) => facet.exactCompleteFiles !== summary.files,
+)) {
+  console.error("JavaScript or TypeScript corpus projection differs or is incomplete");
+  process.exitCode = 1;
+}

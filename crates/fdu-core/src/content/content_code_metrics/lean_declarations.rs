@@ -71,10 +71,13 @@ impl Token {
     }
 
     fn name(self) -> bool {
+        self.identifier() && !reserved(&self.bytes[..self.len])
+    }
+
+    fn identifier(self) -> bool {
         self.atom == Atom::Word
             && self.len != 0
             && (self.bytes[0].is_ascii_alphabetic() || self.bytes[0] == b'_')
-            && !reserved(&self.bytes[..self.len])
     }
 
     fn decimal(self) -> bool {
@@ -147,11 +150,17 @@ impl Header {
             return Ok(None);
         }
         let public = cursor.word(b"public");
-        if (public && !self.has_module) || !cursor.word(b"import") || cursor.word(b"all") {
+        let meta = cursor.word(b"meta");
+        if !cursor.word(b"import") {
             return Err(Stop::UnsupportedCommand);
         }
-        let is_init = matches!(&tokens[cursor.index..], [token] if token.word(b"Init"));
-        let name = cursor.qualified_name().ok_or(Stop::UnsupportedCommand)?;
+        let all = cursor.word(b"all");
+        if (!self.has_module && (public || meta || all)) || (public && all) {
+            return Err(Stop::UnsupportedCommand);
+        }
+        let is_init =
+            !meta && !all && matches!(&tokens[cursor.index..], [token] if token.word(b"Init"));
+        let name = cursor.import_name().ok_or(Stop::UnsupportedCommand)?;
         if cursor.index != tokens.len() {
             return Err(Stop::UnsupportedCommand);
         }
@@ -510,15 +519,18 @@ impl Cursor<'_> {
         Some(token)
     }
 
-    fn qualified_name(&mut self) -> Option<Range<usize>> {
+    fn import_name(&mut self) -> Option<Range<usize>> {
         let first = self.name()?;
         let mut end = first.end;
         while self.symbol(b'.') {
             let dot = self.tokens[self.index - 1];
-            let part = self.name()?;
-            if dot.start != end || dot.end != part.start {
+            let part = *self.tokens.get(self.index)?;
+            // Lean tokenizes the full adjacent path as one identifier. Keywords
+            // such as `Sort` are valid components in `Init.Data.List.Sort`.
+            if !part.identifier() || dot.start != end || dot.end != part.start {
                 return None;
             }
+            self.index += 1;
             end = part.end;
         }
         Some(first.start..end)

@@ -260,6 +260,14 @@ A different commit can reproduce an older baseline but cannot verify the landed 
 
 ## 4. Decide What the Results Establish
 
+For a qualification run, add `--require-exact` to the Python and JS/TS corpus commands,
+or `--require-exact-headers` to the Lean corpus command.
+The Rust corpus command already fails on an inexact file.
+These checks write their per-file evidence before returning a failure.
+Each covers the projection named in the command, so the release also checks the complete
+registry of advertised facets against production output.
+[Exactness delivery](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#exactness-delivery)
+
 Record one row per language, dialect, and projection.
 Include the number of files and bytes attempted, native acceptance and projection
 availability, exact files with at least one fact, exact files with zero facts, native

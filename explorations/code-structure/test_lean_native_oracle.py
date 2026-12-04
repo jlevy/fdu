@@ -322,7 +322,9 @@ def verify_header_comparison() -> None:
     require(shifted["status"] == "mismatch", "Accepted an incorrect import span")
 
 
-def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
+def verify_header_corpus(
+    lean: Path, work: Path, source_commit: str, *, require_exact: bool
+) -> None:
     work.mkdir(parents=True, exist_ok=True)
     replay = work / "lean-corpus-scanner.tsv"
     report = work / "lean-corpus-report.json"
@@ -401,6 +403,11 @@ def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
     print(json.dumps(summary, sort_keys=True), flush=True)
     require(summary["native_imports"] > 0 and summary["matched"] > 0, "No native comparisons")
     require(not summary["status"].get("mismatch"), "Whole-source Lean header mismatch")
+    if require_exact:
+        require(
+            all(row["status"] in {"complete_source", "exact_header"} for row in results),
+            "Native Lean import comparison differs or has an incomplete header",
+        )
 
 
 def main() -> None:
@@ -418,10 +425,15 @@ def main() -> None:
         type=Path,
         help="Also compare original Init/Data headers and save the full report here",
     )
+    parser.add_argument(
+        "--require-exact-headers", action="store_true", help="Fail on any inexact corpus header"
+    )
     args = parser.parse_args()
     verify_header_comparison()
     if args.corpus_work_dir is not None and args.lean is None:
         parser.error("--corpus-work-dir requires --lean")
+    if args.require_exact_headers and args.corpus_work_dir is None:
+        parser.error("--require-exact-headers requires --corpus-work-dir")
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     sources = [source_for(case) for case in fixture["cases"]]
     pilot_path, pilot_source, pilot_expected = module_pilot_fixture()
@@ -520,7 +532,12 @@ def main() -> None:
     verify_release_sources(lean, release_cases)
     print("Native scope: two FDU fixtures, one Mathlib header and two complete Lean release files")
     if args.corpus_work_dir is not None:
-        verify_header_corpus(lean, args.corpus_work_dir.resolve(), fixture["lean_commit"])
+        verify_header_corpus(
+            lean,
+            args.corpus_work_dir.resolve(),
+            fixture["lean_commit"],
+            require_exact=args.require_exact_headers,
+        )
 
 
 if __name__ == "__main__":

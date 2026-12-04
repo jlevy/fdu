@@ -262,6 +262,9 @@ def main():
     parser.add_argument("--scanner-commit", required=True)
     parser.add_argument("--observer", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--require-exact", action="store_true", help="Fail unless every file is exact and complete"
+    )
     parser.add_argument("directories", nargs="+")
     args = parser.parse_args()
     if not __debug__:
@@ -350,7 +353,11 @@ def main():
         newline="\n",
     )
     print(json.dumps({"manifest": manifest, "summary": summary}, indent=2))
+    if args.require_exact and summary["exact_complete_files"] != summary["files_attempted"]:
+        print("Python declaration projection differs or is incomplete", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,10 +1,11 @@
 //! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
 //!
 //! Recognizes named classes with qualified or bounded generic bases, and named functions
-//! with distinct ASCII parameter names.
+//! with distinct ASCII parameter names and supported positional or keyword markers.
 //! Function headers can use qualified annotations with bounded generic arguments and
-//! unions, plus empty-call defaults. Broader header syntax stops the proof. The production
-//! scanner still needs the declaration, decorator, binding and recovery contracts.
+//! unions, plus keyword constants, ellipsis and empty-call defaults. Broader header syntax
+//! stops the proof. The production scanner still needs the declaration, decorator,
+//! binding and recovery contracts.
 
 use std::ops::Range;
 
@@ -106,6 +107,7 @@ impl TypeExpression {
 
         self.position = match (self.position, kind, operator) {
             (Start | AfterComma, Kind::Name(Some("None")), _) => Atom,
+            (Start | AfterComma, _, b"...") if self.depth != 0 => Atom,
             (Start | AfterComma | Member, Kind::Name(Some(name)), _) if !keyword(name) => Path,
             (Path, _, b".") => Member,
             (Path, _, b"[") => {
@@ -136,8 +138,11 @@ enum Phase {
     ClassColon,
     Open,
     Parameter,
-    AfterParameter,
-    ParameterType(TypeExpression),
+    PositionalSlash,
+    Star,
+    KeywordRestName,
+    AfterParameter(ParameterKind),
+    ParameterType(ParameterKind, TypeExpression),
     Default(NamePath),
     EmptyDefaultCall,
     AfterDefault,
@@ -146,13 +151,25 @@ enum Phase {
 }
 
 impl Phase {
-    fn parameter_complete(self) -> bool {
+    fn completed_parameter(self) -> Option<ParameterKind> {
         match self {
-            Self::AfterParameter => true,
-            Self::ParameterType(annotation) => annotation.complete(),
-            _ => false,
+            Self::AfterParameter(kind) => Some(kind),
+            Self::ParameterType(kind, annotation) if annotation.complete() => Some(kind),
+            _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterKind {
+    Ordinary,
+    Variadic,
+}
+
+enum ParameterMode {
+    Positional { saw_default: bool, saw_slash: bool },
+    KeywordOnly { needs_name: bool },
+    Closed,
 }
 
 struct Header {
@@ -161,13 +178,14 @@ struct Header {
     name: Option<(String, Range<usize>)>,
     parameters: Vec<String>,
     phase: Phase,
-    saw_default: bool,
+    parameter_mode: ParameterMode,
 }
 
 impl Header {
     fn accept(&mut self, token: &Token<'_>) -> Result<bool, Stop> {
         let operator =
             if let Kind::Operator(operator) = &token.kind { operator.as_bytes() } else { b"" };
+        let completed_parameter = self.phase.completed_parameter();
         self.phase = match (self.phase, operator) {
             (Phase::Name, _) => {
                 let Kind::Name(Some(name)) = token.kind else {
@@ -190,30 +208,45 @@ impl Header {
                 Phase::ClassBase(Self::accept_base(base, token, operator)?)
             }
             (Phase::Open, b"(") => Phase::Parameter,
-            (Phase::Parameter, b")") => Phase::AfterParameters,
-            (Phase::Parameter, _) => {
-                let Kind::Name(Some(name)) = token.kind else {
-                    return Err(Stop::UnsupportedHeader);
-                };
-                if !name.is_ascii()
-                    || keyword(name)
-                    || self.parameters.iter().any(|prior| prior.as_str() == name)
+            (Phase::Parameter, _) => self.parameter_start(token, operator)?,
+            (Phase::PositionalSlash, b"," | b")") => parameter_end(operator),
+            (Phase::Star, b",") => {
+                self.parameter_mode = ParameterMode::KeywordOnly { needs_name: true };
+                Phase::Parameter
+            }
+            (Phase::Star, _) => {
+                self.parameter_mode = ParameterMode::KeywordOnly { needs_name: false };
+                self.parameter_name(token, ParameterKind::Variadic)?
+            }
+            (Phase::KeywordRestName, _) => self.parameter_name(token, ParameterKind::Variadic)?,
+            (Phase::AfterParameter(kind), b":") => {
+                Phase::ParameterType(kind, TypeExpression::START)
+            }
+            (_, b"=") if completed_parameter == Some(ParameterKind::Ordinary) => {
+                if let ParameterMode::Positional { saw_default, .. } = &mut self.parameter_mode {
+                    *saw_default = true;
+                }
+                Phase::Default(NamePath::Start)
+            }
+            (_, b"," | b")") if completed_parameter.is_some() => {
+                if completed_parameter == Some(ParameterKind::Ordinary)
+                    && matches!(
+                        self.parameter_mode,
+                        ParameterMode::Positional { saw_default: true, .. }
+                    )
                 {
                     return Err(Stop::UnsupportedHeader);
                 }
-                self.parameters.push(name.to_owned());
-                Phase::AfterParameter
-            }
-            (Phase::AfterParameter, b":") => Phase::ParameterType(TypeExpression::START),
-            (phase, b"=") if phase.parameter_complete() => {
-                self.saw_default = true;
-                Phase::Default(NamePath::Start)
-            }
-            (phase, b"," | b")") if phase.parameter_complete() && !self.saw_default => {
                 parameter_end(operator)
             }
-            (Phase::ParameterType(annotation), _) => {
-                Phase::ParameterType(annotation.accept(&token.kind, operator)?)
+            (Phase::ParameterType(kind, annotation), _) => {
+                Phase::ParameterType(kind, annotation.accept(&token.kind, operator)?)
+            }
+            (Phase::Default(NamePath::Start), b"...") => Phase::AfterDefault,
+            (Phase::Default(NamePath::Start), _)
+                if matches!(token.kind, Kind::Name(Some("None" | "True" | "False"))) =>
+            {
+                Phase::AfterDefault
             }
             (Phase::Default(NamePath::Complete), b"(") => Phase::EmptyDefaultCall,
             (Phase::EmptyDefaultCall, b")") => Phase::AfterDefault,
@@ -232,6 +265,42 @@ impl Header {
             _ => return Err(Stop::UnsupportedHeader),
         };
         Ok(false)
+    }
+
+    fn parameter_start(&mut self, token: &Token<'_>, operator: &[u8]) -> Result<Phase, Stop> {
+        match (&mut self.parameter_mode, operator) {
+            (ParameterMode::KeywordOnly { needs_name: true }, b")" | b"**") => {
+                Err(Stop::UnsupportedHeader)
+            }
+            (_, b")") => Ok(Phase::AfterParameters),
+            (ParameterMode::Closed, _) => Err(Stop::UnsupportedHeader),
+            (ParameterMode::Positional { saw_slash, .. }, b"/")
+                if !*saw_slash && !self.parameters.is_empty() =>
+            {
+                *saw_slash = true;
+                Ok(Phase::PositionalSlash)
+            }
+            (ParameterMode::Positional { .. }, b"*") => Ok(Phase::Star),
+            (_, b"**") => {
+                self.parameter_mode = ParameterMode::Closed;
+                Ok(Phase::KeywordRestName)
+            }
+            _ => self.parameter_name(token, ParameterKind::Ordinary),
+        }
+    }
+
+    fn parameter_name(&mut self, token: &Token<'_>, kind: ParameterKind) -> Result<Phase, Stop> {
+        let Kind::Name(Some(name)) = token.kind else {
+            return Err(Stop::UnsupportedHeader);
+        };
+        if !name.is_ascii() || keyword(name) || self.parameters.iter().any(|prior| prior == name) {
+            return Err(Stop::UnsupportedHeader);
+        }
+        self.parameters.push(name.to_owned());
+        if let ParameterMode::KeywordOnly { needs_name } = &mut self.parameter_mode {
+            *needs_name = false;
+        }
+        Ok(Phase::AfterParameter(kind))
     }
 
     fn accept_base(
@@ -504,7 +573,7 @@ impl Proof {
             name: None,
             parameters: Vec::new(),
             phase: Phase::Name,
-            saw_default: false,
+            parameter_mode: ParameterMode::Positional { saw_default: false, saw_slash: false },
         });
     }
 
