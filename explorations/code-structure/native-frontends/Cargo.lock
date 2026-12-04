@@ -196,11 +196,13 @@ dependencies = [
  "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
+ "proc-macro2",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "serde",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
