@@ -5,7 +5,7 @@ title: Prove standalone real-parser source-distribution rebuild
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -15,7 +15,7 @@ parent_id: is-01m90fhdvgy77vkqb3rmh13k9c
 hold: null
 hold_until: null
 created_at: 2026-12-04T13:11:50.708Z
-updated_at: 2026-12-04T13:45:05.909Z
+updated_at: 2026-12-04T14:00:14.231Z
 started_at: 2026-12-04T13:12:13.491Z
 ---
 Build a nonshipping source-distribution proof at the pinned macOS wheel baseline. Package all real worker Cargo source and locked build inputs, rebuild into fresh dedicated target/build directories without prebuilts or original-checkout access, install the resulting wheel and replay both real parsers. Keep ordinary packaging unchanged. Stage and statically validate first; pace local disk or use an isolated hosted build. Record actual rebuilt inputs and remaining platform or deployment-floor gaps.
@@ -29,3 +29,5 @@ A source-only maturin 1.14.1 PEP 517 sdist build passed. A separate offline sand
 Durable evidence: fdu-native-frontends-overnight/real-parser-sdist-proof/report.md, prepare-2/prepared.json, rebuild-1/result.json, commit-validation.json and static-validation.json. The build evidence remains pinned to 4ac45638 worker source and e835abeb proof code; it does not qualify later merged worker source. The parent integrated this into draft #328 and will schedule that later rebuild separately after checking external space.
 
 Keep this bead in progress for independent exact-source and published-stack review. Remaining broader packaging work includes macOS minimum-floor execution, other platforms and target floors, full source-cache/bootstrap strategy, native CLI/provider delivery, protocol identity, and normal release integration. This agent did not push.
+
+PR #328 A1 (Medium) fixed locally in 8e99b624e10937e4be510756a69fc3bc4991eb87. The sdist inspector now rejects regular/thin ar archives, raw/wrapped LLVM bitcode, and known compiled file suffixes (including versioned shared libraries) in addition to its existing native binary signatures. The shared wheel auditor and private PEP 517 backend are unchanged. The new archive controls failed before the fix (26 expected refusal failures) and all 13 focused tests pass afterward. A separate copy of the exact prepare-328 source archive was altered with a valid ar-wrapped arm64 Mach-O object and recomputed source inventory: the exact 186e846b inspector accepts it, the fixed inspector rejects it, and the unaltered archive still passes. Native ar/file tools confirm the carrier. Ruff, formatting, atomic-write audit and diff checks pass. New evidence only: real-parser-sdist-proof/a1-source-archive-control/result.json and commit-validation.json. No new compilation, no active build/target or prior evidence changes, no push. Keep this bead open for independent follow-up and published-stack review.
