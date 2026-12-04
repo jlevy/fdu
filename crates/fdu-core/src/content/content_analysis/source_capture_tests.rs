@@ -6,6 +6,7 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
+mod retained_python_tests;
 mod verified_parser_client;
 mod verified_source_replay;
 

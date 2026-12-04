@@ -12,6 +12,7 @@ use super::content_model::{
     AnalysisSet, AnalyzerOutcome, BasicMetrics, CodeMetrics, ContentProvenance, CoverageReason,
     FileAnalysis, WordMetrics,
 };
+use super::content_python_declarations::{PythonDeclarations, PythonObservation, PythonRefusal};
 
 /// Additive metrics and coverage for one analyzer unit.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -302,6 +303,9 @@ pub struct ContentIndex {
     /// for the units that missed alone and joins the rest from here
     /// ([`crate::content::AnalysisCandidate::cached`]), and empties this when it finishes.
     staged: HashMap<PathBuf, FileAnalysis>,
+    /// Allocated only by an explicit producer preparation (test-only until worker
+    /// wiring). No per-file metadata slot, public measure, or persisted payload.
+    python: Option<Box<PythonDeclarations>>,
 }
 
 /// Operational provenance of the content tier, separate from its semantic identity.
@@ -432,6 +436,11 @@ impl ContentIndex {
     }
 
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
+        // A fresh metrics read or sidecar restoration does not prove an old
+        // declaration result describes its bytes, even for the same fingerprint.
+        if let Some(python) = &mut self.python {
+            python.remove_file(&path);
+        }
         let key = PathKey::new(path);
         if let Some(previous) = self.files.remove(key.bytes())
             && update_rollups
@@ -450,6 +459,9 @@ impl ContentIndex {
         // keys that begin with `path` and the separator keys are spelled with. The root
         // (an empty path) has no separator form and owns every record.
         let path = normalized(path);
+        if let Some(python) = &mut self.python {
+            python.invalidate(&path);
+        }
         let mut removed: Vec<(PathBuf, FileAnalysis)> = Vec::new();
         if let Some((key, analysis)) = self.files.get_key_value(path_bytes(&path)) {
             removed.push((key.0.clone(), analysis.clone()));
@@ -489,8 +501,43 @@ impl ContentIndex {
         self.files.clear();
         self.rollups.clear();
         self.staged.clear();
+        self.python = None;
         self.state = None;
         self.identity = Some(identity);
+    }
+
+    pub(crate) fn commit_python(
+        &mut self,
+        path: PathBuf,
+        observation: Box<PythonObservation>,
+    ) -> Result<(), PythonRefusal> {
+        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(path, observation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepare_python(
+        &mut self,
+        producer: super::content_python_declarations::PythonProducer,
+        limits: super::content_python_declarations::PythonAdmissionLimits,
+    ) -> super::content_python_declarations::PythonPreparation {
+        let store = PythonDeclarations::prepare(producer, limits);
+        let prepared = store.preparation();
+        self.python = Some(Box::new(store));
+        prepared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn python_file(
+        &self,
+        path: &Path,
+        prepared: &super::content_python_declarations::PythonPreparation,
+    ) -> Result<&PythonObservation, PythonRefusal> {
+        self.python.as_ref().ok_or(PythonRefusal::NotPrepared)?.file(path, prepared)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_python_store(&self) -> bool {
+        self.python.is_some()
     }
 
     fn merge_ancestors(&mut self, file: &Path, analysis: &FileAnalysis, add: bool) {

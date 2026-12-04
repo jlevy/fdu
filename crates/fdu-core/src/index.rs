@@ -5505,7 +5505,7 @@ impl Index {
         &mut self,
         observation: AnalysisObservation,
     ) -> AnalysisApplyOutcome {
-        self.apply_analysis_record(observation)
+        self.apply_analysis_record(observation, None)
     }
 
     /// Restore-path apply: insert the record and leave roll-ups for one rebuild.
@@ -5569,31 +5569,78 @@ impl Index {
         }
     }
 
-    fn apply_analysis_record(&mut self, observation: AnalysisObservation) -> AnalysisApplyOutcome {
+    fn apply_analysis_record(
+        &mut self,
+        observation: AnalysisObservation,
+        python: Option<Box<crate::content::content_python_declarations::PythonCapture>>,
+    ) -> AnalysisApplyOutcome {
         let candidate = &observation.candidate;
-        let Some(entry) = self.try_entry(candidate.entry_id) else {
-            return AnalysisApplyOutcome::Stale;
-        };
-        if entry.kind != EntryKind::File
-            || entry.revision != candidate.revision
-            || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
-            || self.classify(&candidate.relative_path) != candidate.classification
-        {
+        if !self.analysis_candidate_is_current(candidate) {
             return AnalysisApplyOutcome::Stale;
         }
         let Some(content) = self.content.as_mut() else {
             return AnalysisApplyOutcome::Stale;
         };
+        let verified_metrics = python.is_some()
+            && observation.analysis.fingerprint == candidate.attrs.fingerprint()
+            && observation.analysis.lines.coverage() == crate::content::CoverageReason::Analyzed;
         if content.commit(
             candidate.relative_path.clone(),
             observation.profile,
             &observation.provenance,
             observation.analysis,
         ) {
+            if let Some(python) = python {
+                use crate::content::content_python_declarations::PythonRefusal;
+                let admitted = match *python {
+                    Ok(python) if python.validate_input(candidate) && verified_metrics => {
+                        content.commit_python(candidate.relative_path.clone(), Box::new(python))
+                    }
+                    Ok(_) => Err(PythonRefusal::Input),
+                    Err(reason) => Err(reason),
+                };
+                if let Err(reason) = admitted {
+                    return AnalysisApplyOutcome::AppliedWithoutDeclarations(reason);
+                }
+            }
             AnalysisApplyOutcome::Applied
         } else {
             AnalysisApplyOutcome::Stale
         }
+    }
+
+    /// Qualification entry only, until an engine request and worker launcher exist.
+    /// Ordinary worker channels keep their original observation layout and pass no
+    /// attachment through the same commit boundary.
+    #[cfg(test)]
+    pub(crate) fn apply_python_analysis(
+        &mut self,
+        observation: AnalysisObservation,
+        python: crate::content::content_python_declarations::PythonCapture,
+    ) -> AnalysisApplyOutcome {
+        self.apply_analysis_record(observation, Some(Box::new(python)))
+    }
+
+    /// One live entry check for both metrics and the optional producer witness.
+    fn analysis_candidate_is_current(&self, candidate: &AnalysisCandidate) -> bool {
+        self.try_entry(candidate.entry_id).is_some_and(|entry| {
+            entry.kind == EntryKind::File
+                && entry.revision == candidate.revision
+                && entry.attrs.fingerprint() == candidate.attrs.fingerprint()
+                && self.classify(&candidate.relative_path) == candidate.classification
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepare_python_declarations(
+        &mut self,
+        producer: crate::content::content_python_declarations::PythonProducer,
+        limits: crate::content::content_python_declarations::PythonAdmissionLimits,
+    ) -> crate::content::content_python_declarations::PythonPreparation {
+        self.content
+            .as_mut()
+            .expect("prepare the content identity first")
+            .prepare_python(producer, limits)
     }
 
     /// Drop all derived content while preserving metadata and snapshot compatibility.
