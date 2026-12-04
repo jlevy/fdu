@@ -562,11 +562,28 @@ struct ParameterProperties<'source> {
 }
 
 impl ParameterProperties<'_> {
-    fn collect(&mut self, class: &Class<'_>, owner: u32) -> io::Result<()> {
+    fn collect(&mut self, class: &Class<'_>, owner: Option<u32>) -> io::Result<()> {
         for element in &class.body.body {
             let ClassElement::MethodDefinition(constructor) = element else { continue };
+            if constructor.kind == MethodDefinitionKind::Method
+                && constructor.r#static
+                && !constructor.computed
+                && constructor.key.is_specific_static_name("constructor")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A constructor declaration cannot have a static modifier",
+                ));
+            }
             if constructor.kind != MethodDefinitionKind::Constructor {
                 continue;
+            }
+            // The parser exposes these written forms without diagnosing them in TypeScript.
+            if constructor.r#override || !constructor.decorators.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A constructor declaration cannot have override or decorators",
+                ));
             }
             for parameter in &constructor.value.params.items {
                 if !is_parameter_property(parameter) {
@@ -578,6 +595,7 @@ impl ParameterProperties<'_> {
                         "Parameter property requires a constructor implementation",
                     ));
                 }
+                let Some(owner) = owner else { continue };
                 let ident = parameter.pattern.get_binding_identifier().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -632,11 +650,13 @@ impl<'ast> Visit<'ast> for ParameterProperties<'_> {
         if self.error.is_some() {
             return;
         }
-        if class.r#type == ClassType::ClassDeclaration
-            && let Some(identifier) = &class.id
-        {
-            self.error = self.collect(class, identifier.span.start).err();
-        }
+        let owner = match &class.id {
+            Some(identifier) if class.r#type == ClassType::ClassDeclaration => {
+                Some(identifier.span.start)
+            }
+            _ => None,
+        };
+        self.error = self.collect(class, owner).err();
         walk::walk_class(self, class);
     }
 }
