@@ -566,7 +566,12 @@ fn analyze_open_file(
     let mut code_accumulator = request
         .profile
         .includes_code()
-        .then(|| CodeAccumulator::for_type(candidate.classification.file_type.as_str()))
+        .then(|| {
+            CodeAccumulator::for_source(
+                candidate.classification.file_type.as_str(),
+                &candidate.absolute_path,
+            )
+        })
         .flatten();
     let mut deferred_code = (request.profile.includes_code()
         && candidate.classification.family == ContentFamily::Unknown)
@@ -626,8 +631,10 @@ fn analyze_open_file(
                     if prefix.len() == CLASSIFICATION_PREFIX_BYTES {
                         if let Some(deferred) = deferred_code.take()
                             && classification.family == ContentFamily::Code
-                            && let Some(mut code) =
-                                CodeAccumulator::for_type(classification.file_type.as_str())
+                            && let Some(mut code) = CodeAccumulator::for_source(
+                                classification.file_type.as_str(),
+                                &candidate.absolute_path,
+                            )
                         {
                             code.push(&deferred);
                             code_accumulator = Some(code);
@@ -746,8 +753,10 @@ fn analyze_open_file(
                 if code_accumulator.is_none()
                     && classification.family == ContentFamily::Code
                     && let Some(deferred) = deferred_code
-                    && let Some(mut code) =
-                        CodeAccumulator::for_type(classification.file_type.as_str())
+                    && let Some(mut code) = CodeAccumulator::for_source(
+                        classification.file_type.as_str(),
+                        &candidate.absolute_path,
+                    )
                 {
                     code.push(&deferred);
                     code_accumulator = Some(code);

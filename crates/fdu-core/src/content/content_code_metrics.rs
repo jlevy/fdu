@@ -1,7 +1,10 @@
 //! Streaming common-language source-line classification.
 
+use std::path::Path;
+
 use super::MetricValues;
 
+mod javascript;
 mod python;
 
 /// Bytes of the current line the accumulator holds before it classifies them piecewise.
@@ -37,6 +40,13 @@ trait ClassifierSink {
     const ENABLED: bool;
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]);
+
+    /// The source dialect for a JavaScript-family file, announced once before any
+    /// bytes, including on empty input. `None` means its final extension is unknown
+    /// or no source path was supplied; the file-type ID alone cannot select TSX.
+    /// This identity does not promise dialect-aware tokenization: existing lexical
+    /// decisions and metric semantics are unchanged by the announcement.
+    fn javascript_dialect(&mut self, _dialect: Option<javascript::Dialect>) {}
 
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
@@ -362,6 +372,19 @@ impl CodeAccumulator {
         Some(Self { machine: CodeMachine::new(file_type, LINE_WINDOW_BYTES, EmptySink)? })
     }
 
+    /// Keep the source path available to an observing machine without changing the
+    /// public type-only counter. The empty sink neither inspects nor retains it.
+    pub(crate) fn for_source(file_type: &str, source_path: &Path) -> Option<Self> {
+        Some(Self {
+            machine: CodeMachine::for_source(
+                file_type,
+                Some(source_path),
+                LINE_WINDOW_BYTES,
+                EmptySink,
+            )?,
+        })
+    }
+
     /// Consume an arbitrary byte chunk.
     pub fn push(&mut self, chunk: &[u8]) {
         self.machine.push(chunk);
@@ -392,7 +415,19 @@ impl CodeAccumulator {
 
 impl<S: ClassifierSink> CodeMachine<S> {
     fn new(file_type: &str, window_bytes: usize, sink: S) -> Option<Self> {
+        Self::for_source(file_type, None, window_bytes, sink)
+    }
+
+    fn for_source(
+        file_type: &str,
+        source_path: Option<&Path>,
+        window_bytes: usize,
+        mut sink: S,
+    ) -> Option<Self> {
         let syntax = Syntax::for_type(file_type)?;
+        if S::ENABLED && syntax.language == Language::JavaScript {
+            sink.javascript_dialect(source_path.and_then(javascript::Dialect::from_path));
+        }
         let window_bytes = window_bytes.max(1);
         Some(Self {
             sink,
@@ -1657,6 +1692,7 @@ fn heredoc_open(language: Language, input: &[u8]) -> Option<(Vec<u8>, bool, bool
 
 #[cfg(test)]
 mod tests {
+    mod javascript_dialect;
     mod python_boundaries;
 
     use super::*;
