@@ -192,7 +192,9 @@ waits release it. Content analysis itself remains one-shot: refresh reanalyzes a
 metadata reconciliation, while a watch feed reports metadata changes.
 
 `Analysis` names the same analyzers as the command line’s `--analyze`: `lines`, `code`,
-and `words`, with `none` and `all` as totals.
+and `words`. `ALL` and `METRICS` each select those three units, sharing default views
+and reusable analysis records.
+These and `NONE` stand alone.
 `AnalysisOptions` takes one of them or a comma-separated set such as `"code,words"`,
 plus a worker count.
 A content view requests the analysis it shows, as `--view code` does on the command

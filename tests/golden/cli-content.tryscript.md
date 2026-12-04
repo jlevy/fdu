@@ -1365,19 +1365,19 @@ being quietly accepted as an alias.
 
 ```console
 $ fdu --cache off --analyze basic content-project
-fdu: invalid --analyze "basic": expected one of none, lines, code, words, all
+fdu: invalid --analyze "basic": expected one of none, lines, code, words, all, metrics
 ? 2
 ```
 
 ```console
 $ fdu --cache off --analyze documents content-project
-fdu: invalid --analyze "documents": expected one of none, lines, code, words, all
+fdu: invalid --analyze "documents": expected one of none, lines, code, words, all, metrics
 ? 2
 ```
 
 ```console
 $ fdu --cache off --analyze full content-project
-fdu: invalid --analyze "full": expected one of none, lines, code, words, all
+fdu: invalid --analyze "full": expected one of none, lines, code, words, all, metrics
 ? 2
 ```
 

@@ -246,7 +246,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | Axis | Question | Options |
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
-| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all` |
+| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
 | Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
@@ -318,7 +318,8 @@ metadata visible but does not retain a separate lower-level metric record for th
   has no header. Machine formats tag every report with `view` either way.
 
 `--analyze` names a set of analyzers, comma-separated, from `lines`, `code`, and
-`words`; `none` and `all` are totals and cannot be combined with anything else.
+`words`. `all` and `metrics` each request those three units.
+These and `none` stand alone.
 It runs in union with what the views imply, so `--analyze none --view code` still runs
 code analysis. Any analyzer may open eligible files and adds content work beyond the
 metadata walk. Compatible cached results prevent unchanged bodies from being reread.
