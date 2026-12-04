@@ -94,7 +94,15 @@ compare_javascript() {
             bindings:{in_file_declaration:14,alias_type_parameter:4,source_import_binding:9,unavailable:54},
             segmentBindings:{in_file_declaration:14,alias_type_parameter:4,source_import_binding:48,unavailable:54},
             unavailableReasons:{no_authored_symbol:15,qualified_import_target_out_of_scope:39}
-        })' "$alias_bindings"
+        })' "$alias_bindings" || return
+        local alias_parameters="$reports/tbd-typescript-alias-parameters.json"
+        node "$scripts/compare_typescript_alias_parameters.mjs" "$oxc" "$root" \
+            "$source_inventory" "$alias_bindings" "$alias_parameters" || return
+        jq -e '.expectation == "positive_references" and (.summary == {
+            files:391,exactFiles:391,references:81,roots:81,aliasParameters:4,
+            otherBindings:77,disagreements:0,
+            otherRootOutcomes:{unavailable:15,source_import_binding:48,in_file_declaration:14}
+        })' "$alias_parameters"
     elif [[ "$language" == javascript && -z "$verified_test" ]]; then
         local targets="$reports/javascript-esm-relative-targets.json"
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \
