@@ -40,6 +40,18 @@ pub(super) enum Boundary {
     FieldEnd,
 }
 
+/// Lexical mode at a physical newline, before line-end recovery. A code-mode
+/// announcement may follow a line comment. Committed fragments retain that distinction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewlineMode {
+    Code,
+    OrdinaryLiteral,
+    FormattedText,
+    Replacement,
+    FormatText,
+    Opaque,
+}
+
 impl StringKind {
     fn formatted(self) -> bool {
         matches!(self, Self::Formatted | Self::RawFormatted)
@@ -217,6 +229,18 @@ impl FString {
             LexicalContext::String
         } else {
             LexicalContext::Code
+        }
+    }
+
+    pub(super) fn newline_mode(&self) -> NewlineMode {
+        if self.opaque {
+            return NewlineMode::Opaque;
+        }
+        match self.modes.last().expect("an active f-string has a mode") {
+            Mode::Literal(text) if text.kind.formatted() => NewlineMode::FormattedText,
+            Mode::Literal(_) => NewlineMode::OrdinaryLiteral,
+            Mode::Expression { .. } => NewlineMode::Replacement,
+            Mode::Format { .. } => NewlineMode::FormatText,
         }
     }
 
