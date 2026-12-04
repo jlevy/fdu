@@ -2023,6 +2023,21 @@ Project resolution, non-parameter targets and public graph admission remain sepa
 work under `fdu-cmer`; this candidate is tracked in `fdu-68tl`.
 [Alias parameter QA](../../guides/scanner-qa-runbook.md#typescript-alias-parameter-identities)
 
+The direct type-target candidate adds independent same-source declaration identities for
+simple unqualified references in direct alias bodies.
+Oxc and a separate TypeScript AST walk determine eligibility from authored structure;
+the existing compiler receipt then checks the target kind, full declaration range and
+written name anchor.
+Forward declarations are included.
+All 1,618 original occurrences remain in the denominator: 1,057 link to unique direct
+interfaces, aliases or enums, and 561 retain explicit exclusions.
+Class links are qualified by held-out controls, with no corpus positives yet.
+Local and type-local scopes, qualified names, imports, merges and conflicting source
+bindings require separate evidence before admission.
+This source-only proof is tracked in `fdu-5pzg`; broader linking and production graph
+admission remain under `fdu-cmer`.
+[Direct type-target QA](../../guides/scanner-qa-runbook.md#typescript-direct-type-declaration-targets)
+
 #### Retained Python Class Graph
 
 The private verification path reads source once and projects declaration and base facts

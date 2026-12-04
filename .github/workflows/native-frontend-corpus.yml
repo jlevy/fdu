@@ -17,6 +17,7 @@ on:
       - explorations/code-structure/*compare_typescript_heritage.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
+      - explorations/code-structure/*compare_typescript_direct_type_targets.mjs
       - explorations/code-structure/*typescript_alias_binding_oracle.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
@@ -115,7 +116,8 @@ jobs:
             node --test explorations/code-structure/test_compare_typescript_heritage.mjs \
               explorations/code-structure/test_compare_typescript_alias_references.mjs \
               explorations/code-structure/test_typescript_alias_binding_oracle.mjs \
-              explorations/code-structure/test_compare_typescript_alias_parameters.mjs
+              explorations/code-structure/test_compare_typescript_alias_parameters.mjs \
+              explorations/code-structure/test_compare_typescript_direct_type_targets.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
