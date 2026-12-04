@@ -1,0 +1,16 @@
+---
+type: is
+id: is-01m90ny97cp5g6gb1nnr4hdyad
+title: Qualify Python class base bindings from compiled scope evidence
+kind: task
+status: open
+priority: 2
+version: 1
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+labels: []
+dependencies: []
+parent_id: is-01m9041mvsdka6k0gpw8tbg00c
+created_at: 2026-12-04T14:04:44.137Z
+updated_at: 2026-12-04T14:04:44.137Z
+---
+Establish an independent CPython 3.12 bytecode oracle for simple class base name loads under parameters, whole-function assignments, explicit global and nonlocal declarations, module names, class scopes and PEP 695 annotation scope. Use original byte-position fields and never execute user source. Preserve missing or conflicting instructions and unmodeled expression cases. Exercise the pinned whole-file corpora and connect the resultant scope denominator to production scanner work.
