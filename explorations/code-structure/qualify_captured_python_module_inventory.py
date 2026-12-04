@@ -18,6 +18,7 @@ import os
 import stat
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
@@ -116,7 +117,12 @@ def git_manifest(repo, pin):
             entry_kind = "symlink"
         else:
             raise ValueError(f"unsupported Git entry {mode} {kind}: {name}")
-        entries[name] = {"path": name, "kind": entry_kind, "git_mode": mode, "git_blob": blob}
+        entries[name] = {
+            "path": name,
+            "kind": entry_kind,
+            "git_mode": mode,
+            "git_blob": blob,
+        }
     if entries.get("", {}).get("kind") != "directory":
         raise ValueError("pinned import root is not a Git directory")
     for name in entries:
@@ -125,8 +131,12 @@ def git_manifest(repo, pin):
             key = "" if parent == PurePosixPath() else parent.as_posix()
             if entries.get(key, {}).get("kind") != "directory":
                 raise ValueError(f"missing directory parent: {name}")
-    leaves = [entry for _, entry in sorted(entries.items()) if entry["kind"] != "directory"]
-    leaf_digest = digest("".join(f"{e['git_blob']}\t{e['path']}\n" for e in leaves).encode())
+    leaves = [
+        entry for _, entry in sorted(entries.items()) if entry["kind"] != "directory"
+    ]
+    leaf_digest = digest(
+        "".join(f"{e['git_blob']}\t{e['path']}\n" for e in leaves).encode()
+    )
     if leaf_digest != pin["leaf_manifest_sha256"]:
         raise ValueError("complete original Git leaf manifest changed")
     payloads = {}
@@ -152,7 +162,9 @@ def git_manifest(repo, pin):
                 or separator != b"\n"
                 or actual != blob
             ):
-                raise ValueError(f"Git original blob verification failed: {entry['path']}")
+                raise ValueError(
+                    f"Git original blob verification failed: {entry['path']}"
+                )
             entry["original_bytes"] = len(body)
             entry["original_sha256"] = digest(body)
             is_source = entry["kind"] == "file" and entry["path"].endswith(".py")
@@ -171,7 +183,9 @@ def git_manifest(repo, pin):
         process.stdin.close()
         if process.wait():
             raise ValueError("Git blob reader failed")
-    source_count = sum(e["kind"] == "file" and e["path"].endswith(".py") for e in leaves)
+    source_count = sum(
+        e["kind"] == "file" and e["path"].endswith(".py") for e in leaves
+    )
     if source_count != pin["source_files"]:
         raise ValueError("complete original Python source count changed")
     return {
@@ -228,9 +242,15 @@ def verify_capture(capture_root, manifest):
         if entry["kind"] == "directory":
             continue
         path = root / entry["path"]
-        body = os.fsencode(os.readlink(path)) if entry["kind"] == "symlink" else path.read_bytes()
+        body = (
+            os.fsencode(os.readlink(path))
+            if entry["kind"] == "symlink"
+            else path.read_bytes()
+        )
         if len(body) != entry["staged_bytes"] or digest(body) != entry["staged_sha256"]:
-            raise ValueError(f"captured bytes differ from staged original/marker: {entry['path']}")
+            raise ValueError(
+                f"captured bytes differ from staged original/marker: {entry['path']}"
+            )
     return root
 
 
@@ -276,7 +296,9 @@ def native_target(name, root):
             return "unsupported", None
         real_package = package.is_dir()
         initializer = package / "__init__.py"
-        if real_package and (initializer.is_symlink() or compiled_shadow(package, "__init__")):
+        if real_package and (
+            initializer.is_symlink() or compiled_shadow(package, "__init__")
+        ):
             return "unsupported", None
         # FileFinder gives a real package initializer priority over sibling module
         # loaders; a namespace directory alone has no such priority.
@@ -302,6 +324,23 @@ def native_target(name, root):
     raise ValueError("empty module lookup")
 
 
+def package_component(part):
+    # Directory names can contain punctuation that cannot represent a single
+    # source module component. Unicode spelling remains native to the capture.
+    return (
+        bool(part)
+        and (part[0] == "_" or part[0].isalpha() or not part[0].isascii())
+        and all(
+            character == "_" or character.isalnum() or not character.isascii()
+            for character in part
+        )
+        and not any(
+            character.isspace() or unicodedata.category(character) == "Cc"
+            for character in part
+        )
+    )
+
+
 def expected_sources(capture_root, manifest):
     root = verify_capture(capture_root, manifest)
     result = {}
@@ -317,11 +356,20 @@ def expected_sources(capture_root, manifest):
                 continue
             requested = base["module"]
             level = base["level"]
+            package = relative.parent.parts
             try:
                 module = importlib.util.resolve_name(
-                    "." * level + (requested or ""), ".".join(relative.parent.parts)
+                    "." * level + (requested or ""), ".".join(package)
                 )
             except (ImportError, ValueError):
+                module = None
+            if level and (
+                level > len(package)
+                or not all(
+                    package_component(part)
+                    for part in package[: len(package) - level + 1]
+                )
+            ):
                 module = None
             if not module:
                 module = None
@@ -383,7 +431,9 @@ def qualify_stream(raw, manifest, sources):
             ):
                 raise ValueError("incomplete metadata or unknown/repeated source")
             if canonical(row) != canonical(sources[path]):
-                raise ValueError(f"independent original-byte module lookup mismatch: {path}")
+                raise ValueError(
+                    f"independent original-byte module lookup mismatch: {path}"
+                )
             seen_sources.add(path)
         elif row.get("record") == "summary":
             summary = row
@@ -404,8 +454,14 @@ def qualify_stream(raw, manifest, sources):
         or canonical(summary) != canonical(expected_summary)
     ):
         raise ValueError("incomplete capture or terminal summary mismatch")
-    outcomes = Counter(lookup["outcome"] for row in sources.values() for lookup in row["lookups"])
-    return {"summary": expected_summary, "outcomes": dict(sorted(outcomes.items())), "exact": True}
+    outcomes = Counter(
+        lookup["outcome"] for row in sources.values() for lookup in row["lookups"]
+    )
+    return {
+        "summary": expected_summary,
+        "outcomes": dict(sorted(outcomes.items())),
+        "exact": True,
+    }
 
 
 def main():
@@ -438,7 +494,9 @@ def main():
         parser.error("qualify requires --runner-output and --output")
     manifest_bytes = args.manifest.read_bytes()
     if canonical(strict_json(manifest_bytes)) != canonical(manifest):
-        raise ValueError("staging manifest differs from independently pinned Git originals")
+        raise ValueError(
+            "staging manifest differs from independently pinned Git originals"
+        )
     sources = expected_sources(args.capture_root, manifest)
     raw = args.runner_output.read_bytes()
     result = qualify_stream(raw, manifest, sources)

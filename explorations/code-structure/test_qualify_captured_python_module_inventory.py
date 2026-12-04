@@ -54,7 +54,10 @@ def fixture(root, files, links=None):
             "staged_bytes": len(payloads[name]),
             "staged_sha256": digest(payloads[name]),
         }
-    manifest = {"import_root": "src", "entries": [value for _, value in sorted(entries.items())]}
+    manifest = {
+        "import_root": "src",
+        "entries": [value for _, value in sorted(entries.items())],
+    }
     stage_capture(root, manifest, payloads)
     return manifest
 
@@ -168,7 +171,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             self.assertEqual(sources["src/zero.py"]["lookups"], [])
             rows = sources["src/pkg/sub/current.py"]["lookups"]
             self.assertEqual([row["base_ordinal"] for row in rows], [0, 1, 2, 3])
-            self.assertEqual([row["class_start"] for row in rows], [source.index(b"class ")] * 4)
+            self.assertEqual(
+                [row["class_start"] for row in rows], [source.index(b"class ")] * 4
+            )
             self.assertEqual(
                 [(row["module"], row["outcome"], row["target"]) for row in rows],
                 [
@@ -180,8 +185,30 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             )
             self.assertIsNone(rows[1]["requested_module"])
             self.assertTrue(
-                qualify_stream(stream(runner_rows(manifest, sources)), manifest, sources)["exact"]
+                qualify_stream(
+                    stream(runner_rows(manifest, sources)), manifest, sources
+                )["exact"]
             )
+
+    def test_relative_lookup_refuses_punctuation_inside_package_components(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            source = b"from .target import Base\nclass Child(Base): pass\n"
+            manifest = fixture(
+                root,
+                {
+                    "data.with.dot/use.py": source,
+                    "data-with-dash/use.py": source,
+                    "data.with.dot/target.py": b"class Base: pass\n",
+                    "data-with-dash/target.py": b"class Base: pass\n",
+                },
+            )
+            rows = expected_sources(root, manifest)
+            for path in ("src/data.with.dot/use.py", "src/data-with-dash/use.py"):
+                [lookup] = rows[path]["lookups"]
+                self.assertEqual(lookup["outcome"], "unsupported")
+                self.assertIsNone(lookup["module"])
+                self.assertIsNone(lookup["target"])
 
     def test_lookup_witnesses_obey_original_binding_scope(self):
         source = (
@@ -192,11 +219,14 @@ class CapturedModuleInventoryTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "capture"
-            manifest = fixture(root, {"current.py": source, "target.py": b"class Base: pass\n"})
+            manifest = fixture(
+                root, {"current.py": source, "target.py": b"class Base: pass\n"}
+            )
             sources = expected_sources(root, manifest)
             self.assertEqual(len(sources["src/current.py"]["lookups"]), 1)
             self.assertEqual(
-                sources["src/current.py"]["lookups"][0]["class_start"], source.index(b"class Yes")
+                sources["src/current.py"]["lookups"][0]["class_start"],
+                source.index(b"class Yes"),
             )
 
     def test_stream_rejects_forgery_omissions_duplicates_and_partial_terminal(self):
@@ -254,7 +284,12 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             changed[-1]["lookups"] = 0
             variants.append(changed)
             variants.append(
-                [*good[:source_index], good[source_index], good[0], *good[source_index + 1 :]]
+                [
+                    *good[:source_index],
+                    good[source_index],
+                    good[0],
+                    *good[source_index + 1 :],
+                ]
             )
             for index, changed in enumerate(variants):
                 with self.subTest(variant=index), self.assertRaises(ValueError):
@@ -262,7 +297,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             for raw in [
                 stream(good)[:-1],
                 stream(good) + b"\n",
-                stream(good).replace(b'"worker_starts":1', b'"worker_starts":1,"worker_starts":1'),
+                stream(good).replace(
+                    b'"worker_starts":1', b'"worker_starts":1,"worker_starts":1'
+                ),
             ]:
                 with self.assertRaises(ValueError):
                     qualify_stream(raw, manifest, sources)
@@ -273,7 +310,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "capture"
             manifest = fixture(
-                root, {"current.py": b"# original\n", "data/marker.txt": b""}, {"link": "data"}
+                root,
+                {"current.py": b"# original\n", "data/marker.txt": b""},
+                {"link": "data"},
             )
             write_bytes_atomic(root / "src/current.py", b"# changed\n")
             with self.assertRaises(ValueError):
@@ -332,7 +371,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                 "import_root": "src",
                 "source_files": 1,
                 "leaf_manifest_sha256": digest(
-                    "".join(f"{blob}\t{name}\n" for name, blob in sorted(leaves)).encode()
+                    "".join(
+                        f"{blob}\t{name}\n" for name, blob in sorted(leaves)
+                    ).encode()
                 ),
             }
             manifest, payloads = git_manifest(repo, pin)
@@ -341,7 +382,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             self.assertEqual((root / "src/pkg/__init__.py").read_bytes(), original)
             self.assertEqual((root / "src/pkg/data/file.txt").read_bytes(), b"")
             self.assertTrue((root / "src/alias").is_symlink())
-            self.assertEqual(native_target("pkg.data", root / "src"), ("namespace", "pkg/data"))
+            self.assertEqual(
+                native_target("pkg.data", root / "src"), ("namespace", "pkg/data")
+            )
             self.assertEqual(len(expected_sources(root, manifest)), 1)
             with self.assertRaises(ValueError):
                 git_manifest(repo, {**pin, "leaf_manifest_sha256": "0" * 64})
