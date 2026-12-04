@@ -34,6 +34,7 @@ on:
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
+      - explorations/code-structure/*compare_retained_python_corpus.py
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -398,6 +399,7 @@ jobs:
           PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
           export PYTHON312
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
+          "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -413,6 +415,15 @@ jobs:
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
             "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
             "$work/metabrowser.git" "$work/tbd.git"
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$PYTHON312" -I -B explorations/code-structure/compare_retained_python_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+          done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
