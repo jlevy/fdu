@@ -555,6 +555,12 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 *escaped = false;
             }
             State::Quoted { multiline: false, .. } | State::Regex { .. } => {
+                #[cfg(test)]
+                if S::ENABLED && self.syntax.language == Language::Rust {
+                    // The counter recovers at the line boundary. A complete
+                    // declaration observer cannot trust the recovered context.
+                    self.sink.context_lost();
+                }
                 if S::ENABLED && self.syntax.language == Language::Python {
                     self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
                 }

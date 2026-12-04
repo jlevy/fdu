@@ -1,4 +1,4 @@
-"""Replay one pinned Rust source against an explicitly selected native oracle.
+"""Replay pinned Rust sources against an explicitly selected native oracle.
 
 Usage: python3.12 -I -B test_rust_native_oracle.py RUST_ANALYZER RUSTFMT [--self-test]
 Both executables must already exist. This optional tier installs and builds nothing.
@@ -7,7 +7,7 @@ The fixture records raw syntax, including cfg-disabled items and a nested static
 Its ordered native token kinds and half-open byte spans are pinned by a JSON digest;
 declaration kinds, names, spans and containing declarations are recorded explicitly.
 Syntax-node spans can include attributes and doc comments. No macro expansion, name
-resolution, FDU comparison, corpus accuracy or performance is established here.
+resolution, production scanner parity, corpus accuracy or performance is established here.
 """
 
 from __future__ import annotations
@@ -135,10 +135,14 @@ def project(tree: dict, source: bytes) -> dict:
     return {"tokens": tokens, "declarations": declarations}
 
 
-def native_projection(binary: Path, source: bytes) -> dict:
+def native_tree(binary: Path, source: bytes) -> dict:
     result = invoke(binary, "parse", "--json", source=source)
     require(result.returncode == 0 and not result.stderr, f"Native parse failed: {result.stderr!r}")
-    return project(json.loads(result.stdout), source)
+    return json.loads(result.stdout)
+
+
+def native_projection(binary: Path, source: bytes) -> dict:
+    return project(native_tree(binary, source), source)
 
 
 def compare(actual: dict, expected: dict) -> None:
@@ -176,6 +180,51 @@ def verify_function_consumer_names(
     expected = fixture.with_suffix(".tsv").read_text(encoding="utf-8").splitlines()
     require(rows == expected, "Native function-consumer name spans changed")
     print(f"Matched {len(rows)} native Rust function name spans for consumer replay")
+
+
+def envelope_row(fixture: str, node: dict, source: bytes, origin: int = 0) -> str:
+    children = {}
+    for kind in ("NAME", "PARAM_LIST", "BLOCK_EXPR"):
+        matches = [child for child in node["children"] if child["kind"] == kind]
+        require(len(matches) == 1, f"Expected one {kind} child in {fixture}")
+        children[kind] = matches[0]
+    name = children["NAME"]
+    spelling = source[name["start"][0] : name["end"][0]].decode("ascii")
+    fields = [fixture, spelling]
+    for part in (node, name, children["PARAM_LIST"], children["BLOCK_EXPR"]):
+        fields.extend(str(part[key][0] - origin) for key in ("start", "end"))
+    return "\t".join(fields)
+
+
+def verify_function_envelopes(
+    binary: Path, rustfmt: Path, admission_tree: dict, admission_source: bytes
+) -> None:
+    fixtures = ROOT.parent.parent / "crates" / "fdu-core" / "tests" / "fixtures"
+    fixture = fixtures / "rust-function-envelopes.rs"
+    canonical = fixture.read_bytes()
+    rows = []
+    for label, source in (
+        ("fixture", canonical),
+        ("fixture-crlf", canonical.replace(b"\n", b"\r\n")),
+    ):
+        syntax_guard(rustfmt, source)
+        tree = native_tree(binary, source)
+        project(tree, source)
+        nodes = [node for node in tree["children"] if node["kind"] == "FN"]
+        require(len(nodes) == 4, "Expected four direct Rust fixture function nodes")
+        rows.extend(envelope_row(label, node, source) for node in nodes)
+    # The main oracle verifies the complete admission.rs blob before reaching here.
+    # Use the original tree node, then rebase its ranges to the observer's input slice.
+    candidates = [
+        node
+        for node in admission_tree["children"]
+        if node["kind"] == "FN" and [node["start"][0], node["end"][0]] == [4992, 5139]
+    ]
+    require(len(candidates) == 1, "Pinned direct admission.rs item span changed")
+    rows.append(envelope_row("admission-is_hidden", candidates[0], admission_source, origin=4992))
+    expected = fixture.with_suffix(".tsv").read_text(encoding="utf-8").splitlines()
+    require(rows == expected, f"Native function envelopes changed: {rows!r}")
+    print(f"Matched {len(rows)} native Rust item, name, parameter, and body spans")
 
 
 def rejected(label: str, action: Callable[[], None], message: str) -> None:
@@ -246,9 +295,11 @@ def main() -> None:
     verify_version(binary, expected["rust_analyzer"])
     verify_version(rustfmt, expected["rustfmt"])
     syntax_guard(rustfmt, source)
-    actual = native_projection(binary, source)
+    tree = native_tree(binary, source)
+    actual = project(tree, source)
     compare(actual, expected)
     verify_function_consumer_names(binary, rustfmt, actual["declarations"])
+    verify_function_envelopes(binary, rustfmt, tree, source)
     if args.self_test:
         negative_probes(source, expected, actual, binary, rustfmt)
     print(
@@ -257,7 +308,7 @@ def main() -> None:
     )
     print(f"Source Git blob {expected['source']['blob']}; SHA-256 {expected['source']['sha256']}")
     print(
-        "Scope: one pinned file's raw Rust syntax; "
+        "Scope: pinned fixture and real-file Rust syntax; "
         "production FDU parity and corpus accuracy remain unmeasured"
     )
 

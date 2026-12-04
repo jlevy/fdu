@@ -1,0 +1,9 @@
+fixture	empty	0	13	3	8	8	10	11	13
+fixture	clamp	15	145	22	27	27	52	60	145
+fixture	masked	147	286	150	156	156	158	159	286
+fixture	split	288	340	295	300	300	319	326	340
+fixture-crlf	empty	0	13	3	8	8	10	11	13
+fixture-crlf	clamp	17	150	24	29	29	54	62	150
+fixture-crlf	masked	154	298	157	163	163	165	166	298
+fixture-crlf	split	302	359	310	315	315	336	343	359
+admission-is_hidden	is_hidden	0	147	3	12	12	26	35	147
