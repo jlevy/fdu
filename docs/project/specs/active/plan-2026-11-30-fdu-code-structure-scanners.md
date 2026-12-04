@@ -345,8 +345,10 @@ analyzer’s `accuracy` is graded on source-declared entities only
 
 #### Scanner Framework
 
-A scanner is a streaming state machine per language, fed the same chunks as the line
-counter, with this contract:
+The streaming candidate is a state machine per language, fed the same chunks as the line
+counter. Any backend must preserve source capture, coverage, and report contracts.
+The token-sink rules below apply when a backend consumes the line counter’s lexical
+state.
 
 - **Shared lexing, declared as an input.** A scanner consumes the line counter’s lexical
   state (inside a string, a comment, a raw string, a heredoc, a regular expression)
@@ -432,9 +434,13 @@ counter, with this contract:
   A file type without a scanner reports structure as unsupported, not as zero symbols.
   Where one file type spans dialects, the scanner takes the dialect from the file’s
   final extension, which the content pass passes beside the file type: `.ts`, `.mts`,
-  and `.cts` are TypeScript, where `<T>(x)` is a type assertion; `.tsx` is TypeScript
-  with elements, where it is not; and `.js`, `.mjs`, `.cjs`, and `.jsx` are JavaScript
-  with elements allowed, since JavaScript has no prefix `<` for them to confuse.
+  and `.cts` are TypeScript, where `<T>(x)` is a type assertion.
+  `.tsx` is TypeScript with elements.
+  `.jsx` is JavaScript with elements.
+  Confirm JSX admission for `.js`, `.mjs`, and `.cjs` before registering their
+  qualification cells.
+  The TypeScript compiler and Oxc’s filename selection already disagree on a JSX-in-JS
+  fixture, so neither tool’s extension default can make the product decision.
   Classification, the `languages` view, and the type-rules fingerprint do not change,
   and a cached record already belongs to one path, extension included.
 
@@ -519,8 +525,11 @@ The
 [engine architecture](../../architecture/fdu-engine-architecture.md#content-index-and-sidecar)
 describes the composition and its trust boundary as layer 2 rewrites that section.
 
-Structure is a fourth unit with one addition: a **declared input**. Its records depend
-on `code-sloc-v1`’s lexer as well as on its own scanners.
+Structure is a fourth unit.
+The streaming backend has a **declared input** because its records consume
+`code-sloc-v1`’s lexer.
+Other backend candidates must identify the inputs they actually use and preserve the
+same source capture for composed records.
 The rule, stated once here and referred to everywhere else in this plan: **a unit’s
 identity covers every analyzer its records are computed from, so each declared input’s
 identity, version, and options join the dependent unit’s identity.** The structure
@@ -1896,17 +1905,18 @@ Each unfinished lane must rerun the same corpus with zero missing, extra and mis
 facts, then qualify the other kinds and relationships it exposes.
 [Baseline and tool pins](../../research/evidence/code-structure-corpus-2026-12-04.md)
 
-The first hosted follow-up matched all 2,782 Lean import name and command spans and
-5,024 of 9,646 Python declaration records.
-Python emitted no extra or mismatched records, but 178 files stopped and 4,622 facts
-were missing. The Lean result covers headers.
+Hosted qualification now matches all 2,782 Lean import names and command spans.
 Import flags, targets and bodies still need evidence.
+Python improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311
+missing and zero false or mismatched records.
+The Rust native function-record oracle supplies complete envelope and lexical-owner
+facts on the original corpus for the next scanner replay.
 [Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
 
 | Work | Acceptance | Beads |
 | --- | --- | --- |
 | Exact contract and independent corpus registry | Whole-file census, dialect kinds and fields, missing/duplicate/wrong-parent/wrong-target controls, held-out fixtures | `fdu-aace`, `fdu-b1k1` |
-| Python | Remove frequent header stops first, then finish the declared entities, attributes and edges | `fdu-h94z`, `fdu-xhmz` |
+| Python | Fix header coverage and qualify the full registered census separately from the cap witness. Then finish the declared entities, attributes and edges. | `fdu-h94z`, `fdu-v9cs`, `fdu-xhmz` |
 | JavaScript and TypeScript | Qualify each dialect including JSX and TSX, using original files and independent references | `fdu-4uhi`, `fdu-cmer` |
 | Rust | Preserve exact function names and qualify the remaining kinds, fields and edge projections | `fdu-qqfp` |
 | Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
@@ -1962,6 +1972,7 @@ when each choice affects users.
 | Decision | Evidence or dependency | Tracking |
 | --- | --- | --- |
 | Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
+| Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
 | Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare a scanner prototype against oxc, write the tier 1 fixture expectations, and verify that the empty token sink preserves code-only performance. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
 | Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |

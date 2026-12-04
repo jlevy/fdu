@@ -141,7 +141,7 @@ entities, and resolved targets require separate evidence.
 
 - The Rust result covers 5,195 function names and name spans in 149 files.
   Complete function-item ranges have separate fixture evidence.
-- The latest Python run matched 5,024 of 9,646 declaration records in 450 files,
+- The latest Python run matched 5,335 of 9,646 declaration records in 450 files,
   including exact name, kind, parent and ranges.
   Coverage remains partial.
 - The JavaScript project comparison used 373 `.js` and 165 `.mjs` files.
