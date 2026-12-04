@@ -28,6 +28,7 @@ on:
       - explorations/code-structure/test_python_base_lookups.py
       - explorations/code-structure/collect_python_module_class_links.py
       - explorations/code-structure/test_python_module_class_links.py
+      - explorations/code-structure/test_python_imported_class_links.py
       - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
@@ -236,27 +237,37 @@ jobs:
           compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436 7 7
           compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292 19 19
           "$PYTHON312" -I -B explorations/code-structure/test_python_module_class_links.py "$python_probe"
-          compare_module_class_links() {
-            local name=$1 repo=$2 commit=$3 import_root=$4 prefix=$5 source_sha=$6 expected=$7
+          "$PYTHON312" -I -B explorations/code-structure/test_python_imported_class_links.py "$python_probe"
+          compare_class_links() {
+            local name=$1 repo=$2 commit=$3 import_root=$4 prefix=$5 source_sha=$6 expected=$7 imported=$8
             local receipt="$work/results/python-$name-module-class-links.json"
             "$PYTHON312" -I -B explorations/code-structure/collect_python_module_class_links.py \
               --candidate "$python_probe" --repo "$repo" --commit "$commit" \
               --import-root "$import_root" --inventory-prefix "$prefix" \
               --source-manifest-sha256 "$source_sha" --output "$receipt"
             jq -e --argjson expected "$expected" '.summary == $expected' "$receipt"
+            local imported_receipt="$work/results/python-$name-imported-class-links.json"
+            "$PYTHON312" -I -B explorations/code-structure/compare_python_imported_class_links.py \
+              --candidate "$python_probe" --repo "$repo" --commit "$commit" \
+              --import-root "$import_root" --inventory-prefix "$prefix" \
+              --source-manifest-sha256 "$source_sha" --output "$imported_receipt"
+            jq -e --argjson imported "$imported" '.summary == $imported' "$imported_receipt"
           }
-          compare_module_class_links fdu "$GITHUB_WORKSPACE" \
+          compare_class_links fdu "$GITHUB_WORKSPACE" \
             f400fc843e329301ba5c3e252a4afa2762ec5427 crates/fdu-py/python crates/fdu-py/python/fdu \
             9e81224e9c8dcd82e7682abe0df27f56b02e31bf91b7c9c2c3479772c3f6de2d \
-            '{"files":4,"bases":52,"mismatched_files":0,"outcomes":{"authored_class":9,"no_prior_class":42,"outside_scope":1}}'
-          compare_module_class_links metabrowser "$work/metabrowser.git" \
+            '{"files":4,"bases":52,"mismatched_files":0,"outcomes":{"authored_class":9,"no_prior_class":42,"outside_scope":1}}' \
+            '{"files":4,"bases":52,"declared_targets":180,"mismatched_files":0,"outcomes":{"external":38,"linked":1,"no_prior_import":12,"outside_scope":1}}'
+          compare_class_links metabrowser "$work/metabrowser.git" \
             0047ed0abd7037421d2295b3165a7b24de5b912f src src/metabrowser \
             4df2c4c0f3b65a089b65193a0de651d494f51e0e83b7fe1e661c9b5375d2f45c \
-            '{"files":269,"bases":450,"mismatched_files":0,"outcomes":{"authored_class":113,"no_prior_class":323,"outside_scope":14}}'
-          compare_module_class_links pydantic "$work/pydantic.git" \
+            '{"files":269,"bases":450,"mismatched_files":0,"outcomes":{"authored_class":113,"no_prior_class":323,"outside_scope":14}}' \
+            '{"files":269,"bases":450,"declared_targets":927,"mismatched_files":0,"outcomes":{"external":189,"linked":21,"no_prior_import":223,"no_unique_source_class":3,"outside_scope":14}}'
+          compare_class_links pydantic "$work/pydantic.git" \
             5f033e46c54fea1b59b6894d6527daf49475e690 . pydantic \
             9595a6a874ca278fa599d1f7e44c898af8d358fa181ed7b376ba90941f64c5d9 \
-            '{"files":104,"bases":330,"mismatched_files":0,"outcomes":{"authored_class":146,"multiple_writes":4,"no_prior_class":94,"outside_scope":86}}'
+            '{"files":104,"bases":330,"mismatched_files":0,"outcomes":{"authored_class":146,"multiple_writes":4,"no_prior_class":94,"outside_scope":86}}' \
+            '{"files":104,"bases":330,"declared_targets":353,"mismatched_files":0,"outcomes":{"external":39,"linked":14,"multiple_writes":4,"no_prior_import":187,"outside_scope":86}}'
           refusals=explorations/code-structure/native-frontends/python-cpython-lib-refusals.json
           "$PYTHON312" -I -B "$base_loads" --repo "$work/cpython.git" \
             --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
