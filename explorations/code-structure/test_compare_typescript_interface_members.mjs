@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { loadOxc } from "./compare_typescript_heritage.mjs";
+import { compareInterfaceMemberSources, projectOxcInterfaceMembers, projectTypeScriptInterfaceMembers } from "./compare_typescript_interface_members.mjs";
+
+const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
+const oxc = await loadOxc(process.env.OXC_DIR);
+
+function check(source, filename = "member.tsx") {
+  const raw = Buffer.from(source);
+  const reference = projectTypeScriptInterfaceMembers(ts, filename, raw);
+  const candidate = projectOxcInterfaceMembers(oxc, filename, raw);
+  assert.equal(reference.status, "accepted", JSON.stringify(reference));
+  assert.deepEqual(candidate, reference, source);
+  return reference.interfaceMembers;
+}
+
+test("an authored property keeps its complete range, owner, key and type", () => {
+  const raw = Buffer.from("interface I { readonly x?: T; }");
+  const expected = { status: "accepted", diagnostics: [], interfaceMembers: [{
+    kind: "property", owner: 10, index: 0, span: [14, 29],
+    key: { kind: "identifier", span: [23, 24], raw: "x" },
+    optional: true, readonly: true, typeSpan: [27, 28],
+  }] };
+  for (const result of [projectTypeScriptInterfaceMembers(ts, "member.ts", raw), projectOxcInterfaceMembers(oxc, "member.ts", raw)]) {
+    assert.deepEqual(result, expected);
+  }
+});
+
+test("all five member kinds preserve authored UTF-8 envelopes, keys and return types", () => {
+  const source = "\uFEFF// 🦀\r\nexport interface \\u0049<T> {\r\n" +
+    " /** doc */ readonly \\u0070?: (T),\r\n" +
+    ' "quoted\\u006b"?<U>(x: U): T;\r\n' +
+    " 0x10: string\r\n" +
+    " [ /* lead */ (Symbol.iterator) /* tail */ ](): Iterator<T>;\r\n" +
+    " <U>(x: U): T;\r\n new <U>(x: U): I<T>;\r\n readonly [key: string]: T;\r\n" +
+    " constructor(): I<T>;\r\n new?: T;\r\n missingType?;\r\n}\r\n";
+  const raw = Buffer.from(source);
+  const expected = [
+    ["property", "readonly \\u0070?: (T),", "identifier", "\\u0070", "(T)", true, true],
+    ["method", '"quoted\\u006b"?<U>(x: U): T;', "string", '"quoted\\u006b"', "T", true, false],
+    ["property", "0x10: string", "number", "0x10", "string", false, false],
+    ["method", "[ /* lead */ (Symbol.iterator) /* tail */ ](): Iterator<T>;", "computed", "(Symbol.iterator)", "Iterator<T>", false, false],
+    ["call", "<U>(x: U): T;", null, null, "T", false, false],
+    ["construct", "new <U>(x: U): I<T>;", null, null, "I<T>", false, false],
+    ["index", "readonly [key: string]: T;", null, null, "T", false, true],
+    ["method", "constructor(): I<T>;", "identifier", "constructor", "I<T>", false, false],
+    ["property", "new?: T;", "identifier", "new", "T", true, false],
+    ["property", "missingType?;", "identifier", "missingType", null, true, false],
+  ];
+  const rows = check(source);
+  assert.equal(rows.length, expected.length);
+  let end = 0;
+  for (const [index, [kind, text, keyKind, keyText, typeText, optional, readonly]] of expected.entries()) {
+    const start = raw.indexOf(text, end);
+    assert.ok(start >= end, text);
+    end = start + Buffer.byteLength(text);
+    const keyStart = keyText ? raw.indexOf(keyText, start) : null;
+    const typeStart = typeText ? start + Buffer.byteLength(text.slice(0, text.lastIndexOf(typeText))) : null;
+    assert.deepEqual(rows[index], {
+      kind, owner: raw.indexOf("\\u0049"), index, span: [start, end],
+      key: keyText ? { kind: keyKind, span: [keyStart, keyStart + Buffer.byteLength(keyText)], raw: keyText } : null,
+      optional, readonly, typeSpan: typeText ? [typeStart, typeStart + Buffer.byteLength(typeText)] : null,
+    });
+  }
+});
+
+test("overloads, merging and nested interface owners stay distinct; type literals do not leak", () => {
+  const source = "interface I { f(x: 1): T; f(x: 2): U; p: { nested: T; new(): U }; }\n" +
+    "interface I { p: string } namespace N { export interface I { local(): void; } }\n" +
+    "function outer() { interface Local { q: number } }\n" +
+    "type Unprojected = { extra: T }; class C { extra: T; }";
+  for (const extension of ["ts", "tsx", "mts", "cts", "d.ts"]) {
+    const rows = check(source, `member.${extension}`);
+    assert.deepEqual(rows.map(({ key }) => key.raw), ["f", "f", "p", "p", "local", "q"]);
+    assert.deepEqual(rows.map(({ index }) => index), [0, 1, 2, 0, 0, 0]);
+    assert.equal(new Set(rows.map(({ owner }) => owner)).size, 4);
+  }
+  assert.deepEqual(check("interface Empty {} type T = { x: number }; class C { x: number }"), []);
+  assert.equal(check("interface I { [(() => { interface Inner { x: T } return key; })()]: T }").length, 2);
+});
+
+test("written unresolved types and parser-admitted signatures do not invoke semantic checking", () => {
+  const rows = check("interface I { method(a: Missing = 1): Unknown; method(a?: T, b: U): V; [symbol]: Unknown; }" +
+    "interface I { method(): Different; }");
+  assert.equal(rows.length, 4);
+});
+
+test("malformed member grammar and broken file tails refuse every row", () => {
+  const members = [
+    "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",
+    "declare x: T;", "override x: T;", "async f(): T;", "readonly f(): T;", "readonly readonly x: T;",
+    "x: T = 1;", "f(): T {}", "[x: string = 'x']: T;", "[x: string, y: number]: T;",
+    "[x?: string]: T;", "[...x: string[]]: T;", "[readonly x: string]: T;", "[x: string];",
+    "f(...x: T[], y: U): V;", "f(...x?: T[]): V;", "f(...x: T[] = []): V;", "set value(x: T): U;",
+    "@dec x: T;", "f<T,,>(): T;",
+  ];
+  const sources = members.flatMap((member) => [
+    `interface I { good: T; ${member} }`,
+    `interface I { good: T; nested: { ${member} } }`,
+  ]);
+  sources.push("interface I { good: T } const tail = ;", "interface I { get x(): T; bad: T = 1; }");
+  for (const source of sources) {
+    for (const result of [projectTypeScriptInterfaceMembers(ts, "bad.ts", Buffer.from(source)),
+      projectOxcInterfaceMembers(oxc, "bad.ts", Buffer.from(source))]) {
+      assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.interfaceMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  for (const project of [projectTypeScriptInterfaceMembers.bind(null, ts), projectOxcInterfaceMembers.bind(null, oxc)]) {
+    for (const [name, raw] of [["bad.ts", Buffer.from([0xff])], ["bad.js", Buffer.from("interface I { good: T }")]]) {
+      assert.equal(project(name, raw).status, "native_rejected");
+      assert.deepEqual(project(name, raw).interfaceMembers, []);
+    }
+  }
+});
+
+test("valid direct interface accessors are explicit unsupported outcomes with no partial rows", () => {
+  for (const member of ["get value(): T;", "set value(x: T);"]) {
+    const raw = Buffer.from(`interface I { good: T; ${member} }`);
+    const reference = projectTypeScriptInterfaceMembers(ts, "accessor.ts", raw);
+    assert.equal(reference.status, "unsupported_member");
+    assert.deepEqual(reference.interfaceMembers, []);
+    assert.deepEqual(projectOxcInterfaceMembers(oxc, "accessor.ts", raw), reference);
+  }
+  assert.equal(check("interface I { p: { get value(): T; set value(x:T); } }").length, 1);
+});
+
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+const inventory = (sources) => hash(sources.map(({ source, raw }) => `${JSON.stringify(source)}\t${hash(raw)}\n`).join(""));
+
+test("the exact comparison catches occurrence, field, order and admission changes in each file", () => {
+  const sources = [
+    { source: "a.ts", raw: Buffer.from("interface I { readonly x?: T; f(): U; }") },
+    { source: "zero.ts", raw: Buffer.from("interface Empty {}") },
+  ];
+  const pin = inventory(sources);
+  const candidate = (source, raw) => projectOxcInterfaceMembers(oxc, source, raw);
+  const baseline = compareInterfaceMemberSources(ts, sources, pin, candidate);
+  assert.deepEqual(baseline.summary, { files: 2, exactFiles: 2, filesWithMembers: 1, members: 2, disagreements: 0,
+    byKind: { property: 1, method: 1, call: 0, construct: 0, index: 0 } });
+  const mutations = [
+    (rows) => { rows.pop(); }, (rows) => { rows.push(structuredClone(rows[0])); }, (rows) => { rows.reverse(); },
+    (rows) => { rows[0].kind = "method"; }, (rows) => { rows[0].owner++; }, (rows) => { rows[0].index++; },
+    (rows) => { rows[0].span[1]--; }, (rows) => { rows[0].key.raw = "wrong"; },
+    (rows) => { rows[0].key.span[0]++; }, (rows) => { rows[0].key.kind = "string"; },
+    (rows) => { rows[0].optional = false; }, (rows) => { rows[0].readonly = false; },
+    (rows) => { rows[0].typeSpan = null; }, (rows) => { rows[0].unexpected = true; },
+  ];
+  for (const mutate of mutations) {
+    const report = compareInterfaceMemberSources(ts, sources, pin, (source, raw) => {
+      const result = candidate(source, raw);
+      if (source === "a.ts") mutate(result.interfaceMembers);
+      return result;
+    });
+    assert.equal(report.summary.disagreements, 1);
+    assert.equal(report.summary.members, 2, "Candidate disagreement must not shrink the original denominator");
+    assert.equal(report.files[0].source, "a.ts");
+    assert.ok(report.files[0].disagreement);
+    assert.deepEqual(report.files[1].interfaceMembers, []);
+  }
+  const admission = compareInterfaceMemberSources(ts, sources, pin, () => ({ status: "native_rejected", diagnostics: [], interfaceMembers: [] }));
+  assert.equal(admission.summary.disagreements, 2);
+  assert.throws(() => compareInterfaceMemberSources(ts, sources.slice(0, 1), pin, candidate), /inventory differs/u);
+  assert.throws(() => compareInterfaceMemberSources(ts, [], pin, candidate), /No TypeScript/u);
+  assert.throws(() => compareInterfaceMemberSources(ts, [sources[0], sources[0]], pin, candidate), /Duplicate/u);
+  assert.throws(() => compareInterfaceMemberSources(ts, [...sources].reverse(), pin, candidate), /sorted/u);
+  const broken = [{ source: "broken.ts", raw: Buffer.from("interface I { x: T = 1; }") }];
+  assert.equal(compareInterfaceMemberSources(ts, broken, inventory(broken), candidate).summary.disagreements, 1,
+    "Matching refusals must not qualify an original source file");
+});
