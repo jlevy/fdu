@@ -16,6 +16,13 @@ and the paired decision rule.
 | Lean import headers | 508 original Init/Data files and 2,782 exact header records in the qualification | Timing is pending on a host with the pinned Lean toolchain. |
 | Graph export validation | 9,794,368 bytes, 16,766 records in the retained JavaScript JSON Lines export | JSON Schema structural validation took 2,367 ms and the graph integrity checker took 87.7 ms. Four paired medians. |
 
+The smaller Python pilot uses all four `crates/fdu-py/python` sources at
+`f400fc843e329301ba5c3e252a4afa2762ec5427` and the 269 Metabrowser Python sources under
+`src` at `0047ed0abd7037421d2295b3165a7b24de5b912f`. The inventory qualifier identifies
+both original sets. The FDU block precedes the Metabrowser block, with paths sorted
+within each block. The full declaration benchmark uses the broader FDU inventory in the
+matrix.
+
 The Python worker used preloaded source and timed startup, framing, projection and
 shutdown.
 Its CPython reference includes the AST and tokenizer work needed to recover the

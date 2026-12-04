@@ -111,12 +111,17 @@ def benchmark(lean, scanner, fdu_commit, work, rounds):
             options = dict(env)
             if single_schedule:
                 options["FDU_LEAN_BENCHMARK_SINGLE_SCHEDULE"] = "1"
-            subprocess.run(
-                [scanner, "--ignored", "--exact", SCANNER_TEST],
+            result = subprocess.run(
+                [scanner, "--ignored", "--exact", SCANNER_TEST, "--nocapture"],
                 env=options,
                 check=True,
                 timeout=60,
-                stdout=subprocess.DEVNULL,
+                capture_output=True,
+            )
+            observed_mode = b"fdu Lean header benchmark: one observing replay"
+            require(
+                (observed_mode in result.stdout.splitlines()) == single_schedule,
+                "Test binary did not acknowledge the requested replay mode",
             )
             return replay.read_bytes()
 
@@ -164,7 +169,7 @@ def benchmark(lean, scanner, fdu_commit, work, rounds):
         "schema": 1,
         "source_manifest_sha256": CORPUS_DIGEST,
         "source_commit": fixture["lean_commit"],
-        "fdu_build_commit": fdu_commit,
+        "caller_attested_fdu_build_commit": fdu_commit,
         "python": platform.python_version(),
         "files": len(sources),
         "bytes": sum(map(len, sources.values())),
