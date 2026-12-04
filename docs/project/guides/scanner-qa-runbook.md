@@ -447,6 +447,33 @@ Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
 
+#### TypeScript Heritage References
+
+The TypeScript compiler and Oxc compare each written `extends` and `implements`
+reference on a named class declaration or interface.
+Records carry the declaring identifier’s byte anchor, the relationship kind, the
+authored reference shape and range, and the ranges of its top-level type arguments.
+The comparison includes nested declaration owners.
+An anonymous class or class expression contributes an exclusion count for its
+references. An expression in an admitted `extends` clause is preserved as written.
+Resolving it to a declaration requires separate binding evidence.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_heritage.mjs
+node explorations/code-structure/compare_typescript_heritage.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-heritage.json"
+```
+
+Hosted checks cover 693 references in 400 original files from tbd, Radix, TypeScript,
+and VS Code. The total is 106 class extensions, three implementations, and 584 interface
+extensions, with 27 type arguments across 19 references.
+Every original reference in these inventories uses an identifier.
+The held-out TSX and refusal cases exercise qualified names, expressions, Unicode
+ranges, anonymous or expression carriers, and malformed clauses.
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled

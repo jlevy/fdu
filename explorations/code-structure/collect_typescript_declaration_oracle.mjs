@@ -404,6 +404,175 @@ export function projectParameterProperties(ts, filename, raw) {
   return { status: "accepted", diagnostics: [], parameterProperties };
 }
 
+// Both ASTs supply UTF-16 positions independently. This only converts the coordinates
+// and attaches the original spelling before the records are compared.
+export function materializeHeritage(source, occurrences) {
+  const positions = new Set();
+  for (const { start, end, owner, reference, typeArguments } of occurrences) {
+    positions.add(start);
+    positions.add(end);
+    positions.add(owner);
+    for (const range of [reference, ...typeArguments]) {
+      positions.add(range.start);
+      positions.add(range.end);
+    }
+  }
+  const offsets = utf8OffsetMap(source, positions);
+  const spelling = ({ start, end }) => ({
+    start: offsets.get(start), end: offsets.get(end), text: source.slice(start, end),
+  });
+  return occurrences.map(({ kind, start, end, owner, reference, typeArguments }) => ({
+    kind, start: offsets.get(start), end: offsets.get(end), owner: offsets.get(owner),
+    reference: { shape: reference.shape, ...spelling(reference) },
+    typeArguments: typeArguments.map(spelling),
+  })).sort((left, right) => left.start - right.start || left.end - right.end);
+}
+
+function heritageReferenceShape(ts, expression) {
+  if (ts.isIdentifier(expression)) return "identifier";
+  while (ts.isPropertyAccessExpression(expression) && !expression.questionDotToken && ts.isIdentifier(expression.name)) {
+    expression = expression.expression;
+    if (ts.isIdentifier(expression)) return "qualified_name";
+  }
+  return "expression";
+}
+
+// The parse diagnostics omit context checks made by getSuperContainer and
+// getNewTargetContainer in TypeScript 5.9.3. Inspect the lexical syntax directly
+// so diagnostic-suppression comments cannot admit an invalid reference.
+function typescriptHeritageContext(ts, occurrence, usage) {
+  let arrow = false;
+  let parameterDecorator = false;
+  for (let child = occurrence, frame = occurrence.parent; frame; child = frame, frame = frame.parent) {
+    const { node } = frame;
+    const entered = child.node;
+    if (ts.isParameter(node) && ts.isDecorator(entered)) parameterDecorator = true;
+    if (ts.isArrowFunction(node)) {
+      arrow = true;
+      continue;
+    }
+    if (usage === "new.target" && (ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node))) return false;
+    if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return usage === "new.target";
+    const constructor = ts.isConstructorDeclaration(node);
+    const method = constructor || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+    const initializer = ts.isClassStaticBlockDeclaration(node) || (ts.isPropertyDeclaration(node) && entered === node.initializer);
+    if (method && entered !== node.body && !node.parameters.includes(entered)) continue;
+    if (method && parameterDecorator && entered !== node.body) {
+      parameterDecorator = false;
+      continue;
+    }
+    if (!method && !initializer) continue;
+    if (usage === "new.target") return constructor;
+    const owner = frame.parent.node;
+    if (ts.isObjectLiteralExpression(owner)) return usage === "super property";
+    const derived = owner.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
+    if (!derived || (constructor && entered !== node.body)) return false;
+    return usage === "super property" || (constructor && !arrow);
+  }
+  return false;
+}
+
+function typescriptHeritageUsage(ts, sourceFile, frame) {
+  const { node, parent } = frame;
+  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword) {
+    return node.name.getText(sourceFile) === "target" ? "new.target" : "invalid new meta-property";
+  }
+  if (node.kind !== ts.SyntaxKind.SuperKeyword) return null;
+  const access = parent.node;
+  if (access.expression === node && !access.questionDotToken) {
+    if (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) return "super property";
+    if (ts.isCallExpression(access)) return "super call";
+  }
+  return "bare super";
+}
+
+function validHeritagePrivateName(ts, occurrence, classPrivateNames) {
+  const { node, parent } = occurrence;
+  const use = parent.node;
+  const access = ts.isPropertyAccessExpression(use) && use.name === node;
+  const brandCheck = ts.isBinaryExpression(use) && use.left === node && use.operatorToken.kind === ts.SyntaxKind.InKeyword;
+  if (!access && !brandCheck) return true;
+  if (access && use.expression.kind === ts.SyntaxKind.SuperKeyword) return false;
+
+  // A class's members can see its private names. The class's own heritage and
+  // decorators inherit only the surrounding private-name environments.
+  for (let child = occurrence, frame = parent; frame; child = frame, frame = frame.parent) {
+    const names = classPrivateNames.get(frame.node);
+    if (names?.has(node.text) && frame.node.members.includes(child.node)) return true;
+  }
+  return false;
+}
+
+/** Inspect written TypeScript heritage without resolving names or checking types. */
+export function projectHeritage(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  const refused = (diagnostics) => ({ status: "native_rejected", diagnostics, heritage: [], excluded: {} });
+  if (diagnostics.length) return refused(diagnostics);
+  const reject = (message) => refused([{ message }]);
+  if (sourceFile.scriptKind !== ts.ScriptKind.TS && sourceFile.scriptKind !== ts.ScriptKind.TSX) {
+    return reject("Heritage projection requires TypeScript");
+  }
+  const excluded = { classExpression: 0, anonymousClass: 0 };
+  const range = (node) => ({ start: node.getStart(sourceFile), end: node.end });
+  const pending = [{ node: sourceFile, insideHeritage: false }];
+  const occurrences = [];
+  const classPrivateNames = new WeakMap();
+  while (pending.length) {
+    const frame = pending.pop();
+    const { node, insideHeritage } = frame;
+    const usage = insideHeritage && typescriptHeritageUsage(ts, sourceFile, frame);
+    if (usage && (usage === "bare super" || usage === "invalid new meta-property" || !typescriptHeritageContext(ts, frame, usage))) {
+      return reject(`Invalid ${usage} context in heritage`);
+    }
+    if (insideHeritage && ts.isPrivateIdentifier(node) && !validHeritagePrivateName(ts, frame, classPrivateNames)) {
+      return reject("Invalid private-name context in heritage");
+    }
+    if (insideHeritage && node.typeArguments && (!node.typeArguments.length || node.typeArguments.hasTrailingComma)) {
+      return reject("Malformed heritage type argument list");
+    }
+    const isInterface = ts.isInterfaceDeclaration(node);
+    const isClass = ts.isClassDeclaration(node) || ts.isClassExpression(node);
+    if (isClass) {
+      const names = node.members.filter((member) => member.name && ts.isPrivateIdentifier(member.name));
+      if (names.length) classPrivateNames.set(node, new Set(names.map(({ name }) => name.text)));
+    }
+    if (isInterface || isClass) {
+      const unprojected = ts.isClassExpression(node) ? "classExpression" : node.name ? null : "anonymousClass";
+      let sawExtends = false;
+      let sawImplements = false;
+      for (const clause of node.heritageClauses ?? []) {
+        const isExtends = clause.token === ts.SyntaxKind.ExtendsKeyword;
+        if (!clause.types.length || clause.types.hasTrailingComma) return reject("Malformed heritage clause list");
+        if (isExtends) {
+          if (sawExtends || sawImplements || (!isInterface && clause.types.length !== 1)) {
+            return reject("Invalid extends clause order or arity");
+          }
+          sawExtends = true;
+        } else {
+          if (isInterface || sawImplements) return reject("Invalid implements clause");
+          sawImplements = true;
+        }
+        const kind = isInterface ? "interface_extends" : isExtends ? "class_extends" : "class_implements";
+        for (const target of clause.types) {
+          const shape = heritageReferenceShape(ts, target.expression);
+          if (shape === "expression" && kind !== "class_extends") return reject("Type heritage requires a written name");
+          if (unprojected) {
+            excluded[unprojected]++;
+            continue;
+          }
+          occurrences.push({
+            kind, ...range(target), owner: node.name.getStart(sourceFile),
+            reference: { shape, ...range(target.expression) }, typeArguments: (target.typeArguments ?? []).map(range),
+          });
+        }
+      }
+    }
+    const childIsInHeritage = insideHeritage || ts.isHeritageClause(node);
+    ts.forEachChild(node, (child) => { pending.push({ node: child, parent: frame, insideHeritage: childIsInHeritage }); });
+  }
+  return { status: "accepted", diagnostics: [], heritage: materializeHeritage(source, occurrences), excluded };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [packageDirectory, ...files] = process.argv.slice(2);
   assert.ok(files.length, "Usage: node collect_typescript_declaration_oracle.mjs TYPESCRIPT_DIR SOURCE_FILE [SOURCE_FILE ...]");
