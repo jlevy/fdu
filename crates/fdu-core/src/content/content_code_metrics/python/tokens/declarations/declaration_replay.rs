@@ -13,14 +13,14 @@ fn replay(
     let mut injected = false;
     let sink = TokenSink::with_layout(|token: Token<'_>| {
         if !injected && lose_at.is_some_and(|offset| token.span.start >= offset) {
-            proof.observe(Token {
+            proof.observe(&Token {
                 context: Context::Code,
                 span: token.span.start..token.span.start,
                 kind: Kind::ContextLost,
             });
             injected = true;
         }
-        proof.observe(token);
+        proof.observe(&token);
     });
     let mut machine = CodeMachine::new("python", window, sink).expect("Python observer");
     let mut control = CodeMachine::new("python", window, EmptySink).expect("Python counter");
@@ -88,19 +88,16 @@ fn original_byte_spans_survive_bom_and_each_physical_line_ending() {
     for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
         for marker in [b"".as_slice(), UTF8_BOM] {
             let mut source = marker.to_vec();
+            let mut offsets = vec![source.len()];
             for &byte in canonical {
                 if byte == b'\n' {
                     source.extend_from_slice(ending);
                 } else {
                     source.push(byte);
                 }
+                offsets.push(source.len());
             }
-            let offset = |position: usize| {
-                marker.len()
-                    + position
-                    + canonical[..position].iter().filter(|&&byte| byte == b'\n').count()
-                        * (ending.len() - 1)
-            };
+            let offset = |position: usize| offsets[position];
             let wanted: Vec<_> = expected("layout")
                 .into_iter()
                 .map(|mut record| {
@@ -142,14 +139,16 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
     ] {
         let (records, stop) = replay(source.as_bytes(), 1, 1, Limits::default(), None);
         assert!(stop.is_some(), "{source}");
-        assert!(records.is_empty(), "{source}: {records:?}");
+        assert_eq!(records, [], "{source}");
     }
 }
 
 #[test]
 fn unverified_input_and_explicit_loss_keep_no_unfinished_containment() {
     let cases = [
-        (include_bytes!("../../../../../../../../explorations/code-structure/fixtures/bounds/missing-closer.py.in").as_slice(), Stop::ContextLost),
+        // The consumer stops at `def` inside the still-open grouping, before the
+        // lexer's EOF ContextLost. The latter is independently tested by #284.
+        (include_bytes!("../../../../../../../../explorations/code-structure/fixtures/bounds/missing-closer.py.in").as_slice(), Stop::UnverifiedInput),
         (include_bytes!("../../../../../../../../explorations/code-structure/fixtures/bounds/verified-dedent.py.in").as_slice(), Stop::UnverifiedInput),
     ];
     for (source, reason) in cases {
@@ -177,6 +176,11 @@ fn protective_caps_and_incomplete_names_do_not_become_complete_entities() {
         (large.as_str(), Limits { header_bytes: 32, ..Limits::default() }, Stop::HeaderCap),
         (nested, Limits { scopes: 1, ..Limits::default() }, Stop::ScopeCap),
         (nested, Limits { declarations: 1, ..Limits::default() }, Stop::DeclarationCap),
+        (
+            "def before(): pass\nvalue = ((1))\nclass After: pass\n",
+            Limits { scopes: 1, ..Limits::default() },
+            Stop::GroupingCap,
+        ),
     ];
     for (source, limits, reason) in cases {
         let (records, stop) = replay(source.as_bytes(), 1, 1, limits, None);
@@ -189,5 +193,5 @@ fn protective_caps_and_incomplete_names_do_not_become_complete_entities() {
     let source = format!("class {}: pass\nclass After: pass\n", "x".repeat(257));
     let (records, stop) = replay(source.as_bytes(), 1, 1, Limits::default(), None);
     assert_eq!(stop, Some(Stop::IncompleteName));
-    assert!(records.is_empty());
+    assert_eq!(records, []);
 }

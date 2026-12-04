@@ -151,6 +151,37 @@ struct Stored {
     closed: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Statement {
+    Start,
+    Async(usize),
+    Other,
+}
+
+#[derive(Clone, Copy)]
+enum Colon {
+    Missing,
+    Last,
+    Followed,
+}
+
+enum SuiteHeader {
+    None,
+    Hard(Colon),
+    Soft(Colon),
+}
+
+enum PendingBody {
+    Header(usize),
+    Inline(usize),
+}
+
+enum IndentExpectation {
+    None,
+    Block,
+    Declaration(usize),
+}
+
 /// Keeps no source or literal text. Scope entries include non-entity suites, so an
 /// `if` or `match` does not replace the immediate enclosing class/function owner.
 struct Proof {
@@ -158,15 +189,11 @@ struct Proof {
     records: Vec<Stored>,
     scopes: Vec<Option<usize>>,
     header: Option<Header>,
-    async_start: Option<usize>,
-    pending_body: Option<(usize, bool)>,
-    expected_indent: Option<Option<usize>>,
-    at_start: bool,
-    compound: bool,
-    soft_compound: bool,
+    statement: Statement,
+    pending_body: Option<PendingBody>,
+    expected_indent: IndentExpectation,
+    suite_header: SuiteHeader,
     groups: usize,
-    colon: bool,
-    after_colon: bool,
     last_end: usize,
     stop: Option<Stop>,
     ended: bool,
@@ -179,22 +206,18 @@ impl Proof {
             records: Vec::new(),
             scopes: Vec::new(),
             header: None,
-            async_start: None,
+            statement: Statement::Start,
             pending_body: None,
-            expected_indent: None,
-            at_start: true,
-            compound: false,
-            soft_compound: false,
+            expected_indent: IndentExpectation::None,
+            suite_header: SuiteHeader::None,
             groups: 0,
-            colon: false,
-            after_colon: false,
             last_end: 0,
             stop: None,
             ended: false,
         }
     }
 
-    fn observe(&mut self, token: Token<'_>) {
+    fn observe(&mut self, token: &Token<'_>) {
         if self.stop.is_some() {
             return;
         }
@@ -207,7 +230,7 @@ impl Proof {
         }
     }
 
-    fn accept(&mut self, token: Token<'_>) -> Result<(), Stop> {
+    fn accept(&mut self, token: &Token<'_>) -> Result<(), Stop> {
         if matches!(token.kind, Kind::ContextLost) {
             return Err(Stop::ContextLost);
         }
@@ -222,7 +245,7 @@ impl Proof {
         if matches!(token.kind, Kind::Continuation) {
             return Ok(());
         }
-        if self.expected_indent.is_some() {
+        if !matches!(self.expected_indent, IndentExpectation::None) {
             return Err(Stop::UnverifiedInput);
         }
         self.last_end = token.span.end;
@@ -233,7 +256,7 @@ impl Proof {
             return Err(Stop::IncompleteName);
         }
         if let Some(mut header) = self.header.take() {
-            if header.accept(&token)? {
+            if header.accept(token)? {
                 if self.records.len() == self.limits.declarations {
                     return Err(Stop::DeclarationCap);
                 }
@@ -256,47 +279,52 @@ impl Proof {
                     },
                     closed: false,
                 });
-                self.pending_body = Some((index, false));
+                self.pending_body = Some(PendingBody::Header(index));
             } else {
                 self.header = Some(header);
             }
             return Ok(());
         }
-        if let Some((_, inline)) = &mut self.pending_body {
-            *inline = true;
+        if let Some(PendingBody::Header(index)) = self.pending_body {
+            self.pending_body = Some(PendingBody::Inline(index));
         }
         let name = if let Kind::Name(Some(name)) = token.kind { Some(name) } else { None };
-        let async_start = self.async_start.take();
-        if let Some(start) = async_start {
-            if name == Some("def") {
+        match std::mem::replace(&mut self.statement, Statement::Other) {
+            Statement::Async(start) if name == Some("def") => {
                 self.begin_header(DeclarationKind::AsyncFunction, start);
                 return Ok(());
             }
-            self.compound = matches!(name, Some("for" | "with"));
-        }
-        if self.at_start {
-            self.at_start = false;
-            match name {
+            Statement::Async(_) => {
+                self.suite_header = if matches!(name, Some("for" | "with")) {
+                    SuiteHeader::Hard(Colon::Missing)
+                } else {
+                    SuiteHeader::None
+                };
+            }
+            Statement::Start => match name {
                 Some("class") => self.begin_header(DeclarationKind::Class, token.span.start),
                 Some("def") => self.begin_header(DeclarationKind::Function, token.span.start),
-                Some("async") => self.async_start = Some(token.span.start),
+                Some("async") => self.statement = Statement::Async(token.span.start),
                 Some(
                     "if" | "elif" | "else" | "while" | "for" | "try" | "except" | "finally"
                     | "with",
-                ) => self.compound = true,
+                ) => self.suite_header = SuiteHeader::Hard(Colon::Missing),
                 Some("match" | "case") => {
-                    self.compound = true;
-                    self.soft_compound = true;
+                    self.suite_header = SuiteHeader::Soft(Colon::Missing);
                 }
                 _ => {}
+            },
+            Statement::Other if matches!(name, Some("class" | "def")) => {
+                // Compound declarations cannot start after `;`, inside an expression,
+                // or in a single-line suite. Never reset solely on a keyword spelling.
+                return Err(Stop::UnverifiedInput);
             }
-        } else if matches!(name, Some("class" | "def")) {
-            // Compound declarations cannot start after `;`, inside an expression,
-            // or in a single-line suite. Never reset solely on a keyword spelling.
-            return Err(Stop::UnverifiedInput);
+            Statement::Other => {}
         }
-        if self.colon {
-            self.after_colon = true;
+        if let SuiteHeader::Hard(colon) | SuiteHeader::Soft(colon) = &mut self.suite_header
+            && matches!(colon, Colon::Last)
+        {
+            *colon = Colon::Followed;
         }
         if let Kind::Operator(operator) = &token.kind {
             match operator.as_bytes() {
@@ -309,9 +337,12 @@ impl Proof {
                 b")" | b"]" | b"}" => {
                     self.groups = self.groups.checked_sub(1).ok_or(Stop::UnverifiedInput)?;
                 }
-                b":" if self.compound && self.groups == 0 => {
-                    self.colon = true;
-                    self.after_colon = false;
+                b":" if self.groups == 0 => {
+                    if let SuiteHeader::Hard(colon) | SuiteHeader::Soft(colon) =
+                        &mut self.suite_header
+                    {
+                        *colon = Colon::Last;
+                    }
                 }
                 _ => {}
             }
@@ -333,38 +364,42 @@ impl Proof {
         match kind {
             LayoutKind::NonLogicalNewline => {}
             LayoutKind::Newline => {
-                if self.header.is_some() || self.async_start.is_some() || self.groups != 0 {
+                if self.header.is_some()
+                    || matches!(self.statement, Statement::Async(_))
+                    || self.groups != 0
+                {
                     return Err(Stop::UnsupportedHeader);
                 }
-                if let Some((index, inline)) = self.pending_body.take() {
-                    if inline {
-                        self.close(index);
-                    } else {
-                        self.expected_indent = Some(Some(index));
+                match self.pending_body.take() {
+                    Some(PendingBody::Inline(index)) => self.close(index),
+                    Some(PendingBody::Header(index)) => {
+                        self.expected_indent = IndentExpectation::Declaration(index);
                     }
-                } else if self.compound {
-                    if !self.colon && !self.soft_compound {
-                        return Err(Stop::UnverifiedInput);
-                    }
-                    if self.colon && !self.after_colon {
-                        self.expected_indent = Some(None);
-                    }
+                    None => match self.suite_header {
+                        SuiteHeader::Hard(Colon::Missing) => return Err(Stop::UnverifiedInput),
+                        SuiteHeader::Hard(Colon::Last) | SuiteHeader::Soft(Colon::Last) => {
+                            self.expected_indent = IndentExpectation::Block;
+                        }
+                        _ => {}
+                    },
                 }
-                self.at_start = true;
-                self.compound = false;
-                self.soft_compound = false;
-                self.colon = false;
-                self.after_colon = false;
+                self.statement = Statement::Start;
+                self.suite_header = SuiteHeader::None;
             }
             LayoutKind::Indent => {
-                let owner = self.expected_indent.take().ok_or(Stop::UnverifiedInput)?;
+                let owner =
+                    match std::mem::replace(&mut self.expected_indent, IndentExpectation::None) {
+                        IndentExpectation::None => return Err(Stop::UnverifiedInput),
+                        IndentExpectation::Block => None,
+                        IndentExpectation::Declaration(index) => Some(index),
+                    };
                 if self.scopes.len() == self.limits.scopes {
                     return Err(Stop::ScopeCap);
                 }
                 self.scopes.push(owner);
             }
             LayoutKind::Dedent => {
-                if self.expected_indent.is_some() {
+                if !matches!(self.expected_indent, IndentExpectation::None) {
                     return Err(Stop::UnverifiedInput);
                 }
                 if let Some(index) = self.scopes.pop().ok_or(Stop::UnverifiedInput)? {
@@ -372,7 +407,7 @@ impl Proof {
                 }
             }
             LayoutKind::End => {
-                if self.expected_indent.is_some()
+                if !matches!(self.expected_indent, IndentExpectation::None)
                     || !self.scopes.is_empty()
                     || self.header.is_some()
                 {
@@ -405,4 +440,4 @@ impl Proof {
 }
 
 #[cfg(test)]
-mod tests;
+mod declaration_replay;
