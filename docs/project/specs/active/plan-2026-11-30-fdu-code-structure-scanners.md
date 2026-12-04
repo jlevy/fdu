@@ -1973,7 +1973,7 @@ complete expression without evaluating its attributes or type arguments.
 Calls, operators, and receivers with an intermediate subscription stay unqualified.
 Resolved graph targets still require a source model that can prove the declaration or
 import behind the root and its members.
-[Python binding QA](../../guides/scanner-qa-runbook.md#python)
+[Python binding QA](../../guides/scanner-qa-runbook.md#python-class-base-binding-evidence)
 
 #### Native Parser Resource Limits
 
