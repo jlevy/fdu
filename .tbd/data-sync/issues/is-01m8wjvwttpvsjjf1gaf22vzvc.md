@@ -3,9 +3,9 @@ type: is
 id: is-01m8wjvwttpvsjjf1gaf22vzvc
 title: "PR #229 E5: Resolve Rust imports using library names and dependency aliases"
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -15,9 +15,14 @@ dependencies:
 parent_id: is-01m8qbdg4t3baejwn1a0g76sem
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-02T23:54:02.458Z
-updated_at: 2026-12-04T12:24:35.383Z
+updated_at: 2026-12-04T12:36:49.127Z
 started_at: 2026-12-04T12:02:49.919Z
+closed_at: 2026-12-04T12:36:49.126Z
+close_reason: "Reviewed bounded Rust dependency-name design and compiler oracle are complete in PR #317 at 90aae4e1, with all hosted checks green. Production resolver and target completeness replay remain under fdu-qkpq."
+resolution: null
+duplicate_of: null
 ---
 Track independent Astra finding E5. Evidence and proposed fix: https://github.com/jlevy/fdu/pull/229#issuecomment-7362479480.
 
