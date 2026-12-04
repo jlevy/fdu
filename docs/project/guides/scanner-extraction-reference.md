@@ -133,9 +133,33 @@ Each parameter keeps its written name, byte range and one of the five Python par
 roles. Annotations, defaults and the return annotation carry the expression range
 reported by the parser.
 The comparison matches these facts against CPython 3.12.13 on 12,016 signatures across
-629 original files.
-Type parameter lists, lambdas, inferred types and resolved references
-have separate qualification work.
+629 original files. Lambdas, inferred types and resolved references have separate
+qualification work.
+
+### Python Type Parameter Declarations
+
+The Python 3.12 candidate separately projects PEP 695 type parameters on written
+`class`, `def`, `async def` and `type` declarations.
+Each ordered record contains
+`[owner_kind, owner_start, index, kind, name, name_span, bound_span, constraints_span,
+constraint_element_spans]`. The owner starts at its defining keyword, including `async`;
+the zero-based index is its position in that owner’s type parameter list.
+Kinds are `type_var`, `type_var_tuple` and `param_spec`.
+
+Names retain their original spelling and UTF-8 byte range, even when CPython normalizes
+the identifier with NFKC. A bound carries its expression range.
+Constraints carry both the tuple expression range and ordered element expression ranges;
+a parenthesized single bound remains a bound.
+Absent bounds and constraint tuples are `null`, and absent constraint elements are an
+empty list. These are parser-reported original byte ranges, not inferred types or
+resolved names.
+
+Python 3.13 type parameter defaults are refused.
+The comparison matches 118 declarations across five original CPython 3.12.13 files,
+including all three parameter kinds and all four owner forms.
+The ordinary declaration and function-signature projections keep their existing shapes.
+This separate projection does not change the production reader or framed worker
+protocol.
 
 ### Rust
 
