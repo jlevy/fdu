@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_corpus import entries, identity, native, read_blob, write_text_atomic
 
 
-def native_imports(source, filename):
+def native_syntax_records(source, filename, projection):
     try:
         tree = ast.parse(source, filename=filename)
         encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
@@ -35,18 +35,44 @@ def native_imports(source, filename):
     if starts and source.startswith(codecs.BOM_UTF8):
         starts[0] += len(codecs.BOM_UTF8)
 
+    declaration_names = {}
+    if projection == "attributes":
+        declarations, error, count = native(source, filename)
+        if error is not None:
+            return None, error, count
+        declaration_names = {row[3]: (row[0], row[1]) for row in declarations}
+
     def start(node):
         return starts[node.lineno - 1] + node.col_offset
 
     def end(node):
         return starts[node.end_lineno - 1] + node.end_col_offset
 
+    def span(node):
+        return [start(node), end(node)]
+
     records = []
 
     def walk(node, parent=None):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             parent = start(node)
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if projection == "attributes":
+                kind, name = declaration_names[parent]
+                first = node.body[0]
+                docstring = None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    begin, finish = span(first.value)
+                    docstring = [begin, finish, source[begin:finish].decode("utf-8")]
+                decorators = [span(decorator) for decorator in node.decorator_list]
+                bases = (
+                    [span(base) for base in node.bases] if isinstance(node, ast.ClassDef) else []
+                )
+                records.append([kind, name, parent, docstring, decorators, bases])
+        if projection == "imports" and isinstance(node, (ast.Import, ast.ImportFrom)):
             is_from = isinstance(node, ast.ImportFrom)
             aliases = [[name.name, name.asname, start(name), end(name)] for name in node.names]
             records.append(
@@ -64,15 +90,14 @@ def native_imports(source, filename):
             walk(child, parent)
 
     walk(tree)
-    records.sort(key=lambda row: row[4])
+    records.sort(key=lambda row: row[4] if projection == "imports" else row[2])
     return records, None, len(records)
 
 
 def compare(binary, source, expected, error, projection):
-    imports = projection == "imports"
-    mode = ["--imports"] if imports else []
+    mode = [] if projection == "declarations" else [f"--{projection}"]
     result = subprocess.run(
-        [binary, *mode, "--stdin"], input=source, capture_output=True, check=False
+        [binary, *mode, "--stdin"], input=source, capture_output=True, check=False, timeout=30
     )
     if result.returncode == 2:
         if result.stdout:
@@ -85,8 +110,9 @@ def compare(binary, source, expected, error, projection):
         }
     result.check_returncode()
     observed = json.loads(result.stdout)
+    width = {"attributes": 6, "imports": 7, "declarations": 8}[projection]
     if not isinstance(observed, list) or any(
-        not isinstance(row, list) or len(row) != (7 if imports else 8) for row in observed
+        not isinstance(row, list) or len(row) != width for row in observed
     ):
         raise ValueError(f"candidate must return a {projection} record array")
     if error is not None:
@@ -95,7 +121,11 @@ def compare(binary, source, expected, error, projection):
     expected_rows = [list(row) for row in expected]
 
     def key(row):
-        return (row[0], row[4], row[5]) if imports else identity(row)
+        if projection == "imports":
+            return row[0], row[4], row[5]
+        if projection == "attributes":
+            return row[0], row[1], row[2]
+        return identity(row)
 
     wanted = {key(row): row for row in expected_rows}
     if len(wanted) != len(expected_rows):
@@ -131,7 +161,9 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--source-manifest-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--projection", choices=["declarations", "imports"], default="declarations")
+    parser.add_argument(
+        "--projection", choices=["declarations", "imports", "attributes"], default="declarations"
+    )
     parser.add_argument("directories", nargs="+")
     args = parser.parse_args()
     if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
@@ -152,7 +184,7 @@ def main():
         parser.error(f"source inventory does not match the registered digest: {inventory}")
 
     totals = Counter()
-    oracle = native_imports if args.projection == "imports" else native
+    attribute_counts = Counter()
     with subprocess.Popen(
         ["git", "-C", str(args.repo), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -160,13 +192,28 @@ def main():
     ) as git:
         for record in records:
             source = read_blob(git, record["git_blob"])
-            expected, error, native_count = oracle(source, record["path"])
+            if args.projection == "declarations":
+                expected, error, native_count = native(source, record["path"])
+            else:
+                expected, error, native_count = native_syntax_records(
+                    source, record["path"], args.projection
+                )
             outcome = compare(binary, source, expected, error, args.projection)
             record.update(bytes=len(source), sha256=hashlib.sha256(source).hexdigest(), **outcome)
             totals["files"] += 1
             totals[record["status"] + "_files"] += 1
             totals["native_records"] += native_count or 0
             totals["exact_records"] += outcome.get("matched", 0)
+            if args.projection == "attributes" and expected is not None:
+                counts = {
+                    "docstrings": sum(
+                        docstring is not None for _, _, _, docstring, _, _ in expected
+                    ),
+                    "decorators": sum(len(decorators) for _, _, _, _, decorators, _ in expected),
+                    "positional_bases": sum(len(bases) for _, _, _, _, _, bases in expected),
+                }
+                record["native_attribute_counts"] = counts
+                attribute_counts.update(counts)
         git.stdin.close()
         if git.wait() != 0:
             raise RuntimeError("Git source read failed")
@@ -180,6 +227,8 @@ def main():
         "summary": totals,
         "files": records,
     }
+    if args.projection == "attributes":
+        receipt["native_attribute_counts"] = attribute_counts
     write_text_atomic(
         args.output, json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
     )

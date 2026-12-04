@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync, readdirSync } from "node:fs";
-import { extname, relative, resolve, sep } from "node:path";
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
-import { loadTypeScript, projectDeclarations, projectImports } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectDeclarations, projectEntities, projectImports } from "./collect_typescript_declaration_oracle.mjs";
 import { difference } from "./native-frontends/record-comparison.mjs";
 
 const [packageDirectory, binary, corpusRoot, language, output, ...extraArguments] = process.argv.slice(2);
@@ -28,6 +29,7 @@ const { values: options } = parseArgs({
     "native-probe": { type: "boolean" },
     "source-manifest-sha256": { type: "string" },
     "imports-oracle": { type: "string" },
+    "authored-entities": { type: "boolean" },
   },
 });
 const typescript = options["typescript-oracle"] === undefined
@@ -35,6 +37,8 @@ const typescript = options["typescript-oracle"] === undefined
 assert.ok(!options["native-probe"] || typescript, "Native probe comparison requires --typescript-oracle");
 assert.ok(options["imports-oracle"] === undefined || options["native-probe"],
   "Import comparison requires --native-probe");
+assert.ok(!options["authored-entities"] || options["native-probe"],
+  "Authored entity comparison requires --native-probe");
 const explicitJsx = options["native-probe"] && language === "javascript" ? "jsx" : undefined;
 const importOracle = options["imports-oracle"] === undefined ? null
   : JSON.parse(readFileSync(options["imports-oracle"], "utf8"));
@@ -151,10 +155,25 @@ function probe(path, bytes) {
   };
 }
 
-function nativeProbe(source, raw) {
-  const result = spawnSync(resolve(binary), ["--stdin", source], {
-    input: raw, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
-  });
+function nativeProbe(source, raw, mode = []) {
+  // Feed a private copy of the oracle bytes through a descriptor. A pipe can hang
+  // while closing stdin on macOS even after Node has sent the entire input.
+  const scratch = mkdtempSync(join(tmpdir(), "fdu-native-source-"));
+  let result;
+  try {
+    const inputPath = join(scratch, "source");
+    writeFileAtomicSync(inputPath, raw);
+    const input = openSync(inputPath, "r");
+    try {
+      result = spawnSync(resolve(binary), [...mode, "--stdin", source], {
+        stdio: [input, "pipe", "pipe"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 30_000,
+      });
+    } finally {
+      closeSync(input);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true });
+  }
   if (result.error) throw result.error;
   if (result.status === 2) {
     assert.equal(result.stdout, "", `${source}: refused probe emitted facts`);
@@ -162,11 +181,16 @@ function nativeProbe(source, raw) {
       complete: false,
       stop: { offset: 0, reason: "native probe refused source" },
       diagnostic: result.stderr.trim(),
-      declarations: [], templateRaw: [], imports: [],
+      declarations: [], templateRaw: [], imports: [], entities: [],
     };
   }
   assert.equal(result.status, 0, `${source}: ${result.stderr || result.signal}`);
-  const { declarations, templateRaw, imports } = JSON.parse(result.stdout);
+  const payload = JSON.parse(result.stdout);
+  if (mode.length) {
+    assert.ok(Array.isArray(payload.entities), `${source}: missing authored entity facts`);
+    return { complete: true, stop: null, entities: payload.entities };
+  }
+  const { declarations, templateRaw, imports } = payload;
   assert.ok(Array.isArray(declarations) && Array.isArray(templateRaw), `${source}: missing probe facts`);
   assert.ok(!importOracle || Array.isArray(imports), `${source}: missing probe import projection`);
   return { complete: true, stop: null, declarations, templateRaw, imports };
@@ -207,6 +231,8 @@ const summary = {
 };
 const importTotals = importOracle ? factSummary() : undefined;
 const importCrossCheck = importOracle ? { matchedFiles: 0, matchedImports: 0 } : undefined;
+const entityTotals = options["authored-entities"] ? factSummary() : undefined;
+const entityKinds = options["authored-entities"] ? Object.create(null) : undefined;
 const crossCheck = typescript ? {
   oracle: { name: "typescript", version: typescript.version, diagnostics: "syntactic" },
   matchedFiles: 0, matchedDeclarations: 0, rejectedFiles: 0, differingFiles: 0,
@@ -244,6 +270,18 @@ for (const path of files) {
   if (second?.status === "native_rejected") {
     crossCheck.rejectedFiles++;
     result.declarationCrossCheck = second;
+  }
+  if (entityTotals) {
+    const expected = projectEntities(typescript, source, raw);
+    const actual = nativeProbe(source, raw, ["--entities"]);
+    if (expected.status === "accepted") {
+      result.authoredEntities = difference(expected.entities, actual.entities, bytes, true);
+      accumulate(entityTotals, result.authoredEntities, actual.complete);
+      for (const { kind } of expected.entities) entityKinds[kind] = (entityKinds[kind] ?? 0) + 1;
+    } else {
+      result.authoredEntityOracleDiagnostics = expected.diagnostics;
+    }
+    if (actual.diagnostic) result.authoredEntityProbeDiagnostic = actual.diagnostic;
   }
   cases.push(result);
   summary.bytes += bytes;
@@ -306,6 +344,11 @@ const report = {
   writtenImportComparison: importOracle ? {
     oracle: importOracle.oracle, summary: importTotals, independentCrossCheck: importCrossCheck,
   } : undefined,
+  authoredEntityComparison: entityTotals ? {
+    oracle: { name: "typescript", version: typescript.version },
+    summary: entityTotals,
+    nativeKinds: entityKinds,
+  } : undefined,
   sourceManifestSha256, summary, declarationCrossCheck: crossCheck, cases,
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
@@ -321,6 +364,7 @@ if (importOracle) {
     process.exitCode = 1;
   }
 }
+if (entityTotals) console.log(JSON.stringify({ authoredEntities: entityTotals }, null, 2));
 if (crossCheck) {
   console.log(JSON.stringify({ declarationCrossCheck: crossCheck }, null, 2));
   if (crossCheck.matchedFiles !== summary.files) {
@@ -331,6 +375,7 @@ if (crossCheck) {
 
 const requiredFacets = [summary.declarations, summary.templateRaw];
 if (importTotals) requiredFacets.push(importTotals);
+if (entityTotals) requiredFacets.push(entityTotals);
 if (options["require-exact"] && requiredFacets.some(
   (facet) => facet.exactCompleteFiles !== summary.files,
 )) {

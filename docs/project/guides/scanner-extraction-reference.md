@@ -1,8 +1,8 @@
 # Code Structure Extraction by Language
 
 FDU’s released CLI and libraries expose inventory and content metrics.
-The structure work in the scanner stack uses private Rust test observers, a standalone
-JavaScript and TypeScript probe, and diagnostic graph exports.
+The structure work in the scanner stack uses private Rust test observers, standalone
+parser probes, and diagnostic graph exports.
 These have narrower contracts than the proposed structure analyzer.
 Use the tables below to see which fields each tool actually produces and which
 comparisons establish their accuracy.
@@ -96,6 +96,19 @@ and `statementTypeOnly`. It gives a baseline for a future FDU edge producer.
 Computed dynamic imports, type queries and `require` are excluded.
 Neither declaration probe grades type relationships, references or import resolution.
 [Native import oracle](../../../explorations/code-structure/collect_js_ts_import_oracle.mjs)
+
+### Parser Candidates
+
+The standalone parser candidates compare broader written facts on the same original
+files and report each facet independently.
+
+| Language | Additional fields | Scope |
+| --- | --- | --- |
+| Python | Import kind, module, level, lexical owner, statement and alias ranges. Raw docstring slice and range, decorator expression ranges, and positional class base expression ranges. | Docstrings are the first plain string expression in a declaration suite. Decorator ranges start after `@`. Base ranges include starred arguments. Keyword arguments and resolved types are separate facts. |
+| JavaScript | Named function and class declaration kind, decoded name, original identifier range, and enclosing projected declaration’s identifier start. | Includes nested declarations and named default exports. A method, expression, or anonymous declaration does not establish an owner. |
+| TypeScript | JavaScript declaration fields plus interfaces, type aliases, and enums. | Each overload signature and implementation is a separate occurrence. Written source forms do not imply bindings or merge declarations. |
+
+[Parser probe scope and replay](../../../explorations/code-structure/native-frontends/README.md)
 
 ### Rust
 
