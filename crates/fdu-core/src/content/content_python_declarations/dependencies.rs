@@ -79,12 +79,10 @@ impl PythonDependency {
             });
         starts_with_keyword
             && parent.is_none_or(|anchor| {
-                declarations.binary_search_by_key(&anchor, |row| row.start).ok().is_some_and(
-                    |index| {
-                        let owner = &declarations[index];
-                        owner.header_end <= *start && *end <= owner.end
-                    },
-                )
+                declarations.binary_search_by_key(&anchor, |row| row.start).is_ok_and(|index| {
+                    let owner = &declarations[index];
+                    owner.header_end <= *start && *end <= owner.end
+                })
             })
             && !aliases.is_empty()
             && aliases.windows(2).all(|pair| pair[0].3 <= pair[1].2)
