@@ -7,6 +7,8 @@ use crate::{Observation, Op, ScanConfig};
 use super::*;
 
 #[cfg(any(unix, windows))]
+mod retained_python_authored_targets;
+#[cfg(any(unix, windows))]
 mod retained_python_corpus;
 #[cfg(any(unix, windows))]
 mod retained_python_module_cycles;

@@ -391,6 +391,43 @@ acyclic singleton vertices.
 | FDU package | 4 | 260 | 10 | 10 | 3 | 3 |
 | Metabrowser source | 269 | 9,268 | 1,435 | 1,504 | 48 | 56 |
 
+### Python Authored Base Targets
+
+Set `FDU_RETAINED_PYTHON_FORMAT=authored-base-targets` with the same captured import
+roots and limits as the module-cycle run.
+It adds one `authored_base_targets` record before the cycle record.
+Each observed base keeps its original byte range and ordinal.
+A direct imported base also carries the binding, imported name, module, relative level
+and alias range.
+
+A link requires the matching prior written `from` item, a qualified source module and
+its exact captured file key, and one eligible direct class declaration in that file.
+The target retains the module name, file, file key and class start byte.
+Failed module lookup, unavailable source, unqualified identity and absence of a unique
+direct class remain explicit outcomes.
+
+The linked row’s two vertex indices refer to the adjacent qualified cycle graph.
+Cycle membership and incomplete outgoing coverage describe the source graph.
+They do not establish which imports execute first or what value a class decorator
+returns. The record labels the link `authored_declaration` and runtime availability
+`unassessed`.
+
+```shell
+FDU_RETAINED_PYTHON_FORMAT=authored-base-targets FDU_VERIFIED_SOURCE_OUTPUT="$authored_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+  content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_authored_base_targets.py \
+  qualify --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --runner-output "$authored_raw" --output "$authored_result"
+```
+
+The CPython oracle reads the pinned originals and checks all written import choices,
+cycle rows, base outcomes and target anchors.
+The reference inventory contains 52 bases and one link in the four FDU package files,
+and 450 bases and 21 links in the 269 Metabrowser files.
+Use the `reference` action with no runner output to compute the reference alone.
+The receipt lists every per-base outcome.
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.

@@ -18,7 +18,7 @@ pub(super) struct CapturedModuleRoot<'a> {
     compiled_by_directory: BTreeMap<EntryId, BTreeSet<String>>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ModuleOutcome {
     Source,

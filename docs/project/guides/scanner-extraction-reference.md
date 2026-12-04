@@ -245,6 +245,17 @@ Resolving graph edges also requires qualifying import roots, the target inventor
 target classes within the same capture.
 [Retained declaration, graph and import-fact checks](scanner-qa-runbook.md#retained-python-declaration-handoff)
 
+The private authored-base target comparison joins direct `from` imports to eligible
+class declarations in the same immutable source inventory.
+It carries the original base range and ordinal, the written alias and module request,
+and the target module name, captured file key and declaration start byte.
+A link also names the two module vertices in the cycle record.
+The reference expects 22 direct links across 502 base occurrences in the pinned FDU
+package and Metabrowser import roots.
+The link records authored declaration identity and leaves runtime availability
+unassessed.
+[Authored base target replay](scanner-qa-runbook.md#python-authored-base-targets)
+
 ### JavaScript and TypeScript Relationship Proofs
 
 These standalone comparisons retain authored occurrences and exact byte anchors.
