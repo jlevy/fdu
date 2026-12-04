@@ -297,7 +297,11 @@ def main():
     subprocess.run(
         [str(args.observer), "--ignored", "python_declaration_corpus"],
         env=os.environ
-        | {"FDU_PYTHON_CORPUS_INPUT": str(input_dir), "FDU_PYTHON_CORPUS_OUTPUT": str(raw)},
+        | {
+            "FDU_PYTHON_CORPUS_INPUT": str(input_dir),
+            "FDU_PYTHON_CORPUS_COUNT": str(len(records)),
+            "FDU_PYTHON_CORPUS_OUTPUT": str(raw),
+        },
         check=True,
     )
     outputs = read_observer(raw)

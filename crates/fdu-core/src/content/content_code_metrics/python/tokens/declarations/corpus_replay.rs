@@ -59,13 +59,14 @@ fn write_counts(output: &mut impl Write, metrics: MetricValues) -> io::Result<()
 #[ignore = "requires corpus input and output paths"]
 fn python_declaration_corpus() -> io::Result<()> {
     let inputs = PathBuf::from(env::var_os("FDU_PYTHON_CORPUS_INPUT").expect("corpus path"));
+    let count: usize = env::var("FDU_PYTHON_CORPUS_COUNT")
+        .expect("corpus source count")
+        .parse()
+        .expect("decimal corpus source count");
     let results = env::var_os("FDU_PYTHON_CORPUS_OUTPUT").expect("corpus result path");
     let mut output = BufWriter::new(fs::File::create(results)?);
-    for entry in fs::read_dir(inputs)? {
-        let path = entry?.path();
-        let index = path.file_stem().and_then(|name| name.to_str()).expect("decimal corpus path");
-        assert!(index.bytes().all(|byte| byte.is_ascii_digit()));
-        let source = fs::read(&path)?;
+    for index in 0..count {
+        let source = fs::read(inputs.join(format!("{index:05}.py")))?;
         for (schedule, (chunk, window)) in
             [(137, 1), (64 * 1024, LINE_WINDOW_BYTES)].into_iter().enumerate()
         {
