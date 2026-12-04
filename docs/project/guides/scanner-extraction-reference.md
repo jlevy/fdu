@@ -181,6 +181,7 @@ They are independent of the private Python graph writer.
 | JavaScript ESM declaration targets | 1,594 links in Metabrowser and one named-class target in yocto-queue | Finite relative paths and eligible named declarations; namespace imports, remote re-exports, star forwarding and runtime evaluation need other evidence |
 | CommonJS calls and paths | 819 written calls in 392 ESLint files; 664 relative source paths | Wrapper binding evidence and default-loader path discovery do not establish the runtime value of `require`; bare-package lookup is separate |
 | CommonJS exports | 394 assignments, 799 object members and 175 unique lexical anchors in those ESLint files | Authored assignments and local declarations; receiver mutation and final runtime exports are not inferred |
+| JavaScript class heritage | 199 written extensions and nine local class anchors across 407 original ESLint, Node and Preact files | The finite declaration lookup stays in the same source or block statement list. Original ranges and declaration order keep later and self references explicit. Runtime superclass values and broader lookup need separate evidence. |
 | TypeScript relative module paths | 1,486 relative targets among 2,550 written occurrences in 391 tbd files; three Radix TSX targets | Pinned Bundler resolution over the admitted inventory; package lookup and project configuration need other evidence |
 | TypeScript heritage | 693 references in 400 originals: 106 class extensions, three implementations and 584 interface extensions | Written occurrence and type-argument ranges; target resolution is separate, and every original reference in this cohort is an identifier |
 | TypeScript alias RHS references | 1,618 occurrences across 403 originals, including a separate zero witness | Own parameter constraints/defaults and annotations outside alias bodies are separate projections |
@@ -259,7 +260,7 @@ documentation or resolved relationships.
 | Language | Categories still requiring qualification or implementation |
 | --- | --- |
 | Python | Module variables and type-alias entities; annotation-reference targets; decoded documentation; broader compound and imported-base resolution; Python 3.13 type-parameter defaults |
-| JavaScript | General arrow bindings, function-expression and class-expression entities; full declaration/body envelopes and signature attributes; inheritance targets and broader package/re-export linking |
+| JavaScript | General arrow bindings, function-expression and class-expression entities; full declaration/body envelopes and signature attributes; cross-scope and cross-file inheritance targets and broader package/re-export linking |
 | TypeScript | JavaScript gaps plus namespace, enum-variant and interface-member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
 | Rust | Declaration kinds beyond functions, their attributes and type relationships; use targets and production retention |
 | Lean 4 | FDU body extraction beyond limited fixtures, declaration kinds beyond the native reference’s direct definitions/theorems, imported targets and source relationships |
