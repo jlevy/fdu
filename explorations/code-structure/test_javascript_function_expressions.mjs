@@ -16,6 +16,42 @@ function check(path, raw) {
   return result;
 }
 
+test("function projection parses once without measuring discarded arrow records", () => {
+  const arrowCount = 512;
+  const source = Array.from({ length: arrowCount }, (_, index) => `const a${index}=()=>1;`).join("\n")
+    + "\nconst f=function Named(){};";
+  const raw = Buffer.from(source);
+  let tsParses = 0, oxcParses = 0;
+  const countedTs = { ...ts, createSourceFile(...args) { tsParses++; return ts.createSourceFile(...args); } };
+  const countedOxc = { parseSync(...args) {
+    oxcParses++;
+    assert.deepEqual(args[2], { preserveParens: true, lang: "jsx", sourceType: "module" });
+    return oxc.parseSync(...args);
+  } };
+  const projectors = [
+    () => projectFunctionExpressions(countedTs, "many-arrows.js", raw),
+    () => projectOxcFunctionExpressions(countedOxc, "many-arrows.js", raw),
+  ];
+  const projections = projectors.map((project) => {
+    let charactersMeasured = 0;
+    const byteLength = Buffer.byteLength;
+    Buffer.byteLength = (value, ...args) => {
+      charactersMeasured += value.length;
+      return byteLength(value, ...args);
+    };
+    let result;
+    try { result = project(); }
+    finally { Buffer.byteLength = byteLength; }
+    assert.equal(result.expressions.length, 1);
+    assert.equal(result.census.arrows, arrowCount);
+    assert.ok(charactersMeasured <= source.length, "span conversion must not repeatedly measure source prefixes");
+    return result;
+  });
+  assert.deepEqual(projections[0], projections[1]);
+  assert.equal(tsParses, 1);
+  assert.equal(oxcParses, 1);
+});
+
 test("written expressions retain keyword/body/name/binding/owner anchors across dialects and line endings", () => {
   const original = String.raw`// café 🦀
 const Expr = function \u004eamed(x = function InnerDefault(){}) { return function* Nested(){}; };

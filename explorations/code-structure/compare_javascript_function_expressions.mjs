@@ -10,7 +10,7 @@ import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { javascriptExtensions } from "./collect_javascript_module_arrow_oracle.mjs";
-import { classifyNativeRun, cohorts, projectOxcModuleArrows } from "./compare_javascript_module_arrows.mjs";
+import { admitOxcJavaScript, classifyNativeRun, cohorts } from "./compare_javascript_module_arrows.mjs";
 import { compareProjections } from "./compare_javascript_class_expressions.mjs";
 import { convertFunctionExpressionSpansToBytes, projectFunctionExpressions } from "./collect_javascript_function_expression_oracle.mjs";
 
@@ -41,17 +41,14 @@ function functionKeywordSpan(source, node, comments) {
 }
 
 export function projectOxcFunctionExpressions(oxc, filename, raw) {
-  const admitted = projectOxcModuleArrows(oxc, filename, raw);
-  if (admitted.status !== "projected") return admitted;
-  const source = raw.toString("utf8");
-  const parsed = oxc.parseSync(filename, source, {
-    lang: "jsx", sourceType: extname(filename) === ".cjs" ? "script" : "module", preserveParens: true,
-  });
+  const admitted = admitOxcJavaScript(oxc, filename, raw, { preserveParens: true });
+  if (admitted.status !== "admitted") return admitted;
+  const { source, parsed } = admitted;
   const comments = new Map(parsed.comments.map(({ start, end }) => [start, end]));
   const span = (node) => [node.start, node.end], name = (node) => ({ name: node.name, span: span(node) });
   const expressions = [];
   const census = { expressions: 0, named: 0, async: 0, generator: 0, asyncGenerator: 0,
-    directIdentifierBindings: 0, withOwner: 0, excludedMethodFunctions: 0, arrows: 0 };
+    directIdentifierBindings: 0, withOwner: 0, excludedMethodFunctions: 0, arrows: admitted.arrowCensus.arrows };
   const pending = [{ node: parsed.program, parent: null, grandparent: null, owner: null }];
   while (pending.length) {
     const { node, parent, grandparent, owner } = pending.pop();
@@ -59,7 +56,6 @@ export function projectOxcFunctionExpressions(oxc, filename, raw) {
     if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id) {
       enclosing = { kind: node.type === "FunctionDeclaration" ? "function" : "class", ...name(node.id) };
     }
-    if (node.type === "ArrowFunctionExpression") census.arrows++;
     if (node.type === "FunctionExpression") {
       const method = parent?.value === node && (parent.type === "MethodDefinition"
         || (parent.type === "Property" && (parent.method || parent.kind === "get" || parent.kind === "set")));
