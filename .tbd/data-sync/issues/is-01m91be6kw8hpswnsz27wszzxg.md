@@ -5,7 +5,7 @@ title: Qualify canonical Python module identities and prerequisite roles
 kind: task
 status: in_progress
 priority: 1
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,7 @@ parent_id: is-01m9175v31y4931a3apfs975m5
 hold: null
 hold_until: null
 created_at: 2026-12-04T20:20:25.851Z
-updated_at: 2026-12-04T20:51:17.560Z
+updated_at: 2026-12-04T21:23:08.274Z
 started_at: 2026-12-04T20:22:51.043Z
 ---
 Build the private module graph input from the exact #368 written-load records. Identify each vertex by qualified module name and verified captured source key. An initializer loaded under pkg and the same bytes loaded under pkg.__init__ have distinct identities. Preserve the written lookup anchor, explicit target, known initializer prefixes and conditional from-member choices before deduplicating adjacency.
@@ -31,3 +31,5 @@ Starting from the green #368 written-load evidence. The read-only preflight iden
 Retained the checksum-verified #368 JSON Lines and qualification receipts from GitHub artifact 15883650222. An independent prerequisite-role reference consumed all 9,528 hosted records. It classified 23 FDU and 2,480 Metabrowser initializer occurrences as already introduced ancestors, and 399 Metabrowser occurrences as other prerequisites. The held-out oracle preserves two logical module identities for pkg and pkg.__init__ despite the same path, plus the earlier prefix of a failed terminal. Use the saved module-prerequisite-reference.py and its pinned digest summaries to test the Rust role projection.
 
 Draft #371 (4805505a) adds the private import-prerequisites projection and its exact hosted checks. The independent CPython original projection and 13 tests passed. Review A checked 9,528 hosted legacy rows and rejected 259 corruptions. It identified a Windows path-key mismatch, fixed using the captured index's native path. The initial hosted Clippy failure is addressed; current native replay and Review B are pending. The cycle pass is fdu-ubow.
+
+PR #371 head 4805505a passed all 23 hosted checks plus two conditional skips. Hosted Rust compared all 9,528 original lookups for identity, file key and ordered prerequisites. Astra reviews A and B are posted. Continue at fdu-ubow.
