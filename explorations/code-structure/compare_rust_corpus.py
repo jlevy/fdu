@@ -196,7 +196,7 @@ def main():
     # Keep the shared projector's complete token coverage and ERROR-node checks.
     oracle.NAMED_KINDS = {"FN"}
     pins = json.loads((ROOT / "fixtures/rust-native/admission.expected.json").read_text())
-    oracle.verify_version(analyzer, pins["rust_analyzer"])
+    oracle.verify_rust_analyzer(analyzer, pins)
     oracle.verify_version(rustfmt, pins["rustfmt"])
     source_commit = revision(repo, args.source_commit)
     scanner_base = revision(

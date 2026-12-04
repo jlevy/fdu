@@ -10,6 +10,10 @@
     "sha256": "ea7e447ffe85d140a5a597e340edd88cb6d1d3f2419b484f983e1dfbd03b5a43"
   },
   "rust_analyzer": "rust-analyzer 0.3.3049-standalone (682a84e95b 2026-09-13)",
+  "rust_analyzer_linux_x86_64": {
+    "version": "rust-analyzer 0.3.3049-standalone",
+    "binary_sha256": "8500d7c69a9b3df8929f06f6b95c42364ac83bc9aa6ae5fed22051ab87d0aa8a"
+  },
   "rustfmt": "rustfmt 1.11.0-stable (0ef1bc3860 2026-11-09)",
   "tokens": {
     "count": 2081,
