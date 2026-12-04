@@ -15,11 +15,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::Index;
+use crate::content::content_python_declarations::{
+    PythonDeclaration, PythonDeclarationKind, PythonObservation, PythonPreparation, PythonRefusal,
+};
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentProvenance,
 };
 
 use super::super::{AnalysisLimits, SourceCapture, analyze_open_file};
+use super::retained_python_tests::{CapturedPython, LIMITS as RETAINED_LIMITS, PRODUCER};
 use super::{Fixture, REQUEST};
 
 // These limits mirror the bound in the standalone native-worker experiment.
@@ -514,6 +518,219 @@ fn worker_from(variable: &str) -> io::Result<Worker> {
         )
     })?;
     Worker::new(Path::new(&probe))
+}
+
+/// The producer constructor runs only inside the real verified source callback.
+/// Refusals carry the metrics result back to the same index commit; no second read.
+fn observe_retained_python(
+    fixture: &Fixture,
+    prepared: &PythonPreparation,
+    worker: &mut Worker,
+) -> (CapturedPython, u64) {
+    let mut staged = None;
+    let (analysis, read) = analyze_open_file::<true, _>(
+        fixture.index.types(),
+        &fixture.candidate,
+        REQUEST,
+        AnalysisLimits::default(),
+        SourceCapture {
+            limit: REQUEST_BYTES,
+            cancelled: None,
+            parse: |bytes: &[u8]| {
+                let facts = worker
+                    .project::<PythonFacts>("source.py", bytes)
+                    .map_err(|_| PythonRefusal::Producer)?;
+                let rows = facts
+                    .0
+                    .into_iter()
+                    .map(|fact| {
+                        let PythonFact(
+                            kind,
+                            _,
+                            owner,
+                            start,
+                            end,
+                            name_start,
+                            name_end,
+                            header_end,
+                        ) = fact;
+                        PythonDeclaration {
+                            kind: match kind {
+                                PythonKind::Class => PythonDeclarationKind::Class,
+                                PythonKind::Function => PythonDeclarationKind::Function,
+                                PythonKind::AsyncFunction => PythonDeclarationKind::AsyncFunction,
+                            },
+                            owner,
+                            start,
+                            end,
+                            name_start,
+                            name_end,
+                            header_end,
+                        }
+                    })
+                    .collect();
+                PythonObservation::capture(prepared.clone(), &fixture.candidate, bytes, rows)
+            },
+            staged: &mut staged,
+        },
+    );
+    let python = match staged {
+        Some(Ok(result)) => result,
+        Some(Err(super::CaptureUnavailable::ByteLimit)) => Err(PythonRefusal::SourceBytes),
+        Some(Err(super::CaptureUnavailable::AllocationFailed)) => Err(PythonRefusal::Allocation),
+        None => Err(PythonRefusal::SourceUnavailable),
+    };
+    (
+        CapturedPython {
+            metrics: AnalysisObservation {
+                candidate: fixture.candidate.clone(),
+                profile: REQUEST.profile,
+                provenance: ContentProvenance::for_request(
+                    REQUEST,
+                    fixture.index.types().fingerprint(),
+                ),
+                analysis,
+            },
+            producer: python,
+        },
+        read,
+    )
+}
+
+#[test]
+#[ignore = "requires FDU_VERIFIED_PYTHON_PROBE pointing to a built native worker probe"]
+fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal() -> io::Result<()> {
+    let mut worker = worker_from("FDU_VERIFIED_PYTHON_PROBE")?;
+    let source = "\u{feff}# coding: UTF-8\r\ndef \u{212a}(): pass\r\n".as_bytes();
+    let mut fixture = Fixture::new(source);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
+    let (observation, read) = observe_retained_python(&fixture, &prepared, &mut worker);
+    assert_eq!(read, source.len() as u64);
+    let metrics = observation.metrics.analysis.clone();
+    assert_eq!(observation.apply(&mut fixture.index), AnalysisApplyOutcome::Applied);
+    let retained = fixture
+        .index
+        .content()
+        .expect("prepared content")
+        .python_file(&fixture.candidate.relative_path, &prepared)
+        .expect("admitted declarations");
+    assert_eq!(retained.source(), source);
+    assert_eq!(
+        retained.declarations(),
+        &[PythonDeclaration {
+            kind: PythonDeclarationKind::Function,
+            owner: None,
+            start: 20,
+            end: 35,
+            name_start: 24,
+            name_end: 27,
+            header_end: 30,
+        }]
+    );
+
+    let nested =
+        b"class C:\n    async def m(self):\n        def inner(): pass\n        return inner\n";
+    let mut nested_fixture = Fixture::new(nested);
+    let nested_prepared =
+        nested_fixture.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
+    let (nested_observation, _) =
+        observe_retained_python(&nested_fixture, &nested_prepared, &mut worker);
+    assert_eq!(nested_observation.apply(&mut nested_fixture.index), AnalysisApplyOutcome::Applied);
+    let nested_result = nested_fixture
+        .index
+        .content()
+        .expect("prepared content")
+        .python_file(&nested_fixture.candidate.relative_path, &nested_prepared)
+        .expect("nested declarations");
+    let rows = nested_result.declarations();
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [
+            PythonDeclarationKind::Class,
+            PythonDeclarationKind::AsyncFunction,
+            PythonDeclarationKind::Function,
+        ]
+    );
+    let nested_text = std::str::from_utf8(nested_result.source()).expect("original UTF-8 source");
+    assert_eq!(
+        rows.iter()
+            .map(|row| byte_span(nested_text, row.name_start, row.name_end).expect("name span"))
+            .collect::<Vec<_>>(),
+        ["C", "m", "inner"]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.owner).collect::<Vec<_>>(),
+        [None, Some(rows[0].start), Some(rows[1].start)]
+    );
+
+    let mut empty = Fixture::new(b"# no declarations\n");
+    let empty_prepared = empty.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
+    let (empty_observation, _) = observe_retained_python(&empty, &empty_prepared, &mut worker);
+    assert_eq!(empty_observation.apply(&mut empty.index), AnalysisApplyOutcome::Applied);
+    assert_eq!(
+        empty
+            .index
+            .content()
+            .expect("prepared content")
+            .python_file(&empty.candidate.relative_path, &empty_prepared)
+            .expect("qualified empty source")
+            .declarations(),
+        []
+    );
+
+    let mut bad = Fixture::new(b"def incomplete(");
+    let bad_prepared = bad.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
+    let (observation, _) = observe_retained_python(&bad, &bad_prepared, &mut worker);
+    let bad_metrics = observation.metrics.analysis.clone();
+    assert_eq!(
+        observation.apply(&mut bad.index),
+        AnalysisApplyOutcome::AppliedWithoutDeclarations(PythonRefusal::Producer)
+    );
+    assert_eq!(
+        bad.index.content().expect("prepared content").file(&bad.candidate.relative_path),
+        Some(&bad_metrics)
+    );
+    assert!(
+        bad.index
+            .content()
+            .expect("prepared content")
+            .python_file(&bad.candidate.relative_path, &bad_prepared)
+            .is_err()
+    );
+
+    assert!(worker.exchange(b"\0\0\0\x01{".to_vec(), DEADLINE).is_err());
+    let (old, _) = observe_retained_python(&fixture, &prepared, &mut worker);
+    assert_eq!(worker.starts, 2, "a failed worker restarts without replacing retained facts");
+    let mut attrs = fixture.candidate.attrs;
+    attrs.allocated += 1;
+    fixture
+        .index
+        .apply(&crate::Observation::new(vec![crate::Op::Upsert {
+            path: fixture.candidate.relative_path.clone(),
+            kind: crate::EntryKind::File,
+            attrs,
+        }]))
+        .map_err(io::Error::other)?;
+    fixture.candidate =
+        fixture.index.analysis_candidates(REQUEST.profile).pop().expect("indexed source candidate");
+    let (fresh, _) = observe_retained_python(&fixture, &prepared, &mut worker);
+    assert_eq!(fresh.apply(&mut fixture.index), AnalysisApplyOutcome::Applied);
+    assert_eq!(old.apply(&mut fixture.index), AnalysisApplyOutcome::Stale);
+    assert_eq!(
+        fixture.index.content().expect("prepared content").file(&fixture.candidate.relative_path),
+        Some(&metrics)
+    );
+    assert_eq!(
+        fixture
+            .index
+            .content()
+            .expect("prepared content")
+            .python_file(&fixture.candidate.relative_path, &prepared)
+            .expect("admitted declarations")
+            .source(),
+        source
+    );
+    Ok(())
 }
 
 #[test]
