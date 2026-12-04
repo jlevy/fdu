@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -162,7 +162,7 @@ function nativeProbe(source, raw, mode = []) {
   let result;
   try {
     const inputPath = join(scratch, "source");
-    writeFileSync(inputPath, raw, { flag: "wx", mode: 0o600 });
+    writeFileAtomicSync(inputPath, raw);
     const input = openSync(inputPath, "r");
     try {
       result = spawnSync(resolve(binary), [...mode, "--stdin", source], {
