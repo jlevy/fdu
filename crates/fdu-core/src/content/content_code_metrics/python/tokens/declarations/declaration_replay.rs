@@ -2,6 +2,9 @@ use super::*;
 use crate::content::content_code_metrics::python::tokens::TokenSink;
 use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES, UTF8_BOM};
 
+const CALLABLE_FIXTURE: &[u8] =
+    include_bytes!("../../../../../../tests/fixtures/python-declaration-callable.py");
+
 fn replay(
     source: &[u8],
     split: usize,
@@ -73,6 +76,7 @@ fn declarations_match_native_spans_and_lexical_parents_at_every_split() {
         ("generics", include_bytes!("../../../../../../tests/fixtures/python-declaration-generics.py").as_slice()),
         ("class_bases", include_bytes!("../../../../../../tests/fixtures/python-declaration-class-bases.py").as_slice()),
         ("parameter_markers", include_bytes!("../../../../../../tests/fixtures/python-declaration-parameter-markers.py").as_slice()),
+        ("callable", CALLABLE_FIXTURE),
     ];
     for (case, source) in cases {
         let wanted = expected(case);
@@ -88,7 +92,13 @@ fn declarations_match_native_spans_and_lexical_parents_at_every_split() {
 
 #[test]
 fn original_byte_spans_survive_bom_and_each_physical_line_ending() {
-    let canonical = include_bytes!("../../../../../../tests/fixtures/python-layout.py");
+    let layout = include_bytes!("../../../../../../tests/fixtures/python-layout.py");
+    for (case, canonical) in [("layout", layout.as_slice()), ("callable", CALLABLE_FIXTURE)] {
+        alternate_physical_line_endings(case, canonical);
+    }
+}
+
+fn alternate_physical_line_endings(case: &str, canonical: &[u8]) {
     for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
         for marker in [b"".as_slice(), UTF8_BOM] {
             let mut source = marker.to_vec();
@@ -102,7 +112,7 @@ fn original_byte_spans_survive_bom_and_each_physical_line_ending() {
                 offsets.push(source.len());
             }
             let offset = |position: usize| offsets[position];
-            let wanted: Vec<_> = expected("layout")
+            let wanted: Vec<_> = expected(case)
                 .into_iter()
                 .map(|mut record| {
                     record.parent = record.parent.map(offset);
@@ -182,6 +192,55 @@ fn malformed_parameter_markers_stop_without_leaking_later_declarations() {
                 assert_eq!(stop, Some(Stop::UnsupportedHeader), "{header}");
                 assert_eq!(records.len(), 1, "{header}");
                 assert_eq!(records[0].name, "Before", "{header}");
+            }
+        }
+    }
+}
+
+#[test]
+fn callable_refusals_keep_the_verified_prefix_at_every_split() {
+    let headers =
+        include_str!("../../../../../../tests/fixtures/python-declaration-callable.refusals");
+    for witness in headers.lines() {
+        let (kind, header) = witness.split_once('\t').expect("native expectation and header");
+        let source = format!("class Before: pass\n{header}: pass\nclass After: pass\n");
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (records, stop) =
+                    replay(source.as_bytes(), split, window, Limits::default(), None);
+                if kind == "syntax_error" {
+                    assert!(
+                        matches!(stop, Some(Stop::UnsupportedHeader | Stop::ContextLost)),
+                        "{header}"
+                    );
+                } else {
+                    assert_eq!(stop, Some(Stop::UnsupportedHeader), "{header}");
+                }
+                assert_eq!(records.len(), 1, "{header}");
+                assert_eq!(records[0].name, "Before", "{header}");
+            }
+        }
+    }
+}
+
+#[test]
+fn callable_parameter_lists_and_subscripts_share_the_depth_cap() {
+    for depth in [TYPE_ARGUMENT_DEPTH / 2, TYPE_ARGUMENT_DEPTH / 2 + 1] {
+        let annotation =
+            format!("{}Leaf{}", "Callable[[".repeat(depth), "], Result]".repeat(depth));
+        let source = format!("def before(): pass\ndef wrapped(value: {annotation}): pass\n");
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (records, stop) =
+                    replay(source.as_bytes(), split, window, Limits::default(), None);
+                let names: Vec<_> = records.iter().map(|record| record.name.as_str()).collect();
+                if depth * 2 <= TYPE_ARGUMENT_DEPTH {
+                    assert_eq!(stop, None);
+                    assert_eq!(names, ["before", "wrapped"]);
+                } else {
+                    assert_eq!(stop, Some(Stop::GroupingCap));
+                    assert_eq!(names, ["before"]);
+                }
             }
         }
     }

@@ -1,3 +1,5 @@
+callable	class	Scope	-	7	317	13	18	19
+callable	async_function	café	7	24	317	34	39	299
 class_bases	class	Empty	-	0	19	6	11	14
 class_bases	class	Café	-	22	296	28	33	164
 class_bases	class	Nested	22	169	213	175	181	208
@@ -23,6 +25,7 @@ parameter_markers	function	positional_only	-	333	381	337	352	368
 parameter_markers	function	optional_rest	-	384	420	388	401	415
 parameter_markers	function	keyword_rest	-	423	461	427	439	456
 parameter_markers	function	literal_defaults	-	464	627	468	484	618
+parameter_markers	function	debug_default	-	630	697	634	647	692
 real	class	DirectorySummary	-	239	483	245	261	262
 real	function	summarize	-	486	1038	490	499	566
 real	function	main	-	1041	1360	1045	1049	1060

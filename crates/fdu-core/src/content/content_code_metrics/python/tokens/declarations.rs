@@ -82,46 +82,99 @@ const TYPE_ARGUMENT_DEPTH: usize = 16;
 enum TypePosition {
     Start,
     Member,
-    Path,
+    Path { callable: bool },
     Atom,
     AfterComma,
+    CallableFirstArgument,
+    CallableParametersStart,
+    CallableReturnSeparator,
+    CallableEnd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeBracket {
+    Subscript,
+    CallableParameters,
+    CallableArguments,
 }
 
 /// A token-level subset of type expressions: qualified paths, `None`, unions, and
-/// nonempty lists of type arguments with an optional trailing comma.
+/// nonempty generic arguments. `Callable` additionally accepts a bracketed first argument
+/// (including `[]`) followed by a return type. Brackets share one depth cap.
 #[derive(Clone, Copy)]
 struct TypeExpression {
     position: TypePosition,
     depth: usize,
+    brackets: [TypeBracket; TYPE_ARGUMENT_DEPTH],
 }
 
 impl TypeExpression {
-    const START: Self = Self { position: TypePosition::Start, depth: 0 };
+    const START: Self = Self {
+        position: TypePosition::Start,
+        depth: 0,
+        brackets: [TypeBracket::Subscript; TYPE_ARGUMENT_DEPTH],
+    };
 
     fn complete(self) -> bool {
-        self.depth == 0 && matches!(self.position, TypePosition::Path | TypePosition::Atom)
+        self.depth == 0 && matches!(self.position, TypePosition::Path { .. } | TypePosition::Atom)
+    }
+
+    fn open(&mut self, bracket: TypeBracket) -> Result<(), Stop> {
+        let slot = self.brackets.get_mut(self.depth).ok_or(Stop::GroupingCap)?;
+        *slot = bracket;
+        self.depth += 1;
+        Ok(())
     }
 
     fn accept(mut self, kind: &Kind<'_>, operator: &[u8]) -> Result<Self, Stop> {
-        use TypePosition::{AfterComma, Atom, Member, Path, Start};
+        use TypePosition::{
+            AfterComma, Atom, CallableEnd, CallableFirstArgument, CallableParametersStart,
+            CallableReturnSeparator, Member, Path, Start,
+        };
 
         self.position = match (self.position, kind, operator) {
-            (Start | AfterComma, Kind::Name(Some("None")), _) => Atom,
-            (Start | AfterComma, _, b"...") if self.depth != 0 => Atom,
-            (Start | AfterComma | Member, Kind::Name(Some(name)), _) if !keyword(name) => Path,
-            (Path, _, b".") => Member,
-            (Path, _, b"[") => {
-                if self.depth == TYPE_ARGUMENT_DEPTH {
-                    return Err(Stop::GroupingCap);
-                }
-                self.depth += 1;
-                Start
-            }
-            (Path | Atom, _, b"|") => Start,
-            (Path | Atom, _, b",") if self.depth != 0 => AfterComma,
-            (Path | Atom | AfterComma, _, b"]") if self.depth != 0 => {
-                self.depth -= 1;
+            (
+                Start | AfterComma | CallableFirstArgument | CallableParametersStart,
+                Kind::Name(Some("None")),
+                _,
+            ) => Atom,
+            (Start | AfterComma | CallableFirstArgument | CallableParametersStart, _, b"...")
+                if self.depth != 0 =>
+            {
                 Atom
+            }
+            (
+                Start | AfterComma | Member | CallableFirstArgument | CallableParametersStart,
+                Kind::Name(Some(name)),
+                _,
+            ) if !keyword(name) => Path { callable: name == "Callable" },
+            (Path { .. }, _, b".") => Member,
+            (Path { callable }, _, b"[") => {
+                self.open(TypeBracket::Subscript)?;
+                if callable { CallableFirstArgument } else { Start }
+            }
+            (CallableFirstArgument, _, b"[") => {
+                self.brackets[self.depth - 1] = TypeBracket::CallableArguments;
+                self.open(TypeBracket::CallableParameters)?;
+                CallableParametersStart
+            }
+            (CallableReturnSeparator, _, b",") | (Path { .. } | Atom, _, b"|") => Start,
+            (Path { .. } | Atom, _, b",") if self.depth != 0 => {
+                if self.brackets[self.depth - 1] == TypeBracket::CallableArguments {
+                    CallableEnd
+                } else {
+                    AfterComma
+                }
+            }
+            (Path { .. } | Atom | AfterComma | CallableParametersStart | CallableEnd, _, b"]")
+                if self.depth != 0 =>
+            {
+                self.depth -= 1;
+                if self.brackets[self.depth] == TypeBracket::CallableParameters {
+                    CallableReturnSeparator
+                } else {
+                    Atom
+                }
             }
             _ => return Err(Stop::UnsupportedHeader),
         };
@@ -242,14 +295,15 @@ impl Header {
             (Phase::ParameterType(kind, annotation), _) => {
                 Phase::ParameterType(kind, annotation.accept(&token.kind, operator)?)
             }
-            (Phase::Default(NamePath::Start), b"...") => Phase::AfterDefault,
+            (Phase::Default(NamePath::Start), b"...") | (Phase::EmptyDefaultCall, b")") => {
+                Phase::AfterDefault
+            }
             (Phase::Default(NamePath::Start), _)
                 if matches!(token.kind, Kind::Name(Some("None" | "True" | "False"))) =>
             {
                 Phase::AfterDefault
             }
             (Phase::Default(NamePath::Complete), b"(") => Phase::EmptyDefaultCall,
-            (Phase::EmptyDefaultCall, b")") => Phase::AfterDefault,
             (Phase::Default(NamePath::Complete) | Phase::AfterDefault, b"," | b")") => {
                 parameter_end(operator)
             }
@@ -293,7 +347,11 @@ impl Header {
         let Kind::Name(Some(name)) = token.kind else {
             return Err(Stop::UnsupportedHeader);
         };
-        if !name.is_ascii() || keyword(name) || self.parameters.iter().any(|prior| prior == name) {
+        if !name.is_ascii()
+            || keyword(name)
+            || name == "__debug__"
+            || self.parameters.iter().any(|prior| prior == name)
+        {
             return Err(Stop::UnsupportedHeader);
         }
         self.parameters.push(name.to_owned());

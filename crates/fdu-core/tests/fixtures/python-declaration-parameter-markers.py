@@ -20,3 +20,6 @@ def keyword_rest(**kwargs: int,): pass
 def literal_defaults(empty=None, enabled=True, disabled=False, missing=..., *,
                      callback: pkg.Callable[..., None]) -> tuple[int, ...]:
     pass
+
+
+def debug_default(value=__debug__, *, flag: bool = __debug__): pass
