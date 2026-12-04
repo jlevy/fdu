@@ -3,7 +3,8 @@
 An explicit existing Lean executable is required for native checks. --check-fixtures
 only checks source identities and handwritten name spans, and reports that limitation.
 The selected native tier installs nothing, writes no compiler outputs, and never loads
-Mathlib imports or elaborates the input fixtures.
+Mathlib imports or elaborates the input fixtures. The optional corpus tier builds an
+ignored FDU unit test and compares import ranges in whole upstream Init/Data files.
 """
 
 from __future__ import annotations
@@ -14,12 +15,18 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parent
 FIXTURE = ROOT / "fixtures" / "lean-native" / "cases.json"
 ADAPTER = ROOT / "lean-native-oracle.lean"
 COMMAND = "Lean.Parser.Command."
+CORPUS = "Init/Data"
+CORPUS_DIGEST = "0a75490967dc57227a9b5e156c0b4f06a0702229ad4684a5cefb252eb62b74e1"
+SCANNER_TEST = (
+    "content::content_code_metrics::lean_declarations::lean_header_replay::lean_large_header_corpus"
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -118,7 +125,9 @@ def projection(result: dict, source: bytes) -> list:
     return names
 
 
-def invoke(lean: Path, *arguments: str, source: bytes = b"") -> subprocess.CompletedProcess:
+def invoke(
+    lean: Path, *arguments: str, source: bytes = b"", cwd: Path = ROOT
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     # The explicit release executable must use its own shipped library environment.
     for key in ("LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT"):
@@ -127,7 +136,7 @@ def invoke(lean: Path, *arguments: str, source: bytes = b"") -> subprocess.Compl
         [str(lean), *arguments],
         input=source,
         capture_output=True,
-        cwd=ROOT,
+        cwd=cwd,
         env=env,
         timeout=60,
         check=False,
@@ -171,12 +180,16 @@ def module_pilot_fixture() -> tuple[Path, bytes, list]:
     return path, source, rows
 
 
-def verify_release_sources(lean: Path, cases: list) -> None:
+def release_source_root(lean: Path) -> Path:
     result = invoke(lean, "--print-prefix")
     require(result.returncode == 0 and not result.stderr, "Cannot query Lean release prefix")
     prefix = Path(result.stdout.decode().strip())
     require(prefix.is_absolute(), "Lean release prefix must be absolute")
-    release_sources = prefix / "src" / "lean"
+    return prefix / "src" / "lean"
+
+
+def verify_release_sources(lean: Path, cases: list) -> None:
+    release_sources = release_source_root(lean)
 
     for case in cases:
         filename = case["file"]
@@ -201,6 +214,195 @@ def verify_release_sources(lean: Path, cases: list) -> None:
         )
 
 
+def scanner_rows(output: Path) -> dict[str, dict]:
+    files: dict[str, dict] = {}
+    current = None
+    for row in output.read_text(encoding="utf-8").splitlines():
+        match row.split("\t"):
+            case ["file", name, size, complete]:
+                require(name not in files and complete in {"true", "false"}, f"Invalid file: {row}")
+                current = {"bytes": int(size), "complete": complete == "true", "imports": []}
+                files[name] = current
+            case ["import", *offsets] if current is not None and "stop" not in current:
+                require(len(offsets) == 4, f"Invalid import: {row}")
+                current["imports"].append(tuple(map(int, offsets)))
+            case ["stop", offset, reason] if current is not None and "stop" not in current:
+                current["stop"] = (int(offset), reason)
+            case _:
+                raise ValueError(f"Invalid scanner replay row: {row}")
+    return files
+
+
+def compare_header(native: dict, scan: dict, source: bytes) -> dict:
+    size = len(source)
+    name = native["file"]
+    require(native["bytes"] == scan["bytes"] == size, f"Whole input size changed: {name}")
+    stop = scan.get("stop")
+    require(scan["complete"] == (stop is None), f"Inconsistent scanner completion: {name}")
+    position = size if stop is None else stop[0]
+    require(0 <= position <= size, f"Invalid scanner stop: {name}: {stop}")
+    # The header observer commits only at LF or EOF. A stop in trailing trivia can
+    # therefore leave an import on the same physical line unconfirmed.
+    unverified = size if stop is None else source.rfind(b"\n", 0, position) + 1
+    result = {
+        "file": name,
+        "bytes": size,
+        "scanner_stop": stop,
+        "scanner_unverified_from": unverified,
+        "observed": len(scan["imports"]),
+    }
+    if native["rejected"]:
+        return {**result, "status": "native_rejected"}
+    body = native["bodyOffset"]
+    require(0 <= body <= size, f"Invalid native body offset: {name}")
+    expected = {
+        (*identifier, *command)
+        for _, _, identifier, command in import_projection(native["header"], source)
+    }
+    actual = set(scan["imports"])
+    require(len(actual) == len(scan["imports"]), f"Duplicate scanner span: {name}")
+    for start, end, command_start, command_end in actual:
+        require(0 <= command_start <= start < end <= command_end <= position, f"Bad range: {name}")
+    missing = sorted(expected - actual)
+    false = sorted(actual - expected)
+    unexpected_missing = [row for row in missing if row[3] <= unverified]
+    if false or unexpected_missing:
+        status = "mismatch"
+    elif missing or position < body:
+        status = "partial_header"
+    elif scan["complete"]:
+        status = "complete_source" if body == size else "unconfirmed_body"
+    else:
+        status = "exact_header"
+    return {
+        **result,
+        "status": status,
+        "native_body_offset": body,
+        "native_imports": len(expected),
+        "matched": len(expected & actual),
+        "missing": missing,
+        "false": false,
+    }
+
+
+def verify_header_comparison() -> None:
+    source = b"import First\nimport Second -- comment\n"
+    first = (7, 12, 0, 12)
+    second = (20, 26, 13, 26)
+    imports = [
+        {
+            "type": "node",
+            "kind": "Lean.Parser.Module.import",
+            "children": [
+                {"type": "atom", "span": [start, start + 6]},
+                {"type": "ident", "span": [a, b], "text": source[a:b].decode()},
+            ],
+        }
+        for a, b, start, _ in (first, second)
+    ]
+    native = {
+        "file": "commented.lean",
+        "bytes": len(source),
+        "rejected": False,
+        "bodyOffset": len(source),
+        "header": {"type": "node", "children": imports},
+    }
+    scan = {
+        "bytes": len(source),
+        "complete": False,
+        "stop": (source.index(b"--"), "UnsupportedCommand"),
+        "imports": [first],
+    }
+    partial = compare_header(native, scan, source)
+    require(partial["status"] == "partial_header", "Mistook pending line for a complete import")
+    require(partial["missing"] == [second], "Lost the pending import from the denominator")
+    earlier = compare_header(native, {**scan, "imports": []}, source)
+    require(earlier["status"] == "mismatch", "Missed an omission on a confirmed line")
+    shifted = compare_header(native, {**scan, "imports": [(8, 12, 0, 12)]}, source)
+    require(shifted["status"] == "mismatch", "Accepted an incorrect import span")
+
+
+def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
+    work.mkdir(parents=True, exist_ok=True)
+    replay = work / "lean-corpus-scanner.tsv"
+    report = work / "lean-corpus-report.json"
+    replay.unlink(missing_ok=True)
+    report.unlink(missing_ok=True)
+    root = release_source_root(lean)
+    names = sorted(path.relative_to(root).as_posix() for path in (root / CORPUS).rglob("*.lean"))
+    sources = {name: (root / name).read_bytes() for name in names}
+    source_bytes = sum(map(len, sources.values()))
+    require(len(names) == 508 and source_bytes == 7_043_301, "Pinned Init/Data inventory changed")
+    digest = hashlib.sha256()
+    for name, source in sources.items():
+        digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(source).digest())
+    require(digest.hexdigest() == CORPUS_DIGEST, "Pinned Init/Data source bytes changed")
+    manifest = work / "lean-corpus-manifest.txt"
+    manifest.write_text("\n".join(names) + "\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "FDU_LEAN_CORPUS_ROOT": str(root),
+        "FDU_LEAN_CORPUS_MANIFEST": str(manifest),
+        "FDU_LEAN_CORPUS_OUTPUT": str(replay),
+    }
+    subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "fdu-core",
+            "--lib",
+            "--no-default-features",
+            SCANNER_TEST,
+            "--",
+            "--ignored",
+            "--exact",
+        ],
+        cwd=ROOT.parent.parent,
+        env=env,
+        check=True,
+        timeout=600,
+    )
+    observed = scanner_rows(replay)
+    require(list(observed) == names, "Scanner omitted, reordered, or added corpus files")
+    native_result = invoke(lean, "--run", str(ADAPTER), "header-corpus", *names, cwd=root)
+    require(
+        native_result.returncode == 0 and not native_result.stderr,
+        f"Native Lean batch failed: {native_result.stderr!r}",
+    )
+    native = [json.loads(line) for line in native_result.stdout.splitlines()]
+    require([row["file"] for row in native] == names, "Native corpus outputs changed")
+    results = [compare_header(row, observed[row["file"]], sources[row["file"]]) for row in native]
+    summary = {
+        "scope": f"{CORPUS} import names and command spans; module bodies unverified",
+        "source_repository": "https://github.com/leanprover/lean4",
+        "source_commit": source_commit,
+        "source_digest": CORPUS_DIGEST,
+        "files": len(names),
+        "bytes": source_bytes,
+        "status": dict(sorted(Counter(row["status"] for row in results).items())),
+        "scanner_stops": dict(
+            sorted(
+                Counter(
+                    row["scanner_stop"][1] for row in results if row["scanner_stop"] is not None
+                ).items()
+            )
+        ),
+        "native_imports": sum(row.get("native_imports", 0) for row in results),
+        "accepted_without_imports": sum(row.get("native_imports") == 0 for row in results),
+        "matched": sum(row.get("matched", 0) for row in results),
+        "missing": sum(len(row.get("missing", [])) for row in results),
+        "false": sum(len(row.get("false", [])) for row in results),
+    }
+    report.write_text(
+        json.dumps({"summary": summary, "files": results}, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(summary, sort_keys=True), flush=True)
+    require(summary["native_imports"] > 0 and summary["matched"] > 0, "No native comparisons")
+    require(not summary["status"].get("mismatch"), "Whole-source Lean header mismatch")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -211,7 +413,15 @@ def main() -> None:
     parser.add_argument(
         "--print-keywords", action="store_true", help="Print native ASCII word tokens"
     )
+    parser.add_argument(
+        "--corpus-work-dir",
+        type=Path,
+        help="Also compare original Init/Data headers and save the full report here",
+    )
     args = parser.parse_args()
+    verify_header_comparison()
+    if args.corpus_work_dir is not None and args.lean is None:
+        parser.error("--corpus-work-dir requires --lean")
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     sources = [source_for(case) for case in fixture["cases"]]
     pilot_path, pilot_source, pilot_expected = module_pilot_fixture()
@@ -309,6 +519,8 @@ def main() -> None:
     require(len(release_cases) == 2, "Expected two full Lean release sources")
     verify_release_sources(lean, release_cases)
     print("Native scope: two FDU fixtures, one Mathlib header and two complete Lean release files")
+    if args.corpus_work_dir is not None:
+        verify_header_corpus(lean, args.corpus_work_dir.resolve(), fixture["lean_commit"])
 
 
 if __name__ == "__main__":
