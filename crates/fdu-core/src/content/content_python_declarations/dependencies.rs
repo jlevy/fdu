@@ -71,7 +71,11 @@ impl PythonDependency {
             .get(*start as usize..*end as usize)
             .and_then(|text| text.strip_prefix(keyword))
             .and_then(|tail| tail.chars().next())
-            .is_some_and(|character| character == '\\' || character.is_whitespace());
+            .is_some_and(|character| {
+                character == '\\'
+                    || character.is_whitespace()
+                    || (*kind == DependencyKind::FromImport && character == '.')
+            });
         starts_with_keyword
             && parent.is_none_or(|anchor| {
                 declarations
@@ -98,5 +102,39 @@ impl PythonDependency {
                         }
                     }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_dependency_facts_keep_aliases_and_refuse_invalid_spans() {
+        let source = "from.pkg import A as B\n";
+        let row = |alias_start, alias_end| {
+            PythonDependency(
+                DependencyKind::FromImport,
+                Some("pkg".into()),
+                1,
+                None,
+                0,
+                22,
+                Box::new([("A".into(), Some("B".into()), alias_start, alias_end)]),
+            )
+        };
+        assert_eq!(validate_dependencies(&[row(16, 22)], &[], source, 1), Ok(()));
+        assert_eq!(
+            validate_dependencies(&[row(16, 22)], &[], source, 0),
+            Err(PythonRefusal::Declarations)
+        );
+        assert_eq!(
+            validate_dependencies(&[row(16, 25)], &[], source, 1),
+            Err(PythonRefusal::InvalidImportFacts)
+        );
+        assert_eq!(
+            dependency_bytes(&[row(16, 22)]),
+            Some(std::mem::size_of::<PythonDependency>() + std::mem::size_of::<DependencyAlias>() + 5)
+        );
     }
 }

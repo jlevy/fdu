@@ -16,7 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    PythonClassBase, PythonClassFacts, PythonDeclaration, PythonDeclarationKind, PythonImportBase,
+    DependencyAlias, DependencyKind, PythonDependency, PythonClassBase, PythonClassFacts, PythonDeclaration, PythonDeclarationKind, PythonImportBase,
     PythonImportFacts, PythonObservation, PythonPreparation, PythonRefusal,
 };
 use crate::content::{
@@ -39,6 +39,7 @@ pub(super) enum WorkerProjection {
     Declarations,
     ClassGraph,
     ImportGraph,
+    ImportDependencies,
 }
 
 impl WorkerProjection {
@@ -47,6 +48,7 @@ impl WorkerProjection {
             Self::Declarations => "--worker",
             Self::ClassGraph => "--class-graph-worker",
             Self::ImportGraph => "--import-graph-worker",
+            Self::ImportDependencies => "--import-dependency-worker",
         }
     }
 }
@@ -414,6 +416,31 @@ struct PythonImportGraphFacts {
     #[serde(deserialize_with = "bounded_rows")]
     bases: Vec<PythonClassBase>,
     imports: ImportProjection,
+    #[serde(default, deserialize_with = "optional_dependencies")]
+    dependencies: Option<Vec<WireDependency>>,
+}
+
+#[derive(Deserialize)]
+struct WireDependency(
+    DependencyKind,
+    Option<Box<str>>,
+    u32,
+    Option<u32>,
+    u32,
+    u32,
+    #[serde(deserialize_with = "bounded_rows")] Vec<DependencyAlias>,
+);
+
+fn optional_dependencies<'de, D: Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<Vec<WireDependency>>, D::Error> {
+    bounded_rows(decoder).map(Some)
+}
+
+impl From<WireDependency> for PythonDependency {
+    fn from(WireDependency(kind, module, level, parent, start, end, aliases): WireDependency) -> Self {
+        Self(kind, module, level, parent, start, end, aliases.into_boxed_slice())
+    }
 }
 
 #[derive(Deserialize)]
@@ -657,10 +684,15 @@ pub(super) fn observe_retained_python(
                             }),
                         )
                     }
-                    WorkerProjection::ImportGraph => {
+                    WorkerProjection::ImportGraph | WorkerProjection::ImportDependencies => {
                         let graph = worker
                             .project::<PythonImportGraphFacts>("source.py", bytes)
                             .map_err(|_| PythonRefusal::Producer)?;
+                        if graph.dependencies.is_some()
+                            != matches!(worker.projection, WorkerProjection::ImportDependencies)
+                        {
+                            return Err(PythonRefusal::Producer);
+                        }
                         (
                             graph.declarations,
                             Some(PythonClassFacts {
@@ -668,6 +700,9 @@ pub(super) fn observe_retained_python(
                                 imports: Some(PythonImportFacts {
                                     classes: graph.imports.classes.into_boxed_slice(),
                                     bases: graph.imports.bases.into_boxed_slice(),
+                                    dependencies: graph.dependencies.map(|rows| {
+                                        rows.into_iter().map(PythonDependency::from).collect()
+                                    }),
                                 }),
                             }),
                         )

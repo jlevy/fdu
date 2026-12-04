@@ -24,7 +24,7 @@ from compare_python_corpus import (
     write_text_atomic,
 )
 from compare_python_imported_class_links import compiler_projection
-from compare_python_native_candidate import compare
+from compare_python_native_candidate import compare, native_syntax_records
 from qualify_retained_python_graph import qualify_graph
 from stage_verified_source_corpus import relative_path, validated_capture
 
@@ -50,6 +50,7 @@ TEST = "content::content_analysis::source_capture_tests::retained_python_corpus:
 PRODUCER = "ruff-python-parser-0.0.23/py312/declarations"
 GRAPH_PRODUCER = "ruff-python-parser-0.0.23/py312/class-graph"
 IMPORT_PRODUCER = "ruff-python-parser-0.0.23/py312/import-graph-facts"
+DEPENDENCY_PRODUCER = "ruff-python-parser-0.0.23/py312/import-dependency-facts"
 SUMMARY_FIELDS = frozenset(
     {
         "declarations",
@@ -120,10 +121,30 @@ def check_receipt(receipt, cohort):
         )
 
 
-def qualify_import_facts(record, source, name, limit):
+def qualify_import_facts(record, source, name, limit, *, dependencies=False):
     expected = compiler_projection(source, PurePosixPath(name))
     classes = sorted(expected["classes"].items())
-    imported = record["import_facts"]
+    imported = dict(record["import_facts"])
+    dependency_totals = {}
+    if dependencies:
+        wanted, error, count = native_syntax_records(source, name, "imports")
+        if error is not None or json.dumps(
+            imported.pop("dependencies", None)
+        ) != json.dumps(wanted):
+            raise ValueError(f"{name}: retained written import dependencies differ")
+        aliases = [alias for row in wanted for alias in row[6]]
+        if count > limit or len(aliases) > limit:
+            raise ValueError(f"{name}: retained dependency facts exceed their limit")
+        owned_names = [row[1] for row in wanted]
+        for name_and_alias in aliases:
+            owned_names.extend(name_and_alias[:2])
+        dependency_totals = {
+            "statement": count,
+            "alias": len(aliases),
+            "dependency_utf8_bytes": sum(
+                len(label.encode("utf-8")) for label in owned_names if label is not None
+            ),
+        }
     local = record["class_bases"]
     if json.dumps(imported, sort_keys=True) != json.dumps(
         {"classes": classes, "bases": expected["bases"]}, sort_keys=True
@@ -148,13 +169,19 @@ def qualify_import_facts(record, source, name, limit):
         for base in imports
         for field in ("binding", "member", "module")
     )
-    return totals | {
-        "direct_imports": len(imports),
-        "normalized_utf8_bytes": string_bytes,
-    }
+    return (
+        totals
+        | dependency_totals
+        | {
+            "direct_imports": len(imports),
+            "normalized_utf8_bytes": string_bytes,
+        }
+    )
 
 
-def qualify_capture(capture, receipt, limits, binary, *, imports=False):
+def qualify_capture(
+    capture, receipt, limits, binary, *, imports=False, dependencies=False
+):
     prior = {row["path"]: row for row in receipt["files"]}
     rows = []
     path_bytes = 0
@@ -162,6 +189,8 @@ def qualify_capture(capture, receipt, limits, binary, *, imports=False):
     summary_fields = (
         SUMMARY_FIELDS | {"relationship_row_bytes"} if imports else SUMMARY_FIELDS
     )
+    if dependencies:
+        summary_fields |= {"dependency_row_bytes"}
     fields = {"record", "file", "file_key", "status", "bytes", "source", "declarations"}
     if imports:
         fields |= {"class_bases", "import_facts"}
@@ -216,7 +245,7 @@ def qualify_capture(capture, receipt, limits, binary, *, imports=False):
         )
         if imports:
             rows[-1]["relationship_facts"] = qualify_import_facts(
-                record, source, name, limits["declarations"]
+                record, source, name, limits["declarations"], dependencies=dependencies
             )
         path_bytes += 2 * len(name.encode("utf-8"))
     count = sum(row["retained_declarations"] for row in rows)
@@ -235,7 +264,9 @@ def qualify_capture(capture, receipt, limits, binary, *, imports=False):
         "row_bytes": summary["row_bytes"],
         "worker_starts": 1,
         "metrics_preserved": True,
-        "producer": IMPORT_PRODUCER if imports else PRODUCER,
+        "producer": (DEPENDENCY_PRODUCER if dependencies else IMPORT_PRODUCER)
+        if imports
+        else PRODUCER,
         "version": 1,
         "options": 0,
         "limits": limits,
@@ -260,6 +291,23 @@ def qualify_capture(capture, receipt, limits, binary, *, imports=False):
                 for kind, width in widths.items()
             )
             + row["relationship_facts"]["normalized_utf8_bytes"]
+            for row in rows
+        )
+    if dependencies:
+        widths = summary["dependency_row_bytes"]
+        if (
+            not isinstance(widths, dict)
+            or set(widths) != {"statement", "alias"}
+            or any(type(width) is not int or width <= 0 for width in widths.values())
+        ):
+            raise ValueError("invalid retained dependency row sizes")
+        expected_summary["dependency_row_bytes"] = widths
+        expected_summary["retained_bytes"] += sum(
+            sum(
+                row["relationship_facts"][kind] * width
+                for kind, width in widths.items()
+            )
+            + row["relationship_facts"]["dependency_utf8_bytes"]
             for row in rows
         )
     if json.dumps(summary, sort_keys=True) != json.dumps(
@@ -360,6 +408,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--graph-output", type=Path)
     parser.add_argument("--import-facts", action="store_true")
+    parser.add_argument("--import-dependencies", action="store_true")
     args = parser.parse_args()
     if args.graph_output and args.graph_output.resolve() == args.output.resolve():
         parser.error("graph and receipt outputs must use different paths")
@@ -406,27 +455,42 @@ def main():
             )
         result["class_graph"]["sha256"] = file_hash(graph)
         formats = ("capture", "graph-jsonl")
-        if args.import_facts:
-            formats += ("import-facts",)
+        for requested, format_name, result_key, dependencies in (
+            (args.import_facts, "import-facts", "import_facts", False),
+            (
+                args.import_dependencies,
+                "import-dependencies",
+                "import_dependencies",
+                True,
+            ),
+        ):
+            if not requested:
+                continue
+            formats += (format_name,)
             imported = repeat_request(
-                args.reader, args.probe, root, work, limits, "import-facts"
+                args.reader, args.probe, root, work, limits, format_name
             )
             with imported.open(encoding="utf-8", newline="") as stream:
                 qualified = qualify_capture(
-                    stream, receipt, limits, args.probe, imports=True
+                    stream,
+                    receipt,
+                    limits,
+                    args.probe,
+                    imports=True,
+                    dependencies=dependencies,
                 )
+            kinds = ("class_base", "class_export", "import_base", "direct_imports")
+            if dependencies:
+                kinds += ("statement", "alias")
             counts = {
                 kind: sum(row["relationship_facts"][kind] for row in qualified["files"])
-                for kind in (
-                    "class_base",
-                    "class_export",
-                    "import_base",
-                    "direct_imports",
-                )
+                for kind in kinds
             }
-            if not counts["direct_imports"]:
+            if not counts["direct_imports"] or (
+                dependencies and not counts["statement"]
+            ):
                 raise ValueError("retained import comparison lacks positive witnesses")
-            result["import_facts"] = {
+            result[result_key] = {
                 "deterministic": True,
                 "capture_sha256": file_hash(imported),
                 "counts": counts,
