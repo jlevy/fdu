@@ -97,6 +97,19 @@ const directTypeExpectations = {
   "vscode-computed-members": { linked: 0, excluded: 0, byTargetKind: {}, exclusions: {} },
   "typescript-alias-import-types": { linked: 0, excluded: 1, byTargetKind: {}, exclusions: { type_local_scope: 1 } },
 };
+const importedTypeExpectations = {
+  "radix-tsx": {
+    sourceImports: 3, linked: 0, excluded: 48, byTargetKind: {},
+    exclusions: { alias_parameter: 3, nonrelative: 3, same_file_declaration: 12, qualified_reference: 30 },
+  },
+  "typescript-enums": {
+    sourceImports: 1, linked: 0, excluded: 1488, byTargetKind: {},
+    exclusions: { type_local_scope: 60, qualified_reference: 374, same_file_declaration: 1031,
+      multiple_source_bindings: 5, no_direct_type_declaration: 10, alias_parameter: 7, missing_module: 1 },
+  },
+  "vscode-computed-members": { sourceImports: 0, linked: 0, excluded: 0, byTargetKind: {}, exclusions: {} },
+  "typescript-alias-import-types": { sourceImports: 0, linked: 0, excluded: 1, byTargetKind: {}, exclusions: { type_local_scope: 1 } },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -199,6 +212,15 @@ function compareAliasReferences(cohort, root, work) {
   assert.deepEqual(direct.summary, {
     files: cohort.files.length, exactFiles: cohort.files.length, references, disagreements: 0,
     ...directTypeExpectations[cohort.name],
+  });
+  const importedReceipt = resolve(reports, `${cohort.name}-imported-type-targets.json`);
+  assert.ok(replayNode("compare_typescript_imported_type_targets.mjs",
+    [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, importedReceipt], work), `${cohort.name}: imported type declaration identities differ`);
+  const imported = JSON.parse(readFileSync(importedReceipt));
+  assert.equal(imported.expectation, expectation);
+  assert.deepEqual(imported.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, disagreements: 0,
+    ...importedTypeExpectations[cohort.name],
   });
 }
 

@@ -110,7 +110,15 @@ compare_javascript() {
             files:391,exactFiles:391,references:81,linked:14,excluded:67,disagreements:0,
             byTargetKind:{interface:9,type_alias:5},
             exclusions:{no_direct_type_declaration:12,source_import:8,qualified_reference:39,type_local_scope:8}
-        })' "$direct_types"
+        })' "$direct_types" || return
+        local imported_types="$reports/tbd-typescript-imported-type-targets.json"
+        node "$scripts/compare_typescript_imported_type_targets.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$alias_bindings" "$imported_types" || return
+        jq -e '.expectation == "positive_references" and (.summary == {
+            files:391,exactFiles:391,references:81,sourceImports:8,linked:5,excluded:76,disagreements:0,
+            byTargetKind:{interface:3,type_alias:2},
+            exclusions:{no_direct_type_declaration:12,same_file_declaration:14,qualified_reference:39,type_local_scope:8,nonrelative:3}
+        })' "$imported_types"
     elif [[ "$language" == javascript && -z "$verified_test" ]]; then
         local targets="$reports/javascript-esm-relative-targets.json"
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \
