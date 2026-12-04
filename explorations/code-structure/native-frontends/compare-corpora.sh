@@ -65,6 +65,14 @@ compare_javascript() {
         "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities --class-members \
         --typescript-oracle "$references/typescript" --imports-oracle "$imports" \
         --source-manifest-sha256 "$source_inventory" || return
+    if [[ "$language" == javascript ]]; then
+        TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
+            JAVASCRIPT_PROBE="$binaries/javascript-probe" \
+            node --test "$scripts/test_javascript_module_arrows.mjs" || return
+        node "$scripts/compare_javascript_module_arrows.mjs" \
+            "$references/typescript" "$oxc" "$binaries/javascript-probe" metabrowser "$root" \
+            "$reports/javascript-module-arrows.json" || return
+    fi
     if [[ "$language" == typescript && -z "$verified_test" ]]; then
         local targets="$reports/typescript-relative-targets.json"
         node "$scripts/compare_typescript_relative_targets.mjs" "$references/typescript" "$root" \

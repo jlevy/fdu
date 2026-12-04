@@ -247,6 +247,10 @@ function compare(cohort, work) {
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
   if (cohort.name === "preact-jsx") {
+    const arrows = resolve(reports, `${cohort.name}-module-arrows.json`);
+    assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root, arrows,
+    ], work), `${cohort.name}: module-arrow zero witness or excluded binding census differs`);
     const heritage = resolve(reports, `${cohort.name}-class-extends.json`);
     assert.ok(replayNode("compare_javascript_class_extends.mjs", [
       typescriptPath, oxcPath, "jsx", root, cohort.sourceManifestSha256, heritage,
