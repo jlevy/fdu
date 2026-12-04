@@ -865,6 +865,12 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 line.comment = true;
                 let block = syntax.block.expect("block state requires block syntax");
                 if syntax.nested_blocks && rest.starts_with(block.open) {
+                    #[cfg(test)]
+                    if S::ENABLED && LEAN && depth == u16::MAX {
+                        // The counting depth saturates, so a later close cannot
+                        // establish where this comment actually ends.
+                        sink.context_lost();
+                    }
                     depth = depth.saturating_add(1);
                     *state = State::BlockComment { depth };
                     index += block.open.len();

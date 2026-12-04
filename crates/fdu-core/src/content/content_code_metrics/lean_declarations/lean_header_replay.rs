@@ -138,3 +138,30 @@ fn long_header_words_and_token_sequences_keep_only_the_confirmed_prefix() {
         assert!(matches!(events[1], Event::Stopped { reason: actual, .. } if actual == reason));
     }
 }
+
+#[test]
+fn saturated_comment_depth_cannot_confirm_a_masked_import() {
+    let prefix = b"import Demo.Core\n";
+    let maximum = usize::from(u16::MAX);
+    let overflow_at = prefix.len() + maximum * 3;
+    let source = [
+        prefix.as_slice(),
+        &b"/- ".repeat(maximum + 1),
+        &b"-/".repeat(maximum),
+        b"\nimport Masked\n-/\n",
+    ]
+    .concat();
+    for split in [0, overflow_at + 1, source.len()] {
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let (events, complete) = replay(&[&source[..split], &source[split..]], window);
+            assert!(!complete);
+            assert_eq!(
+                events,
+                [
+                    Event::Import { name: 7..16, command: 0..16 },
+                    Event::Stopped { offset: overflow_at, reason: Stop::ContextLost },
+                ]
+            );
+        }
+    }
+}
