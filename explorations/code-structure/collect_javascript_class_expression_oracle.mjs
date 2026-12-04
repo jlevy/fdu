@@ -1,5 +1,23 @@
 // Independent class-expression facts from TypeScript's syntax tree, without binding resolution.
+import { byteOffsets } from "./compare_javascript_commonjs_requires.mjs";
 import { projectModuleArrows } from "./collect_javascript_module_arrow_oracle.mjs";
+
+// Both parsers use UTF-16 coordinates. Convert each distinct range once because
+// multiple expressions can share the same owner anchor.
+export function convertClassExpressionSpansToBytes(source, expressions) {
+  const ranges = new Set();
+  for (const { span, internalName, binding, owner } of expressions) {
+    ranges.add(span);
+    for (const anchor of [internalName, binding, owner]) {
+      if (anchor) ranges.add(anchor.span);
+    }
+  }
+  const offsets = byteOffsets(source, [...ranges].flat());
+  for (const range of ranges) {
+    range[0] = offsets.get(range[0]);
+    range[1] = offsets.get(range[1]);
+  }
+}
 
 export function projectClassExpressions(ts, filename, raw) {
   // Reuse the qualified JavaScript admission boundary, not its arrow facts. The
@@ -8,12 +26,7 @@ export function projectClassExpressions(ts, filename, raw) {
   if (admitted.status !== "projected") return admitted;
   const source = raw.toString("utf8");
   const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-  const offsets = new Map();
-  const byte = (position) => {
-    if (!offsets.has(position)) offsets.set(position, Buffer.byteLength(source.slice(0, position)));
-    return offsets.get(position);
-  };
-  const span = (node) => [byte(node.getStart(tree)), byte(node.end)];
+  const span = (node) => [node.getStart(tree), node.end];
   const name = (node) => ({ name: node.text, span: span(node) });
   const expressions = [];
   const pending = [{ node: tree, owner: null }];
@@ -37,6 +50,7 @@ export function projectClassExpressions(ts, filename, raw) {
     ts.forEachChild(node, (child) => { pending.push({ node: child, owner: enclosing }); });
   }
   expressions.sort((left, right) => left.span[0] - right.span[0]);
+  convertClassExpressionSpansToBytes(source, expressions);
   const census = {
     expressions: expressions.length,
     named: expressions.filter(({ internalName }) => internalName).length,
