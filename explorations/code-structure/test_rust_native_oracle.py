@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
 import subprocess
 from collections.abc import Callable
 from copy import deepcopy
@@ -80,6 +81,19 @@ def verify_version(binary: Path, expected: str) -> None:
     )
     actual = result.stdout.decode("utf-8").strip()
     require(actual == expected, f"Native version mismatch: {actual!r}; expected {expected!r}")
+
+
+def verify_rust_analyzer(binary: Path, expected: dict) -> None:
+    version = expected["rust_analyzer"]
+    if platform.system() == "Linux" and platform.machine() == "x86_64":
+        # The release's Linux binary omits the commit from its version output.
+        # Match its exact executable bytes before invoking it.
+        linux = expected["rust_analyzer_linux_x86_64"]
+        with binary.open("rb") as stream:
+            sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(sha256 == linux["binary_sha256"], "Wrong Linux rust-analyzer executable digest")
+        version = linux["version"]
+    verify_version(binary, version)
 
 
 def syntax_guard(rustfmt: Path, source: bytes) -> None:
@@ -292,7 +306,7 @@ def main() -> None:
     source = (FIXTURE.parent / expected["source"]["file"]).read_bytes()
     verify_source(source, expected)
     binary, rustfmt = args.rust_analyzer.resolve(strict=True), args.rustfmt.resolve(strict=True)
-    verify_version(binary, expected["rust_analyzer"])
+    verify_rust_analyzer(binary, expected)
     verify_version(rustfmt, expected["rustfmt"])
     syntax_guard(rustfmt, source)
     tree = native_tree(binary, source)

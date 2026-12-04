@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_rust_native_oracle as native_oracle
 from compare_rust_native_candidate import (
     INPUT_FIELDS,
     compare_records,
@@ -36,6 +37,22 @@ class EnvelopeGateTest(unittest.TestCase):
             "semicolon": None,
             "owner": {"kind": "SOURCE_FILE", "span": [0, 9]},
         }
+
+    def test_linux_version_output_requires_the_executable_digest(self):
+        fake_binary = Path(__file__)
+        pins = json.loads(native_oracle.FIXTURE.read_bytes())
+        with (
+            patch.object(native_oracle.platform, "system", return_value="Linux"),
+            patch.object(native_oracle.platform, "machine", return_value="x86_64"),
+            patch.object(native_oracle, "verify_version") as invoke_version,
+        ):
+            with self.assertRaisesRegex(ValueError, "Wrong Linux rust-analyzer executable digest"):
+                native_oracle.verify_rust_analyzer(fake_binary, pins)
+            invoke_version.assert_not_called()
+            linux = pins["rust_analyzer_linux_x86_64"]
+            linux["binary_sha256"] = hashlib.sha256(fake_binary.read_bytes()).hexdigest()
+            native_oracle.verify_rust_analyzer(fake_binary, pins)
+            invoke_version.assert_called_once_with(fake_binary, linux["version"])
 
     def test_missing_duplicate_reordered_and_changed_facts_fail(self):
         other = {**self.fact, "name": "g", "name_span": [13, 14]}
@@ -118,7 +135,7 @@ def native_controls(candidate, rust_analyzer, rustfmt, output):
     import test_rust_native_oracle as oracle
 
     pins = json.loads(oracle.FIXTURE.read_bytes())
-    oracle.verify_version(rust_analyzer, pins["rust_analyzer"])
+    oracle.verify_rust_analyzer(rust_analyzer, pins)
     oracle.verify_version(rustfmt, pins["rustfmt"])
     sources = [
         "// attached\nfn f() {}",
