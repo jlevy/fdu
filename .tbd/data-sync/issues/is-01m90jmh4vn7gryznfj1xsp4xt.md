@@ -3,9 +3,9 @@ type: is
 id: is-01m90jmh4vn7gryznfj1xsp4xt
 title: Qualify authored Python 3.12 type parameter declarations
 kind: task
-status: closed
+status: in_progress
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -16,7 +16,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-04T13:06:58.842Z
-updated_at: 2026-12-04T13:27:22.709Z
+updated_at: 2026-12-04T13:27:43.164Z
 started_at: 2026-12-04T13:07:13.827Z
 closed_at: 2026-12-04T13:27:22.707Z
 close_reason: Completed the scoped Python 3.12 type parameter proof and local tested commit f943d58f; positive original-source and negative controls retained.
