@@ -1,0 +1,261 @@
+"""Observe direct same-module Python class-base links without running the source."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import codecs
+import hashlib
+import json
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from atomic_write import write_text_atomic
+from collect_python_binding_oracle import class_base_loads, source_span
+from compare_python_base_lookups import expected_lookup
+from compare_python_corpus import read_blob
+from compare_python_source_resolution import source_inventory
+
+
+class ModuleWrites(ast.NodeVisitor):
+    """Count syntactic writes in the module, including conditional writes."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.wildcard_import = False
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.counts[node.id] += 1
+
+    def visit_ClassDef(self, node):
+        self.counts[node.name] += 1
+        for value in node.decorator_list:
+            self.visit(value)
+        if not node.type_params:
+            for value in node.bases:
+                self.visit(value)
+            for keyword in node.keywords:
+                self.visit(keyword.value)
+
+    def visit_FunctionDef(self, node):
+        self.counts[node.name] += 1
+        for value in node.decorator_list:
+            self.visit(value)
+        self.visit_defaults(node.args)
+        if not node.type_params:
+            args = node.args
+            for parameter in (
+                *args.posonlyargs,
+                *args.args,
+                *args.kwonlyargs,
+                args.vararg,
+                args.kwarg,
+            ):
+                if parameter and parameter.annotation:
+                    self.visit(parameter.annotation)
+            if node.returns:
+                self.visit(node.returns)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_defaults(self, arguments):
+        for value in (*arguments.defaults, *arguments.kw_defaults):
+            if value is not None:
+                self.visit(value)
+
+    def visit_Lambda(self, node):
+        self.visit_defaults(node.args)
+
+    def visit_comprehension(self, node):
+        self.visit(node.iter)
+        for condition in node.ifs:
+            self.visit(condition)
+
+    def visit_alias(self, node):
+        if node.name == "*":
+            self.wildcard_import = True
+        else:
+            self.counts[node.asname or node.name.split(".", 1)[0]] += 1
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.counts[node.name] += 1
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node):
+        if node.name:
+            self.counts[node.name] += 1
+        self.generic_visit(node)
+
+    visit_MatchStar = visit_MatchAs
+
+    def visit_MatchMapping(self, node):
+        if node.rest:
+            self.counts[node.rest] += 1
+        self.generic_visit(node)
+
+    def visit_TypeAlias(self, node):
+        self.visit(node.name)
+
+
+def class_links(source, filename):
+    """Return one decision per authored class base, including unqualified cases."""
+    evidence = class_base_loads(source, filename)
+    tree = ast.parse(source, filename=filename)
+    starts = [0]
+    for line in source.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
+    writes = ModuleWrites()
+    writes.visit(tree)
+    explicit_globals = {
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Global)
+        for name in node.names
+    }
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    direct_classes = {
+        source_span(node, starts, bom)[0] for node in classes if not node.type_params
+    }
+    earlier_class = {}
+    for node in classes:
+        if writes.counts[node.name] == 1:
+            earlier_class[node.name] = source_span(node, starts, bom)[0]
+
+    rows = []
+    for base in evidence:
+        owner = base["class_start"]
+        name = base.get("authored_name")
+        target = None
+        if owner not in direct_classes or name is None:
+            outcome = "outside_scope"
+        elif expected_lookup(base) not in {None, "module_lookup"}:
+            raise ValueError(
+                f"{filename}: direct module class base has a non-module lookup"
+            )
+        elif name in explicit_globals or writes.wildcard_import:
+            outcome = "opaque_module_binding"
+        elif writes.counts[name] > 1:
+            outcome = "multiple_writes"
+        elif name in earlier_class and earlier_class[name] < owner:
+            outcome = "authored_class"
+            target = earlier_class[name]
+        else:
+            outcome = "no_prior_class"
+        rows.append(
+            {
+                "class_start": owner,
+                "base_ordinal": base["base_ordinal"],
+                "span": base["base_span"],
+                "outcome": outcome,
+                **({"target_class_start": target} if target is not None else {}),
+            }
+        )
+    return rows
+
+
+def candidate_links(candidate, source, filename):
+    result = subprocess.run(
+        [candidate, "--module-class-links", "--stdin"],
+        input=source,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if result.returncode:
+        raise ValueError(
+            f"candidate refused {filename} ({result.returncode}): "
+            + result.stderr.decode("utf-8", errors="replace")
+        )
+    return json.loads(result.stdout)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--import-root", required=True, type=PurePosixPath)
+    parser.add_argument("--inventory-prefix", required=True, type=PurePosixPath)
+    parser.add_argument("--source-manifest-sha256", required=True)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    if (
+        not __debug__
+        or sys.implementation.name != "cpython"
+        or sys.version_info[:3] != (3, 12, 13)
+    ):
+        parser.error(
+            "this class-link oracle requires CPython 3.12.13 without optimization"
+        )
+    revision, inventory = source_inventory(
+        args.repo, args.commit, args.import_root, args.inventory_prefix
+    )
+    inventory_digest = hashlib.sha256(
+        "".join(
+            f"{blob}\t{path.as_posix()}\n" for path, blob in sorted(inventory.items())
+        ).encode()
+    ).hexdigest()
+    if inventory_digest != args.source_manifest_sha256:
+        parser.error(f"source manifest differs: {inventory_digest}")
+    files = []
+    outcomes = Counter()
+    candidate = args.candidate.resolve(strict=True) if args.candidate else None
+    mismatched_files = 0
+    with subprocess.Popen(
+        ["git", "-C", str(args.repo), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as git:
+        for path, blob in sorted(inventory.items()):
+            if path.suffix != ".py":
+                continue
+            source = read_blob(git, blob)
+            records = class_links(source, path.as_posix())
+            outcomes.update(record["outcome"] for record in records)
+            file = {
+                "path": path.as_posix(),
+                "git_blob": blob,
+                "source_sha256": hashlib.sha256(source).hexdigest(),
+                "bases": records,
+            }
+            if candidate:
+                actual = candidate_links(candidate, source, path.as_posix())
+                if actual != records:
+                    mismatched_files += 1
+                    file["candidate_mismatch"] = actual
+            files.append(file)
+        git.stdin.close()
+        if git.wait() != 0:
+            raise RuntimeError("Git source read failed")
+    summary = {
+        "files": len(files),
+        "bases": sum(outcomes.values()),
+        "outcomes": outcomes,
+    }
+    receipt = {
+        "projection": "python-module-class-base-declarations",
+        "oracle": "CPython 3.12.13 AST and compiler lookup",
+        "source_commit": revision,
+        "source_manifest_sha256": inventory_digest,
+        "summary": summary,
+        "files": files,
+    }
+    if candidate:
+        summary["mismatched_files"] = mismatched_files
+        receipt["candidate_executable_sha256"] = hashlib.sha256(
+            candidate.read_bytes()
+        ).hexdigest()
+    write_text_atomic(args.output, json.dumps(receipt, indent=2) + "\n")
+    print(json.dumps(summary, sort_keys=True))
+    return int(outcomes["authored_class"] == 0 or mismatched_files > 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

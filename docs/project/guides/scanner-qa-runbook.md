@@ -398,6 +398,32 @@ An opcode describes lookup behavior.
 The production resolver still needs to establish which modeled entity or import the name
 denotes.
 
+#### Same-File Class Links
+
+The pinned FDU, Metabrowser, and Pydantic cohorts contain 377 original Python files and
+832 authored bases. The Python compiler oracle and the Ruff probe agree on every row,
+including 268 links to an earlier class declaration and four cases with multiple
+authored writes. The three receipts pin their outcome totals separately.
+
+The standalone same-file comparison links a simple base name on a direct module-level
+class to an earlier, direct class declaration in the same file.
+The name must have exactly one authored module write.
+The result records the source class, the base occurrence and the target’s original class
+keyword byte offset.
+Nested owners, generic lookup scopes, and dotted or subscripted bases keep explicit
+outside-scope outcomes in this comparison.
+
+Rebindings and deletes make a name ineligible, including syntactic writes in conditional
+code. An explicit global declaration for that name or a wildcard import leaves the
+binding opaque. These rules define an authored source link.
+Decorator execution, dynamic writes, and imported members require separate evidence.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "$python_probe"
+```
+
+The corpus runner also compares the original byte anchors of the admitted targets.
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
@@ -604,6 +630,44 @@ node explorations/code-structure/collect_javascript_commonjs_binding_oracle.mjs 
   "$TYPESCRIPT_PACKAGE_DIR" "$qa/eslint/lib" \
   83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
   "$qa/results/eslint-commonjs-bindings.json"
+```
+
+#### CommonJS Relative Source Targets
+
+Run the path comparison on the same ESLint archive and both receipts above.
+A request qualifies when the compiler binds the call’s identifier to the wrapper
+parameter and the call has one quoted argument without optional call syntax.
+The lookup tests what the default loader would resolve if called with that string.
+Establishing the value of `require` at runtime is a separate analysis.
+
+The inventory resolver checks the written file path first, then appends `.js`, `.json`,
+and `.node` in that order.
+Directory fallback checks the same suffixes on `index`. A final slash, `.` or `..`
+requests a directory.
+Percent escapes remain literal path spelling.
+Node’s `createRequire(...).resolve` independently checks those outcomes in a mirror of
+empty files so the comparison can test path discovery without loading code.
+[Node CommonJS lookup rules](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#all-together)
+
+The target pin covers all 398 regular files in `lib/`. The occurrence pin covers its 392
+JavaScript sources. The hosted check accounts for all 819 written calls.
+Before resolving a path, the comparison reruns the pinned TypeScript binding oracle on
+the original bytes and requires every call and binding to agree with the joined
+receipts. It compares 664 paths, with 633 suffix matches, 20 directory indexes, and 11
+exact paths. The other calls account for 39 built-ins, 99 bare requests, 14 outside the
+registered tree, and three expression arguments.
+The held-out controls exercise missing files, path spelling, package configuration, and
+a path that would leave and re-enter the mirror.
+Package and `node_modules` lookup require their own evidence.
+
+```shell
+node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
+node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
+  "$TYPESCRIPT_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0 \
+  "$qa/results/eslint-commonjs-requires.json" "$qa/results/eslint-commonjs-bindings.json" \
+  "$qa/results/eslint-commonjs-relative-targets.json"
 ```
 
 ### Lean Import Headers
