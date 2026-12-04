@@ -1,8 +1,7 @@
 import Lean
 
-/- Prepared against Lean v4.36.0; native execution is still pending.
-   Parse source only. Do not elaborate the input or load its imports.
-   Original leaf positions are UTF-8 byte offsets with newline normalization off. -/
+/- Parse source using Lean v4.36.0 without elaborating it or loading its imports.
+   Original leaf positions preserve the source’s UTF-8 byte offsets. -/
 
 open Lean
 
@@ -27,7 +26,8 @@ private def rejectMessages (messages : MessageLog) : IO Unit := do
       IO.eprintln (← message.toString)
     throw (IO.userError "native Lean header parser rejected input")
 
-def main (args : List String) : IO Unit := do
+-- Lean marks initializer setup unsafe. Only the release’s fixed Init module is loaded.
+unsafe def main (args : List String) : IO Unit := do
   let [mode, filename] := args
     | throw (IO.userError "expected: header|module filename; source arrives on stdin")
   let source ← (← IO.getStdin).readToEnd
@@ -40,7 +40,10 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "header mode refuses a non-header suffix")
       pure #[]
     | "module" => do
-      let env ← mkEmptyEnvironment
+      -- Load the pinned standard notation table, independently of the input's imports.
+      initSearchPath (← getBuildDir)
+      enableInitializersExecution
+      let env ← importModules #[{ module := `Init }] {} (loadExts := true)
       Parser.testParseModuleAux env input state messages #[]
     | _ => throw (IO.userError "unknown parser mode")
   let result := Json.mkObj [
