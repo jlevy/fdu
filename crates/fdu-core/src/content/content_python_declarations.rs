@@ -12,7 +12,11 @@ use super::{AnalysisCandidate, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 use crate::{EntryId, Fingerprint};
 
 #[cfg(test)]
+mod dependencies;
+#[cfg(test)]
 mod imports;
+#[cfg(test)]
+pub(crate) use dependencies::{DependencyAlias, DependencyKind, PythonDependency};
 #[cfg(test)]
 pub(crate) use imports::{
     ImportBaseBinding, PythonImportBase, PythonImportFacts, python_name_component,
