@@ -1,0 +1,16 @@
+hazards	class	TypeOnly	-	306	334	312	320	321
+hazards	function	inspect_match	-	337	556	341	354	362
+hazards	function	actual_in_case	337	448	502	452	466	469
+identifiers	function	𝒇	-	0	21	4	8	12
+identifiers	class	Ｃ	-	24	44	30	33	34
+layout	async_function	café	-	90	550	100	105	111
+layout	function	tabbed	-	552	592	556	562	569
+layout	function	formfeed	-	594	656	598	606	613
+layout	function	pending	-	658	698	662	669	672
+real	class	DirectorySummary	-	239	483	245	261	262
+real	function	summarize	-	486	1038	490	499	566
+real	function	main	-	1041	1360	1045	1049	1060
+scope	class	Box	-	132	349	138	141	142
+scope	function	__init__	132	194	236	198	206	213
+scope	function	size	132	242	349	246	250	257
+scope	function	inner	242	266	299	270	275	278

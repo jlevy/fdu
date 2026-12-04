@@ -7,6 +7,7 @@ import codecs
 import io
 import sys
 import tokenize
+import unicodedata
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -167,6 +168,72 @@ def native_layout(source: bytes) -> list[tuple[str, int, int]]:
     ]
 
 
+def native_declarations(
+    source: bytes,
+) -> list[tuple[str, str, int | None, int, int, int, int, int]]:
+    """Project lexical parents and bytes for declarations in the canonical LF fixtures."""
+    line_starts = [0]
+    for line in source.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+    position = original_byte_offsets(source)
+    native = [(event, position(event.start)) for event in tokens(source)]
+    result = []
+    kinds = {
+        ast.ClassDef: "class",
+        ast.FunctionDef: "function",
+        ast.AsyncFunctionDef: "async_function",
+    }
+
+    def walk(node: ast.AST, parent: int | None = None) -> None:
+        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            assert node.end_lineno is not None and node.end_col_offset is not None
+            # AST columns are already UTF-8 bytes; tokenizer columns are characters.
+            start = line_starts[node.lineno - 1] + node.col_offset
+            end = line_starts[node.end_lineno - 1] + node.end_col_offset
+            header = [
+                event
+                for event, offset in native
+                if start <= offset < end and event.type not in LAYOUT_TYPES
+            ]
+            keyword_index = int(isinstance(node, ast.AsyncFunctionDef))
+            assert header[keyword_index].string == (
+                "class" if isinstance(node, ast.ClassDef) else "def"
+            )
+            name = header[keyword_index + 1]
+            assert name.type == tokenize.NAME
+            assert unicodedata.normalize("NFKC", name.string) == node.name
+            groups = 0
+            for event in header:
+                if event.type != tokenize.OP:
+                    continue
+                if event.string in {"(", "[", "{"}:
+                    groups += 1
+                elif event.string in {")", "]", "}"}:
+                    groups -= 1
+                elif event.string == ":" and groups == 0:
+                    result.append(
+                        (
+                            kinds[type(node)],
+                            name.string,
+                            parent,
+                            start,
+                            end,
+                            position(name.start),
+                            position(name.end),
+                            position(event.end),
+                        )
+                    )
+                    break
+            else:
+                raise AssertionError("native declaration has no header colon")
+            parent = start
+        for child in ast.iter_child_nodes(node):
+            walk(child, parent)
+
+    walk(ast.parse(source))
+    return sorted(result, key=lambda item: item[3])
+
+
 class PythonEventExpectations(unittest.TestCase):
     def test_offsets_index_the_bom_unicode_newlines_and_eof(self):
         offset = original_byte_offsets(codecs.BOM_UTF8 + "x𐐀\r\nπ\rz".encode())
@@ -236,6 +303,22 @@ class PythonEventExpectations(unittest.TestCase):
             )
         ]
         self.assertEqual(native_layout(source), expected)
+
+    def test_declaration_proof_matches_native_source_spans_and_parents(self):
+        cases = {
+            "hazards": HAZARDS,
+            "identifiers": BOUNDARY_SOURCE.with_name("python-declaration-identifiers.py"),
+            "layout": LAYOUT_SOURCE,
+            "real": SCANNER_TOKEN_SOURCE.with_name("python-scanner-fdu-rollup.py"),
+            "scope": HAZARDS.with_name("python.py"),
+        }
+        actual = []
+        for label, fixture in cases.items():
+            for row in native_declarations(fixture.read_bytes()):
+                values = (label, *("-" if value is None else str(value) for value in row))
+                actual.append("\t".join(values))
+        expected = BOUNDARY_SOURCE.with_name("python-declaration-proof.tsv")
+        self.assertEqual(actual, expected.read_text().splitlines())
 
     def test_escaped_triple_quote_does_not_end_the_native_literal(self):
         source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()
