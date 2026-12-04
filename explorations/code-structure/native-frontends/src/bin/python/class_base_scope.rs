@@ -1,7 +1,7 @@
 //! Authored class-base references and their lexical lookup classes.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{self, Visitor};
@@ -20,6 +20,8 @@ pub(super) struct BaseLookup<'source> {
     text: &'source str,
     #[serde(flatten)]
     reference: BaseReference,
+    #[serde(skip)]
+    class_start: Option<u32>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -57,11 +59,20 @@ struct Names<'ast> {
     locals: BTreeSet<&'ast str>,
     globals: BTreeSet<&'ast str>,
     nonlocals: BTreeSet<&'ast str>,
+    module_writes: Option<BTreeMap<&'ast str, usize>>,
+    wildcard_import: bool,
 }
 
 impl<'ast> Names<'ast> {
     fn add(&mut self, name: &'ast Identifier) {
-        self.locals.insert(name.as_str());
+        self.note_binding(name.as_str());
+    }
+
+    fn note_binding(&mut self, name: &'ast str) {
+        self.locals.insert(name);
+        if let Some(writes) = &mut self.module_writes {
+            *writes.entry(name).or_default() += 1;
+        }
     }
 
     fn parameters(&mut self, parameters: &'ast Parameters) {
@@ -150,7 +161,7 @@ impl<'ast> Visitor<'ast> for Names<'ast> {
     fn visit_expr(&mut self, expression: &'ast Expr) {
         match expression {
             Expr::Name(name) if matches!(name.ctx, ExprContext::Store | ExprContext::Del) => {
-                self.locals.insert(name.id.as_str());
+                self.note_binding(name.id.as_str());
             }
             Expr::Lambda(lambda) => {
                 if let Some(parameters) = &lambda.parameters {
@@ -172,8 +183,12 @@ impl<'ast> Visitor<'ast> for Names<'ast> {
 
     fn visit_alias(&mut self, alias: &'ast Alias) {
         let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-        let binding = name.split('.').next().expect("import identifier");
-        self.locals.insert(binding);
+        if name == "*" {
+            self.wildcard_import = true;
+        } else {
+            let binding = name.split('.').next().expect("import identifier");
+            self.note_binding(binding);
+        }
     }
 
     fn visit_except_handler(&mut self, handler: &'ast ExceptHandler) {
@@ -309,6 +324,7 @@ struct Collector<'ast, 'source> {
     tokens: &'ast Tokens,
     scopes: Vec<Scope<'ast>>,
     records: Vec<BaseLookup<'source>>,
+    include_class_start: bool,
     error: Option<&'static str>,
 }
 
@@ -336,7 +352,13 @@ impl<'ast, 'source> Collector<'ast, 'source> {
         self.scopes.push(Scope { kind: ScopeKind::Generic, private, names });
     }
 
-    fn record_base(&mut self, class_name: &str, base: &Expr, ordinal: usize) {
+    fn record_base(
+        &mut self,
+        class_name: &str,
+        class_start: Option<u32>,
+        base: &Expr,
+        ordinal: usize,
+    ) {
         let range = base.range();
         let start = range.start().to_u32();
         let end = range.end().to_u32();
@@ -357,6 +379,7 @@ impl<'ast, 'source> Collector<'ast, 'source> {
             span: (start, end),
             text,
             reference,
+            class_start,
         });
     }
 
@@ -419,12 +442,21 @@ impl<'ast> Visitor<'ast> for Collector<'ast, '_> {
         match statement {
             Stmt::ClassDef(definition) => {
                 let private = Some(definition.name.as_str());
+                let class_start = if self.include_class_start {
+                    let Some(start) = class_keyword(self.tokens, &definition.name) else {
+                        self.error = Some("no class keyword before the declaration name");
+                        return;
+                    };
+                    Some(start)
+                } else {
+                    None
+                };
                 if let Some(parameters) = &definition.type_params {
                     self.push_generics(parameters, private);
                 }
                 if let Some(arguments) = &definition.arguments {
                     for (ordinal, base) in arguments.args.iter().enumerate() {
-                        self.record_base(definition.name.as_str(), base, ordinal);
+                        self.record_base(definition.name.as_str(), class_start, base, ordinal);
                     }
                 }
                 self.walk_scope(ScopeKind::Class, private, &definition.body, None);
@@ -457,12 +489,129 @@ pub(super) fn collect<'source>(
     body: &[Stmt],
     tokens: &Tokens,
 ) -> Result<Vec<BaseLookup<'source>>, &'static str> {
-    let mut collector =
-        Collector { source, tokens, scopes: Vec::new(), records: Vec::new(), error: None };
+    collect_base_lookups(source, body, tokens, false)
+}
+
+fn collect_base_lookups<'source>(
+    source: &'source str,
+    body: &[Stmt],
+    tokens: &Tokens,
+    include_class_start: bool,
+) -> Result<Vec<BaseLookup<'source>>, &'static str> {
+    let mut collector = Collector {
+        source,
+        tokens,
+        scopes: Vec::new(),
+        records: Vec::new(),
+        include_class_start,
+        error: None,
+    };
     collector.walk_scope(ScopeKind::Module, None, body, None);
     if let Some(error) = collector.error {
         return Err(error);
     }
     collector.records.sort_unstable_by_key(|record| record.span.0);
     Ok(collector.records)
+}
+
+fn class_keyword(tokens: &Tokens, name: &Identifier) -> Option<u32> {
+    tokens
+        .before(name.range().start())
+        .iter()
+        .rev()
+        .find(|token| token.kind() == TokenKind::Class)
+        .map(|token| token.range().start().to_u32())
+}
+
+#[derive(Default)]
+struct ExplicitGlobals<'ast> {
+    private: Option<&'ast str>,
+    names: BTreeSet<Cow<'ast, str>>,
+}
+
+impl<'ast> Visitor<'ast> for ExplicitGlobals<'ast> {
+    fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        match statement {
+            Stmt::Global(declaration) => self
+                .names
+                .extend(declaration.names.iter().map(|name| mangle(self.private, name.as_str()))),
+            Stmt::ClassDef(definition) => {
+                let outer = self.private.replace(definition.name.as_str());
+                self.visit_body(&definition.body);
+                self.private = outer;
+            }
+            _ => visitor::walk_stmt(self, statement),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum ModuleClassLink {
+    OutsideScope,
+    OpaqueModuleBinding,
+    MultipleWrites,
+    AuthoredClass { target_class_start: u32 },
+    NoPriorClass,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct ModuleBase {
+    class_start: u32,
+    base_ordinal: usize,
+    span: (u32, u32),
+    #[serde(flatten)]
+    link: ModuleClassLink,
+}
+
+pub(super) fn module_class_links(
+    source: &str,
+    body: &[Stmt],
+    tokens: &Tokens,
+) -> Result<Vec<ModuleBase>, &'static str> {
+    let mut bindings = Names { module_writes: Some(BTreeMap::new()), ..Names::default() };
+    bindings.visit_body(body);
+    let writes = bindings.module_writes.expect("module write collection enabled");
+    let mut globals = ExplicitGlobals::default();
+    globals.visit_body(body);
+    let mut targets = BTreeMap::new();
+    let mut direct_owners = BTreeSet::new();
+    for statement in body {
+        let Stmt::ClassDef(class) = statement else { continue };
+        let start = class_keyword(tokens, &class.name)
+            .ok_or("no class keyword before the declaration name")?;
+        if class.type_params.is_none() {
+            direct_owners.insert(start);
+        }
+        if writes.get(class.name.as_str()) == Some(&1) {
+            targets.insert(class.name.as_str(), start);
+        }
+    }
+
+    Ok(collect_base_lookups(source, body, tokens, true)?
+        .into_iter()
+        .map(|base| {
+            let owner = base.class_start.expect("class anchors requested");
+            let link = match base.reference.name.as_deref() {
+                Some(name) if direct_owners.contains(&owner) => {
+                    if bindings.wildcard_import || globals.names.contains(name) {
+                        ModuleClassLink::OpaqueModuleBinding
+                    } else if writes.get(name).is_some_and(|&count| count > 1) {
+                        ModuleClassLink::MultipleWrites
+                    } else if let Some(&start) = targets.get(name).filter(|&&start| start < owner) {
+                        ModuleClassLink::AuthoredClass { target_class_start: start }
+                    } else {
+                        ModuleClassLink::NoPriorClass
+                    }
+                }
+                _ => ModuleClassLink::OutsideScope,
+            };
+            ModuleBase {
+                class_start: owner,
+                base_ordinal: base.base_ordinal,
+                span: base.span,
+                link,
+            }
+        })
+        .collect())
 }

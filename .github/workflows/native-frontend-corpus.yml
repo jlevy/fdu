@@ -9,6 +9,7 @@ on:
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
+      - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
@@ -24,6 +25,8 @@ on:
       - explorations/code-structure/test_python_binding_oracle.py
       - explorations/code-structure/compare_python_base_lookups.py
       - explorations/code-structure/test_python_base_lookups.py
+      - explorations/code-structure/collect_python_module_class_links.py
+      - explorations/code-structure/test_python_module_class_links.py
       - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
@@ -32,6 +35,7 @@ on:
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
+      - explorations/code-structure/*compare_retained_python_corpus.py
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -226,6 +230,28 @@ jobs:
           compare_base_lookups fdu "$GITHUB_WORKSPACE" crates/fdu-py/python crates/fdu-py/python/fdu 52 51 0 1
           compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436 7 7
           compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292 19 19
+          "$PYTHON312" -I -B explorations/code-structure/test_python_module_class_links.py "$python_probe"
+          compare_module_class_links() {
+            local name=$1 repo=$2 commit=$3 import_root=$4 prefix=$5 source_sha=$6 expected=$7
+            local receipt="$work/results/python-$name-module-class-links.json"
+            "$PYTHON312" -I -B explorations/code-structure/collect_python_module_class_links.py \
+              --candidate "$python_probe" --repo "$repo" --commit "$commit" \
+              --import-root "$import_root" --inventory-prefix "$prefix" \
+              --source-manifest-sha256 "$source_sha" --output "$receipt"
+            jq -e --argjson expected "$expected" '.summary == $expected' "$receipt"
+          }
+          compare_module_class_links fdu "$GITHUB_WORKSPACE" \
+            f400fc843e329301ba5c3e252a4afa2762ec5427 crates/fdu-py/python crates/fdu-py/python/fdu \
+            9e81224e9c8dcd82e7682abe0df27f56b02e31bf91b7c9c2c3479772c3f6de2d \
+            '{"files":4,"bases":52,"mismatched_files":0,"outcomes":{"authored_class":9,"no_prior_class":42,"outside_scope":1}}'
+          compare_module_class_links metabrowser "$work/metabrowser.git" \
+            0047ed0abd7037421d2295b3165a7b24de5b912f src src/metabrowser \
+            4df2c4c0f3b65a089b65193a0de651d494f51e0e83b7fe1e661c9b5375d2f45c \
+            '{"files":269,"bases":450,"mismatched_files":0,"outcomes":{"authored_class":113,"no_prior_class":323,"outside_scope":14}}'
+          compare_module_class_links pydantic "$work/pydantic.git" \
+            5f033e46c54fea1b59b6894d6527daf49475e690 . pydantic \
+            9595a6a874ca278fa599d1f7e44c898af8d358fa181ed7b376ba90941f64c5d9 \
+            '{"files":104,"bases":330,"mismatched_files":0,"outcomes":{"authored_class":146,"multiple_writes":4,"no_prior_class":94,"outside_scope":86}}'
           refusals=explorations/code-structure/native-frontends/python-cpython-lib-refusals.json
           "$PYTHON312" -I -B "$base_loads" --repo "$work/cpython.git" \
             --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
@@ -242,7 +268,18 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{exact:7718,exact_attribute:4534,exact_subscript:263,unsupported_expression:72}
           }' "$stdlib_receipt"
-      - name: Compare CommonJS written calls on pinned ESLint sources
+          stdlib_links="$work/results/python-cpython-lib-module-class-links.json"
+          "$PYTHON312" -I -B explorations/code-structure/collect_python_module_class_links.py \
+            --candidate "$python_probe" --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 --import-root . --inventory-prefix Lib \
+            --source-manifest-sha256 7d8db72f5206cc9f4e4e22172afe8f1dc0cf5ce04402a328d1fe31b62548cf44 \
+            --refusal-baseline "$refusals" --output "$stdlib_links"
+          jq -e '.summary == {
+            files:1807, bases:12587, mismatched_files:0,
+            file_refusals:{compiler_refused:17,unsupported_encoding:3},
+            outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
+          }' "$stdlib_links"
+      - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -253,6 +290,8 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/fdu-native-frontend"
           commit=e2772811a8595d161870835ff04822b25a2cdf45
+          source_pin=83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428
+          target_pin=e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0
           mkdir -p "$work/eslint-originals" "$work/results"
           git init --bare "$work/eslint.git"
           git -C "$work/eslint.git" fetch --no-tags --depth=1 https://github.com/eslint/eslint "$commit"
@@ -265,7 +304,7 @@ jobs:
           receipt="$work/results/javascript-eslint-commonjs-requires.json"
           node explorations/code-structure/compare_javascript_commonjs_requires.mjs \
             "$TYPESCRIPT_DIR" "$JAVASCRIPT_PROBE" "$work/eslint-originals/lib" \
-            83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 "$receipt"
+            "$source_pin" "$receipt"
           jq -e '.summary == {
             files:392, exactFiles:392, filesWithCalls:262, calls:819,
             arguments:{quoted:816,expression:3,spread:0,missing:0},
@@ -274,13 +313,24 @@ jobs:
           bindings="$work/results/javascript-eslint-commonjs-bindings.json"
           node explorations/code-structure/collect_javascript_commonjs_binding_oracle.mjs \
             "$TYPESCRIPT_DIR" "$work/eslint-originals/lib" \
-            83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 "$bindings"
+            "$source_pin" "$bindings"
           jq -e '.summary == {
             files:392, observedFiles:392, calls:819,
             bindings:{wrapper_parameter:819,local_binding:0,compiler_unqualified:0}, refusals:{}
           }' "$bindings"
           jq -es '.[0].files == (.[1].files | map(.status = "exact" | .calls |= map(del(.binding))))' \
             "$receipt" "$bindings"
+          node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
+          targets="$work/results/javascript-eslint-commonjs-relative-targets.json"
+          node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
+            "$TYPESCRIPT_DIR" "$work/eslint-originals/lib" "$source_pin" "$target_pin" "$receipt" "$bindings" "$targets"
+          jq -e '.summary == {
+            files:392, targetFiles:398, stagedTargets:398,
+            written:819, compared:664, resolved:664, missing:0, disagreements:0,
+            bindings:{wrapper_parameter:819},
+            exclusions:{builtin:39, outside_inventory:14, bare_specifier:99, request_expression:3},
+            via:{implicit_extension:633, directory_index:20, exact:11}
+          }' "$targets"
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -351,6 +401,7 @@ jobs:
           PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
           export PYTHON312
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
+          "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -366,6 +417,15 @@ jobs:
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
             "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
             "$work/metabrowser.git" "$work/tbd.git"
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$PYTHON312" -I -B explorations/code-structure/compare_retained_python_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+          done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

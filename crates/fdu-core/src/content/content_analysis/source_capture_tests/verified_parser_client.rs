@@ -27,13 +27,13 @@ use super::retained_python_tests::{CapturedPython, LIMITS as RETAINED_LIMITS, PR
 use super::{Fixture, REQUEST};
 
 // These limits mirror the bound in the standalone native-worker experiment.
-const REQUEST_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 1024;
-const MAX_FACTS: usize = 32_768;
+pub(super) const MAX_FACTS: usize = 32_768;
 const DEADLINE: Duration = Duration::from_secs(15);
 
-struct Worker {
+pub(super) struct Worker {
     probe: PathBuf,
     running: Option<Process>,
     next_id: u32,
@@ -103,6 +103,10 @@ impl Drop for Process {
 }
 
 impl Worker {
+    pub(super) const fn starts(&self) -> usize {
+        self.starts
+    }
+
     fn new(probe: &Path) -> io::Result<Self> {
         if !probe.is_absolute() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "probe path must be absolute"));
@@ -510,7 +514,7 @@ fn observe<P: Projection>(
     Ok(Observed { observation, facts })
 }
 
-fn worker_from(variable: &str) -> io::Result<Worker> {
+pub(super) fn worker_from(variable: &str) -> io::Result<Worker> {
     let probe = env::var_os(variable).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -522,15 +526,16 @@ fn worker_from(variable: &str) -> io::Result<Worker> {
 
 /// The producer constructor runs only inside the real verified source callback.
 /// Refusals carry the metrics result back to the same index commit; no second read.
-fn observe_retained_python(
-    fixture: &Fixture,
+pub(super) fn observe_retained_python(
+    index: &Index,
+    candidate: &AnalysisCandidate,
     prepared: &PythonPreparation,
     worker: &mut Worker,
 ) -> (CapturedPython, u64) {
     let mut staged = None;
     let (analysis, read) = analyze_open_file::<true, _>(
-        fixture.index.types(),
-        &fixture.candidate,
+        index.types(),
+        candidate,
         REQUEST,
         AnalysisLimits::default(),
         SourceCapture {
@@ -569,7 +574,7 @@ fn observe_retained_python(
                         }
                     })
                     .collect();
-                PythonObservation::capture(prepared.clone(), &fixture.candidate, bytes, rows)
+                PythonObservation::capture(prepared.clone(), candidate, bytes, rows)
             },
             staged: &mut staged,
         },
@@ -583,12 +588,9 @@ fn observe_retained_python(
     (
         CapturedPython {
             metrics: AnalysisObservation {
-                candidate: fixture.candidate.clone(),
+                candidate: candidate.clone(),
                 profile: REQUEST.profile,
-                provenance: ContentProvenance::for_request(
-                    REQUEST,
-                    fixture.index.types().fingerprint(),
-                ),
+                provenance: ContentProvenance::for_request(REQUEST, index.types().fingerprint()),
                 analysis,
             },
             producer: python,
@@ -604,7 +606,8 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
     let source = "\u{feff}# coding: UTF-8\r\ndef \u{212a}(): pass\r\n".as_bytes();
     let mut fixture = Fixture::new(source);
     let prepared = fixture.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
-    let (observation, read) = observe_retained_python(&fixture, &prepared, &mut worker);
+    let (observation, read) =
+        observe_retained_python(&fixture.index, &fixture.candidate, &prepared, &mut worker);
     assert_eq!(read, source.len() as u64);
     let metrics = observation.metrics.analysis.clone();
     assert_eq!(observation.apply(&mut fixture.index), AnalysisApplyOutcome::Applied);
@@ -633,8 +636,12 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
     let mut nested_fixture = Fixture::new(nested);
     let nested_prepared =
         nested_fixture.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
-    let (nested_observation, _) =
-        observe_retained_python(&nested_fixture, &nested_prepared, &mut worker);
+    let (nested_observation, _) = observe_retained_python(
+        &nested_fixture.index,
+        &nested_fixture.candidate,
+        &nested_prepared,
+        &mut worker,
+    );
     assert_eq!(nested_observation.apply(&mut nested_fixture.index), AnalysisApplyOutcome::Applied);
     let nested_result = nested_fixture
         .index
@@ -665,7 +672,8 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
 
     let mut empty = Fixture::new(b"# no declarations\n");
     let empty_prepared = empty.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
-    let (empty_observation, _) = observe_retained_python(&empty, &empty_prepared, &mut worker);
+    let (empty_observation, _) =
+        observe_retained_python(&empty.index, &empty.candidate, &empty_prepared, &mut worker);
     assert_eq!(empty_observation.apply(&mut empty.index), AnalysisApplyOutcome::Applied);
     assert_eq!(
         empty
@@ -680,7 +688,8 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
 
     let mut bad = Fixture::new(b"def incomplete(");
     let bad_prepared = bad.index.prepare_python_declarations(PRODUCER, RETAINED_LIMITS);
-    let (observation, _) = observe_retained_python(&bad, &bad_prepared, &mut worker);
+    let (observation, _) =
+        observe_retained_python(&bad.index, &bad.candidate, &bad_prepared, &mut worker);
     let bad_metrics = observation.metrics.analysis.clone();
     assert_eq!(
         observation.apply(&mut bad.index),
@@ -699,7 +708,8 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
     );
 
     assert!(worker.exchange(b"\0\0\0\x01{".to_vec(), DEADLINE).is_err());
-    let (old, _) = observe_retained_python(&fixture, &prepared, &mut worker);
+    let (old, _) =
+        observe_retained_python(&fixture.index, &fixture.candidate, &prepared, &mut worker);
     assert_eq!(worker.starts, 2, "a failed worker restarts without replacing retained facts");
     let mut attrs = fixture.candidate.attrs;
     attrs.allocated += 1;
@@ -713,7 +723,8 @@ fn retained_python_native_worker_preserves_original_bytes_and_survives_refusal()
         .map_err(io::Error::other)?;
     fixture.candidate =
         fixture.index.analysis_candidates(REQUEST.profile).pop().expect("indexed source candidate");
-    let (fresh, _) = observe_retained_python(&fixture, &prepared, &mut worker);
+    let (fresh, _) =
+        observe_retained_python(&fixture.index, &fixture.candidate, &prepared, &mut worker);
     assert_eq!(fresh.apply(&mut fixture.index), AnalysisApplyOutcome::Applied);
     assert_eq!(old.apply(&mut fixture.index), AnalysisApplyOutcome::Stale);
     assert_eq!(

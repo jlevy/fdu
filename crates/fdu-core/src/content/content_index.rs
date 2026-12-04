@@ -540,6 +540,11 @@ impl ContentIndex {
         self.python.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn python_usage(&self) -> Option<(usize, usize, usize)> {
+        self.python.as_ref().map(|store| store.usage())
+    }
+
     fn merge_ancestors(&mut self, file: &Path, analysis: &FileAnalysis, add: bool) {
         let mut directory = file.parent();
         while let Some(path) = directory {
