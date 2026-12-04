@@ -189,12 +189,16 @@ def _headline(run: Mapping[str, Any], arguments: argparse.Namespace) -> Any:
     if comparison is None:
         return None
     metrics = comparison["metrics"]
-    entry = metrics.get(arguments.primary_metric)
-    if entry is None:
+    if arguments.primary_metric not in metrics:
         available = ", ".join(sorted(metrics)) or "none"
         raise ValueError(
             f"comparison has no metric named {arguments.primary_metric!r}; it has {available}"
         )
+    entry = metrics[arguments.primary_metric]
+    # The harness keeps the metric key with a null value when no valid pairs remain.
+    # Recording that absence must not invent a measured change or hide a misspelling.
+    if entry is None:
+        return None
     return entry["median_change_pct"]
 
 

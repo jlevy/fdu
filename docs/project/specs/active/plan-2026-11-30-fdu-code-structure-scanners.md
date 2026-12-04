@@ -2001,9 +2001,27 @@ Comparing the target keyword’s original byte offset catches links to the wrong
 declaration even when names match.
 The independent compiler symbol table accounts for explicit globals, including
 class-private names that refer to mangled module bindings.
-A dynamic write, imported member, or more involved base expression still needs a
-separate linking contract.
 [Same-file class-link QA](../../guides/scanner-qa-runbook.md#same-file-class-links)
+
+A preceding direct `from` import adds a separate source-only path from a simple base to
+another file’s unique direct class declaration.
+The comparison combines original import anchors, a bounded source inventory and matching
+class offsets. CPython’s file finder independently supplies the module path.
+A re-export, dynamic attribute, namespace loader, or more involved base expression needs
+further linking evidence.
+[Imported class-link QA](../../guides/scanner-qa-runbook.md#imported-class-links)
+
+The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
+isolated compiler binding receipt on every authored alias RHS reference.
+The five cohorts contain 1,618 root anchors and 39 alias-parameter uses across 403
+originals, including the separate zero witness.
+Generic signatures, mapped keys and conditional inference have explicit shadowing rules;
+qualified names use a separate namespace lookup.
+The candidate preserves other compiler bindings without claiming their targets and
+refuses expression scopes inside alias bodies that require broader lexical resolution.
+Project resolution, non-parameter targets and public graph admission remain separate
+work under `fdu-cmer`; this candidate is tracked in `fdu-68tl`.
+[Alias parameter QA](../../guides/scanner-qa-runbook.md#typescript-alias-parameter-identities)
 
 #### Native Parser Resource Limits
 

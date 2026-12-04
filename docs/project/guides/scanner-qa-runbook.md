@@ -157,7 +157,8 @@ for cohort in fdu metabrowser; do
     --cohort "$cohort" --repo "$repo" \
     --qualification "$evidence/python-$cohort-declarations.json" \
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
-    --scratch "$qa" --output "$evidence/retained-python-$cohort.json"
+    --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
+    --graph-output "$evidence/retained-python-$cohort-graph.jsonl"
 done
 ```
 
@@ -168,6 +169,20 @@ request must use one worker process, and ordinary metrics must remain unchanged.
 A third request with a one-byte retention allowance must explicitly refuse admission and
 publish no capture. Executable hashes are checked before and after the replay and
 retained in its report.
+
+The writer also streams a `fdu.graph/1` JSON Lines fixture from an owned capture.
+Its scope covers retained classes whose lexical owner is the file.
+Each class uses its report file key as both `file` and `parent`. The half-open byte
+ranges are `start` through `end` and `name_start` through `name_end`. `header_end` gives
+the original header boundary.
+The comparator checks stream framing, directory ancestry, report membership, and class
+nodes against CPython and the original bytes.
+A separate one-byte request must leave the graph output unpublished.
+The declaration receipt still covers nested classes and functions.
+The fixture’s fixed revision label identifies its test scope.
+Public capture tokens have a separate design and acceptance gate.
+
+The original FDU and Metabrowser streams contain 483 and 927 class nodes respectively.
 
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
@@ -432,6 +447,28 @@ python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "
 ```
 
 The corpus runner also compares the original byte anchors of the admitted targets.
+
+#### Imported Class Links
+
+A simple base on a direct module class can link through one preceding, uniquely written
+`from` import to a direct class declaration in another pinned source file.
+The comparison preserves the base anchor, the imported item’s byte range and the target
+class keyword’s location.
+CPython’s `FileFinder` checks paths in a mirror of the verified source names.
+The candidate resolves paths from the admitted inventory and derives eligible
+declarations from Ruff’s parsed source.
+Neither side executes a module.
+
+The three pinned Python inventories compare 832 base outcomes and 1,460 eligible class
+declarations across 377 files.
+There are 36 cross-file links.
+Other outcomes cover absent modules and names, ambiguous writes, and bases outside the
+supported shape. A name supplied through a re-export, package loading, or a dynamically
+computed attribute needs its own qualification.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_imported_class_links.py "$python_probe"
+```
 
 ### JavaScript and TypeScript
 
@@ -698,6 +735,63 @@ symbol even for semantically invalid duplicate aliases.
 The receipt preserves the compiler’s declared sites without asserting a unique valid
 graph endpoint. Semantic validity, public graph edges, and project or runtime target
 resolution still need their own evidence.
+
+#### TypeScript Alias Parameter Identities
+
+The Oxc candidate resolves one part of the binding receipt independently: whether a
+reference’s first written name segment names an alias’s own generic parameter.
+It receives only Oxc and the original source bytes.
+The comparator reads the compiler receipt afterward and checks every written occurrence
+and root anchor, including the negative cases.
+This prevents a matcher from reporting success by retaining only the known parameter
+uses or copying the compiler’s declaration identities.
+
+Each reference retains its written record and adds `rootBinding`:
+
+| Field | Meaning |
+| --- | --- |
+| `start`, `end`, `text` | The first written name segment in original UTF-8 bytes |
+| `outcome: alias_type_parameter` | This standalone name resolves to an alias-owned parameter under the qualified lexical rules |
+| `declarations` | Every matching parameter declaration’s kind, complete range, name range and text, and `aliasOwner` name anchor |
+| `outcome: other_binding` | The root is not an alias-owned parameter; this does not identify its actual target |
+| `compilerBindings` on the reference | The full original compiler observations, kept separately from the candidate result |
+
+Standalone type names look through the alias’s parameter scope.
+Function, constructor, method and call-signature generics shadow that scope throughout
+their constraints, defaults and uses.
+A mapped key shadows throughout its mapped type, including its constraint.
+An `infer` parameter shadows in its own constraint.
+It also shadows the true branch of the nearest conditional whose `extends` operand
+contains that declaration.
+Inside an outer `extends`, nested conditional check, true and false operands remain part
+of the outer inference scope; the nested `extends` operand has its own scope.
+The name does not enter its owner’s false branch.
+Qualified roots such as `T` in `T.Member` use namespace lookup, so they do not resolve
+to the alias’s parameter `T`. Imports and mixed import/namespace symbols remain separate
+compiler observations.
+Expression scopes inside an alias RHS, such as a function body in a computed key, fail
+with `unsupported_scope` rather than guessing across local declarations.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_alias_parameters.mjs
+node explorations/code-structure/compare_typescript_alias_parameters.mjs \
+  "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-alias-parameters.json"
+```
+
+The gate requires all 1,618 roots across 403 original files, including the separate
+zero-reference witness, with zero disagreements.
+It qualifies 39 parameter uses: four in tbd, three in Radix, 31 in the compiler
+originals, and one in the import-type witnesses.
+The other 1,579 roots retain their compiler observations: 1,471 in-file declarations, 83
+source import bindings and 25 unavailable roots.
+Seven held-out control groups cover scope, constraints, nested inference, qualified
+names, mixed imports, escaped names, duplicate parameters, byte anchors and tampering.
+This is a parameter-identity proof; other binding targets and public graph edges still
+need separate qualification.
 
 #### CommonJS Written Calls
 
