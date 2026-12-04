@@ -175,9 +175,61 @@ test("type member parameter and accessor grammar follows native admission, inclu
   assert.equal(check("interface I { f(this: I, x: T,): T; (this: I,): T; f(...x: T[]): T; }").length, 3);
 });
 
+test("newline readonly accessors refuse split signatures but preserve explicit property separators", () => {
+  for (const accessor of ["get x(): T;", "set x(value: T);"]) {
+    for (const prefix of ["readonly\n", "readonly\r\n", "readonly /*\n*/ ", "readonly // comment\n",
+      "\\u0072eadonly\n", "readonl\\u0079\n"]) {
+      for (const source of [
+        `interface I { good: T; ${prefix}${accessor} }`,
+        `interface I { good: T; nested: { ${prefix}${accessor} } }`,
+        `interface I { get valid(): T; } type Unprojected = { ${prefix}${accessor} };`,
+      ]) {
+        for (const project of projectors) {
+          const result = project("bad.ts", Buffer.from(source));
+          assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
+          assert.deepEqual(result.interfaceMembers, []);
+          assert.ok(result.diagnostics.length);
+        }
+      }
+    }
+    for (const property of ["readonly;", "readonly,", "readonly /* separator */ ;", "readonly /* separator */ ,",
+      "\\u0072eadonly;", "readonly?", "readonly: T", '"readonly"']) {
+      assert.equal(check(`interface I { good: T; nested: { ${property}\n${accessor} } }`).length, 2);
+      for (const project of projectors) {
+        const result = project("direct.ts", Buffer.from(`interface I { ${property}\n${accessor} }`));
+        assert.equal(result.status, "unsupported_member");
+        assert.deepEqual(result.interfaceMembers, []);
+      }
+    }
+  }
+  assert.equal(check('interface I { nested: { readonly\n["get"](): T; } }').length, 1);
+});
+
+test("variance is confined to declaration type parameters, not member signatures", () => {
+  for (const modifier of ["in", "out", "in out"]) {
+    for (const member of [`f<${modifier} T>(): T;`, `<${modifier} T>(): T;`, `new<${modifier} T>(): T;`,
+      `p: <${modifier} T>() => T;`, `p: new<${modifier} T>() => T;`]) {
+      for (const source of [`interface I { good: T; ${member} }`, `interface I { good: T; nested: { ${member} } }`]) {
+        for (const project of projectors) {
+          const result = project("bad.ts", Buffer.from(source));
+          assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
+          assert.deepEqual(result.interfaceMembers, []);
+          assert.ok(result.diagnostics.length);
+        }
+      }
+    }
+  }
+  const source = "interface Consumer<in T> { consume(value: T): void; } interface Producer<out T> { value: T; } " +
+    "type Mapper<in T, out U> = (value: T) => U; class C<in out T> {} " +
+    "interface I<T> { f<const U>(value: U): T; new<const U>(): I<T>; <const U>(value: U): T; " +
+    "p: <const U>(value: U) => T; f<out>(): out; }";
+  assert.equal(check(source).length, 7);
+});
+
 test("the older Oxc rehearsal labels explicit native grammar restrictions after parsing", () => {
   for (const member of ["[key: boolean]: T;", "[key: 'literal']: T;", "get value(x: T): U;", "set value();",
-    "method(x?: T, y: U): V;", "readonly get value(): T;", "readonly set value(x: T);"]) {
+    "method(x?: T, y: U): V;", "readonly get value(): T;", "readonly set value(x: T);",
+    "readonly\nget value(): T;", "f<in T>(): T;", "f<out T>(): T;", "new<in T>(): T;"]) {
     const source = `interface I { good: T; ${member} }`;
     assert.deepEqual(oxc.parseSync("native.ts", source, { astType: "ts" }).errors, [], member);
     const result = projectOxcInterfaceMembers(oxc, "native.ts", Buffer.from(source));

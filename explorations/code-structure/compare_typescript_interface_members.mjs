@@ -112,9 +112,35 @@ function typeScriptParameterOrder(node) {
   return null;
 }
 
+function typeScriptVariance(ts, node) {
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)) return null;
+  if (node.typeParameters?.some((parameter) => parameter.modifiers?.some(({ kind }) =>
+    kind === ts.SyntaxKind.InKeyword || kind === ts.SyntaxKind.OutKeyword))) {
+    return "Variance modifiers require a class, interface or type alias type parameter";
+  }
+  return null;
+}
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, source) {
+  if (!["ClassDeclaration", "ClassExpression", "TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(node.type) &&
+    node.typeParameters?.params.some((parameter) => parameter.in || parameter.out)) {
+    return "Variance modifiers require a class, interface or type alias type parameter";
+  }
+  const members = node.type === "TSInterfaceBody" ? node.body : node.type === "TSTypeLiteral" ? node.members : [];
+  for (let index = 1; index < members.length; index++) {
+    const property = members[index - 1], accessor = members[index];
+    // Oxc can split `readonly\nget/set` into two signatures. A bare identifier
+    // has exactly its key's span; explicit separators, types and ? extend it.
+    // The parsed name also covers escaped spellings without treating strings as modifiers.
+    if (property.type === "TSPropertySignature" && property.key.type === "Identifier" && property.key.name === "readonly" &&
+      property.start === property.key.start && property.end === property.key.end &&
+      accessor.type === "TSMethodSignature" && accessor.kind !== "method") {
+      return "A bare readonly property before an accessor requires an explicit separator";
+    }
+  }
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
@@ -170,7 +196,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
-    const parameterError = typeScriptParameterOrder(node);
+    const parameterError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node);
     if (parameterError) return reject(parameterError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");

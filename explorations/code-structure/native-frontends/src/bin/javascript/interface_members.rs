@@ -5,6 +5,7 @@ use std::{ffi::OsStr, io, path::Path};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     PropertyKey, TSInterfaceDeclaration, TSMethodSignature, TSMethodSignatureKind, TSSignature,
+    TSTypeLiteral,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -161,9 +162,39 @@ struct Collector<'source> {
     error: Option<io::Error>,
 }
 
+impl Collector<'_> {
+    fn check_signatures(&mut self, signatures: &[TSSignature<'_>]) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        // Oxc can split `readonly\nget/set` into a bare property and an accessor.
+        // An explicit separator, optional marker or annotation extends the
+        // property's span beyond its key. The decoded identifier handles escapes.
+        let split_readonly = signatures.windows(2).any(|pair| {
+            let (
+                TSSignature::TSPropertySignature(property),
+                TSSignature::TSMethodSignature(accessor),
+            ) = (&pair[0], &pair[1])
+            else {
+                return false;
+            };
+            matches!(&property.key, PropertyKey::StaticIdentifier(key)
+                if key.name == "readonly" && property.span == key.span)
+                && accessor.kind != TSMethodSignatureKind::Method
+        });
+        if split_readonly {
+            self.error = Some(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A bare readonly property before an accessor requires an explicit separator",
+            ));
+        }
+        !split_readonly
+    }
+}
+
 impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_ts_interface_declaration(&mut self, interface: &TSInterfaceDeclaration<'ast>) {
-        if self.error.is_some() {
+        if !self.check_signatures(&interface.body.body) {
             return;
         }
         for (index, signature) in interface.body.body.iter().enumerate() {
@@ -181,6 +212,12 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         // A computed key can contain another interface declaration. Walking the
         // whole interface finds it without projecting nested type-literal members.
         walk::walk_ts_interface_declaration(self, interface);
+    }
+
+    fn visit_ts_type_literal(&mut self, literal: &TSTypeLiteral<'ast>) {
+        if self.check_signatures(&literal.members) {
+            walk::walk_ts_type_literal(self, literal);
+        }
     }
 
     fn visit_ts_method_signature(&mut self, signature: &TSMethodSignature<'ast>) {
@@ -490,5 +527,87 @@ mod tests {
         }
         let source = "interface I { f(this: I, x: T,): T; (this: I,): T; f(...x: T[]): T; }";
         assert_eq!(project(source, Path::new("valid.ts")).unwrap().interface_members.len(), 3);
+    }
+
+    #[test]
+    fn distinguishes_split_readonly_accessors_from_explicit_property_separators() {
+        for accessor in ["get x(): T;", "set x(value: T);"] {
+            for prefix in [
+                "readonly\n",
+                "readonly\r\n",
+                "readonly /*\n*/ ",
+                "readonly // comment\n",
+                "\\u0072eadonly\n",
+                "readonl\\u0079\n",
+            ] {
+                for source in [
+                    format!("interface I {{ good: T; {prefix}{accessor} }}"),
+                    format!("interface I {{ good: T; nested: {{ {prefix}{accessor} }} }}"),
+                    format!(
+                        "interface I {{ get valid(): T; }} type Unprojected = {{ {prefix}{accessor} }};"
+                    ),
+                ] {
+                    assert_eq!(
+                        project(&source, Path::new("bad.ts")).unwrap_err().kind(),
+                        io::ErrorKind::InvalidData,
+                        "{source}"
+                    );
+                }
+            }
+            for property in [
+                "readonly;",
+                "readonly,",
+                "readonly /* separator */ ;",
+                "readonly /* separator */ ,",
+                "\\u0072eadonly;",
+                "readonly?",
+                "readonly: T",
+                "\"readonly\"",
+            ] {
+                let source =
+                    format!("interface I {{ good: T; nested: {{ {property}\n{accessor} }} }}");
+                assert_eq!(
+                    project(&source, Path::new("valid.ts")).unwrap().interface_members.len(),
+                    2
+                );
+                let direct = format!("interface I {{ {property}\n{accessor} }}");
+                let result = project(&direct, Path::new("valid.ts")).unwrap();
+                assert!(matches!(result.status, super::Status::UnsupportedMember));
+                assert!(result.interface_members.is_empty());
+            }
+        }
+        let source = "interface I { nested: { readonly\n[\"get\"](): T; } }";
+        assert_eq!(project(source, Path::new("valid.ts")).unwrap().interface_members.len(), 1);
+    }
+
+    #[test]
+    fn confines_variance_modifiers_to_declaration_type_parameters() {
+        for modifier in ["in", "out", "in out"] {
+            for member in [
+                format!("f<{modifier} T>(): T;"),
+                format!("<{modifier} T>(): T;"),
+                format!("new<{modifier} T>(): T;"),
+                format!("p: <{modifier} T>() => T;"),
+                format!("p: new<{modifier} T>() => T;"),
+            ] {
+                for source in [
+                    format!("interface I {{ good: T; {member} }}"),
+                    format!("interface I {{ good: T; nested: {{ {member} }} }}"),
+                ] {
+                    assert_eq!(
+                        project(&source, Path::new("bad.ts")).unwrap_err().kind(),
+                        io::ErrorKind::InvalidData,
+                        "{source}"
+                    );
+                }
+            }
+        }
+        let source = concat!(
+            "interface Consumer<in T> { consume(value: T): void; } interface Producer<out T> { value: T; } ",
+            "type Mapper<in T, out U> = (value: T) => U; class C<in out T> {} ",
+            "interface I<T> { f<const U>(value: U): T; new<const U>(): I<T>; <const U>(value: U): T; ",
+            "p: <const U>(value: U) => T; f<out>(): out; }",
+        );
+        assert_eq!(project(source, Path::new("valid.ts")).unwrap().interface_members.len(), 7);
     }
 }
