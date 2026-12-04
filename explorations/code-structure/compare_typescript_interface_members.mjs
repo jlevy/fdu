@@ -112,6 +112,24 @@ function typeScriptParameterOrder(node) {
   return null;
 }
 
+// The compiler can expose an empty declaration list or a missing initializer
+// only to its checker. Recognize these grammar errors without resolving names.
+function typeScriptVariableGrammar(ts, node) {
+  const forEach = ts.isForInStatement(node) || ts.isForOfStatement(node);
+  const list = ts.isVariableStatement(node) ? node.declarationList
+    : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
+  if (!list || !ts.isVariableDeclarationList(list)) return null;
+  if (!list.declarations.length) return "A variable declaration list cannot be empty";
+  if (forEach || (list.flags & ts.NodeFlags.Ambient)) return null;
+  const requiresInitializer = list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using);
+  for (const declaration of list.declarations) {
+    if (declaration.initializer) continue;
+    if (!ts.isIdentifier(declaration.name)) return "A destructuring declaration requires an initializer";
+    if (requiresInitializer) return "A const or using declaration requires an initializer";
+  }
+  return null;
+}
+
 function typeScriptVariance(ts, node) {
   if (ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isInterfaceDeclaration(node) ||
     ts.isTypeAliasDeclaration(node)) return null;
@@ -196,8 +214,9 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
-    const parameterError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node);
-    if (parameterError) return reject(parameterError);
+    const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
+      typeScriptVariableGrammar(ts, node);
+    if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");
     }

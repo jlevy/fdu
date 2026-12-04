@@ -62,6 +62,26 @@ test("repeated declarations, names and nested enum owners remain distinct occurr
   assert.deepEqual(check("enum Empty {} interface I { x: T } const object = { key: 1 };"), []);
 });
 
+test("the shared grammar gate applies before publishing enum rows", () => {
+  const enumSource = "enum E { A }";
+  for (const project of projectors) {
+    for (const declaration of ["const uninitialized;", "const\nexport\n", "for (const item; ; ) {}"]) {
+      const result = project("variables.ts", Buffer.from(`${declaration}
+${enumSource}`));
+      assert.equal(result.status, "native_rejected", JSON.stringify(result));
+      assert.deepEqual(result.enumMembers, []);
+    }
+    for (const [filename, declaration] of [
+      ["variables.d.ts", "const value: Missing;"],
+      ["variables.ts", "for (const [item] of missing) {}"],
+    ]) {
+      const result = project(filename, Buffer.from(`${declaration} ${enumSource}`));
+      assert.equal(result.status, "accepted", JSON.stringify(result));
+      assert.equal(result.enumMembers.length, 1);
+    }
+  }
+});
+
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {
   assert.equal(check("const enum E { A = Missing, A = call(), B, '1' = 2, ['2'] = 3 } enum E { C } ").length, 6);
   assert.equal(check("interface I { get x(): T; set x(value: T); } enum E { A = ({ a: 1 }), B = [1, 2], C = (1, 2) }").length, 3);
