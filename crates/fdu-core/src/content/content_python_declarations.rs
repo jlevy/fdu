@@ -11,6 +11,11 @@ use std::sync::Arc;
 use super::{AnalysisCandidate, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 use crate::{EntryId, Fingerprint};
 
+#[cfg(test)]
+mod imports;
+#[cfg(test)]
+pub(crate) use imports::{PythonImportBase, PythonImportFacts};
+
 /// Identifies a fixed Python projection. Declaration capture records class, def,
 /// and async def facts. The test graph producer also records class bases and
 /// finite same-file binding outcomes. Changes to either projection use that
@@ -68,6 +73,8 @@ pub(crate) enum PythonRefusal {
     #[cfg(test)]
     InvalidClassBase,
     #[cfg(test)]
+    InvalidImportFacts,
+    #[cfg(test)]
     SourceUnavailable,
 }
 
@@ -106,7 +113,7 @@ pub(crate) struct PythonDeclaration {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum ClassBaseBinding {
     AuthoredClass { target_class_start: u32 },
@@ -117,7 +124,7 @@ pub(crate) enum ClassBaseBinding {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct PythonClassBase {
     pub class_start: u32,
     pub base_ordinal: u32,
@@ -126,12 +133,19 @@ pub(crate) struct PythonClassBase {
     pub binding: ClassBaseBinding,
 }
 
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PythonClassFacts {
+    pub bases: Box<[PythonClassBase]>,
+    pub imports: Option<PythonImportFacts>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct PythonPayload {
     source: Box<[u8]>,
     declarations: Box<[PythonDeclaration]>,
     #[cfg(test)]
-    class_bases: Option<Box<[PythonClassBase]>>,
+    class_facts: Option<Box<PythonClassFacts>>,
 }
 
 /// Exact original bytes are retained with their offset witnesses for this bounded
@@ -193,8 +207,16 @@ impl PythonObservation {
             owners.insert(row.start, row.end);
         }
         #[cfg(test)]
-        if let Some(bases) = &self.payload.class_bases {
-            self.validate_class_bases(source, bases)?;
+        if let Some(facts) = &self.payload.class_facts {
+            self.validate_class_bases(source, &facts.bases)?;
+            if let Some(imports) = &facts.imports {
+                imports.validate(
+                    source,
+                    &self.payload.declarations,
+                    &facts.bases,
+                    limits.declarations,
+                )?;
+            }
         }
         Ok(())
     }
@@ -253,13 +275,17 @@ impl PythonObservation {
             .checked_add(self.path.as_os_str().as_encoded_bytes().len())?
             .checked_add(path.as_os_str().as_encoded_bytes().len())?;
         #[cfg(test)]
-        let bytes = bytes.checked_add(
-            self.payload
-                .class_bases
-                .as_ref()
-                .map_or(0, |bases| bases.len())
-                .checked_mul(std::mem::size_of::<PythonClassBase>())?,
-        )?;
+        let bytes = if let Some(facts) = &self.payload.class_facts {
+            let base_bytes =
+                facts.bases.len().checked_mul(std::mem::size_of::<PythonClassBase>())?;
+            let import_bytes = match &facts.imports {
+                Some(imports) => imports.bytes()?,
+                None => 0,
+            };
+            bytes.checked_add(base_bytes)?.checked_add(import_bytes)?
+        } else {
+            bytes
+        };
         Some(bytes)
     }
 
@@ -279,7 +305,7 @@ impl PythonObservation {
         candidate: &AnalysisCandidate,
         source: &[u8],
         declarations: Vec<PythonDeclaration>,
-        class_bases: Option<Vec<PythonClassBase>>,
+        class_facts: Option<PythonClassFacts>,
     ) -> Result<Self, PythonRefusal> {
         if source.len() > prepared.limits.source_bytes {
             return Err(PythonRefusal::SourceBytes);
@@ -299,7 +325,7 @@ impl PythonObservation {
             payload: Arc::new(PythonPayload {
                 source: original.into_boxed_slice(),
                 declarations: declarations.into_boxed_slice(),
-                class_bases: class_bases.map(Vec::into_boxed_slice),
+                class_facts: class_facts.map(Box::new),
             }),
         };
         observed.validate()?;
@@ -318,7 +344,12 @@ impl PythonObservation {
 
     #[cfg(test)]
     pub(crate) fn class_bases(&self) -> Option<&[PythonClassBase]> {
-        self.payload.class_bases.as_deref()
+        self.payload.class_facts.as_ref().map(|facts| facts.bases.as_ref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn import_facts(&self) -> Option<&PythonImportFacts> {
+        self.payload.class_facts.as_ref()?.imports.as_ref()
     }
 }
 

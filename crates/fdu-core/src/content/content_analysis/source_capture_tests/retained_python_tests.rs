@@ -2,8 +2,9 @@
 //! parser-accuracy evidence. The separate native-worker control exercises that handoff.
 
 use crate::content::content_python_declarations::{
-    ClassBaseBinding, PythonAdmissionLimits, PythonCapture, PythonClassBase, PythonDeclaration,
-    PythonDeclarationKind, PythonObservation, PythonPreparation, PythonProducer, PythonRefusal,
+    ClassBaseBinding, PythonAdmissionLimits, PythonCapture, PythonClassBase, PythonClassFacts,
+    PythonDeclaration, PythonDeclarationKind, PythonImportFacts, PythonObservation,
+    PythonPreparation, PythonProducer, PythonRefusal,
 };
 use crate::content::{AnalysisApplyOutcome, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 
@@ -476,7 +477,7 @@ fn retained_python_class_bases_require_original_spans_and_earlier_file_owned_tar
             &fixture.candidate,
             source,
             declarations.clone(),
-            Some(bases),
+            Some(PythonClassFacts { bases: Vec::into_boxed_slice(bases), imports: None }),
         )
     };
     assert_eq!(
@@ -494,6 +495,59 @@ fn retained_python_class_bases_require_original_spans_and_earlier_file_owned_tar
         }],
     ] {
         assert_eq!(capture(invalid), Err(PythonRefusal::InvalidClassBase));
+    }
+}
+
+#[test]
+fn retained_import_facts_reject_forged_bindings_and_anchors() {
+    let source = b"from pkg import Base as Parent\nclass Child(Parent): pass\n";
+    let mut fixture = Fixture::new(source);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+    let declarations = vec![PythonDeclaration {
+        kind: PythonDeclarationKind::Class,
+        owner: None,
+        start: 31,
+        end: 56,
+        name_start: 37,
+        name_end: 42,
+        header_end: 51,
+    }];
+    let bases = [PythonClassBase {
+        class_start: 31,
+        base_ordinal: 0,
+        span: (43, 49),
+        binding: ClassBaseBinding::NoPriorClass,
+    }];
+    let base = serde_json::json!({
+        "outcome": "import", "binding": "Parent", "member": "Base", "module": "pkg",
+        "level": 0, "import_span": [16, 30], "class_start": 31, "base_ordinal": 0,
+        "span": [43, 49],
+    });
+    let capture = |name: &str, start, witness: serde_json::Value| {
+        let facts = PythonImportFacts {
+            classes: Box::new([(name.into(), start)]),
+            bases: Box::new([serde_json::from_value(witness).expect("syntactically valid frame")]),
+        };
+        PythonObservation::capture_projection(
+            prepared.clone(),
+            &fixture.candidate,
+            source,
+            declarations.clone(),
+            Some(PythonClassFacts { bases: Box::new(bases), imports: Some(facts) }),
+        )
+    };
+    assert!(capture("Child", 31, base.clone()).is_ok());
+    assert_eq!(capture("Child", 32, base.clone()), Err(PythonRefusal::InvalidImportFacts));
+    assert_eq!(capture("Wrong", 31, base.clone()), Err(PythonRefusal::InvalidImportFacts));
+    for (field, value) in [
+        ("base_ordinal", 1.into()),
+        ("binding", "Wrong".into()),
+        ("module", "pkg/other".into()),
+        ("import_span", serde_json::json!([16, 33])),
+    ] {
+        let mut bad = base.clone();
+        bad[field] = value;
+        assert_eq!(capture("Child", 31, bad), Err(PythonRefusal::InvalidImportFacts));
     }
 }
 

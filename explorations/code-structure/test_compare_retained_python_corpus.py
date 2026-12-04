@@ -9,13 +9,16 @@ import json
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from collect_python_module_class_links import class_links
 from compare_python_corpus import native
+from compare_python_imported_class_links import compiler_projection
 from compare_retained_python_corpus import (
     GRAPH_PRODUCER,
+    IMPORT_PRODUCER,
     PRODUCER,
     check_receipt,
     limits_for,
@@ -31,7 +34,10 @@ class RetainedCorpusTest(unittest.TestCase):
         for name, text in [
             ("src/a.py", ""),
             ("src/café.py", "\ufeffclass Café:\r\n    async def K(self): pass\r\n"),
-            ("src/z.py", "class A: pass\nclass B(A, External): pass\n"),
+            (
+                "src/z.py",
+                "from pkg import Base as External\nclass A: pass\nclass B(A, External): pass\n",
+            ),
         ]:
             source = text.encode("utf-8")
             expected, error, count = native(source, name)
@@ -108,7 +114,7 @@ class RetainedCorpusTest(unittest.TestCase):
             "limits": self.limits,
         }
 
-    def qualify(self, records=None, summary=None, receipt=None):
+    def qualify(self, records=None, summary=None, receipt=None, *, imports=False):
         capture = io.StringIO(
             "".join(
                 json.dumps(row) + "\n"
@@ -123,6 +129,7 @@ class RetainedCorpusTest(unittest.TestCase):
             self.receipt if receipt is None else receipt,
             self.limits,
             Path("unused"),
+            imports=imports,
         )
 
     @patch("compare_retained_python_corpus.compare")
@@ -212,6 +219,67 @@ class RetainedCorpusTest(unittest.TestCase):
         receipt["files"][1]["different"] = ["changed range"]
         with self.assertRaises(ValueError):
             check_receipt(receipt, self.cohort)
+
+    @patch("compare_retained_python_corpus.compare")
+    def test_import_witness_requires_complete_accounted_original_facts(self, candidate):
+        candidate.side_effect = lambda _binary, _source, expected, *_args: {
+            "status": "exact",
+            "matched": len(expected),
+        }
+        records = copy.deepcopy(self.records)
+        widths = {"class_base": 24, "import_base": 96, "class_export": 24}
+        charged = 0
+        for row in records:
+            original = row["source"].encode()
+            name = row["file"]
+            result = compiler_projection(original, PurePosixPath(name))
+            classes = sorted(result["classes"].items())
+            row["class_bases"] = class_links(original, name)
+            row["import_facts"] = {"classes": classes, "bases": result["bases"]}
+            charged += len(result["bases"]) * (
+                widths["class_base"] + widths["import_base"]
+            )
+            charged += sum(
+                widths["class_export"] + len(key.encode()) for key, _ in classes
+            )
+        charged += len(b"ExternalBasepkg")
+        summary = self.summary | {
+            "producer": IMPORT_PRODUCER,
+            "relationship_row_bytes": widths,
+            "retained_bytes": self.summary["retained_bytes"] + charged,
+        }
+        result = self.qualify(records=records, summary=summary, imports=True)
+        self.assertEqual(result["files"][-1]["relationship_facts"]["direct_imports"], 1)
+        last = records[-1]["import_facts"]
+        self.assertEqual(last["bases"][1]["member"], "Base")
+        for field, value in [
+            ("binding", "Unrelated"),
+            ("member", "Other"),
+            ("import_span", [0, 4]),
+            ("module", None),
+            ("outcome", "no_prior_import"),
+        ]:
+            modified = copy.deepcopy(records)
+            modified[-1]["import_facts"]["bases"][1][field] = value
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(
+                    ValueError, "imported-base or direct class facts differ"
+                ),
+            ):
+                self.qualify(records=modified, summary=summary, imports=True)
+        modified = copy.deepcopy(records)
+        modified[-1]["import_facts"]["classes"].pop(0)
+        with self.assertRaisesRegex(
+            ValueError, "imported-base or direct class facts differ"
+        ):
+            self.qualify(records=modified, summary=summary, imports=True)
+        with self.assertRaisesRegex(ValueError, "accounting"):
+            self.qualify(
+                records=records,
+                summary=summary | {"retained_bytes": self.summary["retained_bytes"]},
+                imports=True,
+            )
 
     @patch("compare_retained_python_corpus.compare")
     def test_class_graph_refuses_wrong_anchor_and_unfinished_stream(self, candidate):
