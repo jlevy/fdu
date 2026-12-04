@@ -285,6 +285,7 @@ def compiled_shadow(directory, stem):
 
 def native_target(name, root):
     """Apply explicit refusal bounds, then let CPython choose each source target."""
+    root = Path(os.path.abspath(root))
     directory = root
     parts = name.split(".")
     if not name or any(not part.isidentifier() for part in parts):
