@@ -16,21 +16,26 @@ const wrapperParameters = ["exports", "require", "module", "__filename", "__dirn
 const nodeVersion = "v24.18.0";
 const legacyLiteralDiagnostics = new Set([1121, 1487, 1488, 1489]);
 
+export function byteOffsets(source, positions) {
+  const ordered = [...new Set(positions)].sort((left, right) => left - right);
+  let previous = 0;
+  let bytes = 0;
+  const byteAt = new Map();
+  for (const position of ordered) {
+    bytes += Buffer.byteLength(source.slice(previous, position));
+    byteAt.set(position, bytes);
+    previous = position;
+  }
+  return byteAt;
+}
+
 function convertSpansToBytes(source, calls) {
   const ranges = [];
   for (const call of calls) {
     ranges.push(call.call, call.callee);
     if (call.request.span) ranges.push(call.request.span);
   }
-  const positions = [...new Set(ranges.flat())].sort((left, right) => left - right);
-  let previous = 0;
-  let bytes = 0;
-  const byteAt = new Map();
-  for (const position of positions) {
-    bytes += Buffer.byteLength(source.slice(previous, position));
-    byteAt.set(position, bytes);
-    previous = position;
-  }
+  const byteAt = byteOffsets(source, ranges.flat());
   for (const range of ranges) {
     range[0] = byteAt.get(range[0]);
     range[1] = byteAt.get(range[1]);
@@ -126,7 +131,7 @@ function sourceFiles(root) {
   return files.sort();
 }
 
-function compareCorpus(ts, candidate, root, pin) {
+export function mapCommonJsCorpus(root, pin, projectFile) {
   const paths = sourceFiles(root);
   assert.ok(paths.length, "No CommonJS filenames in the supplied inventory");
   const manifest = createHash("sha256");
@@ -134,10 +139,16 @@ function compareCorpus(ts, candidate, root, pin) {
     const raw = readFileSync(join(root, path));
     const sha256 = createHash("sha256").update(raw).digest("hex");
     manifest.update(`${JSON.stringify(path)}\t${sha256}\n`);
-    return { path, bytes: raw.length, sha256, ...compareSource(ts, candidate, path, raw) };
+    return { path, bytes: raw.length, sha256, ...projectFile(path, raw) };
   });
   const sourceManifestSha256 = manifest.digest("hex");
   assert.equal(sourceManifestSha256, pin, "CommonJS source inventory differs");
+  return { sourceManifestSha256, files };
+}
+
+function compareCorpus(ts, candidate, root, pin) {
+  const { sourceManifestSha256, files } = mapCommonJsCorpus(root, pin,
+    (path, raw) => compareSource(ts, candidate, path, raw));
   const summary = {
     files: files.length, exactFiles: 0, filesWithCalls: 0, calls: 0,
     arguments: { quoted: 0, expression: 0, spread: 0, missing: 0 },
