@@ -132,6 +132,24 @@ const GITHUB_OUTPUT =
 // that no longer matches a write fails, so the list cannot outlive the code it excuses.
 export const EXCEPTIONS = new Map([
   [
+    "explorations/code-structure/parser-packaging-proof/audit.py",
+    [
+      {
+        site: 'zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive,',
+        reason: "output is the temporary handle owned by the shared Python open_atomic helper",
+      },
+    ],
+  ],
+  [
+    "explorations/code-structure/parser-packaging-proof/project/build.rs",
+    [
+      {
+        site: "fs::copy(source, output.join(name))",
+        reason: "Cargo only consumes the OUT_DIR worker after the staging build script finishes",
+      },
+    ],
+  ],
+  [
     "crates/fdu-core/build.rs",
     [
       {
