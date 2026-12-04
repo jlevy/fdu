@@ -357,6 +357,36 @@ An opcode describes lookup behavior.
 The production resolver still needs to establish which modeled entity or import the name
 denotes.
 
+#### Same-File Class Links
+
+The pinned FDU, Metabrowser, and Pydantic cohorts contain 377 original Python files and
+832 authored bases. The Python compiler oracle and the Ruff probe agree on every row,
+including 268 links to an earlier class declaration and four cases with multiple
+authored writes. The pinned CPython library adds 1,807 originals, 12,587 authored bases,
+and 2,931 links, with 20 explicitly refused files.
+Each receipt pins its outcome totals.
+
+The standalone same-file comparison links a simple base name on a direct module-level
+class to an earlier, direct class declaration in the same file.
+The name must have exactly one authored module write.
+The result records the source class, the base occurrence and the target’s original class
+keyword byte offset.
+Nested owners, generic lookup scopes, and dotted or subscripted bases keep explicit
+outside-scope outcomes in this comparison.
+
+Rebindings and deletes make a name ineligible, including syntactic writes in conditional
+code. An explicit global declaration for that binding or a wildcard import leaves the
+binding opaque. Inside classes and their methods, the compiler symbol table accounts for
+private names such as `__Base` binding to `_Owner__Base`. These rules define an authored
+source link. Decorator execution, dynamic writes, and imported members require separate
+evidence.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "$python_probe"
+```
+
+The corpus runner also compares the original byte anchors of the admitted targets.
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
