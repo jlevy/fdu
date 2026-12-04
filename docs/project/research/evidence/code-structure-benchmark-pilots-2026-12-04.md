@@ -52,6 +52,14 @@ Structural validation uses jsonschema 4.26.0 and the record schema.
 The integrity checker verifies graph keys, parent links, edges, and the terminal summary
 through EOF.
 
+## Raw Trials
+
+- [Python declaration trials](code-structure-benchmark-pilots-2026-12-04/python-declaration-pilot.json)
+- [JavaScript and TypeScript entity trials](code-structure-benchmark-pilots-2026-12-04/javascript-typescript-entity-pilots.json)
+- [Rust function adapter trial](code-structure-benchmark-pilots-2026-12-04/rust-function-adapter-pilot.json)
+- [Graph validation trials](code-structure-benchmark-pilots-2026-12-04/graph-validation-javascript-pilot.json)
+- [Installed FDU command trials](code-structure-benchmark-pilots-2026-12-04/fdu-0.7.0-ordinary-cli-pilot.json)
+
 ## Installed FDU Command Baseline
 
 The installed FDU 0.7.0 command ran seven alternating pairs with the FDU cache off and

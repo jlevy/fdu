@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "scope": "Python declarations, preloaded source. Worker arm includes startup, IPC, exact projection and shutdown.",
+  "host": {
+    "os": "macOS 26.5.2",
+    "arch": "arm64",
+    "pressure": "uncontrolled"
+  },
+  "files": 273,
+  "bytes": 5391350,
+  "declarations": 6102,
+  "response_bytes": 393030,
+  "sha256": {
+    "ruff": "e9bfb2c69b280e5728924f85054a65c0bdc1ed17550d9f424aa097b079f64f00",
+    "cpython": "96793b100c947cdc81a38e8fb8c9c1889abccda9840ce1bef58d372bf3f2c263",
+    "input": "0e4fb15f20fdb512bbb52ef3967c3dbfb0130a766c0facdd4c935fbd32f605bb",
+    "response": "7848fececf58073b1d4702bcb11ca35ca96765253c04dfda978ebe01fe295e52"
+  },
+  "warmups_per_arm": 1,
+  "pair_order": "Ruff first for odd pairs. Projection first within the in-process timings for pairs 1, 2, 5 and 6.",
+  "columns": [
+    "parse_only_ms",
+    "parse_and_projection_ms"
+  ],
+  "ruff_in_process": [
+    [
+      35.774004,
+      36.004923
+    ],
+    [
+      62.097754,
+      39.999455
+    ],
+    [
+      35.313961,
+      37.96567
+    ],
+    [
+      35.008005,
+      36.521699
+    ],
+    [
+      35.15779,
+      36.009662
+    ],
+    [
+      37.009004,
+      39.446999
+    ],
+    [
+      36.400916,
+      38.2715
+    ],
+    [
+      34.978547,
+      36.252919
+    ]
+  ],
+  "cpython_in_process": [
+    [
+      482.050878,
+      2159.079535
+    ],
+    [
+      498.343542,
+      2152.110505
+    ],
+    [
+      505.425755,
+      2303.17458
+    ],
+    [
+      489.80826,
+      2133.085085
+    ],
+    [
+      509.536905,
+      2201.56072
+    ],
+    [
+      712.295414,
+      2469.066794
+    ],
+    [
+      486.403708,
+      2151.863119
+    ],
+    [
+      479.215466,
+      2232.348631
+    ]
+  ],
+  "ruff_worker_wall_ms": [
+    93.649792,
+    96.872959,
+    98.0175,
+    93.645792,
+    90.740417,
+    96.140541,
+    86.685208,
+    105.203833
+  ],
+  "cpython_worker_wall_ms": [
+    2094.937792,
+    2152.930709,
+    2126.462875,
+    2124.625334,
+    2223.357291,
+    2271.815084,
+    2132.656916,
+    2577.142208
+  ],
+  "cohorts": [
+    {
+      "commit": "f400fc843e329301ba5c3e252a4afa2762ec5427",
+      "prefix": "crates/fdu-py/python",
+      "files": 4
+    },
+    {
+      "commit": "0047ed0abd7037421d2295b3165a7b24de5b912f",
+      "prefix": "src",
+      "files": 269
+    }
+  ]
+}

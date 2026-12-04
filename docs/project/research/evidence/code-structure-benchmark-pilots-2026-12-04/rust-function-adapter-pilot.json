@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "scope": "One alternating-suite pilot pair after both whole-corpus warmups. End-to-end adapter benchmark includes Git blob reads, per-file process startup and normalized function records.",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "python": "3.12.13",
+    "pressure": "uncontrolled"
+  },
+  "files": 149,
+  "bytes": 6199727,
+  "records": 5195,
+  "pair": {
+    "syn": {
+      "wall_ns": 4548752000,
+      "user_cpu_ns": 2288577000,
+      "system_cpu_ns": 1874582000,
+      "git_read_seconds_rounded": 2.071,
+      "extract_seconds_rounded": 2.473
+    },
+    "rust_analyzer": {
+      "wall_ns": 27754859042,
+      "user_cpu_ns": 19851044000,
+      "system_cpu_ns": 4516922000,
+      "git_read_seconds_rounded": 2.33,
+      "syntax_guard_seconds_rounded": 5.304,
+      "extract_seconds_rounded": 20.118
+    }
+  },
+  "peak_rss_bytes": {
+    "driver": 480493568,
+    "largest_child": 105398272
+  },
+  "input_sha256": "6ea0168ed8c70abeef75a1e91ce974afd1c6f51e93266f938e5bacd7506bfc87",
+  "facts_sha256": "5b1b51d445c002434e52022d2c4203dfb04a59511325d8ea161d4abec7896652",
+  "rust_analyzer": "rust-analyzer 0.3.3049-standalone (682a84e95b 2026-09-13)",
+  "rustfmt": "rustfmt 1.11.0-stable (0ef1bc3860 2026-11-09)",
+  "executables_sha256": {
+    "syn": "8956ce5d1ad0b4241331bcf999f308e4bd05d7f39dfc254b14dfa88114486f3f",
+    "rust_analyzer": "408be6269b4a73bdec188f081f9672465651ac51632bd286ec3146c54470c2af",
+    "rustfmt": "842c6d2d670efe6f4a58bf5cef0d9b88cc4868f0d6166fb8380e8ab0a7918d2d"
+  }
+}
