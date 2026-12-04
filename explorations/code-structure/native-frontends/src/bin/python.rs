@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use fdu_native_frontend_probes::benchmark_checksum;
+use fdu_native_frontend_probes::{benchmark_checksum, worker_protocol};
 use ruff_python_ast::statement_visitor::StatementVisitor;
 use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_ast::{Alias, Decorator, Expr, Identifier, Mod, PySourceType, PythonVersion, Stmt};
@@ -395,6 +395,17 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
     project(source, &parse_source(source)?, projection)
 }
 
+fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
+    worker_protocol::serve(input, output, |request, response| {
+        // As with the stdio probe, the supplied bytes establish source identity.
+        // The protocol's source name is never used to reopen the file.
+        match collect(&request.source, Projection::Declarations) {
+            Ok(records) => response.complete(&records),
+            Err(error) => response.refuse(&error),
+        }
+    })
+}
+
 fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let rounds = args
         .next()
@@ -494,6 +505,19 @@ fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), S
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--worker").is_some() {
+        if args.next().is_some() {
+            eprintln!("usage: python-probe --worker");
+            return ExitCode::FAILURE;
+        }
+        return match serve_declarations(io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Python worker: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.next_if(|arg| arg == "--benchmark").is_some() {
         return match benchmark(args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -512,6 +536,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("usage: python-probe [--imports | --attributes] (SOURCE_PATH | --stdin)");
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
+            eprintln!("       python-probe --worker");
             return ExitCode::FAILURE;
         }
     };
@@ -554,6 +579,60 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_uses_framed_original_sources_and_continues_after_refusal() {
+        let valid = "\u{feff}# coding: UTF-8\r\ndef K(): pass\r\n";
+        let mut input = Vec::new();
+        for (id, source) in [
+            (1, valid),
+            (2, "# coding: latin-1\ndef declared(): pass\n"),
+            (3, "def incomplete("),
+            (4, "# no declarations\n"),
+        ] {
+            let request = serde_json::to_vec(&serde_json::json!({
+                "id": id,
+                "sourceName": "not-on-disk/example.py",
+                "source": source,
+            }))
+            .unwrap();
+            input.extend_from_slice(&u32::try_from(request.len()).unwrap().to_be_bytes());
+            input.extend(request);
+        }
+
+        let mut output = Vec::new();
+        serve_declarations(input.as_slice(), &mut output).unwrap();
+        let mut output = output.as_slice();
+        for id in 1..=4 {
+            let mut header = [0; 4];
+            output.read_exact(&mut header).unwrap();
+            let length = usize::try_from(u32::from_be_bytes(header)).unwrap();
+            let (frame, remaining) = output.split_at(length);
+            let response: serde_json::Value = serde_json::from_slice(frame).unwrap();
+            assert_eq!(response["id"], id);
+            match id {
+                1 => {
+                    assert_eq!(response["status"], "complete");
+                    // CPython 3.12.13 AST and tokenizer offsets in the original bytes.
+                    assert_eq!(
+                        response["payload"],
+                        serde_json::json!([["function", "K", null, 20, 35, 24, 27, 30]])
+                    );
+                }
+                4 => {
+                    assert_eq!(response["status"], "complete");
+                    assert_eq!(response["payload"], serde_json::json!([]));
+                }
+                _ => {
+                    assert_eq!(response["status"], "error");
+                    assert_eq!(response["error"]["code"], "source_refused");
+                    assert!(response.get("payload").is_none());
+                }
+            }
+            output = remaining;
+        }
+        assert!(output.is_empty());
+    }
 
     fn project(source: &str) -> Result<Vec<Record<'_>>, String> {
         let Records::Declarations(records) = collect(source, Projection::Declarations)? else {
