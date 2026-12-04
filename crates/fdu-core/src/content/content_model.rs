@@ -954,6 +954,9 @@ pub(crate) struct AnalysisObservation {
 pub(crate) enum AnalysisApplyOutcome {
     /// The sparse record and ancestor rollups changed.
     Applied,
+    /// Metrics committed, but the requested producer result is unavailable. No
+    /// earlier declaration result survives that metrics replacement.
+    AppliedWithoutDeclarations(super::content_python_declarations::PythonRefusal),
     /// The result was discarded: metadata changed after candidate capture, or the content
     /// tier holds another identity than the one the result was produced under, which is
     /// the same answer because both mean the result describes something else.

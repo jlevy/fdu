@@ -354,7 +354,7 @@ fn apply_result(
     report.bytes_read = report.bytes_read.saturating_add(bytes_read);
     count_coverage(report, &observation.analysis);
     match index.apply_analysis(observation) {
-        AnalysisApplyOutcome::Applied => {
+        AnalysisApplyOutcome::Applied | AnalysisApplyOutcome::AppliedWithoutDeclarations(_) => {
             report.applied = report.applied.saturating_add(1);
             *fresh = fresh.union(units);
         }
