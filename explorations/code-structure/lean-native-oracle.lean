@@ -27,9 +27,18 @@ private def rejectMessages (messages : MessageLog) : IO Unit := do
     throw (IO.userError "native Lean header parser rejected input")
 
 -- Lean marks initializer setup unsafe. Only the release’s fixed Init module is loaded.
+private unsafe def fixtureEnvironment : IO Environment := do
+  initSearchPath (← getBuildDir)
+  enableInitializersExecution
+  importModules #[{ module := `Init }] {} (loadExts := true)
+
 unsafe def main (args : List String) : IO Unit := do
   let [mode, filename] := args
     | throw (IO.userError "expected: header|module filename; source arrives on stdin")
+  if mode == "keywords" then
+    let env ← fixtureEnvironment
+    IO.println (toJson (Parser.getTokenTable env).values).compress
+    return
   let source ← (← IO.getStdin).readToEnd
   let input := Parser.mkInputContext source filename (normalizeLineEndings := false)
   let (header, state, messages) ← Parser.parseHeader input
@@ -41,9 +50,7 @@ unsafe def main (args : List String) : IO Unit := do
       pure #[]
     | "module" => do
       -- Load the pinned standard notation table, independently of the input's imports.
-      initSearchPath (← getBuildDir)
-      enableInitializersExecution
-      let env ← importModules #[{ module := `Init }] {} (loadExts := true)
+      let env ← fixtureEnvironment
       Parser.testParseModuleAux env input state messages #[]
     | _ => throw (IO.userError "unknown parser mode")
   let result := Json.mkObj [

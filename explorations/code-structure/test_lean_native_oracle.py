@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -144,6 +145,9 @@ def main() -> None:
     mode.add_argument(
         "--check-fixtures", action="store_true", help="Source preflight only; no Lean"
     )
+    parser.add_argument(
+        "--print-keywords", action="store_true", help="Print native ASCII word tokens"
+    )
     args = parser.parse_args()
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     sources = [source_for(case) for case in fixture["cases"]]
@@ -159,6 +163,18 @@ def main() -> None:
         result = invoke(lean, flag)
         require(result.returncode == 0 and not result.stderr, f"Cannot query Lean {flag}")
         require(result.stdout.decode().strip() == expected, f"Lean pin mismatch: {flag}")
+    if args.print_keywords:
+        result = invoke(lean, "--run", str(ADAPTER), "keywords", "<keywords>")
+        require(
+            result.returncode == 0 and not result.stderr,
+            f"Lean keyword query failed: {result.stdout!r} {result.stderr!r}",
+        )
+        keywords = sorted(
+            {token for token in json.loads(result.stdout)
+             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", token)}
+        )
+        require("forall" in keywords and "nomatch" in keywords, "Lean keyword table incomplete")
+        print(f"Native ASCII Lean keywords: {' '.join(keywords)}")
     declaration_rows = []
     for case, source in zip(fixture["cases"], sources, strict=True):
         result = native(lean, case["mode"], case["file"], source)
