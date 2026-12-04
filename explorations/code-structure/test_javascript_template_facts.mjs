@@ -1,19 +1,37 @@
-// Native reference for the shared classifier's rejected template case.
-// Usage: node test_javascript_template_facts.mjs EXISTING_OXC_PACKAGE [--print]
+// Native reference for template boundaries and competing lexical goals.
+// Usage: node test_javascript_template_facts.mjs EXISTING_OXC_PACKAGE [--print [FIXTURE]]
 // No source is executed and no dependencies are installed or built.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [packageDirectory, mode] = process.argv.slice(2);
+const [packageDirectory, mode, printFixture] = process.argv.slice(2);
 assert.ok(packageDirectory && (mode === undefined || mode === "--print"));
 const manifest = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
 assert.equal(manifest.name, "oxc-parser");
 assert.equal(manifest.version, "0.95.0");
 const { parseSync } = await import(pathToFileURL(resolve(packageDirectory, manifest.main)).href);
-const fixture = new URL("../../crates/fdu-core/tests/fixtures/javascript-template-rejected.js", import.meta.url);
-const source = readFileSync(fixture);
+const directory = new URL("../../crates/fdu-core/tests/fixtures/", import.meta.url);
+const extensions = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+const fixtures = [
+  {
+    filename: "javascript-template-rejected.js",
+    extensions,
+    counts: { template_start: 2, replacement_start: 2, comment: 1 },
+  },
+  {
+    filename: "javascript-template-root-goals.js",
+    extensions,
+    counts: { template_start: 4, regex: 2, division: 4, string: 1 },
+  },
+  {
+    filename: "javascript-template-root-jsx.jsx",
+    // These suffixes select JSX in Oxc without a language override.
+    extensions: ["jsx", "tsx"],
+    counts: { template_start: 3, jsx_text: 1 },
+  },
+];
 
 function native(filename, text) {
   // Normalize AST coordinates without overriding the filename's source grammar.
@@ -42,6 +60,17 @@ function native(filename, text) {
           add("replacement_end", close, close + 1);
         }
       });
+    } else if (node.type === "Literal" && node.regex) {
+      add("regex", node.start, node.end);
+    } else if (node.type === "Literal" && typeof node.value === "string") {
+      add("string", node.start, node.end);
+    } else if (node.type === "JSXText") {
+      add("jsx_text", node.start, node.end);
+    } else if (node.type === "BinaryExpression" && node.operator === "/") {
+      const gap = text.slice(node.left.end, node.right.start);
+      assert.match(gap, /^\s*\/\s*$/u);
+      const start = node.left.end + gap.indexOf("/");
+      add("division", start, start + 1);
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) value.forEach(visit);
@@ -54,29 +83,36 @@ function native(filename, text) {
 }
 
 if (mode === "--print") {
-  process.stdout.write(native("fixture.js", source.toString("utf8")).map((row) => row.join("\t") + "\n").join(""));
+  const filename = printFixture ?? fixtures[0].filename;
+  assert.ok(fixtures.some((fixture) => fixture.filename === filename), filename);
+  const source = readFileSync(new URL(filename, directory), "utf8");
+  process.stdout.write(native(filename, source).map((row) => row.join("\t") + "\n").join(""));
 } else {
-  const expected = readFileSync(new URL("javascript-template-rejected.tsv", fixture), "utf8")
-    .trimEnd().split("\n").map((line) => {
+  for (const { filename, extensions, counts } of fixtures) {
+    const source = readFileSync(new URL(filename, directory));
+    const snapshot = new URL(filename.replace(/\.[^.]+$/u, ".tsv"), directory);
+    const expected = readFileSync(snapshot, "utf8").trimEnd().split("\n").map((line) => {
       const [kind, start, end] = line.split("\t");
       return [kind, Number(start), Number(end)];
     });
-  assert.equal(expected.filter(([kind]) => kind === "template_start").length, 2);
-  assert.equal(expected.filter(([kind]) => kind === "replacement_start").length, 2);
-  assert.equal(expected.filter(([kind]) => kind === "comment").length, 1);
-  for (const ending of [Buffer.from("\n"), Buffer.from("\r\n"), Buffer.from("\r")]) {
-    for (const marker of [Buffer.alloc(0), Buffer.from([0xef, 0xbb, 0xbf])]) {
-      const bytes = [...marker];
-      const offsets = [bytes.length];
-      for (const byte of source) {
-        bytes.push(...(byte === 10 ? ending : [byte]));
-        offsets.push(bytes.length);
-      }
-      const wanted = expected.map(([kind, start, end]) => [kind, offsets[start], offsets[end]]);
-      for (const extension of ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]) {
-        assert.deepEqual(native(`fixture.${extension}`, Buffer.from(bytes).toString("utf8")), wanted);
+    for (const [kind, count] of Object.entries(counts)) {
+      assert.equal(expected.filter(([actual]) => actual === kind).length, count, filename);
+    }
+    for (const ending of [Buffer.from("\n"), Buffer.from("\r\n"), Buffer.from("\r")]) {
+      for (const marker of [Buffer.alloc(0), Buffer.from([0xef, 0xbb, 0xbf])]) {
+        const bytes = [...marker];
+        const offsets = [bytes.length];
+        for (const byte of source) {
+          bytes.push(...(byte === 10 ? ending : [byte]));
+          offsets.push(bytes.length);
+        }
+        const wanted = expected.map(([kind, start, end]) => [kind, offsets[start], offsets[end]]);
+        const text = Buffer.from(bytes).toString("utf8");
+        for (const extension of extensions) {
+          assert.deepEqual(native(`fixture.${extension}`, text), wanted, filename);
+        }
       }
     }
+    console.log(`Oxc ${manifest.version}, ${filename}: ${expected.length} facts agree across ${extensions.length} extensions, 3 line endings and BOM/no BOM.`);
   }
-  console.log(`Oxc ${manifest.version}: ${expected.length} template/comment facts agree across 8 extensions, 3 line endings and BOM/no BOM.`);
 }
