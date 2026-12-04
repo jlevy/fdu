@@ -176,8 +176,10 @@ division. Evaluate an Oxc parser plus a thin projection in isolation before deci
 whether to ship a parser.
 Check its declaration facts against the TypeScript Compiler API and hand-labelled
 dialect boundaries, then compare requested throughput and memory on the same files.
-The oracle comparison covers the existing top-level projection, so nested entities, JSX
-and TSX corpus coverage, and relationship facts have their own acceptance cells.
+Grade the top-level compatibility projection separately from a named lexical entity
+projection that includes nested functions and classes and TypeScript interfaces, type
+aliases, and enums. Keep JSX and TSX corpus coverage and relationship targets in their
+own acceptance cells.
 
 The structure analyzer lives in `fdu-core`; the CLI and Python consume its records
 through the shared query and report APIs.
@@ -1904,6 +1906,16 @@ sidecar, and graph writer.
 Use the measured projections to choose a backend after scope, memory, portability and
 ordinary-request performance checks.
 [Native frontend replay](../../../../explorations/code-structure/native-frontends/README.md)
+
+The parser qualification records nested named entities and their lexical owners for
+JavaScript and TypeScript.
+The Python qualification grades raw docstrings, decorator expressions, and positional
+class base expressions against the original bytes.
+The initial replay matched 14,916 JavaScript entities in 538 files, 2,260 TypeScript
+entities in 391 files, and the attribute rows of all 9,646 Python declarations in 450
+files. These projections can exercise the graph model before linking.
+Methods and fields, decoded docstrings, reference occurrences, and resolved targets
+still have separate gates.
 
 The whole-source QA baseline found 5,195 of 5,195 Rust function names, 2,242 of 9,646
 Python declarations, 1,234 of 4,957 JavaScript declarations, 785 of 1,491 TypeScript

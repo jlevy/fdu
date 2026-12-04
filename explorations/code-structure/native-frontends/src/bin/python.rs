@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use ruff_python_ast::statement_visitor::StatementVisitor;
 use ruff_python_ast::token::{Token, TokenKind};
-use ruff_python_ast::{Alias, Identifier, Mod, PySourceType, PythonVersion, Stmt};
+use ruff_python_ast::{Alias, Decorator, Expr, Identifier, Mod, PySourceType, PythonVersion, Stmt};
 use ruff_python_parser::{ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use serde::Serialize;
@@ -18,10 +18,16 @@ type Record<'source> = (&'static str, &'source str, Option<u32>, u32, u32, u32, 
 type ImportAlias = (String, Option<String>, u32, u32);
 type ImportRecord = (&'static str, Option<String>, u32, Option<u32>, u32, u32, Vec<ImportAlias>);
 
+type Span = (u32, u32);
+type Docstring<'source> = (u32, u32, &'source str);
+type AttributeRecord<'source> =
+    (&'static str, &'source str, u32, Option<Docstring<'source>>, Vec<Span>, Vec<Span>);
+
 #[derive(Clone, Copy)]
 enum Projection {
     Declarations,
     Imports,
+    Attributes,
 }
 
 #[derive(Serialize)]
@@ -29,6 +35,7 @@ enum Projection {
 enum Records<'source> {
     Declarations(Vec<Record<'source>>),
     Imports(Vec<ImportRecord>),
+    Attributes(Vec<AttributeRecord<'source>>),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -83,6 +90,12 @@ struct Collector<'source, 'parsed> {
 }
 
 impl<'source> Collector<'source, '_> {
+    fn written(&self, range: TextRange) -> Result<&'source str, &'static str> {
+        self.source
+            .get(range.start().to_usize()..range.end().to_usize())
+            .ok_or("AST range is outside the source")
+    }
+
     fn declaration_prefix(
         &self,
         kind: &'static str,
@@ -127,10 +140,7 @@ impl<'source> Collector<'source, '_> {
         prefix: (TextSize, usize),
     ) -> Result<Record<'source>, &'static str> {
         let (start, name_index) = prefix;
-        let spelling = self
-            .source
-            .get(name.start().to_usize()..name.end().to_usize())
-            .ok_or("identifier range is outside the source")?;
+        let spelling = self.written(name)?;
 
         // The last colon before the first body statement terminates the header.
         // Earlier colons may belong to annotations, dicts, slices or lambdas.
@@ -173,6 +183,38 @@ impl<'source> Collector<'source, '_> {
             name.end().to_u32(),
             header_end.to_u32(),
         ))
+    }
+
+    fn attribute_record(
+        &self,
+        kind: &'static str,
+        name: TextRange,
+        start: TextSize,
+        body: &[Stmt],
+        decorators: &[Decorator],
+        bases: &[Expr],
+    ) -> Result<AttributeRecord<'source>, &'static str> {
+        // CPython recognizes a docstring only when the first statement is a plain
+        // string expression. Its value span excludes enclosing parentheses and
+        // includes the source between implicitly concatenated string literals.
+        let docstring = match body.first() {
+            Some(Stmt::Expr(node)) if matches!(node.value.as_ref(), Expr::StringLiteral(_)) => {
+                let range = node.value.range();
+                Some((range.start().to_u32(), range.end().to_u32(), self.written(range)?))
+            }
+            _ => None,
+        };
+        let expression_span = |expression: &Expr| {
+            let range = expression.range();
+            self.written(range)?;
+            Ok((range.start().to_u32(), range.end().to_u32()))
+        };
+        let decorators = decorators
+            .iter()
+            .map(|decorator| expression_span(&decorator.expression))
+            .collect::<Result<_, &'static str>>()?;
+        let bases = bases.iter().map(expression_span).collect::<Result<_, &'static str>>()?;
+        Ok((kind, self.written(name)?, start.to_u32(), docstring, decorators, bases))
     }
 }
 
@@ -227,12 +269,20 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
         if self.error.is_some() {
             return;
         }
-        let (kind, identifier, body) = match stmt {
-            Stmt::ClassDef(node) => ("class", &node.name, node.body.as_slice()),
+        let (kind, identifier, body, decorators, bases): (_, _, _, _, &[Expr]) = match stmt {
+            Stmt::ClassDef(node) => (
+                "class",
+                &node.name,
+                node.body.as_slice(),
+                node.decorator_list.as_slice(),
+                node.arguments.as_ref().map_or(&[][..], |arguments| arguments.args.as_slice()),
+            ),
             Stmt::FunctionDef(node) => (
                 if node.is_async { "async_function" } else { "function" },
                 &node.name,
                 node.body.as_slice(),
+                node.decorator_list.as_slice(),
+                &[],
             ),
             _ => {
                 if let Records::Imports(records) = &mut self.records {
@@ -258,6 +308,18 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
             match self.declaration_record(kind, identifier.range, stmt.range(), body, prefix) {
                 Ok(record) => {
                     if let Records::Declarations(records) = &mut self.records {
+                        records.push(record);
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        } else if matches!(self.records, Records::Attributes(_)) {
+            match self.attribute_record(kind, identifier.range, prefix.0, body, decorators, bases) {
+                Ok(record) => {
+                    if let Records::Attributes(records) = &mut self.records {
                         records.push(record);
                     }
                 }
@@ -300,6 +362,7 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
         records: match projection {
             Projection::Declarations => Records::Declarations(Vec::new()),
             Projection::Imports => Records::Imports(Vec::new()),
+            Projection::Attributes => Records::Attributes(Vec::new()),
         },
         error: None,
     };
@@ -310,6 +373,7 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
     match &mut collector.records {
         Records::Declarations(records) => records.sort_unstable_by_key(|record| record.3),
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
+        Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
     }
     Ok(collector.records)
 }
@@ -318,9 +382,12 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (projection, path) = match (args.next(), args.next(), args.next()) {
         (Some(flag), Some(path), None) if flag == "--imports" => (Projection::Imports, path),
-        (Some(path), None, None) if path != "--imports" => (Projection::Declarations, path),
+        (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
+        (Some(path), None, None) if path != "--imports" && path != "--attributes" => {
+            (Projection::Declarations, path)
+        }
         _ => {
-            eprintln!("usage: python-probe [--imports] (SOURCE_PATH | --stdin)");
+            eprintln!("usage: python-probe [--imports | --attributes] (SOURCE_PATH | --stdin)");
             return ExitCode::FAILURE;
         }
     };
@@ -373,6 +440,77 @@ mod tests {
 
     fn import_facts(source: &str) -> serde_json::Value {
         serde_json::to_value(collect(source, Projection::Imports).unwrap()).unwrap()
+    }
+
+    fn attribute_facts(source: &str) -> serde_json::Value {
+        serde_json::to_value(collect(source, Projection::Attributes).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn matches_cpython_written_decorators_bases_and_docstrings() {
+        // Expected tuples from CPython 3.12.13 AST on these exact bytes.
+        let source = concat!(
+            "@((wrap))\n",
+            "@flag(1)\n",
+            "class K[T]((Base), *mixins, metaclass=Meta, **kwargs):\n",
+            "    (\"say \\\"hello\\\"\"  # kept in source span\n",
+            "     r\"\\u1212\" \"\\ud800\")\n",
+            "    @d.decorator(factory(arg))\n",
+            "    async def f():\n",
+            "        f\"not a docstring\"\n",
+            "    def g():\n",
+            "        b\"not a docstring\"\n",
+            "    def h():\n",
+            "        (\"a\", \"b\")\n",
+            "    def empty(): \"\"\n",
+            "    def later():\n",
+            "        value = 1\n",
+            "        \"late text\"\n",
+        );
+        assert_eq!(
+            attribute_facts(source),
+            serde_json::json!([
+                [
+                    "class",
+                    "K",
+                    19,
+                    [
+                        81,
+                        143,
+                        "\"say \\\"hello\\\"\"  # kept in source span\n     r\"\\u1212\" \"\\ud800\""
+                    ],
+                    [[3, 7], [11, 18]],
+                    [[33, 37], [40, 47]]
+                ],
+                ["async_function", "f", 180, null, [[150, 175]], []],
+                ["function", "g", 226, null, [], []],
+                ["function", "h", 266, null, [], []],
+                ["function", "empty", 298, [311, 313, "\"\""], [], []],
+                ["function", "later", 318, null, [], []],
+            ])
+        );
+    }
+
+    #[test]
+    fn matches_cpython_written_attributes_with_original_crlf_and_bom() {
+        // CPython span columns count UTF-8 bytes. The cookie line includes a BOM.
+        let source = concat!(
+            "\u{feff}# coding: UTF-8\r\n",
+            "@((decorator))\r\n",
+            "class Über(((Base))):\r\n",
+            "    \"\"\"café\r\n    written text \\\\r\"\"\"\r\n",
+        );
+        assert_eq!(
+            attribute_facts(source),
+            serde_json::json!([[
+                "class",
+                "Über",
+                36,
+                [64, 97, "\"\"\"café\r\n    written text \\\\r\"\"\""],
+                [[23, 32]],
+                [[50, 54]]
+            ]])
+        );
     }
 
     #[test]
