@@ -3,9 +3,9 @@ type: is
 id: is-01m8yy71s6mk0ptdf61wqky5f5
 title: Replay Python logical lines and suites against CPython
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,9 +18,14 @@ child_order_hints:
   - is-01m8z2rtrn9kh1rpe23amxpp4c
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-03T21:50:51.172Z
-updated_at: 2026-12-03T23:47:14.046Z
+updated_at: 2026-12-04T00:35:47.636Z
 started_at: 2026-12-03T23:29:44.028Z
+closed_at: 2026-12-04T00:35:47.635Z
+close_reason: "Draft #284 at ef1bf22a passed all 21 hosted CI jobs, run 47234882754, and Astra follow-up. Layout replays 55 CPython fixture events under all endings, BOM and byte splits and 64 events on the pinned FDU example. Boundary tests distinguish confirmed dedents from an open group. Production recognition and recovery remain in fdu-7osi."
+resolution: null
+duplicate_of: null
 ---
 Use the verified Python input tokens to distinguish physical newlines from statement boundaries and to emit indentation, dedentation, and EOF closure. Handle bracket continuation, explicit backslash continuation, comments, blank lines, semicolons, and tab and formfeed indentation using bounded working state. Do not treat declarations inside a literal or replacement expression as statement starts.
 
