@@ -2023,6 +2023,24 @@ Project resolution, non-parameter targets and public graph admission remain sepa
 work under `fdu-cmer`; this candidate is tracked in `fdu-68tl`.
 [Alias parameter QA](../../guides/scanner-qa-runbook.md#typescript-alias-parameter-identities)
 
+#### Retained Python Class Graph
+
+The private verification path reads source once and projects declaration and base facts
+from the same native parse.
+A verified commit retains both projections together under the request’s bounded payload
+allowance. The graph reuses report file keys and writes the class and file nodes before
+it emits relationship records.
+A second walk of the same retained index keeps the writer from buffering all edges.
+
+The original FDU and Metabrowser cohorts qualify every base occurrence of a class owned
+by its file. A unique earlier class in that file can be a resolved target.
+The graph records ambiguous and unresolved bases with their original text and range.
+Imported inheritance targets require both verified module resolution and the target
+class in the same capture.
+This work tracks same-file inheritance under `fdu-tagj`. Public export remains subject
+to the graph acceptance gates.
+[Retained Python verification](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree

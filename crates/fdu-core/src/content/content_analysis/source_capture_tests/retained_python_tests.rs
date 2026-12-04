@@ -2,8 +2,8 @@
 //! parser-accuracy evidence. The separate native-worker control exercises that handoff.
 
 use crate::content::content_python_declarations::{
-    PythonAdmissionLimits, PythonCapture, PythonDeclaration, PythonDeclarationKind,
-    PythonObservation, PythonPreparation, PythonProducer, PythonRefusal,
+    ClassBaseBinding, PythonAdmissionLimits, PythonCapture, PythonClassBase, PythonDeclaration,
+    PythonDeclarationKind, PythonObservation, PythonPreparation, PythonProducer, PythonRefusal,
 };
 use crate::content::{AnalysisApplyOutcome, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 
@@ -430,6 +430,70 @@ fn retained_python_duplicate_and_foreign_owners_are_refused_as_whole_payloads() 
                 .python_file(&fixture.candidate.relative_path, &prepared)
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn retained_python_class_bases_require_original_spans_and_earlier_file_owned_targets() {
+    let source = "class A: pass\nclass B(A, Éx): pass\n".as_bytes();
+    let mut fixture = Fixture::new(source);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+    let declarations = vec![
+        PythonDeclaration {
+            kind: PythonDeclarationKind::Class,
+            owner: None,
+            start: 0,
+            end: 13,
+            name_start: 6,
+            name_end: 7,
+            header_end: 8,
+        },
+        PythonDeclaration {
+            kind: PythonDeclarationKind::Class,
+            owner: None,
+            start: 14,
+            end: 35,
+            name_start: 20,
+            name_end: 21,
+            header_end: 30,
+        },
+    ];
+    let linked = PythonClassBase {
+        class_start: 14,
+        base_ordinal: 0,
+        span: (22, 23),
+        binding: ClassBaseBinding::AuthoredClass { target_class_start: 0 },
+    };
+    let unlinked = PythonClassBase {
+        class_start: 14,
+        base_ordinal: 1,
+        span: (25, 28),
+        binding: ClassBaseBinding::NoPriorClass,
+    };
+    let capture = |bases| {
+        PythonObservation::capture_projection(
+            prepared.clone(),
+            &fixture.candidate,
+            source,
+            declarations.clone(),
+            Some(bases),
+        )
+    };
+    assert_eq!(
+        capture(vec![linked, unlinked]).expect("valid original base spans").class_bases(),
+        Some(&[linked, unlinked][..]),
+    );
+    for invalid in [
+        vec![unlinked, linked],
+        vec![linked, PythonClassBase { span: (26, 28), ..unlinked }],
+        vec![linked, PythonClassBase { base_ordinal: 2, ..unlinked }],
+        vec![PythonClassBase { class_start: 1, ..linked }],
+        vec![PythonClassBase {
+            binding: ClassBaseBinding::AuthoredClass { target_class_start: 14 },
+            ..linked
+        }],
+    ] {
+        assert_eq!(capture(invalid), Err(PythonRefusal::InvalidClassBase));
     }
 }
 

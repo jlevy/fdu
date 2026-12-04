@@ -171,18 +171,32 @@ publish no capture. Executable hashes are checked before and after the replay an
 retained in its report.
 
 The writer also streams a `fdu.graph/1` JSON Lines fixture from an owned capture.
-Its scope covers retained classes whose lexical owner is the file.
+Its scope covers retained classes whose lexical owner is the file and every authored
+base of those classes.
 Each class uses its report file key as both `file` and `parent`. The half-open byte
 ranges are `start` through `end` and `name_start` through `name_end`. `header_end` gives
 the original header boundary.
-The comparator checks stream framing, directory ancestry, report membership, and class
-nodes against CPython and the original bytes.
+
+The writer streams all nodes before it walks the retained inventory again to emit
+`inherits` edges. Each edge carries the original expression text, half-open byte span,
+and zero-based `base_ordinal`. It uses an earlier same-file class as `to` when that
+binding is unique and supported by the source.
+Multiple writes are `ambiguous`. Compound expressions, opaque module bindings, and bases
+without a prior same-file class stay `unresolved`. The `binding_outcome` records the
+specific reason. Imported targets are qualified separately.
+
+Two fresh graph requests must produce identical bytes.
+The comparator checks stream framing, directory ancestry, report membership, class
+nodes, and every inheritance occurrence against CPython and the original bytes.
 A separate one-byte request must leave the graph output unpublished.
 The declaration receipt still covers nested classes and functions.
 The fixture’s fixed revision label identifies its test scope.
 Public capture tokens have a separate design and acceptance gate.
 
-The original FDU and Metabrowser streams contain 483 and 927 class nodes respectively.
+| Original cohort | Class nodes | Base occurrences | Same-file targets |
+| --- | ---: | ---: | ---: |
+| FDU | 483 | 262 | 36 |
+| Metabrowser | 927 | 450 | 113 |
 
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.

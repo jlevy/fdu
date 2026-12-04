@@ -64,6 +64,8 @@ pub(crate) enum PythonRefusal {
     #[cfg(test)]
     Producer,
     #[cfg(test)]
+    InvalidClassBase,
+    #[cfg(test)]
     SourceUnavailable,
 }
 
@@ -101,10 +103,33 @@ pub(crate) struct PythonDeclaration {
     pub header_end: u32,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum ClassBaseBinding {
+    AuthoredClass { target_class_start: u32 },
+    OutsideScope,
+    OpaqueModuleBinding,
+    MultipleWrites,
+    NoPriorClass,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct PythonClassBase {
+    pub class_start: u32,
+    pub base_ordinal: u32,
+    pub span: (u32, u32),
+    #[serde(flatten)]
+    pub binding: ClassBaseBinding,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct PythonPayload {
     source: Box<[u8]>,
     declarations: Box<[PythonDeclaration]>,
+    #[cfg(test)]
+    class_bases: Option<Box<[PythonClassBase]>>,
 }
 
 /// Exact original bytes are retained with their offset witnesses for this bounded
@@ -165,17 +190,75 @@ impl PythonObservation {
             }
             owners.insert(row.start, row.end);
         }
+        #[cfg(test)]
+        if let Some(bases) = &self.payload.class_bases {
+            self.validate_class_bases(source, bases)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn validate_class_bases(
+        &self,
+        source: &str,
+        bases: &[PythonClassBase],
+    ) -> Result<(), PythonRefusal> {
+        if bases.len() > self.prepared.limits.declarations {
+            return Err(PythonRefusal::Declarations);
+        }
+        let classes: BTreeMap<_, _> = self
+            .payload
+            .declarations
+            .iter()
+            .filter(|row| row.kind == PythonDeclarationKind::Class)
+            .map(|row| (row.start, row))
+            .collect();
+        let mut previous: Option<&PythonClassBase> = None;
+        for base in bases {
+            let owner = classes.get(&base.class_start).ok_or(PythonRefusal::InvalidClassBase)?;
+            let ordinal = previous
+                .filter(|prior| prior.class_start == base.class_start)
+                .map_or(Some(0), |prior| prior.base_ordinal.checked_add(1));
+            let (start, end) = base.span;
+            if !(owner.name_end < start && start < end && end < owner.header_end)
+                || source.get(start as usize..end as usize).is_none()
+                || previous.is_some_and(|prior| {
+                    prior.class_start > base.class_start || prior.span.1 > start
+                })
+                || ordinal != Some(base.base_ordinal)
+            {
+                return Err(PythonRefusal::InvalidClassBase);
+            }
+            if let ClassBaseBinding::AuthoredClass { target_class_start } = base.binding
+                && (owner.owner.is_some()
+                    || target_class_start >= base.class_start
+                    || classes.get(&target_class_start).is_none_or(|target| target.owner.is_some()))
+            {
+                return Err(PythonRefusal::InvalidClassBase);
+            }
+            previous = Some(base);
+        }
         Ok(())
     }
 
     fn bytes(&self, path: &Path) -> Option<usize> {
-        self.payload
+        let bytes = self
+            .payload
             .declarations
             .len()
             .checked_mul(std::mem::size_of::<PythonDeclaration>())?
             .checked_add(self.payload.source.len())?
             .checked_add(self.path.as_os_str().as_encoded_bytes().len())?
-            .checked_add(path.as_os_str().as_encoded_bytes().len())
+            .checked_add(path.as_os_str().as_encoded_bytes().len())?;
+        #[cfg(test)]
+        let bytes = bytes.checked_add(
+            self.payload
+                .class_bases
+                .as_ref()
+                .map_or(0, |bases| bases.len())
+                .checked_mul(std::mem::size_of::<PythonClassBase>())?,
+        )?;
+        Some(bytes)
     }
 
     #[cfg(test)]
@@ -184,6 +267,17 @@ impl PythonObservation {
         candidate: &AnalysisCandidate,
         source: &[u8],
         declarations: Vec<PythonDeclaration>,
+    ) -> Result<Self, PythonRefusal> {
+        Self::capture_projection(prepared, candidate, source, declarations, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_projection(
+        prepared: PythonPreparation,
+        candidate: &AnalysisCandidate,
+        source: &[u8],
+        declarations: Vec<PythonDeclaration>,
+        class_bases: Option<Vec<PythonClassBase>>,
     ) -> Result<Self, PythonRefusal> {
         if source.len() > prepared.limits.source_bytes {
             return Err(PythonRefusal::SourceBytes);
@@ -203,6 +297,7 @@ impl PythonObservation {
             payload: Arc::new(PythonPayload {
                 source: original.into_boxed_slice(),
                 declarations: declarations.into_boxed_slice(),
+                class_bases: class_bases.map(Vec::into_boxed_slice),
             }),
         };
         observed.validate()?;
@@ -217,6 +312,11 @@ impl PythonObservation {
     #[cfg(test)]
     pub(crate) fn declarations(&self) -> &[PythonDeclaration] {
         &self.payload.declarations
+    }
+
+    #[cfg(test)]
+    pub(crate) fn class_bases(&self) -> Option<&[PythonClassBase]> {
+        self.payload.class_bases.as_deref()
     }
 }
 
