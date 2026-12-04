@@ -767,7 +767,7 @@ Use the native probe to qualify the candidate on those same bytes.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
-  node --test explorations/code-structure/test_compare_javascript_class_expressions.mjs
+  node --test explorations/code-structure/test_javascript_class_expressions.mjs
 node explorations/code-structure/compare_javascript_class_expressions.mjs \
   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
   eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expressions.json"
