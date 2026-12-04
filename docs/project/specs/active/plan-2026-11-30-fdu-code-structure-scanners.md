@@ -2223,6 +2223,18 @@ and relevant analyzer selection.
 The request model supplies these values to both consumers.
 Preview admission may suppress rows without changing which files contribute to totals.
 
+The retained-index proof (`fdu-4iuk`) reads the real report and independently walks the
+same retained indexes for graph file keys.
+A caller can reorder two roots with the same relative filename or bound a file list
+without changing the identity of a file that remains visible.
+The proof also checks native path encodings and reads the same requested line analysis
+before and after hydration advances the content tier at one metadata clock.
+An in-process allocation distinguishes the two captures, and copy-on-write keeps the
+earlier test index alive.
+This exercises the join and the capture lifetime.
+The production wire token, bounded retention across slow output, and resource costs need
+separate evidence.
+
 #### Export Coverage and Freshness
 
 The proposed contract (`fdu-knnm`) uses the capture’s normalized request, tree status,
