@@ -136,7 +136,7 @@ fn lean_large_header_corpus() {
     }
     std::fs::write(output, rows).expect("write corpus replay");
     if single_schedule {
-        println!("fdu Lean header benchmark: one observing replay");
+        eprintln!("fdu Lean header benchmark: one observing replay");
     }
 }
 

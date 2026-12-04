@@ -120,7 +120,7 @@ def benchmark(lean, scanner, fdu_commit, work, rounds):
             )
             observed_mode = b"fdu Lean header benchmark: one observing replay"
             require(
-                (observed_mode in result.stdout.splitlines()) == single_schedule,
+                (observed_mode in result.stderr.splitlines()) == single_schedule,
                 "Test binary did not acknowledge the requested replay mode",
             )
             return replay.read_bytes()
