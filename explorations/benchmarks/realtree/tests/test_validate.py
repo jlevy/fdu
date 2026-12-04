@@ -117,6 +117,27 @@ class VerdictConsistencyTests(unittest.TestCase):
         document["results"] = []
         validate_payload(document)
 
+    def test_an_invalid_empty_job_can_state_no_headline_but_cannot_support_a_claim(self) -> None:
+        for decision, change, invalid, valid in (
+            ("blocked", None, 24, True),
+            ("accepted", None, 24, False),
+            ("blocked", 0.0, 24, False),
+            ("blocked", None, 0, False),
+        ):
+            with self.subTest(decision=decision, change=change, invalid=invalid):
+                document = payload(decision=decision, change_pct=change)
+                document["results"][0].update(metrics={}, invalid_samples=invalid)
+                if valid:
+                    validate_payload(document)
+                else:
+                    with self.assertRaises(ValidationError):
+                        validate_payload(document)
+
+        document = payload(decision="blocked", change_pct=None, primary_metric="cpu_ns")
+        document["results"][0]["invalid_samples"] = 24
+        with self.assertRaises(ValidationError):
+            validate_payload(document)
+
 
 class KeptArmTests(unittest.TestCase):
     """The arm on the product's axis is a property of the record, not of a list."""
