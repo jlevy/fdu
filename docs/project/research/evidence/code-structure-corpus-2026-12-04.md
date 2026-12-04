@@ -52,6 +52,15 @@ Each complete source had identical observations and counters in the two read sch
 and its counters matched the corresponding empty sink.
 A repeated run reproduced the two comparison JSON files byte for byte.
 
+The retained receipts separate declaration kinds.
+FDU’s Python scope has no native asynchronous-function denominator.
+Every matched record includes its original ranges and parent.
+
+| Python Corpus | Classes | Functions | Asynchronous Functions |
+| --- | ---: | ---: | ---: |
+| FDU | 160 / 488 | 651 / 3,413 | No native instances |
+| Metabrowser | 463 / 927 | 891 / 4,044 | 77 / 774 |
+
 ### JavaScript and TypeScript Templates
 
 The shared-classifier candidate compared template delimiters, replacement delimiters,
@@ -79,6 +88,45 @@ child. One missing declaration ended before the stop.
 The project replay counted incomplete outputs and retained records separately from the
 fixture-only exactness tests.
 
+### Prototype Regression Found by the Manual Run
+
+The portable prototype replay extended the declaration check to the 538 JavaScript files
+in Metabrowser. It found five false names at top-level generator declarations.
+The prototype interpreted the `*` between `function` and the identifier as the name.
+The corrected scanner accepts the generator marker at that point and requires a real
+name and parameter-list opener.
+In the same 538 files, all five false spans disappeared and five native names matched.
+The two TypeScript projections held their prior counts.
+
+| Prototype Corpus | Full Files | Partial Files | Matched / Native Declarations | Matched / Native Raw Template Spans | Extra Spans |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metabrowser JavaScript | 183 | 355 | 1,234 / 4,957 | 5,332 / 20,946 | 0 |
+| tbd TypeScript | 220 | 171 | 785 / 1,491 | 3,225 / 8,093 | 0 |
+
+Full files in this table reached EOF. The report retains exact facts and unmatched facts
+per file and facet. Its raw-template row is from the standalone prototype.
+The shared-classifier template comparison above also projects delimiter and replacement
+spans.
+
+### Independent JavaScript and TypeScript Declaration Check
+
+The TypeScript Compiler API 5.9.3 and Oxc 0.95.0 agreed on all 4,957 JavaScript and
+1,491 TypeScript declaration records across the same 929 original files.
+Both source manifests matched the earlier replays.
+There were no rejected files or differences in names, byte ranges, overload groups or
+roles. This projection covers top-level named functions and directly initialized generic
+arrows. The separate scanner comparison still found 3,723 missing JavaScript and 706
+missing TypeScript declarations.
+
+Fixture controls cover asynchronous and nested forms, escaped and non-BMP names,
+overload boundaries, and the JSX/TSX grammar decision.
+The two frontends can disagree on dialect admission.
+For example, TypeScript accepts JSX in a `.js` file where Oxc’s extension selection
+rejects it. The corpus result covers the frozen inputs and projection.
+Use independent labels and separate corpora to qualify more dialects, nested records,
+attributes and relationships.
+[Declaration cross-check procedure](../../guides/scanner-qa-runbook.md#javascript-and-typescript)
+
 ### Lean Import Headers
 
 Lean 4.36.0 parsed all 508 files under `Init/Data`, totaling 7,043,301 bytes, for import
@@ -99,6 +147,91 @@ comparison.
 Lean module bodies can depend on syntax installed by imports.
 They have their own qualification scope.
 
+### Trailing Line Comments
+
+The next QA iteration used the classifier’s line-comment signal to keep a pending import
+until LF or EOF. A trailing line comment on an import no longer discards the command and
+the rest of its header.
+Inline block and documentation comments, unsupported commands and raw CR retain their
+existing refusal cases.
+
+Replaying the same 508 original files recovered 16 import occurrences.
+The match count rose from 1,875 to 1,891 of 2,782, with 891 missing and zero false
+spans. Three more files had exact headers, raising that count from 313 to 316. The 64
+header-only sources and all empty-sink and chunk controls were unchanged.
+The local replay reconstructed the native sets from the earlier hosted spans, including
+the missing spans. The hosted Lean job reruns the independent parser.
+
+## Python File Ownership and Containment
+
+The runbook translated the two original Python observer receipts into diagnostic graph
+JSON and JSON Lines.
+It used planned root-relative UTF-8 file keys and reconstructed source parents from the
+emitted graph before comparison with CPython.
+Both transports passed the structural and cross-record checks.
+
+| Python Corpus | File Nodes | Directory Nodes | Exact / Native Declarations | Missing | False or Wrong Parent |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU | 181 | 47 | 811 / 3,901 | 3,090 | 0 |
+| Metabrowser | 269 | 24 | 1,431 / 5,745 | 4,314 | 0 |
+
+Changing a nested declaration’s parent to its file left valid graph references.
+The independent native comparison caught the changed parent.
+Both original graphs have complete transports and partial source coverage.
+The diagnostic producer only exercises file ownership, declaration containment and
+source ranges. It does not supply production capture tokens, imports, calls or other
+edges.
+
+## Native JavaScript and TypeScript Import Occurrences
+
+Oxc accepted every file in the two pinned snapshots.
+The reference records keep the module specifier’s original quoted span and raw spelling
+alongside its decoded value.
+String-literal dynamic imports have their own denominator.
+These runs count written references and leave FDU extraction and target resolution
+unmeasured.
+
+| Corpus | Files Accepted | Static Imports | Export-From | Literal Dynamic Imports |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser JavaScript | 538 | 1,202 | 4 | 76 |
+| tbd TypeScript | 391 | 2,487 | 14 | 49 |
+
+The TypeScript projection marks 243 statement-level type-only occurrences.
+Computed dynamic imports, type queries and `require` calls are outside this projection.
+The same manifests as the declaration and template runs identify the original source
+bytes.
+
+## Hosted Follow-up on Python and Lean
+
+The hosted checks ran pull request #303 at head ffcb28ef with test merge 7285d8eb. Both
+Python corpus manifests and all source digests matched the original run.
+All 2,242 previously exact records survived, and the two read schedules and empty-sink
+metrics agreed on every file.
+
+| Python Corpus | Exact Files | Exact Declarations | Missing | Extra or Wrong Range or Parent |
+| --- | ---: | ---: | ---: | ---: |
+| FDU | 121 / 181 | 1,737 / 3,901 | 2,164 | 0 |
+| Metabrowser | 151 / 269 | 3,287 / 5,745 | 2,458 | 0 |
+| Both | 272 / 450 | 5,024 / 9,646 | 4,622 | 0 |
+
+| Python Corpus | Classes | Functions | Asynchronous Functions |
+| --- | ---: | ---: | ---: |
+| FDU | 225 / 488 | 1,512 / 3,413 | No native instances |
+| Metabrowser | 714 / 927 | 2,333 / 4,044 | 240 / 774 |
+
+The added forms include positional-only, keyword-only and variadic parameter markers and
+ellipsis in supported annotation and default expressions.
+Unsupported headers still stopped 177 files, and the declaration cap stopped one.
+The full projection therefore remains below target.
+[Hosted CPython comparison](https://github.com/jlevy/fdu/actions/runs/47302824607)
+
+The Lean observer matched all 2,782 import names and command spans in the 508 pinned
+files. It completed 68 header-only files and verified the full import header before a
+body stop in the other 440. No import occurrence was missing or extra.
+The comparison covers source names and spans.
+Modifier flags, resolved targets and module bodies have separate projections.
+[Hosted Lean comparison](https://github.com/jlevy/fdu/actions/runs/47302824521)
+
 ## Source and Tool Pins
 
 Each corpus includes regular tracked files with the selected source extension.
@@ -115,9 +248,11 @@ No outside source is vendored for this pass.
 FDU and tbd use MIT, eza uses EUPL-1.2 with additional source attributions, Metabrowser
 uses AGPL-3.0 with per-asset notices, and Lean uses Apache-2.0. The reference frontends
 are CPython 3.12.13, Oxc 0.95.0, Rust-analyzer 0.3.3049 (`682a84e95b`) with rustfmt
-1.11.0 (`0ef1bc3860`), and Lean 4.36.0. All FDU observers use the FDU pin above except
-the shared JavaScript and TypeScript template candidate at local experimental commit
-`6862c7c73bca1182a3958ee58f19f80b4d72d177`.
+1.11.0 (`0ef1bc3860`), and Lean 4.36.0. The first results table uses the FDU pin above
+except for the shared JavaScript and TypeScript template candidate at local experimental
+commit `6862c7c73bca1182a3958ee58f19f80b4d72d177`. The later prototype regression table
+uses the generator fix at `c5e09d4194872ec5bbbc8cb1dd4b7071f9175819`, which includes the
+original-file diagnostics and corpus driver.
 
 Use the ignored Python library test and
 [corpus driver](../../../../explorations/code-structure/compare_python_corpus.py) to
@@ -131,6 +266,9 @@ release archive digest before running the native adapter and corpus replay.
 The
 [scanner plan](../../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#tier-3-external-corpora)
 defines the separate fixture, corpus accuracy, and speed gates.
+
+The [scanner QA runbook](../../guides/scanner-qa-runbook.md) gives the post-merge replay
+procedure and the evidence to retain.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

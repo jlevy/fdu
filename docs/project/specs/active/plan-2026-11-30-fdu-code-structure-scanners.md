@@ -20,19 +20,22 @@ totals of all of that rolled up by directory, so a treemap can be sized by defin
 as easily as by bytes and a separate tool can draw an outline or a file dependency
 graph. Call graphs follow the initial structure rollout.
 
-The approach is to grow fdu’s own streaming line counter into **small, fdu-owned
-structure scanners**, one per language, rather than to embed full parsers.
-fdu’s counter already tracks strings, comments, raw strings, heredocs, and regular
-expressions for 15 languages, 16 once layer 1 (#239) adds Lean, which is most of what
-makes lexing hard. A scanner adds a bracket or indentation stack and recognizes
+The first prototypes extend fdu’s streaming line counters with small structure scanners.
+The counters already track strings, comments, raw strings, heredocs, and regular
+expressions. The prototypes add bracket or indentation stacks and use them to place
 declarations, doc comments, and imports at the right nesting.
-For rollups and visualization, 98–100% accuracy is enough, and a scanner that reaches it
-is fast, has no dependencies, runs in the same pass as line counting, and caches per
-file like everything fdu already analyzes.
+Reusing the counter could keep common requests cheap and let graph analysis reuse the
+scan and per-file cache.
+The original-file comparisons show that recovering declarations from lexical events
+alone can miss entire regions of valid source.
+The backend decision is open for each language until an implementation passes the
+accuracy and performance gates.
 
-Full parsers still have a role: as **test oracles**. Python’s own `ast` module, oxc,
-rust-analyzer’s syntax crate, and Lean’s `.ilean` files measure each scanner’s accuracy
-on real corpora in a harness outside the engine, and never ship.
+The native frontends provide ground truth for the advertised projections.
+CPython’s `ast` module, Oxc, rust-analyzer’s syntax crate, and Lean’s `.ilean` files
+produce independent facts in the test harness.
+If a language needs a parser in production, the qualification suite must still use an
+independent oracle for facts otherwise tested only by replaying the same parser.
 
 What the scanners find is assembled into **one graph**, reported as a view of fdu’s
 ordinary report: directories, files, and every entity (types, classes, functions,
@@ -51,14 +54,13 @@ analyzer its unit depends on does.
 
 ## Goals
 
-- **Accurate enough to trust a rollup.** Per language and per kind, type and callable
-  entities found with at least 99% recall and precision against an oracle on a real
-  corpus; members, values, doc attachment, relations, and imports at least 98%. Each
-  language’s accuracy is stated per facet (entities, in-file edges, imports, and
-  cross-file edges) in the analyzer’s entry in every report’s `analysis`. Use
-  `at_target` where the oracle harness measured the facet at its target and
-  `below_target` where it measured it below, and `unmeasured` where no oracle has graded
-  it yet ([coverage and accuracy](#coverage-and-accuracy)).
+- **Exact structure for supported input.** Before release, every required dialect,
+  entity kind, attribute and relationship facet must match its independent reference on
+  registered original-file corpora and fixtures.
+  Any missing, extra or mismatched fact, stopped file, or unavailable required
+  comparison blocks qualification.
+  Reports carry `at_target`, `below_target` or `unmeasured` for each measured facet.
+  [Coverage and accuracy](#coverage-and-accuracy)
 - **Every mappable entity, not only functions.** Each scanner extracts the declarations
   a visualizer draws as nodes: modules and namespaces, types of every form (classes,
   structs, enums, interfaces, traits, unions, type aliases, Lean structures and
@@ -67,12 +69,13 @@ analyzer its unit depends on does.
   and implementation facts that connect types.
   The [entity model](#entity-model) fixes the kinds and what counts as each.
 - **JavaScript, TypeScript, Python, Rust, and Lean 4** first, each tested on its own
-  corpus against its own oracle, through one scanner framework that makes each further
-  language a scanner plus its corpus, not a new dependency.
-- **Fast and compatible with fdu’s content pass.** Scanners read the same 64 KiB chunks
-  the line counter reads, in the same pass, with bounded memory per file and no file
-  size cap. Structure costs nothing unless it is requested, and when it is, the marginal
-  cost over `--analyze=code` stays within a budget the first measurement sets.
+  corpus against its own oracle, through a shared framework for file identity, result
+  records and coverage.
+- **Fast and compatible with fdu’s content pass.** The streaming candidate reads the
+  same 64 KiB chunks as the line counter and bounds working state per file.
+  Measure peak memory, cold scan cost and warm reuse for every backend.
+  Graph analysis must preserve performance for ordinary requests and stay within its own
+  measured budget.
 - **Idempotent and cached by file.** The same files give byte-identical output.
   A file is scanned again only when its metadata fingerprint changes, exactly as line
   counts are today, and changing one analyzer’s identity, version, or options
@@ -103,9 +106,6 @@ analyzer its unit depends on does.
 - **Type checking or cross-package resolution.** Which overload a call reaches, inferred
   types, and edges into dependencies are resolved semantics; importing them from SCIP
   indexes and `.ilean` files is a follow-on (`fdu-q4hv`, `fdu-3nno`).
-- **Embedding full parsers in fdu.** oxc, the ruff parser, rust-analyzer’s crates, and
-  tree-sitter are not runtime dependencies.
-  They may be test oracles.
 - **Language servers.** No LSP client.
 - **Call graphs and Lean body references.** These have a later analyzer unit, a
   reference budget and a separate oracle.
@@ -144,7 +144,7 @@ A structure analyzer added to that design would make structure and line counts e
 each other, which is why layer 2 replaces it
 ([cache](#cache-one-record-set-per-analyzer-unit)).
 
-### Why Scanners, Not Parsers
+### Structure Backend Trade-offs
 
 The research measured the alternatives
 ([research, Rust-native front ends](../../research/research-2026-11-30-code-structure-and-semantic-indexes.md#rust-native-language-front-ends)):
@@ -161,33 +161,37 @@ The research measured the alternatives
   its throughput is unpublished.
 - **Language servers** cost a request per file and gigabytes per server.
 
-The scanner approach keeps a single pass over the source, bounded working state,
-per-file caching, and no new runtime parser dependency.
-Its usefulness depends on measured accuracy in each language.
-Compare exact fixture output first, then qualify the corpus results against the stated
-targets. Editors support half of that argument: they draw outline views from per-file
-extraction rather than from the language server, and Zed and Helix do it with
-tree-sitter queries over each file.
-That favors extracting structure per file, as this plan does; it says nothing about
-scanners against parsers, since those editors use parsers.
+A streaming scanner can reuse a source pass and bound its working state.
+When valid source makes it stop, compare three ways to restore complete coverage:
+improve the scanner, use a verified fallback at a proved boundary, or parse complete
+files for that dialect.
+All candidates face the same source-fact, throughput, portability and peak-memory gates.
+Zed and Helix use tree-sitter queries to extract outlines per file, which illustrates
+how per-file caching can work with a parser backend too.
 
-### Reading of the Request
+The JavaScript and TypeScript prototype stops in common function forms, including
+top-level async functions, nested declarations, and function expressions.
+It can also lose the expression context needed to distinguish regular expressions from
+division. Evaluate an Oxc parser plus a thin projection in isolation before deciding
+whether to ship a parser.
+Check its declaration facts against the TypeScript Compiler API and hand-labelled
+dialect boundaries, then compare requested throughput and memory on the same files.
+The oracle comparison covers the existing top-level projection, so nested entities, JSX
+and TSX corpus coverage, and relationship facts have their own acceptance cells.
 
-The maintainer asked for an approach where “everything is native”, covering the common
-languages accurately with room to add more, fast and compatible with what fdu already
-does. This plan reads “native” as fdu-native: code fdu owns, in Rust, inside the engine,
-presented through the command line and the Python package like every other capability.
-Keeping scanners in the engine lets Rust, Python, and command-line consumers use the
-same cache records and report schema.
+The structure analyzer lives in `fdu-core`; the CLI and Python consume its records
+through the shared query and report APIs.
+Backend selection remains under `fdu-kako`.
 
 ## Design
 
 ### Approach
 
-One new requestable unit, **structure**, with one analyzer identity,
-`code-structure-v1`, that runs in the existing content pass beside `code-sloc-v1` and
-reads that counter’s lexical state, which it declares as an input
-([scanner framework](#scanner-framework)). It has two outputs per file:
+One new requestable unit, **structure**, uses the identity `code-structure-v1` and runs
+beside `code-sloc-v1`. The streaming candidate consumes the counter’s lexical state and
+declares that input in its identity ([scanner framework](#scanner-framework)). Each
+selected backend declares the inputs it uses.
+The unit has two outputs per file:
 
 1. **Additive metrics**, registered in `METRICS` like code lines, so every row carries
    them and they roll up and partition by population.
@@ -478,6 +482,10 @@ suite transitions still need production replay in `fdu-og5l`. Entity recognition
 output comparisons remain in `fdu-7osi`.
 
 #### Language Scanners
+
+The [extraction reference](../../guides/scanner-extraction-reference.md) records the
+current observer output and its evidence.
+This section specifies the target scope.
 
 | Language | Declarations | Docs | Edges as written | Known hazards |
 | --- | --- | --- | --- | --- |
@@ -895,10 +903,12 @@ File outcomes, resolution knowledge and measured accuracy answer separate questi
 
   Grade each required measure independently under the
   [tier 3 sample rule](#tier-3-external-corpora).
-  A cell is `below_target` if any adequately sampled required measure misses its target,
-  even when another measure is missing or sparse.
-  Otherwise it is `at_target` only when every required measure qualifies, and
-  `unmeasured` otherwise.
+  A cell is `below_target` if a required comparison has a known discrepancy or
+  explicitly incomplete scanner coverage, even when another measure is missing or
+  sparse. A cell reaches `at_target` only with complete scope and exact agreement on
+  every adequately sampled measure.
+  If required comparison coverage is unavailable, report `unmeasured` unless a known
+  failure already decides the result.
   Keep the kind and dialect detail in the committed evidence and accuracy report; the
   public shape remains one label per language and facet.
 
@@ -1444,10 +1454,11 @@ Cache outcomes compare normalized cold and warm answers across the same sources.
 | API and identity | Validate node keys are unique, parent ids precede children, and byte positions are stable across cache hits and pre-order changes. Check null versus zero, selected versus unselected ancestry, and the named refusal for entity admission without structure in Rust, Python and the CLI. Verify that changing only a declared input’s version or effective option returns `unmeasured` at the same scanner version. |
 | Performance | Before layer 4 lands, run paired default metadata, code cold and warm, words, and warm `all` gates. Register the no-regression margin and corpus before measuring. Later language layers repeat those gates to detect work in other languages. |
 
-Testing runs in four tiers, from small hand-written files whose answers are known
-exactly to large external repositories where accuracy is measured statistically.
-The first two run in `make check`; the last two are Make targets outside it, as the
-performance loop is, because they need network access, gigabytes of source, and minutes.
+Testing runs in four tiers.
+The external corpus tier compares every registered input file and fact against its
+reference. The first two tiers run in `make check`. The last two use separate Make
+targets because they need network access, large source trees, and dedicated time for
+measurement.
 
 | Tier | Runs on | Proves | Where |
 | --- | --- | --- | --- |
@@ -1615,6 +1626,8 @@ adapters are ready. Publish which comparisons each language can currently suppor
 The
 [whole-source scanner results](../../research/evidence/code-structure-corpus-2026-12-04.md)
 record the first multi-file pass and the constructs that most often stop observation.
+Use the [scanner QA runbook](../../guides/scanner-qa-runbook.md) to replay the pins and
+record post-merge results.
 
 | Language | Reference for lexical facts | Reference for structure |
 | --- | --- | --- |
@@ -1701,32 +1714,28 @@ generator in the accuracy harness (`fdu-mxr2`). These standard-library candidate
 contract checks do not qualify a scanner.
 The accuracy target fails when a required measured cell misses a threshold, and reports
 unmeasured cells separately without treating them as passing.
-Every emitted entity kind has a recall and precision target:
+Every required entity kind has the same exact recall and precision target:
 
 | Entity kinds | Recall and precision target |
 | --- | --- |
-| `namespace`, `class`, `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`, `constructor`, `theorem`, `axiom`, `macro` | 99% |
-| `field`, `variant`, `constant`, `variable` | 98% |
+| `namespace`, `class`, `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`, `method`, `constructor`, `theorem`, `axiom`, `macro`, `field`, `variant`, `constant`, `variable` | 100% |
 
-Named source-declared macros are graded; generated expansions remain outside the shared
-entity scope. Missing oracle kinds remain unmeasured rather than being dropped from the
-registered applicability set.
-The other targets remain:
+Grade source-declared macros and report generated expansions as separate exclusions.
+Require exact doc attachment, relations and import occurrence evidence.
+Compare each claimed resolution and its target independently of the source occurrence.
+An unresolved or external result must have the outcome and evidence the registered
+projection requires.
+Keep in-file and cross-file resolution separate because their oracles differ:
 
-- 98% recall and precision for doc attachment, relations, and imports.
-  Doc attachment remains a separate measure in the accuracy report and does not
-  substitute for entity or relationship evidence.
-- 95% precision for edges marked `resolved`, with in-file and cross-file edges measured
-  separately, since their oracles differ:
-  - **In-file edges:** against `oxc_semantic` for JavaScript and TypeScript, `symtable`
-    for Python, and `.ilean` references for Lean; Rust’s on a hand-labelled sample.
-  - **Imports:** against `oxc_resolver` for JavaScript and TypeScript, a Python
-    filesystem finder that never imports corpus modules, and `.ilean` direct imports for
-    Lean; Rust’s `mod` and crate edges on a hand-labelled sample.
-  - **Cross-file relationship edges** (type uses and inheritance across files): against
-    `.ilean` references for Lean.
-    The other languages’ oracles resolve names within one file only, so their precision
-    is reported as unmeasured until the SCIP join (`fdu-q4hv`) gives a resolved oracle.
+- **In-file edges:** against `oxc_semantic` for JavaScript and TypeScript, `symtable`
+  for Python, and `.ilean` references for Lean; Rust’s on a hand-labelled sample.
+- **Imports:** against `oxc_resolver` for JavaScript and TypeScript, a Python filesystem
+  finder that never imports corpus modules, and `.ilean` direct imports for Lean; Rust’s
+  `mod` and crate edges on a hand-labelled sample.
+- **Cross-file relationship edges** (type uses and inheritance across files): against
+  `.ilean` references for Lean.
+  The other languages’ oracles resolve names within one file only, so their precision is
+  reported as unmeasured until the SCIP join (`fdu-q4hv`) gives a resolved oracle.
 
 **Lean needs two more rules.** `.ilean` records declaration names and ranges but no
 kinds, so names, ranges, and parents are graded against it, and kinds are graded per
@@ -1734,9 +1743,10 @@ kind, never pooled: a random sample of Mathlib is mostly theorems, so a pooled e
 rate would say nothing about `class`, `structure`, or `inductive`. The kind oracle is
 doc-gen4’s declaration kinds on Lean core’s `src/Init/` and one Mathlib subtree, which
 between them hold every kind.
-Where doc-gen4 is not run, a seeded hand-labelled sample stratified by kind stands in:
-300 declarations of each kind, or every one of a kind that has fewer, where no error in
-300 rules out a 1% error rate at 95% confidence.
+During development, a seeded hand-labelled sample stratified by kind can show where more
+oracle work is needed.
+Release qualification needs independent evidence for the complete registered kind
+census, whether it comes from doc-gen4 or reviewed labels.
 And `.ilean` also lists declarations no source keyword introduces: auto-named instances,
 structure projections, and `@[to_additive]` copies.
 The harness matches by range, not by name: a declaration whose range another already has
@@ -1752,23 +1762,28 @@ reason, and an example, as `known-violations.toml` does for path independence.
 Keep known limits in the strict denominators.
 Exclude only declarations outside the source-declared scope shared by the scanner and
 oracle. Report counts and reasons for those exclusions.
-A recall measure needs at least 300 oracle instances; a precision measure needs at least
-300 emitted predictions, including 300 resolved predictions for the separate
-resolved-edge precision measure.
-Zero, missing and smaller denominators are `unmeasured`, even when every available
-example matches; never define a zero denominator as 100%. Compare integer match counts
-against the target without rounding a near miss up.
-A cell reaches `at_target` only when all its required measures have adequate samples and
-meet their thresholds.
-One adequately sampled failing measure suffices for `below_target`, even when its
-counterpart is unavailable: 300 oracle declarations and zero scanner predictions prove
-failed recall, and 300 false predictions with no applicable oracle declarations prove
-failed precision. If no adequately sampled measure fails and any required measure is
-unmeasured, the cell remains `unmeasured`. Apply the same rule to each registered
-dialect and kind before the [facet roll-up](#coverage-and-accuracy); pooling common
-kinds cannot qualify sparse ones.
-Pin Python to an interpreter new enough for its pinned corpus, and run Lean/doc-gen4 on
-an approved toolchain with recorded provenance.
+A passing recall measure still needs at least 300 oracle instances, and a passing
+precision measure needs at least 300 emitted predictions.
+The same floor applies to resolved predictions.
+A zero or sparse denominator cannot qualify a cell.
+Any known disagreement fails even below the sample floor.
+Record an observed empty result separately from an unavailable projection.
+Require integer equality on matched and total facts for every required measure.
+A corpus with a stop, omitted file, unknown projection or unsupported in-scope construct
+cannot qualify. Apply the same rule before the [facet roll-up](#coverage-and-accuracy).
+Keep dialects and kinds separate so a fully measured function cell cannot qualify an
+unmeasured kind.
+
+For a release comparison, pin the input inventory before running the candidate, compare
+the whole original file bytes, and require matching expected and observed records by
+file, source range and semantic identity.
+Validate attached attributes, parent identity, duplicate multiplicity and edge
+resolution separately so a matching aggregate cannot hide errors.
+Run held-out examples as well as the regression corpus.
+Exclusions require a documented scope rule fixed before the run.
+A compiler rejection, tool error or unmeasured required projection remains visible and
+blocks the gate. Pin Python to an interpreter new enough for its pinned corpus, and run
+Lean/doc-gen4 on an approved toolchain with recorded provenance.
 Fetched corpus configuration and binary caches are never executed or installed by
 `make check`. Include the harness lockfile in both the cool-off check and `make audit`.
 
@@ -1864,13 +1879,46 @@ performance jobs before marking the language qualified.
 
 ## Rollout Plan
 
-The first structure schema release needs entity oracle results for TypeScript and Rust.
-If a release exposes those fields before qualification, mark them provisional in
-`analysis` and in the notes.
-Scanner results still say `unmeasured` for individual facets without qualifying
-evidence. Layer 9 separately confirms the key grammar, receiver or implementation
-attachment, and the returned text and edge budgets.
-Layer 10 records the supported glob and re-export forms and the link work bound.
+The first structure release requires exact evidence for each advertised dialect, entity
+kind, attribute and relationship facet across JavaScript, TypeScript, Python, Rust and
+Lean 4. A draft may record a lower result to guide fixes.
+The release gate admits only complete, exact evidence on the pinned original corpora and
+registered fixtures.
+Its precision claim is scoped to the declared source model and tested inputs.
+
+### Exactness Delivery
+
+The whole-source QA baseline found 5,195 of 5,195 Rust function names, 2,242 of 9,646
+Python declarations, 1,234 of 4,957 JavaScript declarations, 785 of 1,491 TypeScript
+declarations and 1,891 of 2,782 Lean import occurrences.
+These are distinct projections.
+Each unfinished lane must rerun the same corpus with zero missing, extra and mismatched
+facts, then qualify the other kinds and relationships it exposes.
+[Baseline and tool pins](../../research/evidence/code-structure-corpus-2026-12-04.md)
+
+The first hosted follow-up matched all 2,782 Lean import name and command spans and
+5,024 of 9,646 Python declaration records.
+Python emitted no extra or mismatched records, but 178 files stopped and 4,622 facts
+were missing. The Lean result covers headers.
+Import flags, targets and bodies still need evidence.
+[Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
+
+| Work | Acceptance | Beads |
+| --- | --- | --- |
+| Exact contract and independent corpus registry | Whole-file census, dialect kinds and fields, missing/duplicate/wrong-parent/wrong-target controls, held-out fixtures | `fdu-aace`, `fdu-b1k1` |
+| Python | Remove frequent header stops first, then finish the declared entities, attributes and edges | `fdu-h94z`, `fdu-xhmz` |
+| JavaScript and TypeScript | Qualify each dialect including JSX and TSX, using original files and independent references | `fdu-4uhi`, `fdu-cmer` |
+| Rust | Preserve exact function names and qualify the remaining kinds, fields and edge projections | `fdu-qqfp` |
+| Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
+| Implementation choice | Choose the scanner or parser approach per dialect with identical correctness and performance evidence | `fdu-kako` |
+| Production export | Exact contained nodes, occurrences and targets, same-capture file and report joins, JSON and JSONL parity, cold and warm behavior | `fdu-23kl`, `fdu-ijee`, `fdu-qkpq` |
+| Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-rf5d`, `fdu-o1vs` |
+
+Track these steps under `fdu-l22g`. Register their acceptance cells in the
+[QA runbook](../../guides/scanner-qa-runbook.md), then attach real production evidence
+to the tested build.
+Layer 9 also verifies source-derived keys and record budgets.
+Layer 10 qualifies supported glob and re-export forms and the link-work bound.
 
 Each phase lands behind no flag beyond the request itself: structure is computed only
 when requested. Release notes call out:
@@ -1913,6 +1961,7 @@ when each choice affects users.
 
 | Decision | Evidence or dependency | Tracking |
 | --- | --- | --- |
+| Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
 | Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare a scanner prototype against oxc, write the tier 1 fixture expectations, and verify that the empty token sink preserves code-only performance. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
 | Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |

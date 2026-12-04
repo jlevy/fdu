@@ -72,7 +72,7 @@ jobs:
           rm -- "$archive"
           python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
             --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
-            --corpus-work-dir "$RUNNER_TEMP/fdu-lean-corpus"
+            --corpus-work-dir "$RUNNER_TEMP/fdu-lean-corpus" --require-exact-headers
       - name: Preserve the whole-file comparison
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

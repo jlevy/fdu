@@ -1203,6 +1203,12 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                     .iter()
                     .any(|marker| rest.starts_with(marker) && marker_admitted)
                 {
+                    #[cfg(test)]
+                    if S::ENABLED && LEAN {
+                        sink.lean_header_boundary(
+                            lean_declarations::HeaderBoundary::LineCommentStart,
+                        );
+                    }
                     context = LexicalContext::Comment;
                     line.comment = true;
                     rest_ignored = true;

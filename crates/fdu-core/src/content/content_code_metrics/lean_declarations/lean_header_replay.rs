@@ -1,5 +1,7 @@
 use super::{DeclarationSink, Event, Kind, LINE_TOKENS, NAME_BYTES, Stop};
-use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES};
+use crate::content::content_code_metrics::{
+    ClassifierSink, CodeMachine, EmptySink, LINE_WINDOW_BYTES, LexicalContext,
+};
 
 const HEADER: &[u8] = include_bytes!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/MathlibDefsHeader.lean"
@@ -135,6 +137,10 @@ fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
         (b"module\nimport Init.Other\n".as_slice(), 1),
         (b"module\nimport Init\nimport Other\n", 2),
         (b"module\nimport Init\nimport Init\n", 2),
+        (b"module\nimport all Init\n", 1),
+        (b"module\nmeta import Init\n", 1),
+        (b"module\nmeta import all Init\n", 1),
+        (b"module\npublic meta import Init\n", 1),
         (b"module\nprelude\n", 0),
         (b"import Init\n", 1),
     ] {
@@ -199,6 +205,131 @@ fn prelude_and_eof_keep_exact_import_boundaries() {
 }
 
 #[test]
+fn module_import_modifiers_and_qualified_keywords_keep_original_ranges() {
+    check_splits(
+        b"module\nprelude\n\
+          import all Demo.Private -- private names\n\
+          meta import Demo.Runtime\n\
+          meta import all Demo.More\n\
+          public meta import Demo.Public\n\
+          public import Demo.Sort.Basic\n\
+          import Demo.Sort",
+        &[
+            Event::Import { name: 26..38, command: 15..38 },
+            Event::Import { name: 68..80, command: 56..80 },
+            Event::Import { name: 97..106, command: 81..106 },
+            Event::Import { name: 126..137, command: 107..137 },
+            Event::Import { name: 152..167, command: 138..167 },
+            Event::Import { name: 175..184, command: 168..184 },
+        ],
+        true,
+    );
+}
+
+#[test]
+fn qualified_keyword_roots_are_names_not_modifiers() {
+    let source = include_bytes!(
+        "../../../../../../explorations/code-structure/fixtures/lean-native/QualifiedImportKeywords.lean"
+    );
+    check_splits(
+        source,
+        &[
+            Event::Import { name: 22..32, command: 15..32 },
+            Event::Import { name: 47..55, command: 33..55 },
+            Event::Import { name: 72..81, command: 56..81 },
+        ],
+        true,
+    );
+}
+
+#[test]
+fn invalid_import_modifiers_stop_before_later_imports() {
+    for line in [
+        b"public import all Demo.Invalid\n".as_slice(),
+        b"public meta import all Demo.Invalid\n",
+        b"meta public import Demo.Invalid\n",
+        b"meta meta import Demo.Invalid\n",
+        b"import all all Demo.Invalid\n",
+        b"meta import all Demo. Sort\n",
+        b"import Sort .Basic\n",
+    ] {
+        let source =
+            [b"module\nimport Demo.Valid\n".as_slice(), line, b"import Demo.Later\n"].concat();
+        check_splits(
+            &source,
+            &[
+                Event::Import { name: 14..24, command: 7..24 },
+                Event::Stopped { offset: 25, reason: Stop::UnsupportedCommand },
+            ],
+            false,
+        );
+    }
+}
+
+#[test]
+fn trailing_line_comments_preserve_import_ranges_and_mask_their_contents() {
+    check_splits(
+        b"import Demo.Core -- import Fake /- \"\nimport Demo.Last-- EOF",
+        &[
+            Event::Import { name: 7..16, command: 0..16 },
+            Event::Import { name: 44..53, command: 37..53 },
+        ],
+        true,
+    );
+    check_splits(
+        "module\npublic import Init-- λ\n".as_bytes(),
+        &[Event::Import { name: 21..25, command: 7..25 }],
+        true,
+    );
+}
+
+#[test]
+fn comments_do_not_complete_malformed_imports_or_other_commands() {
+    for invalid in [
+        b"import -- missing name\n".as_slice(),
+        b"import Name. -- missing component\n",
+        b"import Name Other -- extra name\n",
+        b"import all Name -- requires module\n",
+        b"import Name /- -- block comment -/\n",
+        b"import Name /-- doc comment -/\n",
+        b"import Name /-! module docs -/\n",
+        b"module -- unsupported module suffix\n",
+        b"prelude -- unsupported prelude suffix\n",
+        b"import A --x\r\n",
+    ] {
+        let source = [invalid, b"import Later\n"].concat();
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (events, complete) = replay(&[&source[..split], &source[split..]], window);
+                assert!(!complete, "{invalid:?}, split {split}, window {window}");
+                assert!(matches!(events.as_slice(), [Event::Stopped { .. }]), "{events:?}");
+            }
+        }
+    }
+
+    // A line-comment boundary cannot rescue an import after context is lost.
+    let mut events = Vec::new();
+    let mut sink = DeclarationSink::with_header(|event| events.push(event));
+    sink.fragment(LexicalContext::Code, b"import A");
+    sink.lean_header_boundary(super::HeaderBoundary::LineCommentStart);
+    sink.context_lost();
+    sink.fragment(LexicalContext::Comment, b"-- comment");
+    sink.fragment(LexicalContext::LineEnding, b"\n");
+    assert!(!sink.finish());
+    assert_eq!(events, [Event::Stopped { offset: 8, reason: Stop::ContextLost }]);
+
+    check_splits_with_mode(
+        b"module\nimport Init\npublic def hidden : Nat := 1 -- unsupported tail\n",
+        &[
+            Event::Import { name: 14..18, command: 7..18 },
+            Event::Stopped { offset: 19, reason: Stop::UnsupportedCommand },
+        ],
+        false,
+        true,
+    );
+}
+
+#[test]
 fn unsupported_and_malformed_headers_never_resume() {
     let prefix = b"import Demo.Core\n";
     let expected = Event::Import { name: 7..16, command: 0..16 };
@@ -210,10 +341,12 @@ fn unsupported_and_malformed_headers_never_resume() {
         b"import Name. Part\n",
         b"import .Name\n",
         b"import all\n",
+        b"import all Later\n",
+        b"public meta import Later\n",
         b"meta import Later\n",
         b"prelude\n",
         b"module\n",
-        b"import Name -- trailing trivia\n",
+        b"import Name /- trailing trivia -/\n",
         b"/-! doc comment -/\n",
         b"/-- another doc comment -/\n",
         b"def body := 1\n",

@@ -262,6 +262,16 @@ def main():
     parser.add_argument("--scanner-commit", required=True)
     parser.add_argument("--observer", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--source-manifest-sha256", help="Require this registered source inventory")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument(
+        "--require-exact", action="store_true", help="Fail unless every file is exact and complete"
+    )
+    checks.add_argument(
+        "--check-observed",
+        action="store_true",
+        help="Fail on unverified emitted records or schedule disagreement, allowing incomplete coverage",
+    )
     parser.add_argument("directories", nargs="+")
     args = parser.parse_args()
     if not __debug__:
@@ -272,11 +282,23 @@ def main():
         ["git", "-C", str(args.repo), "rev-parse", "--verify", f"{args.commit}^{{commit}}"],
         text=True,
     ).strip()
+    records = sorted(entries(args.repo, commit, args.directories), key=lambda item: item["path"])
+    assert records
+    source_manifest_sha256 = hashlib.sha256(
+        "".join(f"{item['git_blob']}\t{item['path']}\n" for item in records).encode(
+            "utf-8", errors="surrogateescape"
+        )
+    ).hexdigest()
+    if (
+        args.source_manifest_sha256 is not None
+        and source_manifest_sha256 != args.source_manifest_sha256
+    ):
+        parser.error(
+            f"source inventory differs from the registered digest: {source_manifest_sha256}"
+        )
     args.output_dir.mkdir(parents=True, exist_ok=False)
     input_dir = args.output_dir / "input"
     input_dir.mkdir()
-    records = sorted(entries(args.repo, commit, args.directories), key=lambda item: item["path"])
-    assert records
     with subprocess.Popen(
         ["git", "-C", str(args.repo), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -330,11 +352,7 @@ def main():
     manifest = {
         "source_commit": commit,
         "source_directories": args.directories,
-        "source_manifest_sha256": hashlib.sha256(
-            "".join(f"{item['git_blob']}\t{item['path']}\n" for item in records).encode(
-                "utf-8", errors="surrogateescape"
-            )
-        ).hexdigest(),
+        "source_manifest_sha256": source_manifest_sha256,
         "scanner_commit": args.scanner_commit,
         "oracle": {"name": "CPython AST and tokenize", "version": sys.version.split()[0]},
         "declaration_fields": FIELDS,
@@ -350,7 +368,20 @@ def main():
         newline="\n",
     )
     print(json.dumps({"manifest": manifest, "summary": summary}, indent=2))
+    if args.check_observed and (
+        summary["comparable_files"] != summary["files_attempted"]
+        or summary["files_with_agreeing_schedules"] != summary["files_attempted"]
+        or summary["files_with_empty_sink_parity"] != summary["files_attempted"]
+        or summary["false_identities"]
+        or summary["same_identity_span_or_parent_mismatches"]
+    ):
+        print("Python emitted declaration or schedule could not be verified", file=sys.stderr)
+        return 1
+    if args.require_exact and summary["exact_complete_files"] != summary["files_attempted"]:
+        print("Python declaration projection differs or is incomplete", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

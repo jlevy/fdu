@@ -367,3 +367,6 @@ mod function_replay;
 
 #[cfg(test)]
 mod function_envelope;
+
+#[cfg(test)]
+mod rust_corpus_replay;

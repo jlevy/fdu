@@ -306,11 +306,15 @@ class PythonEventExpectations(unittest.TestCase):
 
     def test_declaration_proof_matches_native_source_spans_and_parents(self):
         cases = {
+            "callable": BOUNDARY_SOURCE.with_name("python-declaration-callable.py"),
             "class_bases": BOUNDARY_SOURCE.with_name("python-declaration-class-bases.py"),
             "generics": BOUNDARY_SOURCE.with_name("python-declaration-generics.py"),
             "hazards": HAZARDS,
             "identifiers": BOUNDARY_SOURCE.with_name("python-declaration-identifiers.py"),
             "layout": LAYOUT_SOURCE,
+            "parameter_markers": BOUNDARY_SOURCE.with_name(
+                "python-declaration-parameter-markers.py"
+            ),
             "real": SCANNER_TOKEN_SOURCE.with_name("python-scanner-fdu-rollup.py"),
             "scope": HAZARDS.with_name("python.py"),
         }
@@ -321,6 +325,34 @@ class PythonEventExpectations(unittest.TestCase):
                 actual.append("\t".join(values))
         expected = BOUNDARY_SOURCE.with_name("python-declaration-proof.tsv")
         self.assertEqual(actual, expected.read_text().splitlines())
+
+    def test_cpython_rejects_invalid_parameters(self):
+        fixture = BOUNDARY_SOURCE.with_name("python-declaration-parameter-markers.invalid")
+        supported = fixture.with_suffix(".py")
+        compile(supported.read_bytes(), supported.name, "exec")
+        for header in fixture.read_text().splitlines():
+            with self.subTest(header=header):
+                source = f"{header}: pass\n"
+                debug_binding = "__debug__" in header
+                if debug_binding:
+                    ast.parse(source)  # Binding validity is checked during compilation.
+                with self.assertRaises(SyntaxError) as failure:
+                    compile(source, fixture.name, "exec")
+                if debug_binding:
+                    self.assertEqual(failure.exception.msg, "cannot assign to __debug__")
+
+    def test_cpython_distinguishes_callable_refusal_cases(self):
+        fixture = BOUNDARY_SOURCE.with_name("python-declaration-callable.refusals")
+        for witness in fixture.read_text().splitlines():
+            kind, header = witness.split("\t", 1)
+            with self.subTest(header=header):
+                source = f"{header}: pass\n"
+                if kind == "syntax_error":
+                    with self.assertRaises(SyntaxError):
+                        compile(source, fixture.name, "exec")
+                else:
+                    self.assertEqual(kind, "unsupported")
+                    compile(source, fixture.name, "exec")
 
     def test_escaped_triple_quote_does_not_end_the_native_literal(self):
         source = BOUNDARY_SOURCE.with_name("python-escaped-triple-quote.py").read_bytes()

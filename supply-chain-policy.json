@@ -99,6 +99,7 @@
           ".github/workflows/ci.yml",
           ".github/workflows/release.yml",
           ".github/workflows/path-independence.yml",
+          ".github/workflows/python-structure-corpus.yml",
           "Makefile"
         ],
         "assets": {

@@ -200,6 +200,28 @@ for (const extension of ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]) 
   compare(dialectTemplate, scan(dialectTemplate), `template.${extension}`);
 }
 
+const generator = 'export function /* trivia */ * /* trivia */ 𐐀walk(x) { yield x; }\nfunction literal() {}';
+for (const extension of ["js", "ts"]) {
+  compare(generator, scan(generator), `generator.${extension}`);
+}
+const generatorRejections = [
+  ["const make = function* expression() { yield 1; };", true],
+  ["function** repeated() {}", false],
+  ["function* () {}", false],
+  ["function* 123() {}", false],
+  ['function* "literal"() {}', false],
+  ["function* missingParameters {}", false],
+];
+for (const [source, nativeAccepts] of generatorRejections) {
+  assert.equal(parseSync("generator.js", source, { astType: "ts" }).errors.length === 0, nativeAccepts, source);
+  const result = spawnSync(resolve(binary), [], { input: source, encoding: "utf8" });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 2, source);
+  assert.match(result.stderr, /TypeScript fixture probe:/u);
+  assert.equal(result.stdout, "", source);
+}
+console.log("Named generator spans match Oxc and malformed or unsupported forms emit no declaration.");
+
 // Project files run only after every fixture, drift control and explicit failure above.
 if (sourcePaths.length > 0) {
   console.log("Project replay compares the prototype’s supported scanner events with Oxc.");

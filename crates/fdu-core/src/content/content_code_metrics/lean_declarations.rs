@@ -42,6 +42,7 @@ pub(super) enum Event {
 }
 
 pub(super) enum HeaderBoundary {
+    LineCommentStart,
     DocComment,
     UnfinishedComment,
 }
@@ -70,10 +71,13 @@ impl Token {
     }
 
     fn name(self) -> bool {
+        self.identifier() && !reserved(&self.bytes[..self.len])
+    }
+
+    fn identifier(self) -> bool {
         self.atom == Atom::Word
             && self.len != 0
             && (self.bytes[0].is_ascii_alphabetic() || self.bytes[0] == b'_')
-            && !reserved(&self.bytes[..self.len])
     }
 
     fn decimal(self) -> bool {
@@ -119,6 +123,7 @@ struct Header {
     phase: HeaderPhase,
     has_module: bool,
     tail: ModuleTail,
+    line_comment: bool,
 }
 
 impl Header {
@@ -145,11 +150,17 @@ impl Header {
             return Ok(None);
         }
         let public = cursor.word(b"public");
-        if (public && !self.has_module) || !cursor.word(b"import") || cursor.word(b"all") {
+        let meta = cursor.word(b"meta");
+        if !cursor.word(b"import") {
             return Err(Stop::UnsupportedCommand);
         }
-        let is_init = matches!(&tokens[cursor.index..], [token] if token.word(b"Init"));
-        let name = cursor.qualified_name().ok_or(Stop::UnsupportedCommand)?;
+        let all = !cursor.starts_qualified_name() && cursor.word(b"all");
+        if (!self.has_module && (public || meta || all)) || (public && all) {
+            return Err(Stop::UnsupportedCommand);
+        }
+        let is_init =
+            !meta && !all && matches!(&tokens[cursor.index..], [token] if token.word(b"Init"));
+        let name = cursor.import_name().ok_or(Stop::UnsupportedCommand)?;
         if cursor.index != tokens.len() {
             return Err(Stop::UnsupportedCommand);
         }
@@ -296,6 +307,8 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
     }
 
     fn finish_line(&mut self, end: usize) {
+        let line_comment =
+            self.header.as_mut().is_some_and(|header| std::mem::take(&mut header.line_comment));
         self.finish_word();
         if self.lost || self.count == 0 {
             return;
@@ -309,8 +322,11 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
             let result = header.parse(&self.tokens[..self.count]);
             self.count = 0;
             match result {
-                Ok(Some(event)) => (self.output)(event),
-                Ok(None) => {}
+                Ok(Some(event)) if !line_comment || matches!(event, Event::Import { .. }) => {
+                    (self.output)(event);
+                }
+                Ok(None) if !line_comment => {}
+                Ok(_) => self.stop(start, Stop::UnsupportedCommand),
                 Err(reason) => self.stop(start, reason),
             }
             return;
@@ -371,13 +387,17 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
         if context != LexicalContext::LineEnding {
             self.previous_cr = false;
         }
-        if self.header.is_some() {
+        if let Some(header) = &self.header {
             // Raw CR is invalid with the native oracle's normalization disabled.
-            // Module commands with inline comments or literals are outside this replay.
+            // Only a classifier-confirmed line comment may trail an import.
             let rejected = match context {
                 LexicalContext::LineEnding => bytes.iter().position(|&byte| byte != b'\n'),
                 LexicalContext::Whitespace => bytes.iter().position(|&byte| byte != b' '),
-                LexicalContext::Comment if self.count != 0 || self.word.is_some() => Some(0),
+                LexicalContext::Comment
+                    if !header.line_comment && (self.count != 0 || self.word.is_some()) =>
+                {
+                    Some(0)
+                }
                 LexicalContext::String | LexicalContext::Bom => Some(0),
                 _ => None,
             };
@@ -442,8 +462,14 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
     }
 
     fn lean_header_boundary(&mut self, boundary: HeaderBoundary) {
-        if self.header.is_some() {
+        if let Some(header) = &mut self.header {
             let reason = match boundary {
+                HeaderBoundary::LineCommentStart => {
+                    // Keep the import pending until LF or EOF; raw CR or context
+                    // loss must still reject the line before it emits a fact.
+                    header.line_comment = true;
+                    return;
+                }
                 HeaderBoundary::DocComment => Stop::UnsupportedCommand,
                 HeaderBoundary::UnfinishedComment => Stop::Unfinished,
             };
@@ -493,15 +519,27 @@ impl Cursor<'_> {
         Some(token)
     }
 
-    fn qualified_name(&mut self) -> Option<Range<usize>> {
-        let first = self.name()?;
+    fn starts_qualified_name(&self) -> bool {
+        matches!(self.tokens.get(self.index..), Some([first, dot, ..])
+            if dot.atom == Atom::Symbol(b'.') && first.end == dot.start)
+    }
+
+    fn import_name(&mut self) -> Option<Range<usize>> {
+        let first = *self.tokens.get(self.index)?;
+        if !(first.name() || first.identifier() && self.starts_qualified_name()) {
+            return None;
+        }
+        self.index += 1;
         let mut end = first.end;
         while self.symbol(b'.') {
             let dot = self.tokens[self.index - 1];
-            let part = self.name()?;
-            if dot.start != end || dot.end != part.start {
+            let part = *self.tokens.get(self.index)?;
+            // Lean tokenizes the full adjacent path as one identifier. Keywords
+            // such as `Sort` are valid components in `Init.Data.List.Sort`.
+            if !part.identifier() || dot.start != end || dot.end != part.start {
                 return None;
             }
+            self.index += 1;
             end = part.end;
         }
         Some(first.start..end)
