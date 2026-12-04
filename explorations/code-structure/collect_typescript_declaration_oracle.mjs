@@ -404,6 +404,95 @@ export function projectParameterProperties(ts, filename, raw) {
   return { status: "accepted", diagnostics: [], parameterProperties };
 }
 
+// Both ASTs supply UTF-16 positions independently. This only converts the coordinates
+// and attaches the original spelling before the records are compared.
+export function materializeHeritage(source, occurrences) {
+  const positions = new Set();
+  for (const { start, end, owner, reference, typeArguments } of occurrences) {
+    positions.add(start);
+    positions.add(end);
+    positions.add(owner);
+    for (const range of [reference, ...typeArguments]) {
+      positions.add(range.start);
+      positions.add(range.end);
+    }
+  }
+  const offsets = utf8OffsetMap(source, positions);
+  const spelling = ({ start, end }) => ({
+    start: offsets.get(start), end: offsets.get(end), text: source.slice(start, end),
+  });
+  return occurrences.map(({ kind, start, end, owner, reference, typeArguments }) => ({
+    kind, start: offsets.get(start), end: offsets.get(end), owner: offsets.get(owner),
+    reference: { shape: reference.shape, ...spelling(reference) },
+    typeArguments: typeArguments.map(spelling),
+  })).sort((left, right) => left.start - right.start || left.end - right.end);
+}
+
+function heritageReferenceShape(ts, expression) {
+  if (ts.isIdentifier(expression)) return "identifier";
+  while (ts.isPropertyAccessExpression(expression) && !expression.questionDotToken && ts.isIdentifier(expression.name)) {
+    expression = expression.expression;
+    if (ts.isIdentifier(expression)) return "qualified_name";
+  }
+  return "expression";
+}
+
+/** Inspect written TypeScript heritage without resolving names or checking types. */
+export function projectHeritage(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  const refused = (diagnostics) => ({ status: "native_rejected", diagnostics, heritage: [], excluded: {} });
+  if (diagnostics.length) return refused(diagnostics);
+  const reject = (message) => refused([{ message }]);
+  if (sourceFile.scriptKind !== ts.ScriptKind.TS && sourceFile.scriptKind !== ts.ScriptKind.TSX) {
+    return reject("Heritage projection requires TypeScript");
+  }
+  const excluded = { classExpression: 0, anonymousClass: 0 };
+  const range = (node) => ({ start: node.getStart(sourceFile), end: node.end });
+  const pending = [{ node: sourceFile, insideHeritage: false }];
+  const occurrences = [];
+  while (pending.length) {
+    const { node, insideHeritage } = pending.pop();
+    if (insideHeritage && node.typeArguments && (!node.typeArguments.length || node.typeArguments.hasTrailingComma)) {
+      return reject("Malformed heritage type argument list");
+    }
+    const isInterface = ts.isInterfaceDeclaration(node);
+    if (isInterface || ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      const unprojected = ts.isClassExpression(node) ? "classExpression" : node.name ? null : "anonymousClass";
+      let sawExtends = false;
+      let sawImplements = false;
+      for (const clause of node.heritageClauses ?? []) {
+        const isExtends = clause.token === ts.SyntaxKind.ExtendsKeyword;
+        if (!clause.types.length || clause.types.hasTrailingComma) return reject("Malformed heritage clause list");
+        if (isExtends) {
+          if (sawExtends || sawImplements || (!isInterface && clause.types.length !== 1)) {
+            return reject("Invalid extends clause order or arity");
+          }
+          sawExtends = true;
+        } else {
+          if (isInterface || sawImplements) return reject("Invalid implements clause");
+          sawImplements = true;
+        }
+        const kind = isInterface ? "interface_extends" : isExtends ? "class_extends" : "class_implements";
+        for (const target of clause.types) {
+          const shape = heritageReferenceShape(ts, target.expression);
+          if (shape === "expression" && kind !== "class_extends") return reject("Type heritage requires a written name");
+          if (unprojected) {
+            excluded[unprojected]++;
+            continue;
+          }
+          occurrences.push({
+            kind, ...range(target), owner: node.name.getStart(sourceFile),
+            reference: { shape, ...range(target.expression) }, typeArguments: (target.typeArguments ?? []).map(range),
+          });
+        }
+      }
+    }
+    const childIsInHeritage = insideHeritage || ts.isHeritageClause(node);
+    ts.forEachChild(node, (child) => { pending.push({ node: child, insideHeritage: childIsInHeritage }); });
+  }
+  return { status: "accepted", diagnostics: [], heritage: materializeHeritage(source, occurrences), excluded };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [packageDirectory, ...files] = process.argv.slice(2);
   assert.ok(files.length, "Usage: node collect_typescript_declaration_oracle.mjs TYPESCRIPT_DIR SOURCE_FILE [SOURCE_FILE ...]");
