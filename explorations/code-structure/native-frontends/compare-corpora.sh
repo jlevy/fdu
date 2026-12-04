@@ -85,7 +85,16 @@ compare_javascript() {
         jq -e '.expectation == "positive_references" and (.summary | .files == 391 and .exactFiles == 391 and
             .disagreements == 0 and .filesWithReferences == 28 and .aliases == 143 and .references == 81 and
             .qualified == 39 and .withArguments == 53 and .argumentItems == 62 and
-            .excluded == {typeQuery:53,importType:0,typeofImportType:0})' "$aliases"
+            .excluded == {typeQuery:53,importType:0,typeofImportType:0})' "$aliases" || return
+        local alias_bindings="$reports/tbd-typescript-alias-bindings.json"
+        node "$scripts/collect_typescript_alias_binding_oracle.mjs" "$references/typescript" \
+            "$root" "$source_inventory" "$aliases" "$alias_bindings" || return
+        jq -e '.expectation == "positive_references" and (.summary == {
+            files:391,observedFiles:391,aliases:143,references:81,qualified:39,segments:120,
+            bindings:{in_file_declaration:14,alias_type_parameter:4,source_import_binding:9,unavailable:54},
+            segmentBindings:{in_file_declaration:14,alias_type_parameter:4,source_import_binding:48,unavailable:54},
+            unavailableReasons:{no_authored_symbol:15,qualified_import_target_out_of_scope:39}
+        })' "$alias_bindings"
     elif [[ "$language" == javascript && -z "$verified_test" ]]; then
         local targets="$reports/javascript-esm-relative-targets.json"
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \

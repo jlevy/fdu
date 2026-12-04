@@ -582,6 +582,66 @@ The VS Code file has a separate `alias-reference-zero` receipt and must have zer
 references under `--expect-zero`. The default replay requires a positive reference count
 and exact agreement for every file in the pinned inventory.
 
+#### TypeScript Alias Binding Evidence
+
+A written reference identifies an occurrence; a graph edge also needs evidence for what
+that occurrence names.
+The alias binding oracle asks TypeScript 5.9.3’s public `TypeChecker` for the source
+declarations behind every qualified-name segment.
+Each file with references gets a separate `Program` with `noLib`, `noResolve`, and an
+in-memory host that exposes only that file.
+Other corpus files cannot contribute script globals, imports cannot load code, and no
+source executes.
+
+The input is the exact TypeScript/Oxc alias-reference receipt above.
+The oracle checks the complete file inventory, original byte hashes, and every written
+record before producing a binding receipt.
+It retains all source anchors and adds an ordered `bindings` array alongside each
+reference’s `name.parts`. Each item has the segment’s original UTF-8 `start`, `end`, and
+`text`, plus an outcome:
+
+| Outcome | Evidence recorded |
+| --- | --- |
+| `in_file_declaration` | All named original declaration sites returned for that symbol, including merged declarations and type parameters belonging to functions, mapped types, or conditional types |
+| `alias_type_parameter` | A type parameter declared by a type alias, with that alias’s name anchor in `aliasOwner` |
+| `source_import_binding` | The authored import binding and its written module or entity-name origin, import form, and type-only flag |
+| `unavailable` | A reason such as `no_authored_symbol` or `qualified_import_target_out_of_scope` |
+
+Declaration records contain a compiler syntax `kind`, declaration range, and written
+`name` range and text, all within the same original file.
+Named imports also retain the original imported name.
+The final segment gives the whole reference’s outcome; preceding segments preserve the
+path used to reach it.
+For `React.Component`, an imported `React` remains a source import binding, and
+`Component` is unavailable in this proof.
+Following import aliases would require separate module and project evidence, so the
+oracle keeps that boundary even for `import Alias = Namespace` written in the same file.
+An unavailable compiler symbol also cannot prove that a name is absent from a real
+project, whose libraries and other files are outside this host.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_typescript_alias_binding_oracle.mjs
+node explorations/code-structure/collect_typescript_alias_binding_oracle.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-references.json" \
+  "$qa/results/tbd-typescript-alias-bindings.json"
+```
+
+The registered cohorts retain all 1,618 references and the separate zero witness across
+403 original files. Terminal outcomes are 1,471 in-file declaration observations, 39
+alias type parameters, 14 source import bindings, and 94 unavailable results.
+Of those unavailable results, 69 continue beyond an import and 25 have no authored
+symbol in the isolated host.
+All 2,061 name segments retain their own outcomes.
+These compiler observations supply expectations for a binding-aware extractor.
+TypeScript can return one symbol with both value and type declarations, and can return a
+symbol even for semantically invalid duplicate aliases.
+The receipt preserves the compiler’s declared sites without asserting a unique valid
+graph endpoint. Semantic validity, public graph edges, and project or runtime target
+resolution still need their own evidence.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
