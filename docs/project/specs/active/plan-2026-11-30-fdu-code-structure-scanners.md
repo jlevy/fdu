@@ -642,12 +642,19 @@ Resolution, per language:
 - **Python:** relative imports by package directory; absolute imports from the source
   roots above, or else from the nearest directories holding the top-level package, found
   from `__init__.py` files.
-  A module resolves to `name.py`, then `name/__init__.py`, then a stub, `name.pyi` or
-  `name/__init__.pyi`, then a compiled extension (`name.*.so`, `name.*.pyd`). So
-  `from . import _native` in fdu’s own package resolves to `_native.pyi`, the only
-  tracked file of that extension module.
-  A name whose top-level package is not in the tree is `external`; one that is, but has
-  no matching file, is `unresolved`.
+  Within one source root, CPython’s source-file finder prefers the regular package
+  `name/__init__.py` to the sibling module `name.py`. A directory that has neither can
+  supply a namespace portion.
+  A file module cannot supply submodules even when a directory of the same name exists.
+  A name whose top-level component is outside the admitted inventory is `external`. A
+  missing child of a known package is `unresolved`. Keep a graph stub target separate
+  from a runtime target.
+  For example, `from . import _native` in fdu’s package has no admitted source module,
+  but its written submodule candidate has a tracked stub at `_native.pyi`.
+  `from package.module import member` supplies an explicit module target and says
+  nothing about where the runtime member comes from.
+  Search across several source roots, stub-only package chains, bytecode and compiled
+  extension precedence need separate qualifications.
 - **TypeScript and JavaScript:** relative specifiers with the standard extension and
   index rules, then `paths` and `baseUrl`; a bare specifier neither maps is `external`.
 - **Rust:** resolve `mod name;` to `name.rs` or `name/mod.rs`. Resolve `use crate::…`
