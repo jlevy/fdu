@@ -84,6 +84,7 @@ jobs:
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
+          uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
