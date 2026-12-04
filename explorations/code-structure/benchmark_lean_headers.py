@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import resource
 import subprocess
 import tempfile
@@ -28,16 +29,22 @@ from test_lean_native_oracle import (
 )
 
 
+def cpu_times():
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (own.ru_utime + children.ru_utime, own.ru_stime + children.ru_stime)
+
+
 def measure(run):
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    user_before, system_before = cpu_times()
     begin = time.perf_counter_ns()
     output = run()
     wall_ns = time.perf_counter_ns() - begin
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    user_after, system_after = cpu_times()
     return output, {
         "wall_ns": wall_ns,
-        "user_cpu_ns": round((after.ru_utime - before.ru_utime) * 1_000_000_000),
-        "system_cpu_ns": round((after.ru_stime - before.ru_stime) * 1_000_000_000),
+        "user_cpu_ns": round((user_after - user_before) * 1_000_000_000),
+        "system_cpu_ns": round((system_after - system_before) * 1_000_000_000),
         "serialized_bytes": len(output),
     }
 
@@ -61,10 +68,17 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def benchmark(lean, scanner, work, rounds):
+def benchmark(lean, scanner, fdu_commit, work, rounds):
     host = platform.system()
     require(host in {"Darwin", "Linux"}, "RSS measurement supports macOS and Linux")
-    tools = {"lean": lean, "adapter": ADAPTER, "fdu": scanner}
+    require(re.fullmatch(r"[0-9a-f]{40}", fdu_commit), "Pass the full FDU build commit")
+    tools = {
+        "lean": lean,
+        "adapter": ADAPTER,
+        "fdu": scanner,
+        "benchmark": Path(__file__),
+        "oracle": Path(__file__).with_name("test_lean_native_oracle.py"),
+    }
     hashes = {name: sha256(path) for name, path in tools.items()}
     fixture = json.loads(FIXTURE.read_bytes())
     for flag, key in (
@@ -150,6 +164,8 @@ def benchmark(lean, scanner, work, rounds):
         "schema": 1,
         "source_manifest_sha256": CORPUS_DIGEST,
         "source_commit": fixture["lean_commit"],
+        "fdu_build_commit": fdu_commit,
+        "python": platform.python_version(),
         "files": len(sources),
         "bytes": sum(map(len, sources.values())),
         "qualified_imports": CORPUS_IMPORTS,
@@ -157,6 +173,7 @@ def benchmark(lean, scanner, work, rounds):
         "cache_regime": "warm command replay after a whole-corpus output check",
         "largest_child_peak_rss_bytes": child_rss * (1 if host == "Darwin" else 1024),
         "sha256": hashes,
+        "cpu_scope": "Python driver and child processes within each timed arm",
         "scope": (
             "Warm command replay with identical header facts. The FDU classifier consumes full "
             "files with one observing sink and writes rows for the driver to read. Lean loads its "
@@ -175,6 +192,9 @@ def main():
         "--fdu-test", type=Path, required=True, help="prebuilt optimized fdu-core test"
     )
     parser.add_argument(
+        "--fdu-commit", required=True, help="Full source commit used to build --fdu-test"
+    )
+    parser.add_argument(
         "--work", type=Path, required=True, help="existing disposable scratch directory"
     )
     parser.add_argument("--rounds", type=int, default=12)
@@ -184,6 +204,7 @@ def main():
     report = benchmark(
         args.lean.resolve(strict=True),
         args.fdu_test.resolve(strict=True),
+        args.fdu_commit,
         args.work.resolve(strict=True),
         args.rounds,
     )

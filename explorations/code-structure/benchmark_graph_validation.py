@@ -94,6 +94,8 @@ def benchmark(path, format_name, rounds):
         "schema_sha256": hashlib.sha256(schema_bytes).hexdigest(),
         "graph_verifier_sha256": fingerprint(Path(__file__).with_name("graph_verify.py")),
         "jsonschema_version": version("jsonschema"),
+        "benchmark_sha256": fingerprint(Path(__file__)),
+        "python": platform.python_version(),
         "host": {
             "os": platform.system(),
             "arch": platform.machine(),

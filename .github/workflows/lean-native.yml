@@ -84,7 +84,8 @@ jobs:
           )"
           python3 -B explorations/code-structure/benchmark_lean_headers.py \
             --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
-            --fdu-test "$scanner" --work "$lean_tmp" --rounds 2 \
+            --fdu-test "$scanner" --fdu-commit "$(git rev-parse HEAD)" \
+            --work "$lean_tmp" --rounds 2 \
             > "$RUNNER_TEMP/fdu-lean-corpus/lean-header-benchmark-smoke.json"
       - name: Preserve the whole-file comparison
         if: ${{ !cancelled() }}

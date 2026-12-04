@@ -120,7 +120,8 @@ Neither arm elaborates the source files or loads their imports.
 
 ```shell
 python3.12 -B explorations/code-structure/benchmark_lean_headers.py \
-  --lean "$LEAN_BIN" --fdu-test "$lean_scanner_test" --work "$qa" \
+  --lean "$LEAN_BIN" --fdu-test "$lean_scanner_test" \
+  --fdu-commit "$FDU_BUILD_COMMIT" --work "$qa" \
   > "$evidence/lean-header-adapter-baseline.json"
 ```
 

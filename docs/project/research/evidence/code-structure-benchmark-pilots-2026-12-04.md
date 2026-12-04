@@ -25,6 +25,15 @@ exclude source reads and serialization.
 The JavaScript parse-only arm retained a 232.6 ms sample.
 The new class-expression and enum projections need their own native timing receipts.
 
+Separate warm adapter trials read and serialized the same complete JavaScript and
+TypeScript named entity outputs.
+The native worker and TypeScript Compiler API took 0.586 s and 5.039 s respectively on
+the JavaScript originals, and 0.173 s and 0.903 s on the TypeScript originals.
+Each is the median of two alternating pairs.
+The native arm includes worker transport, and the TypeScript arm includes compiler
+syntactic diagnostics.
+Both serialize identical normalized JSON Lines in memory.
+
 The Rust reference elapsed time includes 5.30 s for the rustfmt syntax guard and 20.12 s
 for rust-analyzer syntax tree output and Python validation and projection.
 Both arms include Git blob reads.
