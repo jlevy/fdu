@@ -35,10 +35,15 @@ fn import(name: Range<usize>, command: Range<usize>, written: &[&str]) -> Event 
 }
 
 fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
-    replay_with_mode(chunks, window, false)
+    replay_with_mode(chunks, window, false, true)
 }
 
-fn replay_with_mode(chunks: &[&[u8]], window: usize, module: bool) -> (Vec<Event>, bool) {
+fn replay_with_mode(
+    chunks: &[&[u8]],
+    window: usize,
+    module: bool,
+    check_metrics: bool,
+) -> (Vec<Event>, bool) {
     let mut events = Vec::new();
     let complete = {
         let emit = |event| events.push(event);
@@ -48,15 +53,19 @@ fn replay_with_mode(chunks: &[&[u8]], window: usize, module: bool) -> (Vec<Event
             DeclarationSink::with_header(emit)
         };
         let mut observed = CodeMachine::new("lean", window, sink).expect("Lean is supported");
-        let mut empty = CodeMachine::new("lean", window, EmptySink).expect("Lean is supported");
         for chunk in chunks {
             observed.push(chunk);
-            empty.push(chunk);
         }
         observed.finish_unterminated();
-        empty.finish_unterminated();
-        assert_eq!(observed.metrics, empty.metrics);
-        assert_eq!(observed.by_line, empty.by_line);
+        if check_metrics {
+            let mut empty = CodeMachine::new("lean", window, EmptySink).expect("Lean is supported");
+            for chunk in chunks {
+                empty.push(chunk);
+            }
+            empty.finish_unterminated();
+            assert_eq!(observed.metrics, empty.metrics);
+            assert_eq!(observed.by_line, empty.by_line);
+        }
         observed.sink.finish()
     };
     (events, complete)
@@ -70,7 +79,7 @@ fn check_splits_with_mode(source: &[u8], expected: &[Event], complete: bool, mod
     for split in 0..=source.len() {
         for window in [1, 3, LINE_WINDOW_BYTES] {
             let (events, actual_complete) =
-                replay_with_mode(&[&source[..split], &source[split..]], window, module);
+                replay_with_mode(&[&source[..split], &source[split..]], window, module, true);
             assert_eq!(actual_complete, complete, "split {split}, window {window}: {events:?}");
             assert_eq!(events, expected, "split {split}, window {window}");
         }
@@ -93,7 +102,7 @@ fn lean_large_header_corpus() {
     for name in paths.lines() {
         let source =
             std::fs::read(root.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let expected = replay(&[&source], LINE_WINDOW_BYTES);
+        let expected = replay_with_mode(&[&source], LINE_WINDOW_BYTES, false, !single_schedule);
         if !single_schedule {
             for (chunk_size, window) in [(13, 1), (257, 3)] {
                 let chunks: Vec<_> = source.chunks(chunk_size).collect();
@@ -173,7 +182,7 @@ fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
         (b"import Init\n", 1),
     ] {
         let source = [header, b"public def hidden : Nat := 1\n"].concat();
-        let (events, complete) = replay_with_mode(&[&source], 1, true);
+        let (events, complete) = replay_with_mode(&[&source], 1, true, true);
         assert!(!complete, "{events:?}");
         assert_eq!(events.len(), imports + 1, "{events:?}");
         assert!(events[..imports].iter().all(|event| matches!(event, Event::Import { .. })));

@@ -646,6 +646,7 @@ def verify_header_corpus(
         "FDU_LEAN_CORPUS_MANIFEST": str(manifest),
         "FDU_LEAN_CORPUS_OUTPUT": str(replay),
     }
+    env.pop("FDU_LEAN_BENCHMARK_SINGLE_SCHEDULE", None)
     subprocess.run(
         [
             "cargo",

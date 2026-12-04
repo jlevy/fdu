@@ -74,6 +74,25 @@ For Python, JavaScript, and TypeScript, use the native benchmark command above a
 QA replay on the exact binaries.
 Time each language separately and preserve its qualification receipt.
 
+For the JavaScript and TypeScript command path, compare the existing native worker with
+the pinned TypeScript Compiler API. Both adapters read the qualified files and serialize
+the same ordered entities in memory.
+The native arm includes JSON framing and IPC. The Compiler API arm includes its
+independent syntax check.
+The timed pass starts with both adapters warm.
+
+```shell
+tools=explorations/code-structure/native-frontends
+node "$tools/benchmark-js-ts-entity-adapters.mjs" --language javascript \
+  --source "$METABROWSER_JAVASCRIPT_ARCHIVE" --qualification "$evidence/javascript.json" \
+  --probe "$binaries/javascript-probe" --probe-sha256 "$JAVASCRIPT_PROBE_SHA256" \
+  --typescript "$TYPESCRIPT_PACKAGE_DIR" --rounds 12 \
+  > "$evidence/javascript-entity-adapter-baseline.json"
+```
+
+Repeat with `--language typescript`, the pinned tbd TypeScript archive, and
+`typescript.json`.
+
 For Rust, use the function-record receipt from the
 [Rust QA run](scanner-qa-runbook.md#rust-function-names-and-records).
 The end-to-end arms include original Git blob reads and byte-exact normalized records.
@@ -92,11 +111,12 @@ For Lean, use the pinned release and a prebuilt optimized fdu-core test binary.
 Build the test with
 `cargo test --locked --release -p fdu-core --lib --no-default-features --no-run` in the
 worktree’s own target directory.
-Use the emitted `fdu_core` test executable as `$lean_scanner_test`. The runner verifies
-both normal QA schedules and the exact native header facts before timing one FDU
-schedule.
-The native arm emits its header tree in JSON. Neither arm elaborates the source
-files or loads their imports.
+Use the emitted `fdu_core` test executable as `$lean_scanner_test`. The runner checks
+the native header facts and verifies that a single FDU replay emits the same rows as the
+QA schedules. During timing, FDU’s classifier consumes each full file with its observing
+sink. The Lean parser consumes the header prefix and emits the header tree in JSON. Both
+arms read the same source files.
+Neither arm elaborates the source files or loads their imports.
 
 ```shell
 python3.12 -B explorations/code-structure/benchmark_lean_headers.py \

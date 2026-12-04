@@ -158,9 +158,10 @@ def benchmark(lean, scanner, work, rounds):
         "largest_child_peak_rss_bytes": child_rss * (1 if host == "Darwin" else 1024),
         "sha256": hashes,
         "scope": (
-            "Warm command replay with identical header facts. FDU serializes rows to a file and "
-            "the driver reads them. Lean loads its adapter and serializes original header tree "
-            "JSON to a pipe. Native normalization and parity checks run outside paired timing. "
+            "Warm command replay with identical header facts. The FDU classifier consumes full "
+            "files with one observing sink and writes rows for the driver to read. Lean loads its "
+            "adapter, parses the header prefix, and serializes header tree JSON to a pipe. "
+            "Native normalization and parity checks run outside paired timing. "
             "No imported modules, body elaboration, or parser-only speed claim."
         ),
         "pairs": pairs,
