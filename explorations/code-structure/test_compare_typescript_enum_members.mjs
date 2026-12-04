@@ -82,6 +82,21 @@ ${enumSource}`));
   }
 });
 
+test("ambient resource declarations refuse before publishing enum members", () => {
+  for (const [filename, source] of [
+    ["ambient.ts", "declare using resource = missing;"],
+    ["ambient.d.mts", "using resource = missing;"],
+    ["ambient.cts", "declare namespace N { for (using value of missing) {} }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${source}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("declare namespace N { const using: Missing; } using resource = missing; enum E { A }").length, 1);
+});
+
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {
   assert.equal(check("const enum E { A = Missing, A = call(), B, '1' = 2, ['2'] = 3 } enum E { C } ").length, 6);
   assert.equal(check("interface I { get x(): T; set x(value: T); } enum E { A = ({ a: 1 }), B = [1, 2], C = (1, 2) }").length, 3);

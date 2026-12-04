@@ -4,7 +4,7 @@ import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
@@ -112,9 +112,18 @@ function typeScriptParameterOrder(node) {
   return null;
 }
 
+// Mirror the native SourceType filename rule for resource declarations. In
+// particular a bare ".d.ts" is an ordinary source, while "theme.d.css.ts" is ambient.
+function nativeDeclarationFile(filename) {
+  const leaf = basename(filename);
+  const extension = extname(leaf);
+  if (extension === ".ts") return leaf.lastIndexOf(".d.") > 0;
+  return (extension === ".mts" || extension === ".cts") && leaf.length > 6 && leaf.slice(0, -4).endsWith(".d");
+}
+
 // The compiler can expose an empty declaration list or a missing initializer
 // only to its checker. Recognize these grammar errors without resolving names.
-function typeScriptVariableGrammar(ts, sourceFile, node) {
+function typeScriptVariableGrammar(ts, sourceFile, node, ambient) {
   const forEach = ts.isForInStatement(node) || ts.isForOfStatement(node);
   const list = ts.isVariableStatement(node) ? node.declarationList
     : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
@@ -128,6 +137,7 @@ function typeScriptVariableGrammar(ts, sourceFile, node) {
     return "A variable declaration list cannot be empty";
   }
   const using = list.flags & ts.NodeFlags.Using;
+  if (using && ambient) return "A using declaration is not allowed in an ambient context";
   if (ts.isForInStatement(node) && using) {
     return "A for-in left side cannot declare a using binding";
   }
@@ -151,11 +161,15 @@ function typeScriptVariance(ts, node) {
   return null;
 }
 
+function oxcUsingDeclaration(node) {
+  return node?.type === "VariableDeclaration" && (node.kind === "using" || node.kind === "await using");
+}
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
-function oxcNativeGrammar(node, source) {
-  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" &&
-    ["using", "await using"].includes(node.init.kind) &&
+function oxcNativeGrammar(node, source, ambient) {
+  if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
+  if (node.type === "ForStatement" && oxcUsingDeclaration(node.init) &&
     node.init.declarations.some((declaration) => !declaration.init)) {
     return "A using declaration requires an initializer";
   }
@@ -225,13 +239,22 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     [ts.SyntaxKind.IndexSignature, "index"],
   ]);
   const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
-  const pending = [sourceFile];
+  const pending = [[sourceFile, nativeDeclarationFile(filename)]];
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const node = pending.pop();
+    const [node, enclosingAmbient] = pending.pop();
+    const declared = node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
+    // Oxc's decorated-class path enters the declaration's ambient context only
+    // when the decorators come before `export`. Preserve its admission boundary.
+    const firstModifier = node.modifiers?.find(({ kind }) =>
+      kind === ts.SyntaxKind.Decorator || kind === ts.SyntaxKind.ExportKeyword);
+    const decoratedClass = ts.isClassDeclaration(node) && node.modifiers?.some(ts.isDecorator);
+    const entersAmbient = declared && (!decoratedClass || firstModifier.kind === ts.SyntaxKind.Decorator &&
+      node.modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword));
+    const ambient = enclosingAmbient || entersAmbient;
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
-      typeScriptVariableGrammar(ts, sourceFile, node);
+      typeScriptVariableGrammar(ts, sourceFile, node, ambient);
     if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");
@@ -264,7 +287,11 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
         });
       }
     }
-    ts.forEachChild(node, (child) => { pending.push(child); });
+    // Decorator expressions are parsed before this declaration enters its
+    // own ambient scope. A surrounding ambient scope still applies.
+    ts.forEachChild(node, (child) => {
+      pending.push([child, ts.isDecorator(child) ? enclosingAmbient : ambient]);
+    });
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
   return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
@@ -284,12 +311,17 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     ["TSIndexSignature", "index"],
   ]);
   const range = (node) => node ? [node.start, node.end] : null;
-  const pending = [parsed.program];
+  const pending = [[parsed.program, nativeDeclarationFile(filename)]];
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const node = pending.pop();
-    const error = oxcNativeGrammar(node, source);
+    const [node, enclosingAmbient, parent] = pending.pop();
+    const leadingDecorator = node.type === "ClassDeclaration" ? node.decorators?.[0] : undefined;
+    const decoratorsBeforeExport = parent?.type === "ExportNamedDeclaration" &&
+      leadingDecorator?.start < parent.start;
+    const entersAmbient = node.declare === true && (!leadingDecorator || decoratorsBeforeExport);
+    const ambient = enclosingAmbient || entersAmbient;
+    const error = oxcNativeGrammar(node, source, ambient);
     if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
       for (const [index, member] of node.body.body.entries()) {
@@ -316,8 +348,13 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     }
     for (const key of oxc.visitorKeys[node.type] ?? []) {
       const value = node[key];
-      if (Array.isArray(value)) pending.push(...value.filter(Boolean));
-      else if (value) pending.push(value);
+      if (Array.isArray(value)) {
+        for (const child of value) if (child) {
+          pending.push([child, child.type === "Decorator" ? enclosingAmbient : ambient, node]);
+        }
+      } else if (value) {
+        pending.push([value, value.type === "Decorator" ? enclosingAmbient : ambient, node]);
+      }
     }
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");

@@ -136,6 +136,68 @@ test("ambient declarations and for-in/of bindings keep their interface facts", (
   `, "variables.ts").length, 1);
 });
 
+test("resource declarations refuse the whole file in explicit and inherited ambient scopes", () => {
+  const declaration = "interface I { good: Unknown }";
+  for (const [filename, source] of [
+    ["ambient.ts", "declare using resource = missing;"],
+    ["ambient.mts", "export declare await using resource = missing;"],
+    ["ambient.tsx", "declare namespace Outer.Inner { using resource = missing; }"],
+    ["ambient.cts", 'declare module "external" { using resource = missing; }'],
+    ["ambient.ts", "export {}; declare global { using resource = missing; }"],
+    ["ambient.ts", "declare namespace N { for (using value of missing) {} }"],
+    ["ambient.ts", "declare const wrapper = () => { using resource = missing; };"],
+    ["theme.d.css.ts", "using resource = missing;"],
+    ...["ts", "mts", "cts"].flatMap((suffix) => [
+      [`ambient.d.${suffix}`, "using resource = missing;"],
+      [`ambient.d.${suffix}`, "async function f() { await using resource = missing; }"],
+    ]),
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`${declaration} ${source}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+  }
+  for (const filename of ["ordinary.ts", "ordinary.d.tsx", "theme.d.css.mts", "nested/.d.ts", "path.d.css/ordinary.ts"]) {
+    assert.equal(check(`using resource = missing; for (using value of missing) {} ${declaration}`, filename).length, 1);
+  }
+  assert.equal(check(`declare namespace N { const using: Missing; } using resource = missing; ${declaration}`, "ordinary.ts").length, 1);
+});
+
+test("decorators precede a declaration's own ambient context", () => {
+  const member = "interface I { good: Unknown }";
+  const decorator = "@decorate(() => { using resource = missing; })";
+  assert.equal(check(`${member} ${decorator} declare class C {}`).length, 1);
+  assert.equal(check(`${member} class C { ${decorator} declare p: T; }`).length, 1);
+  assert.equal(check(`${member} @decorate(async () => { await using value = missing; }) declare class C {}`).length, 1);
+  for (const project of projectors) {
+    const nested = Buffer.from(`${member} declare namespace N { ${decorator} class C {} }`);
+    assert.equal(project("ambient.ts", nested).status, "native_rejected");
+  }
+});
+
+test("decorated declare classes follow the native export and enclosing scopes", () => {
+  const member = "interface I { good: Unknown }";
+  const body = "class C extends (() => { using resource = missing; return Base; })() {}";
+  for (const declaration of [
+    `@dec declare ${body}`, `@dec declare abstract ${body}`, `export @dec declare ${body}`,
+    `namespace N { @dec declare ${body} }`,
+  ]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+  for (const [filename, declaration] of [
+    ["ordinary.ts", `declare ${body}`], ["ordinary.ts", `@dec export declare ${body}`],
+    ["ordinary.ts", `declare namespace N { @dec class C extends (() => { using x = y; return Base; })() {} }`],
+    ["ambient.d.ts", `@dec declare ${body}`],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`${member} ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+  }
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",
