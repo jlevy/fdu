@@ -9,6 +9,7 @@ on:
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
+      - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - crates/fdu-core/**
       - Cargo.toml
@@ -77,6 +78,7 @@ jobs:
           npm ci --ignore-scripts --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
+          uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
