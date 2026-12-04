@@ -58,11 +58,11 @@ function jsxPresence(filename, raw) {
   return jsx;
 }
 
-function replayNode(script, args, scratchDir) {
+function replayNode(script, args, scratchDir, nodeFlags = []) {
   const env = { ...process.env, TMPDIR: scratchDir };
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
-  const result = spawnSync(process.execPath, [join(scripts, script), ...args], { stdio: "inherit", env });
+  const result = spawnSync(process.execPath, [...nodeFlags, join(scripts, script), ...args], { stdio: "inherit", env });
   if (result.error) throw result.error;
   return result.status === 0;
 }
@@ -141,9 +141,32 @@ function compare(cohort, work) {
   return exact;
 }
 
+function compareEsmWitness(work) {
+  const cohort = JSON.parse(readFileSync(new URL("javascript-esm-witness.json", import.meta.url), "utf8"));
+  const root = join(work, "yocto-queue-esm");
+  mkdirSync(root);
+  assert.deepEqual(cohort.files.map(({ path }) => path), ["index.js", "test.js"]);
+  for (const file of cohort.files) {
+    writeFileAtomicSync(join(root, file.path), upstreamBytes(cohort, file));
+  }
+  const imports = join(work, "yocto-queue-esm-import-oracle.json");
+  const targets = resolve(reports, "yocto-queue-esm-relative-targets.json");
+  assert.ok(replayNode("collect_js_ts_import_oracle.mjs", [oxcPath, root, "javascript", imports], work),
+    "Could not collect the yocto-queue written facts");
+  assert.ok(replayNode("compare_javascript_esm_relative_targets.mjs", [
+    typescriptPath, root, cohort.sourceManifestSha256, imports, targets,
+  ], work, ["--experimental-import-meta-resolve"]), "Yocto-queue relative targets differ from Node");
+  const { summary } = JSON.parse(readFileSync(targets));
+  assert.equal(summary.files, 2);
+  assert.equal(summary.written, 2);
+  assert.equal(summary.compared, 1);
+  assert.equal(summary.outcomes.resolved, 1);
+}
+
 const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
 try {
   mkdirSync(reports, { recursive: true });
+  compareEsmWitness(work);
   for (const cohort of manifest.cohorts) {
     try {
       if (!compare(cohort, work)) process.exitCode = 1;

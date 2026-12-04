@@ -7,6 +7,7 @@ on:
       - explorations/code-structure/native-frontends/**
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
+      - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
@@ -16,6 +17,8 @@ on:
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
       - explorations/code-structure/test_python_binding_oracle.py
+      - explorations/code-structure/compare_python_base_lookups.py
+      - explorations/code-structure/test_python_base_lookups.py
       - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
@@ -92,6 +95,7 @@ jobs:
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             node --test explorations/code-structure/test_compare_typescript_relative_targets.mjs
+          node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
@@ -193,6 +197,22 @@ jobs:
             --output "$work/results/python-pydantic-base-loads.json"
           jq -e '.summary | .files == 104 and .written_bases == 330 and .outcomes.observed_load == 292' \
             "$work/results/python-pydantic-base-loads.json"
+          python_probe="$CARGO_TARGET_DIR/release/python-probe"
+          "$PYTHON312" -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
+          compare_base_lookups() {
+            local name=$1 repo=$2 import_root=$3 prefix=$4 bases=$5 exact=$6
+            local receipt="$work/results/python-$name-base-lookup-comparison.json"
+            "$PYTHON312" -I -B explorations/code-structure/compare_python_base_lookups.py \
+              --candidate "$python_probe" --repo "$repo" --import-root "$import_root" \
+              --inventory-prefix "$prefix" --oracle "$work/results/python-$name-base-loads.json" \
+              --output "$receipt"
+            jq -e --argjson bases "$bases" --argjson exact "$exact" \
+              '.summary | .bases == $bases and .outcomes.exact == $exact and
+                .outcomes.unsupported_expression == ($bases - $exact)' "$receipt"
+          }
+          compare_base_lookups fdu "$GITHUB_WORKSPACE" crates/fdu-py/python crates/fdu-py/python/fdu 52 51
+          compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436
+          compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash

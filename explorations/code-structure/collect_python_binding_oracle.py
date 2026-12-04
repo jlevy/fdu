@@ -88,6 +88,13 @@ def class_base_loads(source, name):
                     "instruction_offset": instruction.offset,
                     "opcode": instruction.opname,
                     "compiler_name": instruction.argval,
+                    "binding_storage": (
+                        "local_cell"
+                        if instruction.argval in code.co_cellvars
+                        else "free_cell"
+                        if instruction.argval in code.co_freevars
+                        else None
+                    ),
                     "lookup": LEXICAL_LOADS[instruction.opname],
                 }
             )
