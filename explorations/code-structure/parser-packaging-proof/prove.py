@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import platform
-import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -105,12 +104,14 @@ def main() -> None:
         completed = subprocess.run(
             argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=300, check=False
         )
-        (evidence / f"{name}.stdout").write_text(completed.stdout)
-        (evidence / f"{name}.stderr").write_text(completed.stderr)
+        audit.atomic_write.write_text_atomic(evidence / f"{name}.stdout", completed.stdout)
+        audit.atomic_write.write_text_atomic(evidence / f"{name}.stderr", completed.stderr)
         commands.append(
             {"name": name, "argv": argv, "cwd": str(cwd), "returncode": completed.returncode}
         )
-        (evidence / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
+        audit.atomic_write.write_text_atomic(
+            evidence / "commands.json", json.dumps(commands, indent=2) + "\n"
+        )
         audit.require(
             completed.returncode == 0, f"{name} failed; see {evidence / (name + '.stderr')}"
         )
@@ -130,11 +131,17 @@ def main() -> None:
         "Rust toolchain differs from the repository pin",
     )
     project = scratch / "project"
-    shutil.copytree(HERE / "project", project)
+    for source in sorted((HERE / "project").rglob("*")):
+        if source.is_file():
+            destination = project / source.relative_to(HERE / "project")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            audit.atomic_write.write_bytes_atomic(destination, source.read_bytes())
     package = project / "python" / audit.PACKAGE
     supervisor = HERE.parent / "native-frontends/supervise-worker.py"
-    shutil.copyfile(supervisor, package / "supervise_worker.py")
-    (package / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
+    audit.atomic_write.write_bytes_atomic(package / "supervise_worker.py", supervisor.read_bytes())
+    audit.atomic_write.write_text_atomic(
+        package / "inputs.json", json.dumps(inputs, indent=2) + "\n"
+    )
     run(
         "build-wheel",
         [
@@ -248,9 +255,11 @@ def main() -> None:
             "Ordinary FDU packaging and runtime are unchanged.",
         ],
     }
-    (evidence / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    audit.atomic_write.write_text_atomic(
+        evidence / "result.json", json.dumps(report, indent=2) + "\n"
+    )
     # Keep the exact small artifact with its unique evidence; all build state stays disposable.
-    shutil.copyfile(wheel, evidence / wheel.name)
+    audit.atomic_write.write_bytes_atomic(evidence / wheel.name, wheel.read_bytes())
     print(
         json.dumps(
             {

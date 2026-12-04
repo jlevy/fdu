@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+import importlib.util
 import io
 import json
 import stat
@@ -31,6 +32,12 @@ NATIVE_MAGICS = (
     b"\x7fELF",
     b"MZ",
 )
+atomic_spec = importlib.util.spec_from_file_location(
+    "atomic_write", Path(__file__).resolve().parents[3] / "scripts/atomic_write.py"
+)
+assert atomic_spec is not None and atomic_spec.loader is not None
+atomic_write = importlib.util.module_from_spec(atomic_spec)
+atomic_spec.loader.exec_module(atomic_write)
 
 
 def require(condition: bool, message: str) -> None:
@@ -265,7 +272,10 @@ def mutated_wheel(source: Path, destination: Path, mutation: str) -> None:
             )
         contents[record] = output.getvalue().encode()
     destination.parent.mkdir(parents=True)
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with (
+        atomic_write.open_atomic(destination, "wb") as output,
+        zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
         for name, data in contents.items():
             archive.writestr(entries[name], data)
 
