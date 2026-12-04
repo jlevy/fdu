@@ -1,9 +1,9 @@
 //! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
 //!
 //! Recognizes plain named classes and functions with distinct ASCII parameter names.
-//! Function headers can use simple qualified annotations, return unions and empty-call
-//! defaults. Broader header syntax stops the proof. The production scanner still needs
-//! the declaration, decorator, binding and recovery contracts.
+//! Function headers can use qualified annotations with bounded generic arguments and
+//! unions, plus empty-call defaults. Broader header syntax stops the proof. The production
+//! scanner still needs the declaration, decorator, binding and recovery contracts.
 
 use std::ops::Range;
 
@@ -74,20 +74,81 @@ impl NamePath {
     }
 }
 
+const ANNOTATION_DEPTH: usize = 16;
+
+#[derive(Clone, Copy)]
+enum TypePosition {
+    Start,
+    Member,
+    Path,
+    Atom,
+    AfterComma,
+}
+
+/// A token-level subset of annotations: qualified paths, `None`, unions, and
+/// nonempty lists of type arguments with an optional trailing comma.
+#[derive(Clone, Copy)]
+struct Annotation {
+    position: TypePosition,
+    depth: usize,
+}
+
+impl Annotation {
+    const START: Self = Self { position: TypePosition::Start, depth: 0 };
+
+    fn complete(self) -> bool {
+        self.depth == 0 && matches!(self.position, TypePosition::Path | TypePosition::Atom)
+    }
+
+    fn accept(mut self, kind: &Kind<'_>, operator: &[u8]) -> Result<Self, Stop> {
+        use TypePosition::{AfterComma, Atom, Member, Path, Start};
+
+        self.position = match (self.position, kind, operator) {
+            (Start | AfterComma, Kind::Name(Some("None")), _) => Atom,
+            (Start | AfterComma | Member, Kind::Name(Some(name)), _) if !keyword(name) => Path,
+            (Path, _, b".") => Member,
+            (Path, _, b"[") => {
+                if self.depth == ANNOTATION_DEPTH {
+                    return Err(Stop::GroupingCap);
+                }
+                self.depth += 1;
+                Start
+            }
+            (Path | Atom, _, b"|") => Start,
+            (Path | Atom, _, b",") if self.depth != 0 => AfterComma,
+            (Path | Atom | AfterComma, _, b"]") if self.depth != 0 => {
+                self.depth -= 1;
+                Atom
+            }
+            _ => return Err(Stop::UnsupportedHeader),
+        };
+        Ok(self)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Name,
     Open,
     Parameter,
     AfterParameter,
-    ParameterType(NamePath),
+    ParameterType(Annotation),
     Default(NamePath),
     EmptyDefaultCall,
     AfterDefault,
     AfterParameters,
-    ReturnType(NamePath),
-    ReturnNone,
+    ReturnType(Annotation),
     Colon,
+}
+
+impl Phase {
+    fn parameter_complete(self) -> bool {
+        match self {
+            Self::AfterParameter => true,
+            Self::ParameterType(annotation) => annotation.complete(),
+            _ => false,
+        }
+    }
 }
 
 struct Header {
@@ -129,40 +190,29 @@ impl Header {
                 self.parameters.push(name.to_owned());
                 Phase::AfterParameter
             }
-            (Phase::AfterParameter, b":") => Phase::ParameterType(NamePath::Start),
-            (Phase::AfterParameter | Phase::ParameterType(NamePath::Complete), b"=") => {
+            (Phase::AfterParameter, b":") => Phase::ParameterType(Annotation::START),
+            (phase, b"=") if phase.parameter_complete() => {
                 self.saw_default = true;
                 Phase::Default(NamePath::Start)
             }
-            (Phase::AfterParameter | Phase::ParameterType(NamePath::Complete), b"," | b")")
-                if !self.saw_default =>
-            {
+            (phase, b"," | b")") if phase.parameter_complete() && !self.saw_default => {
                 parameter_end(operator)
             }
-            (Phase::ParameterType(path), _) => Phase::ParameterType(path.accept(&token.kind)?),
+            (Phase::ParameterType(annotation), _) => {
+                Phase::ParameterType(annotation.accept(&token.kind, operator)?)
+            }
             (Phase::Default(NamePath::Complete), b"(") => Phase::EmptyDefaultCall,
             (Phase::EmptyDefaultCall, b")") => Phase::AfterDefault,
             (Phase::Default(NamePath::Complete) | Phase::AfterDefault, b"," | b")") => {
                 parameter_end(operator)
             }
             (Phase::Default(path), _) => Phase::Default(path.accept(&token.kind)?),
-            (Phase::AfterParameters, b"->") => Phase::ReturnType(NamePath::Start),
-            (Phase::ReturnType(NamePath::Start), _)
-                if matches!(token.kind, Kind::Name(Some("None"))) =>
-            {
-                Phase::ReturnNone
+            (Phase::AfterParameters, b"->") => Phase::ReturnType(Annotation::START),
+            (Phase::Colon | Phase::AfterParameters, b":") => return Ok(true),
+            (Phase::ReturnType(annotation), b":") if annotation.complete() => return Ok(true),
+            (Phase::ReturnType(annotation), _) => {
+                Phase::ReturnType(annotation.accept(&token.kind, operator)?)
             }
-            (Phase::ReturnType(NamePath::Complete) | Phase::ReturnNone, b"|") => {
-                Phase::ReturnType(NamePath::Start)
-            }
-            (
-                Phase::Colon
-                | Phase::AfterParameters
-                | Phase::ReturnType(NamePath::Complete)
-                | Phase::ReturnNone,
-                b":",
-            ) => return Ok(true),
-            (Phase::ReturnType(path), _) => Phase::ReturnType(path.accept(&token.kind)?),
             _ => return Err(Stop::UnsupportedHeader),
         };
         Ok(false)

@@ -306,6 +306,7 @@ class PythonEventExpectations(unittest.TestCase):
 
     def test_declaration_proof_matches_native_source_spans_and_parents(self):
         cases = {
+            "generics": BOUNDARY_SOURCE.with_name("python-declaration-generics.py"),
             "hazards": HAZARDS,
             "identifiers": BOUNDARY_SOURCE.with_name("python-declaration-identifiers.py"),
             "layout": LAYOUT_SOURCE,

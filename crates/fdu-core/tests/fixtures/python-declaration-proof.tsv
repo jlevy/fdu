@@ -1,3 +1,7 @@
+generics	class	Store	-	0	216	6	11	12
+generics	function	café	0	17	216	21	26	194
+generics	async_function	consume	-	219	306	229	236	289
+generics	function	trailing	-	309	366	313	321	349
 hazards	class	TypeOnly	-	306	334	312	320	321
 hazards	function	inspect_match	-	337	556	341	354	362
 hazards	function	actual_in_case	337	448	502	452	466	469
