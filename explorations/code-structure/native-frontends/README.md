@@ -110,6 +110,31 @@ the per-arm timer. Run on a quiet host and keep production request timings and
 bounded-worker memory measurements alongside this baseline.
 [Performance loop](../../../docs/project/guides/performance-loop.md)
 
+## Exercise an Isolated Parser Worker
+
+Use the supervised probe when evaluating parser failure recovery on macOS or Linux.
+The supervisor sends UTF-8 frames to one reused worker.
+JavaScript and TypeScript return the named lexical entity projection.
+Python returns the declaration projection.
+The source name selects the dialect when applicable.
+The worker reads its source from the frame.
+
+```shell
+python3.12 -I -B "$tools/supervise-worker.py" \
+  --probe "$qa/native-target/release/javascript-probe" --deadline 3 \
+  "$metabrowser_javascript_archive/path/to/first.js" \
+  "$metabrowser_javascript_archive/path/to/second.js"
+```
+
+The trial limits the child stack to 2 MiB and bounds request and response frames at 2
+MiB and 4 MiB. The deadline covers sending and receiving one request.
+A malformed, partial or timed-out reply discards that request and restarts the worker
+before the next file.
+Syntax refusals carry a request ID and leave the worker available.
+The output identifies each refusal and exits nonzero if any file lacks a complete
+result. Child heap limits, concurrency, packaging and production request timings remain
+in `fdu-rsa1`.
+
 ## Replay JSX, TSX, and TypeScript Enum Sources
 
 Use the additional cohorts to exercise syntax that needs its own coverage beyond the

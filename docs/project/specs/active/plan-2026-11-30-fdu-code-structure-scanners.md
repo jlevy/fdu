@@ -1917,6 +1917,32 @@ files. These projections can exercise the graph model before linking.
 Methods and fields, decoded docstrings, reference occurrences, and resolved targets
 still have separate gates.
 
+#### Native Parser Resource Limits
+
+Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree
+destruction at the stack size and concurrency of the content worker.
+A source byte cap bounds the input buffer.
+A deeply nested expression or a long flat chain can still build deeper syntax than the
+parser or visitor can process within that stack.
+
+In a 105-case arm64 macOS trial at 2 MiB, the pinned probes completed 89 comparison
+cases exactly, refused three malformed sources and aborted on 13 stack overflows.
+The largest input was 65,614 bytes.
+Oxc backtraces identified both parser and visitor recursion.
+The first failing examples completed at 8 MiB. That rerun locates pressure in the tested
+cases. Production still needs a recoverable bound for accepted inputs.
+
+Compare guarded in-process execution with a bounded helper that reads verified source
+frames. The analyzer identity, extraction rules and coverage must be the same on either
+route. A supervisor must correlate every response with its request, discard a partial or
+rejected response, and preserve other files when one parser fails.
+Measure any cross-process cost using a reused worker, since launching a parser per file
+changes the workload.
+Track aggregate memory, child heap enforcement, timeout and restart behavior, and
+installation across Rust, CLI and Python under `fdu-rsa1`.
+
+#### Whole-Source Baselines
+
 The whole-source QA baseline found 5,195 of 5,195 Rust function names, 2,242 of 9,646
 Python declarations, 1,234 of 4,957 JavaScript declarations, 785 of 1,491 TypeScript
 declarations and 1,891 of 2,782 Lean import occurrences.

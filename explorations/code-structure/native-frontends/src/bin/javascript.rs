@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-use fdu_native_frontend_probes::benchmark_checksum;
+use fdu_native_frontend_probes::{benchmark_checksum, worker_protocol};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
@@ -707,9 +707,31 @@ enum ProbeProjection {
     Members,
 }
 
+fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
+    worker_protocol::serve(input, output, |request, response| {
+        let path = Path::new(&request.source_name);
+        match project_entities(&request.source, path) {
+            Ok(projection) => response.complete(&projection),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                response.refuse(&error.to_string())
+            }
+            Err(error) => Err(error),
+        }
+    })
+}
+
 fn run() -> io::Result<()> {
     let mut arguments = env::args_os().skip(1);
     let first = arguments.next();
+    if first.as_ref().is_some_and(|argument| argument == "--worker") {
+        if arguments.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "usage: javascript-probe --worker",
+            ));
+        }
+        return serve_worker(io::stdin().lock(), io::stdout().lock()).map_err(io::Error::other);
+    }
     if first.as_ref().is_some_and(|argument| argument == "--benchmark") {
         return run_benchmark(arguments);
     }
@@ -733,7 +755,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE...",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -772,6 +794,44 @@ mod tests {
 
     fn slice(source: &str, start: u32, end: u32) -> &str {
         &source[start as usize..end as usize]
+    }
+
+    #[test]
+    fn worker_uses_framed_bytes_and_dialect_and_recovers_after_refusal() {
+        let mut input = Vec::new();
+        let cases = [
+            (1, "absent/source.ts", "// 🦀\r\ninterface Named {}"),
+            (2, "absent/source.js", "interface Refused {}"),
+            (3, "absent/view.jsx", "function view() { return <span/>; }"),
+        ];
+        for (id, source_name, source) in cases {
+            let request = serde_json::to_vec(&serde_json::json!({
+                "id": id, "sourceName": source_name, "source": source,
+            }))
+            .unwrap();
+            input.extend(u32::try_from(request.len()).unwrap().to_be_bytes());
+            input.extend(request);
+        }
+        let mut output = Vec::new();
+        serve_worker(input.as_slice(), &mut output).unwrap();
+        let mut remaining = output.as_slice();
+        for (id, source_name, source) in cases {
+            let mut prefix = [0u8; 4];
+            remaining.read_exact(&mut prefix).unwrap();
+            let (payload, tail) = remaining.split_at(u32::from_be_bytes(prefix) as usize);
+            remaining = tail;
+            let reply: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            assert_eq!(reply["id"], id);
+            if id == 2 {
+                assert_eq!(reply["status"], "error");
+                assert_eq!(reply["error"]["code"], "source_refused");
+            } else {
+                let expected = project_entities(source, Path::new(source_name)).unwrap();
+                assert_eq!(reply["status"], "complete");
+                assert_eq!(reply["payload"], serde_json::to_value(expected).unwrap());
+            }
+        }
+        assert!(remaining.is_empty());
     }
 
     #[test]
