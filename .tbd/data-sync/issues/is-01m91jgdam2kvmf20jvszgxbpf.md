@@ -5,7 +5,7 @@ title: Align inherited TypeScript decorated declaration and module admission cas
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T22:23:58.289Z
-updated_at: 2026-12-04T23:04:20.883Z
+updated_at: 2026-12-04T23:11:40.552Z
 started_at: 2026-12-04T22:43:43.531Z
 ---
 Qualify pinned Oxc refusal and scoped authored results for inherited cases observed by Astra at base 4dcc6881: @dec abstract declare class, export default @dec declare class, declare @dec class, quoted modules without declare, and top-level await using in .cts. Preserve the tested valid decorator and ambient contexts from #377. Retain each case’s output and diagnose whether it is a supported dialect or an explicit refusal.
@@ -25,3 +25,5 @@ Qualify pinned Oxc refusal and scoped authored results for inherited cases obser
 ## Notes
 
 Draft #381 (43e4dba9) aligns decorator/modifier boundaries, quoted modules and await-using scope in the TS and Oxc reference providers. Thirty-one test groups passed with pinned providers and preserved native admission controls. All 391 frozen tbd files retained 2,005 interface members and zero enums; native syntax accepted all originals. Exact native extraction and independent senior review pending.
+
+Final reviewed head c5867955 fixes anonymous declared classes, excludes implements text from modifier scanning, and bounds preceding comments by binary search. Thirty-two tests pass. A verified 630 anonymous/header controls after the semantic correction, and B verified 380 other native syntax comparisons plus bounded comment traversal. Eight pinned Radix/compiler originals and pinned ES5 also matched the independent parsers, bringing the frozen reference totals to 5,863 interface records across 400 inputs and 1,483 enums across 399 inputs. Exact native CI 47444335319 is pending.

@@ -5,7 +5,7 @@ title: Qualify restricted JavaScript formal parameter and static block syntax
 kind: task
 status: in_progress
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T22:45:28.462Z
-updated_at: 2026-12-04T22:59:43.884Z
+updated_at: 2026-12-04T23:11:39.657Z
 started_at: 2026-12-04T22:45:36.676Z
 ---
 Bring the isolated JavaScript arrow, class-expression and function-expression admission paths into agreement with independent Node syntax checks for await and yield in formal defaults and class static blocks, including await for-of and resource statements when present. Keep nested function bodies and evaluated class keys valid in their own contexts. First confirm parser recovery on both pinned Oxc versions, add bounded AST checks only to the optional private projections, and requalify all frozen original cohorts with unchanged occurrence counts.
@@ -25,3 +25,5 @@ Bring the isolated JavaScript arrow, class-expression and function-expression ad
 ## Notes
 
 Draft #380 (f526454a) adds a private native admission pass and the independent Oxc context check for formal parameters and class static blocks. Twenty focused groups passed. The 538 Meta originals retained 318 arrow bindings, 438 class expressions and 10,713 function expressions. Astra A found no introduced defect in 308 additional cross-product controls and identified an inherited reserved identifier case tracked in fdu-dyn3. Exact native CI 47442040739 pending.
+
+Both Astra reviews are posted and found no introduced issue. General CI at f526454a passed. Native workflow 47442040739 was cancelled during its first supply-chain job; rerun on unchanged head remains active.
