@@ -307,6 +307,8 @@ const parameterProperties = [
   ["view", "Holder", "protected", true, false, true, "JSX.Element", null],
   ["nested", "Child", "private", true, false, false, "Map<string, string>", "new Map()"],
   ["value", "WithOverloads", "public", false, false, false, "Promise<string>", null, 1, 1],
+  ["quoted", "PrivateConstructor", "public", false, false, false, "number[]", "[1]"],
+  ["nullable", "ProtectedConstructor", null, true, false, true, "boolean", null],
 ].map(([name, owner, accessibility, readonly, override, optional, type, defaultValue, nameOccurrence = 0, typeOccurrence = 0]) => {
   const [start, end] = originalSpan(name, nameOccurrence);
   return {
@@ -318,12 +320,27 @@ assert.deepEqual(projectParameterProperties(ts, propertySourceName, propertyByte
   status: "accepted", diagnostics: [], parameterProperties,
 });
 
+const validPropertyPrefix = "class Valid { constructor(public first: number) {} } ";
 const invalidProperties = [
   [propertySourceName, Buffer.from([0xff])],
   ["source.js", Buffer.from("class Plain { constructor(value) {} }")],
   ...[
     "constructor(public bad: string); constructor(bad: string) {}",
     "static constructor(public notAProperty: string) {}",
+    'static "constructor"(plain: number) {}',
+    "override constructor(public invalid: number) {}",
+    "override constructor(plain: number) {}",
+    "@decorateConstructor constructor(public invalid: number) {}",
+    "constructor<T>(public invalid: T) {}",
+    "constructor(public invalid: number): void {}",
+    "async constructor(public invalid: number) {}",
+    "readonly constructor(public invalid: number) {}",
+    "abstract constructor(public invalid: number) {}",
+    "declare constructor(public invalid: number) {}",
+    "public protected constructor(public invalid: number) {}",
+    "constructor(public invalid?: number, plain: number) {}",
+    "constructor(this: Invalid, public invalid: number) {}",
+    "constructor(...rest: unknown[], public invalid: number) {}",
     "constructor(public { bad }: { bad: string }) {}",
     "constructor(public ...bad: string[]) {}",
     'constructor(public bad?: string = "bad") {}',
@@ -332,7 +349,11 @@ const invalidProperties = [
     "constructor(override protected misplacedOverride: string) {}",
     "constructor(public readonly override misplacedReadonly: string) {}",
     "constructor(readonly constructor: number) {}",
-  ].map((body) => [propertySourceName, Buffer.from(`class Valid { constructor(public first: number) {} } class Invalid { ${body} }`)]),
+  ].map((body) => [propertySourceName, Buffer.from(`${validPropertyPrefix}class Invalid { ${body} }`)]),
+  [propertySourceName, Buffer.from(`${validPropertyPrefix}declare class Invalid { constructor(public invalid: number) {} }`)],
+  [propertySourceName, Buffer.from(`${validPropertyPrefix}declare namespace Ambient { class Invalid { constructor(public invalid: number) {} } }`)],
+  [propertySourceName, Buffer.from(`${validPropertyPrefix}export default class { override constructor(public invalid: number) {} }`)],
+  [propertySourceName, Buffer.from(`${validPropertyPrefix}const ignored = class Invalid { override constructor(plain: number) {} };`)],
 ];
 for (const [filename, input] of invalidProperties) {
   const result = projectParameterProperties(ts, filename, input);
