@@ -2116,8 +2116,11 @@ The private dependency capture supplies written statements and aliases from the 
 verified parse as declarations and bases.
 It includes imports outside inheritance, including nested and conditional imports.
 This qualifies the original occurrences.
-The linker still needs a bounded module map and explicit outcomes for cycles and
-unavailable targets.
+The same captured finder records each plain import name and each from-import base.
+A from-import name can request a package attribute or a child module.
+Preserve the possible child choice separately and keep star and unsupported package
+cases explicit. The linker still needs to classify active initializers and qualify a
+bounded cycle analysis before emitting imported class identities.
 [Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 The planned link describes an authored class identity.
 Runtime object identity and dynamic mutation have separate evidence requirements.

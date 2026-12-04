@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from atomic_write import write_bytes_atomic, write_text_atomic
 from compare_python_imported_class_links import compiler_projection
+from compare_python_native_candidate import native_syntax_records
 
 COHORTS = {
     "fdu": {
@@ -355,8 +356,118 @@ def package_component(part):
     return part.isascii() and part.isidentifier()
 
 
-def expected_sources(capture_root, manifest):
+def source_module_name(relative, requested, level):
+    package = relative.parent.parts
+    if level and (
+        level > len(package)
+        or not all(
+            package_component(part) for part in package[: len(package) - level + 1]
+        )
+    ):
+        return None
+    try:
+        return importlib.util.resolve_name(
+            "." * level + (requested or ""), ".".join(package)
+        ) or None
+    except (ImportError, ValueError):
+        return None
+
+
+def source_choice(module, root):
+    initializers = []
+    if module:
+        outcome, target = native_target(module, root, initializers=initializers)
+    else:
+        outcome, target = "unsupported", None
+    return {
+        "module": module,
+        "target": target,
+        "outcome": outcome,
+        "initializers": initializers,
+    }
+
+
+def expected_base_lookups(source, original, relative, root):
+    lookups = []
+    for base in compiler_projection(source, original)["bases"]:
+        if base["outcome"] != "import":
+            continue
+        requested = base["module"]
+        level = base["level"]
+        module = source_module_name(relative, requested, level)
+        lookups.append(
+            {
+                "class_start": base["class_start"],
+                "base_ordinal": base["base_ordinal"],
+                "level": level,
+                "requested_module": requested,
+                **source_choice(module, root),
+            }
+        )
+    return lookups
+
+
+def expected_written_lookups(source, original, relative, root):
+    imports, error, _ = native_syntax_records(source, original.as_posix(), "imports")
+    if error is not None:
+        raise ValueError(f"{original}: CPython rejected source imports: {error}")
+    lookups = []
+    for kind, requested, level, owner, start, end, aliases in imports:
+        anchor = {
+            "statement_span": [start, end],
+            "owner": owner,
+            "requested_module": requested,
+            "level": level,
+        }
+        if kind == "import":
+            for alias in aliases:
+                lookups.append(
+                    anchor
+                    | {
+                        "role": "import_alias",
+                        "alias": alias,
+                        "choice": source_choice(alias[0], root),
+                        "exclusion": None,
+                    }
+                )
+            continue
+        if kind != "from_import":
+            raise ValueError(f"{original}: unknown written import kind: {kind}")
+
+        module = source_module_name(relative, requested, level)
+        choice = source_choice(module, root)
+        lookups.append(
+            anchor
+            | {"role": "from_module", "alias": None, "choice": choice, "exclusion": None}
+        )
+        target = choice["target"]
+        is_package = choice["outcome"] == "namespace" or (
+            module and target == module.replace(".", "/") + "/__init__.py"
+        )
+        for alias in aliases:
+            name = alias[0]
+            member, exclusion = None, None
+            if name == "*":
+                exclusion = "star"
+            elif is_package:
+                member = source_choice(module + "." + name, root)
+            else:
+                exclusion = "unqualified_package"
+            lookups.append(
+                anchor
+                | {
+                    "role": "possible_from_member",
+                    "alias": alias,
+                    "choice": member,
+                    "exclusion": exclusion,
+                }
+            )
+    return lookups
+
+
+def expected_sources(capture_root, manifest, *, written_imports=False):
     root = verify_capture(capture_root, manifest)
+    expectation = expected_written_lookups if written_imports else expected_base_lookups
     result = {}
     for entry in manifest["entries"]:
         relative = PurePosixPath(entry["path"])
@@ -364,55 +475,16 @@ def expected_sources(capture_root, manifest):
             continue
         original = PurePosixPath(manifest["import_root"]) / relative
         source = (root / relative).read_bytes()
-        lookups = []
-        for base in compiler_projection(source, original)["bases"]:
-            if base["outcome"] != "import":
-                continue
-            requested = base["module"]
-            level = base["level"]
-            package = relative.parent.parts
-            try:
-                module = importlib.util.resolve_name(
-                    "." * level + (requested or ""), ".".join(package)
-                )
-            except (ImportError, ValueError):
-                module = None
-            if level and (
-                level > len(package)
-                or not all(
-                    package_component(part)
-                    for part in package[: len(package) - level + 1]
-                )
-            ):
-                module = None
-            initializers = []
-            if not module:
-                module = None
-                outcome, target = "unsupported", None
-            else:
-                outcome, target = native_target(module, root, initializers=initializers)
-            lookups.append(
-                {
-                    "class_start": base["class_start"],
-                    "base_ordinal": base["base_ordinal"],
-                    "level": level,
-                    "requested_module": requested,
-                    "module": module,
-                    "target": target,
-                    "outcome": outcome,
-                    "initializers": initializers,
-                }
-            )
         result[original.as_posix()] = {
             "record": "source",
             "file": original.as_posix(),
-            "lookups": lookups,
+            "lookups": expectation(source, original, relative, root),
         }
     verify_capture(capture_root, manifest)
     return result
 
 
-def qualify_stream(raw, manifest, sources):
+def qualify_stream(raw, manifest, sources, *, written_imports=False):
     if not raw or not raw.endswith(b"\n"):
         raise ValueError("runner output must end with a complete newline")
     metadata = {entry["path"]: entry["kind"] for entry in manifest["entries"]}
@@ -470,21 +542,28 @@ def qualify_stream(raw, manifest, sources):
         or canonical(summary) != canonical(expected_summary)
     ):
         raise ValueError("incomplete capture or terminal summary mismatch")
-    outcomes = Counter(
-        lookup["outcome"] for row in sources.values() for lookup in row["lookups"]
+    lookups = [lookup for row in sources.values() for lookup in row["lookups"]]
+    choices = (
+        [lookup["choice"] for lookup in lookups if lookup["choice"] is not None]
+        if written_imports
+        else lookups
     )
+    outcomes = Counter(choice["outcome"] for choice in choices)
     initializers = Counter(
-        initializer
-        for row in sources.values()
-        for lookup in row["lookups"]
-        for initializer in lookup["initializers"]
+        initializer for choice in choices for initializer in choice["initializers"]
     )
-    return {
+    result = {
         "summary": expected_summary,
         "outcomes": dict(sorted(outcomes.items())),
         "initializers": dict(sorted(initializers.items())),
         "exact": True,
     }
+    if written_imports:
+        result["roles"] = dict(sorted(Counter(lookup["role"] for lookup in lookups).items()))
+        result["exclusions"] = dict(
+            sorted(Counter(lookup["exclusion"] for lookup in lookups if lookup["exclusion"]).items())
+        )
+    return result
 
 
 def main():
@@ -496,6 +575,7 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--runner-output", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--written-imports", action="store_true")
     args = parser.parse_args()
     if sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("qualification requires pinned CPython 3.12.13")
@@ -520,13 +600,19 @@ def main():
         raise ValueError(
             "staging manifest differs from independently pinned Git originals"
         )
-    sources = expected_sources(args.capture_root, manifest)
+    sources = expected_sources(
+        args.capture_root, manifest, written_imports=args.written_imports
+    )
     raw = args.runner_output.read_bytes()
-    result = qualify_stream(raw, manifest, sources)
+    result = qualify_stream(raw, manifest, sources, written_imports=args.written_imports)
     verify_capture(args.capture_root, manifest)
     result.update(
         {
-            "schema": "fdu-captured-python-module-qualification/1",
+            "schema": (
+                "fdu-captured-python-written-load-qualification/1"
+                if args.written_imports
+                else "fdu-captured-python-module-qualification/1"
+            ),
             "cohort": args.cohort,
             "commit": manifest["commit"],
             "leaf_manifest_sha256": manifest["leaf_manifest_sha256"],

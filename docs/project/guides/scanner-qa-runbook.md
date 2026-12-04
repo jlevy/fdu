@@ -289,6 +289,26 @@ refuse the whole result.
 These comparisons establish module choices.
 Joining them to retained class declarations and qualifying cycles remain separate.
 
+### Written Python Import Loads
+
+Use the same staged import roots and retained runner with
+`FDU_RETAINED_PYTHON_FORMAT=import-loads`. Add `--written-imports` to the qualifier.
+Check one module choice per name in an `import` statement and one base module choice per
+`from` statement. Each written from-import alias also gets a record.
+
+| Original import root | Plain import names | From bases | From aliases | Exact records | Initializer occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 6 | 39 | 215 | 260 | 23 |
+| Metabrowser source | 798 | 2,698 | 5,772 | 9,268 | 2,879 |
+
+A regular or namespace package supports a possible child lookup for a single name.
+Python may use an existing package attribute first.
+Keep the child choice conditional, including when the file exists.
+A star import or an unqualified package records the specific exclusion.
+Each record preserves its original statement range and owner, with the written alias and
+range where applicable.
+The qualifier matches the complete ordered records against CPython.
+
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
 File and total declaration limits equal each pinned cohort’s counts.
@@ -664,6 +684,40 @@ node "$oracle" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" typescript \
 Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
+
+#### JavaScript Module Arrow Bindings
+
+Compare the full arrow census as well as the admitted records.
+An admitted arrow immediately initializes one identifier in a variable statement in the
+source file’s statement list.
+A named export wrapper keeps that statement eligible.
+Parentheses around the initializer keep it outside the projection.
+Parentheses within the arrow body remain in the reported body range.
+
+| Original cohort | Files | Written arrows | Direct identifier bindings | Admitted module bindings |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser | 538 | 16,370 | 1,689 | 318 |
+| ESLint | 392 | 1,010 | 1 | 0 |
+| Preact JSX tests | 12 | 315 | 35 | 0 |
+| Preact JSX demo | 1 | 5 | 1 | 1 |
+| Node | 3 | 51 | 4 | 1 |
+
+Replay with the pinned TypeScript and Oxc packages, the compiled native probe and the
+exact staged cohort root.
+The driver checks the pinned source manifest.
+
+```shell
+node explorations/code-structure/compare_javascript_module_arrows.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/native-target/release/javascript-probe" \
+  metabrowser "$qa/metabrowser-js" "$qa/results/metabrowser-module-arrows.json"
+```
+
+Use the corresponding `eslint`, `preact`, `preact-demo` and `node` cohort names for the
+other roots. The Preact browser tests have 35 identifier-bound arrows inside callbacks
+and zero admitted module bindings.
+The separately pinned Preact demo contributes the module-level `HookView` arrow with a
+JSX body.
+[Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
 
 #### JavaScript ESM Declaration Targets
 

@@ -61,6 +61,23 @@ A positive witness in one dialect does not qualify another dialect.
 
 [Parser probe scope and replay](../../../explorations/code-structure/native-frontends/README.md)
 
+### JavaScript Module Arrow Bindings
+
+The separate projection records direct `var`, `let` and `const` bindings in the source
+file’s statement list, including named-exported statements.
+Every admitted name immediately initializes an arrow.
+Records carry the decoded binding name, original name, arrow and body byte ranges,
+declaration kind, and written `async` and export flags.
+The source statement list establishes scope because some nested callbacks have no named
+declaration owner.
+
+Initializer parentheses, destructuring, nested arrows, callbacks and assignments stay in
+the broader arrow census.
+The five pinned JavaScript cohorts contain 320 admitted bindings across 946 originals.
+The Preact tests cover excluded nested JSX bindings.
+The separately pinned Preact demo supplies one positive module binding with a JSX body.
+[Original-cohort checks](scanner-qa-runbook.md#javascript-module-arrow-bindings)
+
 ### Written Class Members
 
 The class member comparison follows authored occurrences.

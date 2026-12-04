@@ -53,6 +53,12 @@ Each overload has a separate occurrence.
 Methods, anonymous declarations, and function and class expressions can enclose
 occurrences and do not introduce an owner.
 
+Use `javascript-probe --module-arrows <path>` for the separate JavaScript arrow
+projection. It preserves the identifier, arrow and body ranges of an immediate
+identifier-bound arrow in a top-level variable statement.
+A separate census counts all written arrows, including forms outside this projection.
+[Module arrow replay](../../../docs/project/guides/scanner-qa-runbook.md#javascript-module-arrow-bindings)
+
 ## Replay the Pinned Corpora
 
 From the repository root, use the pinned Rust and Node versions and CPython 3.12.13. Use

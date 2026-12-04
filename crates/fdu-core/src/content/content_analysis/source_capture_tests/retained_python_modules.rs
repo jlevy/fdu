@@ -38,6 +38,20 @@ pub(super) struct ModuleChoice {
     pub initializers: Vec<String>,
 }
 
+impl ModuleChoice {
+    pub(super) fn represents_package(&self) -> bool {
+        self.outcome == ModuleOutcome::Namespace
+            || (self.outcome == ModuleOutcome::Source
+                && self.module.as_deref().zip(self.target.as_deref()).is_some_and(
+                    |(module, target)| {
+                        target
+                            .strip_suffix("/__init__.py")
+                            .is_some_and(|directory| directory.split('/').eq(module.split('.')))
+                    },
+                ))
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct ModuleMetadata {
     record: &'static str,
@@ -387,6 +401,17 @@ mod tests {
             across_namespace.initializers,
             ["pkg/__init__.py", "pkg/nested/deep/__init__.py"],
         );
+    }
+
+    #[test]
+    fn package_member_lookup_distinguishes_the_initializer_as_a_plain_module() {
+        let (_fixture, index) = fixture();
+        let resolver =
+            CapturedModuleRoot::new(&index, Path::new("src"), 128).expect("captured root");
+        for (name, expected) in [("pkg", true), ("pkg.nested", true), ("pkg.__init__", false)] {
+            let choice = resolver.resolve(Path::new("src/use.py"), 0, Some(name)).expect("lookup");
+            assert_eq!(choice.represents_package(), expected, "{name}");
+        }
     }
 
     #[test]
