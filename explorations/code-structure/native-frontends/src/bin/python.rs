@@ -686,9 +686,14 @@ struct ImportGraphRecords<'source> {
     declarations: Records<'source>,
     bases: Vec<class_base_scope::ModuleBase>,
     imports: class_base_scope::RetainedImportFacts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Vec<ImportRecord>>,
 }
 
-fn project_import_graph(source: &str) -> Result<ImportGraphRecords<'_>, String> {
+fn project_import_graph(
+    source: &str,
+    include_dependencies: bool,
+) -> Result<ImportGraphRecords<'_>, String> {
     let parsed = parse_source(source)?;
     let Mod::Module(module) = parsed.syntax() else {
         return Err("expected a Python module".into());
@@ -696,16 +701,29 @@ fn project_import_graph(source: &str) -> Result<ImportGraphRecords<'_>, String> 
     let (bases, imports) =
         class_base_scope::retained_import_facts(source, &module.body, parsed.tokens())
             .map_err(str::to_owned)?;
+    let dependencies = if include_dependencies {
+        let Records::Imports(rows) = project(source, &parsed, Projection::Imports)? else {
+            unreachable!("import projection only emits import records");
+        };
+        Some(rows)
+    } else {
+        None
+    };
     Ok(ImportGraphRecords {
         declarations: project(source, &parsed, Projection::Declarations)?,
         bases,
         imports,
+        dependencies,
     })
 }
 
-fn serve_import_graph(input: impl Read, output: impl Write) -> io::Result<()> {
+fn serve_import_graph(
+    input: impl Read,
+    output: impl Write,
+    include_dependencies: bool,
+) -> io::Result<()> {
     worker_protocol::serve(input, output, |request, response| {
-        match project_import_graph(&request.source) {
+        match project_import_graph(&request.source, include_dependencies) {
             Ok(records) => response.complete(&records),
             Err(error) => response.refuse(&error),
         }
@@ -812,11 +830,14 @@ fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), S
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
     if let Some(mode) = args.next_if(|arg| {
-        arg == "--worker" || arg == "--class-graph-worker" || arg == "--import-graph-worker"
+        arg == "--worker"
+            || arg == "--class-graph-worker"
+            || arg == "--import-graph-worker"
+            || arg == "--import-dependency-worker"
     }) {
         if args.next().is_some() {
             eprintln!(
-                "usage: python-probe --worker | --class-graph-worker | --import-graph-worker"
+                "usage: python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
             );
             return ExitCode::FAILURE;
         }
@@ -824,9 +845,11 @@ fn main() -> ExitCode {
             Some("--class-graph-worker") => {
                 serve_class_graph(io::stdin().lock(), io::stdout().lock())
             }
-            Some("--import-graph-worker") => {
-                serve_import_graph(io::stdin().lock(), io::stdout().lock())
-            }
+            Some("--import-graph-worker" | "--import-dependency-worker") => serve_import_graph(
+                io::stdin().lock(),
+                io::stdout().lock(),
+                mode == "--import-dependency-worker",
+            ),
             _ => serve_declarations(io::stdin().lock(), io::stdout().lock()),
         };
         return match outcome {
@@ -881,7 +904,7 @@ fn main() -> ExitCode {
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!(
-                "       python-probe --worker | --class-graph-worker | --import-graph-worker"
+                "       python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
             );
             return ExitCode::FAILURE;
         }
@@ -926,6 +949,25 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    fn framed_request(id: u32, source: &str) -> Vec<u8> {
+        let message = serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "sourceName": "not-on-disk/example.py",
+            "source": source,
+        }))
+        .unwrap();
+        let mut frame = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend(message);
+        frame
+    }
+
+    fn single_response(mut frame: &[u8]) -> &[u8] {
+        let mut length = [0; 4];
+        frame.read_exact(&mut length).unwrap();
+        assert_eq!(frame.len(), u32::from_be_bytes(length) as usize);
+        frame
+    }
+
     #[test]
     fn worker_uses_framed_original_sources_and_continues_after_refusal() {
         let valid = "\u{feff}# coding: UTF-8\r\ndef K(): pass\r\n";
@@ -936,14 +978,7 @@ mod tests {
             (3, "def incomplete("),
             (4, "# no declarations\n"),
         ] {
-            let request = serde_json::to_vec(&serde_json::json!({
-                "id": id,
-                "sourceName": "not-on-disk/example.py",
-                "source": source,
-            }))
-            .unwrap();
-            input.extend_from_slice(&u32::try_from(request.len()).unwrap().to_be_bytes());
-            input.extend(request);
+            input.extend(framed_request(id, source));
         }
 
         let mut output = Vec::new();
@@ -978,6 +1013,71 @@ mod tests {
             output = remaining;
         }
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn dependency_worker_adds_all_written_imports_to_the_retained_graph_frame() {
+        let source = concat!(
+            "\u{feff}# coding: UTF-8 🐍\r\n",
+            "import facts as marker\r\n",
+            "if gate:\r\n",
+            "    from ..pack import witness as seen\r\n",
+            "from bases import Base\r\n",
+            "class Child(Base):\r\n",
+            "    def load(self):\r\n",
+            "        import tools.ext as helper\r\n",
+        );
+        let request = framed_request(7, source);
+        let mut with_dependencies = Vec::new();
+        serve_import_graph(request.as_slice(), &mut with_dependencies, true).unwrap();
+        let mut response: serde_json::Value =
+            serde_json::from_slice(single_response(&with_dependencies)).unwrap();
+        assert_eq!(response["status"], "complete");
+        assert_eq!(response["id"], 7);
+        assert_eq!(
+            response["payload"].as_object_mut().unwrap().remove("dependencies").unwrap(),
+            // Original-byte offsets cross-checked against CPython's AST.
+            serde_json::json!([
+                ["import", null, 0, null, 25, 47, [["facts", "marker", 32, 47]]],
+                ["from_import", "pack", 2, null, 63, 97, [["witness", "seen", 82, 97]]],
+                ["from_import", "bases", 0, null, 99, 121, [["Base", null, 117, 121]]],
+                ["import", null, 0, 147, 172, 198, [["tools.ext", "helper", 179, 198]]],
+            ])
+        );
+        assert_eq!(response["payload"]["imports"]["bases"][0]["outcome"], "import");
+        assert_eq!(
+            response["payload"]["imports"]["bases"][0]["import_span"],
+            serde_json::json!([117, 121])
+        );
+        let mut existing_graph = Vec::new();
+        serve_import_graph(request.as_slice(), &mut existing_graph, false).unwrap();
+        assert_eq!(
+            response,
+            serde_json::from_slice::<serde_json::Value>(single_response(&existing_graph)).unwrap()
+        );
+    }
+
+    #[test]
+    fn worker_modes_keep_distinct_existing_wire_shapes() {
+        let request = framed_request(3, "# no declarations or imports\n");
+        let mut output = Vec::new();
+        serve_declarations(request.as_slice(), &mut output).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":[]}"#);
+
+        output.clear();
+        serve_class_graph(request.as_slice(), &mut output).unwrap();
+        assert_eq!(
+            single_response(&output),
+            br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[]}}"#
+        );
+
+        output.clear();
+        serve_import_graph(request.as_slice(), &mut output, false).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[],"imports":{"classes":[],"bases":[]}}}"#);
+
+        output.clear();
+        serve_import_graph(request.as_slice(), &mut output, true).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[],"imports":{"classes":[],"bases":[]},"dependencies":[]}}"#);
     }
 
     fn project(source: &str) -> Result<Vec<Record<'_>>, String> {
