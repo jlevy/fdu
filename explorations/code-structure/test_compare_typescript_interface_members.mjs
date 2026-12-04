@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
@@ -8,9 +9,23 @@ import { compareInterfaceMemberSources, projectNativeInterfaceMembers, projectOx
 const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
 const oxc = await loadOxc(process.env.OXC_DIR);
 const nativeProbe = process.env.JAVASCRIPT_PROBE;
+const nativeSyntaxProbe = process.env.JAVASCRIPT_SYNTAX_PROBE ?? nativeProbe;
 if (process.env.FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS === "1") assert.ok(nativeProbe, "Native interface-member controls require JAVASCRIPT_PROBE");
 const projectors = [projectTypeScriptInterfaceMembers.bind(null, ts), projectOxcInterfaceMembers.bind(null, oxc)];
 if (nativeProbe) projectors.push(projectNativeInterfaceMembers.bind(null, nativeProbe));
+
+function checkNativeSyntax(filename, source, status) {
+  if (!nativeSyntaxProbe) return;
+  const result = spawnSync(nativeSyntaxProbe, ["--entities", "--stdin", filename], {
+    input: source, encoding: "utf8", timeout: 30_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, status === "accepted" ? 0 : 2, `${filename}: ${source}\n${result.stderr}`);
+  if (status === "native_rejected") {
+    assert.equal(result.stdout, "", "Native syntax refusal emitted partial facts");
+    assert.ok(result.stderr.trim(), "Native syntax refusal has no diagnostic");
+  } else assert.equal(result.stderr, "");
+}
 
 function check(source, filename = "member.tsx") {
   const raw = Buffer.from(source);
@@ -19,6 +34,7 @@ function check(source, filename = "member.tsx") {
   assert.equal(reference.status, "accepted", JSON.stringify(reference));
   assert.deepEqual(candidate, reference, source);
   if (nativeProbe) assert.deepEqual(projectNativeInterfaceMembers(nativeProbe, filename, raw), reference, source);
+  checkNativeSyntax(filename, source, "accepted");
   return reference.interfaceMembers;
 }
 
@@ -198,6 +214,125 @@ test("decorated declare classes follow the native export and enclosing scopes", 
   }
 });
 
+test("native class modifier order and decorator statement boundaries refuse every row", () => {
+  const member = "interface I { good: Unknown }";
+  for (const declaration of [
+    "abstract declare class C {}", "@dec abstract declare class C {}",
+    "abstract declare class {}", "@dec abstract /* order */ declare class {}",
+    "export @dec abstract /* order */ declare class C {}",
+    "export default @dec declare class C {}", "export default @dec declare abstract class C {}",
+    "declare @dec class C {}", "declare /* same line */ @dec class C {}",
+    "namespace N { declare @dec class C {} }", "function f() { declare @dec class C {} }",
+  ]) {
+    const source = `${member} ${declaration}`;
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(source));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+    checkNativeSyntax("ordinary.ts", source, "native_rejected");
+  }
+  for (const declaration of [
+    "declare abstract class C {}", "@dec declare abstract class C {}",
+    "declare abstract class {}", "@dec declare /* class name is optional */ abstract class {}",
+    "declare abstract class<T> {}", "declare abstract class extends Base {}",
+    'declare abstract class implements Base<"abstract declare"> {}',
+    'export declare abstract class implements Base<{ label: "abstract declare" }> {}',
+    "@dec('abstract declare') declare /* abstract declare */ abstract class C {}",
+    "export @dec declare abstract class C {}", "export default @dec abstract class C {}",
+    "@dec export default abstract class C {}", "declare; @dec class C {}",
+    "declare\n@dec class C {}", "declare /*\n*/ @dec class C {}",
+    "declare\u2028@dec class C {}", "declare\u2029@dec class C {}",
+  ]) {
+    const source = `${member} ${declaration}`;
+    assert.equal(check(source, "ordinary.ts").length, 1);
+    checkNativeSyntax("ordinary.ts", source, "accepted");
+  }
+});
+
+test("modifier checks skip earlier comments in files with many declarations", () => {
+  const classes = Array.from({ length: 128 }, (_, index) =>
+    `/** documented */ declare /* modifier trivia */ abstract class C${index} {}`
+  );
+  const raw = Buffer.from(["interface I { good: Unknown }", ...classes].join("\n"));
+  let commentReads = 0;
+  const countedOxc = {
+    visitorKeys: oxc.visitorKeys,
+    parseSync(filename, source, options) {
+      const parsed = oxc.parseSync(filename, source, options);
+      const comments = new Proxy(parsed.comments, {
+        get(array, key) {
+          if (typeof key === "string" && /^[0-9]+$/u.test(key)) commentReads++;
+          return Reflect.get(array, key);
+        },
+      });
+      return { program: parsed.program, errors: parsed.errors, comments };
+    },
+  };
+  const result = projectOxcInterfaceMembers(countedOxc, "ordinary.ts", raw);
+  assert.equal(result.status, "accepted");
+  assert.equal(result.interfaceMembers.length, 1);
+  const maxPerHeader = Math.ceil(Math.log2(classes.length * 2)) + 4;
+  assert.ok(commentReads <= classes.length * maxPerHeader, `Comment reads: ${commentReads}`);
+});
+
+test("quoted modules require a native ambient scope, including empty modules", () => {
+  const member = "interface I { good: Unknown }";
+  for (const declaration of ['module "external" {}', 'module "external";',
+    'namespace N { module "external" {} }', 'export module "external" {}']) {
+    const source = `${member} ${declaration}`;
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(source));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+    checkNativeSyntax("ordinary.ts", source, "native_rejected");
+  }
+  for (const [filename, declaration] of [
+    ["ordinary.ts", 'declare module "external" {}'],
+    ["ordinary.ts", 'declare namespace N { module "external" {} }'],
+    ["ambient.d.ts", 'module "external" {}'], ["ambient.d.mts", 'module "external";'],
+    ["ordinary.ts", "module Normal { using resource = missing; }"],
+  ]) {
+    const source = `${member} ${declaration}`;
+    assert.equal(check(source, filename).length, 1);
+  }
+});
+
+test("await using follows native module, function and namespace parser contexts", () => {
+  const member = "interface I { good: Unknown }";
+  const declarations = ["await using resource = missing;", "{ await using resource = missing; }",
+    "for (await using resource of missing) {}", "for (await using resource = missing; ; ) {}"];
+  for (const declaration of declarations) {
+    for (const [filename, body] of [
+      ["ordinary.cts", declaration], ["ordinary.cts", `export {}; ${declaration}`],
+      ["ordinary.ts", `function f() { ${declaration} }`],
+      ["ordinary.tsx", `const f = () => { ${declaration} };`],
+      ["ordinary.mts", `class C { f() { ${declaration} } }`],
+      ["ordinary.ts", `namespace N { ${declaration} }`],
+      ["ordinary.cts", `async function f() { namespace N { ${declaration} } }`],
+    ]) {
+      const source = `${member} ${body}`;
+      for (const project of projectors) {
+        const result = project(filename, Buffer.from(source));
+        assert.equal(result.status, "native_rejected", `${filename}: ${body}`);
+        assert.deepEqual(result.interfaceMembers, []);
+      }
+      checkNativeSyntax(filename, source, "native_rejected");
+    }
+    for (const [filename, body] of [
+      ...["ts", "tsx", "mts"].map((suffix) => [`ordinary.${suffix}`, declaration]),
+      ["ordinary.cts", `async function f() { ${declaration} }`],
+      ["ordinary.cts", `const f = async () => { ${declaration} };`],
+      ["ordinary.cts", `class C { async f() { ${declaration} } }`],
+      ["ordinary.cts", `class C { static { ${declaration} } }`],
+    ]) {
+      const source = `${member} ${body}`;
+      assert.equal(check(source, filename).length, 1);
+    }
+  }
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",
@@ -337,6 +472,18 @@ test("the older Oxc rehearsal labels explicit native grammar restrictions after 
     const source = `interface I { good: T; ${member} }`;
     assert.deepEqual(oxc.parseSync("native.ts", source, { astType: "ts" }).errors, [], member);
     const result = projectOxcInterfaceMembers(oxc, "native.ts", Buffer.from(source));
+    assert.equal(result.status, "native_rejected");
+    assert.equal(result.diagnostics[0].code, "native_0159_projection_grammar");
+    assert.deepEqual(result.interfaceMembers, []);
+  }
+  for (const [filename, declaration] of [
+    ["native.ts", "@dec abstract declare class C {}"],
+    ["native.ts", 'module "external" {}'],
+    ["native.cts", "await using resource = missing;"],
+  ]) {
+    const source = `interface I { good: T } ${declaration}`;
+    assert.deepEqual(oxc.parseSync(filename, source, { astType: "ts" }).errors, [], declaration);
+    const result = projectOxcInterfaceMembers(oxc, filename, Buffer.from(source));
     assert.equal(result.status, "native_rejected");
     assert.equal(result.diagnostics[0].code, "native_0159_projection_grammar");
     assert.deepEqual(result.interfaceMembers, []);

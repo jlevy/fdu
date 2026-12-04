@@ -97,6 +97,31 @@ test("ambient resource declarations refuse before publishing enum members", () =
   assert.equal(check("declare namespace N { const using: Missing; } using resource = missing; enum E { A }").length, 1);
 });
 
+test("inherited native declaration grammar refuses before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "@dec abstract declare class C {}"],
+    ["ordinary.ts", "abstract declare class {}"],
+    ["ordinary.ts", "export default @dec declare class C {}"],
+    ["ordinary.ts", "declare @dec class C {}"],
+    ["ordinary.ts", 'module "external" {}'],
+    ["ordinary.cts", "await using resource = missing;"],
+    ["ordinary.ts", "function f() { await using resource = missing; }"],
+    ["ordinary.ts", "namespace N { await using resource = missing; }"],
+  ]) {
+    for (const project of projectors) {
+      const source = `interface I { get valid(): T; } enum E { A } ${declaration}`;
+      const result = project(filename, Buffer.from(source));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } @dec declare abstract class C {} declare /*\n*/ @dec class D {}").length, 1);
+  assert.equal(check('enum E { A } declare module "external" {}', "ordinary.ts").length, 1);
+  assert.equal(check("enum E { A } declare abstract class {}").length, 1);
+  assert.equal(check('enum E { A } declare abstract class implements Base<"abstract declare"> {}').length, 1);
+  assert.equal(check("enum E { A } module Normal {} async function f() { await using x = y; }", "ordinary.cts").length, 1);
+});
+
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {
   assert.equal(check("const enum E { A = Missing, A = call(), B, '1' = 2, ['2'] = 3 } enum E { C } ").length, 6);
   assert.equal(check("interface I { get x(): T; set x(value: T); } enum E { A = ({ a: 1 }), B = [1, 2], C = (1, 2) }").length, 3);

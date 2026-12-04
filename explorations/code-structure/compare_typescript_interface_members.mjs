@@ -121,9 +121,38 @@ function nativeDeclarationFile(filename) {
   return (extension === ".mts" || extension === ".cts") && leaf.length > 6 && leaf.slice(0, -4).endsWith(".d");
 }
 
+// These declaration grammar errors are deferred by the compiler. In particular,
+// `declare @dec class` is recovered as two statements without a parse diagnostic.
+function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient) {
+  if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && !ambient) {
+    return "Only ambient modules can use quoted names";
+  }
+  if (ts.isClassDeclaration(node)) {
+    const modifiers = node.modifiers ?? [];
+    const declared = modifiers.findIndex(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
+    const abstract = modifiers.findIndex(({ kind }) => kind === ts.SyntaxKind.AbstractKeyword);
+    if (declared >= 0 && abstract >= 0 && declared > abstract) {
+      return "The declare modifier must precede the abstract modifier";
+    }
+    if (declared >= 0 && modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)) {
+      return "An export default class cannot have a declare modifier";
+    }
+  }
+  const statements = node.statements ?? [];
+  for (let index = 1; index < statements.length; index++) {
+    const previous = statements[index - 1], next = statements[index];
+    if (ts.isExpressionStatement(previous) && ts.isClassDeclaration(next) &&
+      next.modifiers?.some(ts.isDecorator) && sourceFile.text[previous.end - 1] !== ";" &&
+      !/[\r\n\u2028\u2029]/u.test(sourceFile.text.slice(previous.end, next.getStart(sourceFile)))) {
+      return "An expression before a decorated class requires a statement separator";
+    }
+  }
+  return null;
+}
+
 // The compiler can expose an empty declaration list or a missing initializer
 // only to its checker. Recognize these grammar errors without resolving names.
-function typeScriptVariableGrammar(ts, sourceFile, node, ambient) {
+function typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed) {
   const forEach = ts.isForInStatement(node) || ts.isForOfStatement(node);
   const list = ts.isVariableStatement(node) ? node.declarationList
     : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
@@ -138,6 +167,9 @@ function typeScriptVariableGrammar(ts, sourceFile, node, ambient) {
   }
   const using = list.flags & ts.NodeFlags.Using;
   if (using && ambient) return "A using declaration is not allowed in an ambient context";
+  if (using && (list.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing && !awaitAllowed) {
+    return "An await using declaration is not allowed in this parser context";
+  }
   if (ts.isForInStatement(node) && using) {
     return "A for-in left side cannot declare a using binding";
   }
@@ -167,8 +199,40 @@ function oxcUsingDeclaration(node) {
 
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
-function oxcNativeGrammar(node, source, ambient) {
+function oxcNativeGrammar(node, source, comments, ambient, awaitAllowed) {
   if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
+  if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
+    return "An await using declaration is not allowed in this parser context";
+  }
+  if (node.type === "TSModuleDeclaration" && node.id.type === "Literal" && typeof node.id.value === "string" && !ambient) {
+    return "Only ambient modules can use quoted names";
+  }
+  if (node.type === "ClassDeclaration" && node.abstract && node.declare) {
+    // ESTree keeps the modifier flags but drops their order. Read only the
+    // parsed header after all decorators, excluding frontend-owned comments.
+    const start = node.decorators.at(-1)?.end ?? node.start;
+    // Declaration syntax can omit its name, including on an ambient class.
+    const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ??
+      node.implements?.[0]?.start ?? node.body.start;
+    // Parser comments are ordered and disjoint. Start at the first overlap
+    // so a file with many documented declarations does not rescan prior trivia.
+    let first = 0, last = comments.length;
+    while (first < last) {
+      const middle = first + Math.floor((last - first) / 2);
+      if (comments[middle].end <= start) first = middle + 1;
+      else last = middle;
+    }
+    let header = "", cursor = start;
+    for (let index = first; index < comments.length; index++) {
+      const comment = comments[index];
+      if (comment.start >= end) break;
+      header += source.slice(cursor, comment.start) + " ";
+      cursor = comment.end;
+    }
+    header += source.slice(cursor, end);
+    const modifierHeader = /^\s*(?:(?:export|default|abstract|declare)\s+)*class\b/u.exec(header)?.[0] ?? "";
+    if (/\babstract\s+declare\b/u.test(modifierHeader)) return "The declare modifier must precede the abstract modifier";
+  }
   if (node.type === "ForStatement" && oxcUsingDeclaration(node.init) &&
     node.init.declarations.some((declaration) => !declaration.init)) {
     return "A using declaration requires an initializer";
@@ -239,11 +303,11 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     [ts.SyntaxKind.IndexSignature, "index"],
   ]);
   const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
-  const pending = [[sourceFile, nativeDeclarationFile(filename)]];
+  const pending = [[sourceFile, nativeDeclarationFile(filename), extname(filename) !== ".cts"]];
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const [node, enclosingAmbient] = pending.pop();
+    const [node, enclosingAmbient, enclosingAwait] = pending.pop();
     const declared = node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
     // Oxc's decorated-class path enters the declaration's ambient context only
     // when the decorators come before `export`. Preserve its admission boundary.
@@ -253,8 +317,12 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     const entersAmbient = declared && (!decoratedClass || firstModifier.kind === ts.SyntaxKind.Decorator &&
       node.modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword));
     const ambient = enclosingAmbient || entersAmbient;
+    // Oxc enters +Await in static blocks, even in a .cts source.
+    const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
+      : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
-      typeScriptVariableGrammar(ts, sourceFile, node, ambient);
+      typeScriptDeclarationGrammar(ts, sourceFile, node, ambient) ??
+      typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");
@@ -290,7 +358,8 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Decorator expressions are parsed before this declaration enters its
     // own ambient scope. A surrounding ambient scope still applies.
     ts.forEachChild(node, (child) => {
-      pending.push([child, ts.isDecorator(child) ? enclosingAmbient : ambient]);
+      const decorator = ts.isDecorator(child);
+      pending.push([child, decorator ? enclosingAmbient : ambient, decorator ? enclosingAwait : awaitAllowed]);
     });
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
@@ -311,17 +380,19 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     ["TSIndexSignature", "index"],
   ]);
   const range = (node) => node ? [node.start, node.end] : null;
-  const pending = [[parsed.program, nativeDeclarationFile(filename)]];
+  const pending = [[parsed.program, nativeDeclarationFile(filename), extname(filename) !== ".cts"]];
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const [node, enclosingAmbient, parent] = pending.pop();
+    const [node, enclosingAmbient, enclosingAwait, parent] = pending.pop();
     const leadingDecorator = node.type === "ClassDeclaration" ? node.decorators?.[0] : undefined;
     const decoratorsBeforeExport = parent?.type === "ExportNamedDeclaration" &&
       leadingDecorator?.start < parent.start;
     const entersAmbient = node.declare === true && (!leadingDecorator || decoratorsBeforeExport);
     const ambient = enclosingAmbient || entersAmbient;
-    const error = oxcNativeGrammar(node, source, ambient);
+    const awaitAllowed = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type) ? node.async
+      : node.type === "TSModuleDeclaration" ? false : node.type === "StaticBlock" ? true : enclosingAwait;
+    const error = oxcNativeGrammar(node, source, parsed.comments, ambient, awaitAllowed);
     if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
       for (const [index, member] of node.body.body.entries()) {
@@ -350,10 +421,12 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
       const value = node[key];
       if (Array.isArray(value)) {
         for (const child of value) if (child) {
-          pending.push([child, child.type === "Decorator" ? enclosingAmbient : ambient, node]);
+          const decorator = child.type === "Decorator";
+          pending.push([child, decorator ? enclosingAmbient : ambient, decorator ? enclosingAwait : awaitAllowed, node]);
         }
       } else if (value) {
-        pending.push([value, value.type === "Decorator" ? enclosingAmbient : ambient, node]);
+        const decorator = value.type === "Decorator";
+        pending.push([value, decorator ? enclosingAmbient : ambient, decorator ? enclosingAwait : awaitAllowed, node]);
       }
     }
   }
