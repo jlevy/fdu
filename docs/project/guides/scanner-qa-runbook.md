@@ -225,6 +225,45 @@ target class in the same capture.
 These witness counts describe authored source facts.
 Resolved cross-file graph edges have their own evidence requirement.
 
+### Captured Python Import Roots
+
+Use the captured module comparison when changing path selection, inventory coverage or
+relative import handling.
+Stage the pinned originals with `qualify_captured_python_module_inventory.py stage`,
+then run the same retained Python reader with
+`FDU_RETAINED_PYTHON_FORMAT=import-modules`. Supply the capture-relative import root and
+metadata-entry count from the stage manifest through `FDU_RETAINED_PYTHON_IMPORT_ROOT`
+and `FDU_RETAINED_PYTHON_METADATA_ENTRIES`. The hosted workflow records the full
+invocation.
+
+The manifest keeps all tracked files and directories below the root, including
+directories that contain only non-Python data.
+Source bytes for regular Python files stay exact.
+Regular non-Python placeholders supply names and kinds for this metadata test.
+The module runner writes each captured path and kind, then every source file’s direct
+imported-base lookups, and a terminal count.
+The qualifier checks staged inventory closure and regenerates the original lookup
+requests with CPython.
+It uses the pinned interpreter’s source file finder to check each choice without
+executing imports.
+
+| Original import root | Metadata entries | Python files | Lookups | Source here | External |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 8 | 4 | 39 | 1 | 38 |
+| Metabrowser source | 654 | 269 | 213 | 24 | 189 |
+
+Relative imports in this slice require ASCII Python identifier spellings for the package
+directory components inferred from the capture.
+Written Unicode module names retain their independently qualified parser spellings.
+
+A complete `pkg/__init__.py` takes precedence over a sibling `pkg.py`. A namespace
+directory can contribute a package path even when it contains only data.
+A matched symlink or compiled-loader file at a candidate location gives an explicit
+refusal. A narrowed or stale root and a metadata-entry budget below the actual count
+refuse the whole result.
+These comparisons establish module choices.
+Joining them to retained class declarations and qualifying cycles remain separate.
+
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
 File and total declaration limits equal each pinned cohort’s counts.

@@ -42,6 +42,7 @@ on:
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
+      - explorations/code-structure/*qualify_captured_python_module_inventory.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
@@ -476,6 +477,7 @@ jobs:
           export PYTHON312
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
           "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_inventory.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -515,6 +517,44 @@ jobs:
               .import_facts.counts.direct_imports == ({fdu:44,metabrowser:213}[$cohort])' \
               "$work/results/retained-python-$cohort.json"
           done
+          module_qa=explorations/code-structure/qualify_captured_python_module_inventory.py
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            captured="$work/module-root-$cohort"
+            manifest="$work/results/python-module-$cohort-manifest.json"
+            raw="$work/results/python-module-$cohort-capture.jsonl"
+            result="$work/results/python-module-$cohort-qualification.json"
+            "$PYTHON312" -I -B "$module_qa" stage --cohort "$cohort" --repo "$repo" \
+              --capture-root "$captured" --manifest "$manifest"
+            export FDU_VERIFIED_SOURCE_ROOT="$captured"
+            export FDU_RETAINED_PYTHON_IMPORT_ROOT="$(jq -er .import_root "$manifest")"
+            export FDU_RETAINED_PYTHON_METADATA_ENTRIES="$(jq -er .counts.metadata_entries "$manifest")"
+            export FDU_RETAINED_PYTHON_FILES="$(jq -er .counts.python_files "$manifest")"
+            export FDU_RETAINED_PYTHON_BYTES=8388608 FDU_RETAINED_PYTHON_DECLARATIONS=6000
+            export FDU_RETAINED_PYTHON_FORMAT=import-modules FDU_VERIFIED_SOURCE_OUTPUT="$raw"
+            test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+            "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --cohort "$cohort" --repo "$repo" \
+              --capture-root "$captured" --manifest "$manifest" --runner-output "$raw" --output "$result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:39,metabrowser:213}[$cohort]) and
+              .outcomes.source == ({fdu:1,metabrowser:24}[$cohort]) and
+              .outcomes.external == ({fdu:38,metabrowser:189}[$cohort])' "$result"
+            if [[ "$cohort" == fdu ]]; then
+              refused="$work/refused-python-module-capture.jsonl"
+              if FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 FDU_VERIFIED_SOURCE_OUTPUT="$refused" \
+                "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-module.log" 2>&1; then
+                echo "the undersized Python metadata budget unexpectedly passed" >&2
+                exit 1
+              fi
+              test ! -e "$refused"
+              grep -Fq 'Python import root exceeds metadata entry limit' "$work/refused-python-module.log"
+            fi
+          done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -522,5 +562,6 @@ jobs:
           name: native-frontend-corpora
           path: |
             ${{ runner.temp }}/fdu-native-frontend/results/*.json
+            ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
