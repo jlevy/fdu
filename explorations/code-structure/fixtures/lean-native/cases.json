@@ -1,5 +1,4 @@
 {
-  "status": "prepared_native_not_run",
   "expectations": "handwritten_original_byte_name_and_command_spans",
   "lean_version": "4.36.0",
   "lean_commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
@@ -71,5 +70,33 @@
       ]
     }
   ],
-  "scope": "Built-in fixtures and Mathlib header syntax only; full Mathlib still requires v4.37.0-rc1"
+  "release_name_columns": [
+    "kind",
+    "name",
+    "name_span"
+  ],
+  "release_cases": [
+    {
+      "file": "Init/Data/Fin/Log2.lean",
+      "bytes": 776,
+      "blob": "b648d98604d7b870e55b9a44049c81fc3d882130",
+      "sha256": "bff592b9810663348dc5f62e10382c389a826c05a298187799a9ae03eee822d4",
+      "names": [
+        ["definition", "Fin.log2", [671, 679]]
+      ]
+    },
+    {
+      "file": "Init/Data/Int/ToString.lean",
+      "bytes": 731,
+      "blob": "806d37da5fa55c97bc9859d8ad536ab76479a71e",
+      "sha256": "94d0b3e53003cdbc70c095f25b9ce461cffdeabf4a61ed70b13c1c7b22eb7122",
+      "names": [
+        ["namespace", "Int", [312, 315]],
+        ["theorem", "repr_eq_ite", [332, 343]],
+        ["theorem", "repr_eq_if", [532, 542]],
+        ["theorem", "toString_eq_repr", [664, 680]]
+      ]
+    }
+  ],
+  "scope": "Built-in fixtures, Mathlib header syntax and name spans in pinned Lean release sources; full Mathlib still requires v4.37.0-rc1"
 }
