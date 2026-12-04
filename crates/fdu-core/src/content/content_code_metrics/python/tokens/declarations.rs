@@ -1,6 +1,6 @@
 //! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
 //!
-//! Only plain named classes and functions with distinct simple-name parameters are
+//! Only plain named classes and functions with distinct ASCII simple-name parameters are
 //! recognized. Decorator attachment, bases, annotations, defaults and type parameters
 //! are outside this proof. Unsupported headers stop it; this is not a public scanner,
 //! a grammar validator, an analyzer registration, or an accuracy qualification.
@@ -82,7 +82,8 @@ impl Header {
                 self.phase = Phase::Parameter;
             }
             (Phase::Parameter, Kind::Name(Some(name)))
-                if !keyword(name)
+                if name.is_ascii()
+                    && !keyword(name)
                     && !self.parameters.iter().any(|prior| prior.as_str() == *name) =>
             {
                 self.parameters.push((*name).to_owned());

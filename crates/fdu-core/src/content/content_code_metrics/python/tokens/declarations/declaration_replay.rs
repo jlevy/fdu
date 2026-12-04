@@ -69,6 +69,7 @@ fn declarations_match_native_spans_and_lexical_parents_at_every_split() {
         ("scope", include_bytes!("../../../../../../../../explorations/code-structure/fixtures/expectations/python.py").as_slice()),
         ("hazards", include_bytes!("../../../../../../../../explorations/code-structure/fixtures/expectations/python-hazards.py").as_slice()),
         ("layout", include_bytes!("../../../../../../tests/fixtures/python-layout.py").as_slice()),
+        ("identifiers", include_bytes!("../../../../../../tests/fixtures/python-declaration-identifiers.py").as_slice()),
     ];
     for (case, source) in cases {
         let wanted = expected(case);
@@ -130,6 +131,7 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
     for source in [
         "def bad(x: int): pass\nclass After: pass\n",
         "class Bad(Base): pass\nclass After: pass\n",
+        "def bad(f, 𝒇): pass\nclass After: pass\n",
         "def bad(x, x): pass\nclass After: pass\n",
         "def bad(1): pass\nclass After: pass\n",
         "def bad: pass\nclass After: pass\n",

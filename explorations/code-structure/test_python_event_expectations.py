@@ -7,6 +7,7 @@ import codecs
 import io
 import sys
 import tokenize
+import unicodedata
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -189,12 +190,18 @@ def native_declarations(
             # AST columns are already UTF-8 bytes; tokenizer columns are characters.
             start = line_starts[node.lineno - 1] + node.col_offset
             end = line_starts[node.end_lineno - 1] + node.end_col_offset
-            header = [event for event, offset in native if start <= offset < end]
-            name = next(
+            header = [
                 event
-                for event in header[1:]
-                if event.type == tokenize.NAME and event.string == node.name
+                for event, offset in native
+                if start <= offset < end and event.type not in LAYOUT_TYPES
+            ]
+            keyword_index = int(isinstance(node, ast.AsyncFunctionDef))
+            assert header[keyword_index].string == (
+                "class" if isinstance(node, ast.ClassDef) else "def"
             )
+            name = header[keyword_index + 1]
+            assert name.type == tokenize.NAME
+            assert unicodedata.normalize("NFKC", name.string) == node.name
             groups = 0
             for event in header:
                 if event.type != tokenize.OP:
@@ -207,7 +214,7 @@ def native_declarations(
                     result.append(
                         (
                             kinds[type(node)],
-                            node.name,
+                            name.string,
                             parent,
                             start,
                             end,
@@ -300,6 +307,7 @@ class PythonEventExpectations(unittest.TestCase):
     def test_declaration_proof_matches_native_source_spans_and_parents(self):
         cases = {
             "hazards": HAZARDS,
+            "identifiers": BOUNDARY_SOURCE.with_name("python-declaration-identifiers.py"),
             "layout": LAYOUT_SOURCE,
             "real": SCANNER_TOKEN_SOURCE.with_name("python-scanner-fdu-rollup.py"),
             "scope": HAZARDS.with_name("python.py"),
