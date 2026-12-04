@@ -2,22 +2,24 @@
 
 use std::env;
 use std::io::{self, BufWriter, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::Index;
 use crate::content::content_python_declarations::{
-    PythonAdmissionLimits, PythonClassBase, PythonDeclaration, PythonDeclarationKind,
-    PythonImportBase, PythonImportFacts, PythonProducer,
+    ImportBaseBinding, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
+    PythonDeclarationKind, PythonImportBase, PythonImportFacts, PythonPreparation, PythonProducer,
 };
-use crate::content::{AnalysisApplyOutcome, AnalyzerId, ContentIndex};
+use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
+use super::retained_python_modules::{CapturedModuleRoot, ModuleChoice, parse_import_root};
 use super::retained_python_tests::PRODUCER;
 use super::verified_parser_client::{
     MAX_FACTS, REQUEST_BYTES, WorkerProjection, observe_retained_python, retained_worker_from,
 };
-use super::verified_source_replay::{Corpus, required_path, scan_corpus};
+use super::verified_source_replay::{Corpus, required_path, scan_corpus, source_name};
 
 type Row<'a> = (&'static str, &'a str, Option<u32>, u32, u32, u32, u32, u32);
 
@@ -59,18 +61,119 @@ fn write_line(output: &mut dyn io::Write, record: &impl Serialize) -> io::Result
     output.write_all(b"\n")
 }
 
+struct ModuleRequest {
+    root: PathBuf,
+    metadata_entries: usize,
+}
+
+impl ModuleRequest {
+    fn from_env() -> io::Result<Self> {
+        let text = env::var("FDU_RETAINED_PYTHON_IMPORT_ROOT").map_err(io::Error::other)?;
+        Ok(Self {
+            root: parse_import_root(&text)?,
+            metadata_entries: positive_limit("FDU_RETAINED_PYTHON_METADATA_ENTRIES")?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct ObservedImport<'a> {
+    class_start: u32,
+    base_ordinal: u32,
+    level: u32,
+    requested_module: Option<&'a str>,
+    #[serde(flatten)]
+    choice: ModuleChoice,
+}
+
+#[derive(Serialize)]
+struct ImportModuleRow<'a> {
+    record: &'static str,
+    file: &'a str,
+    lookups: Vec<ObservedImport<'a>>,
+}
+
+fn write_import_modules(
+    index: &Index,
+    prepared: &PythonPreparation,
+    candidates: &[(String, AnalysisCandidate)],
+    request: &ModuleRequest,
+    worker_starts: usize,
+    output: &mut dyn io::Write,
+) -> io::Result<()> {
+    let resolver = CapturedModuleRoot::new(index, &request.root, request.metadata_entries)?;
+    let metadata = resolver.metadata();
+    let metadata_entries = metadata.len();
+    for row in metadata {
+        write_line(output, &row?)?;
+    }
+    let mut lookup_count = 0_usize;
+    let content = index.content().ok_or_else(|| io::Error::other("content disappeared"))?;
+    for (file, candidate) in candidates {
+        let retained =
+            content.python_file(&candidate.relative_path, prepared).map_err(|reason| {
+                io::Error::other(format!("{file}: no retained result: {reason:?}"))
+            })?;
+        let facts =
+            retained.import_facts().ok_or_else(|| io::Error::other("import facts missing"))?;
+        let mut lookups = Vec::new();
+        for base in &facts.bases {
+            let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
+                continue;
+            };
+            let requested_module = module.as_deref();
+            let choice = resolver.resolve(&candidate.relative_path, *level, requested_module)?;
+            lookups.push(ObservedImport {
+                class_start: base.class_start,
+                base_ordinal: base.base_ordinal,
+                level: *level,
+                requested_module,
+                choice,
+            });
+        }
+        lookup_count = lookup_count
+            .checked_add(lookups.len())
+            .ok_or_else(|| io::Error::other("Python lookup count overflow"))?;
+        write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+    }
+    write_line(
+        output,
+        &serde_json::json!({
+            "record": "summary",
+            "import_root": source_name(&request.root)?,
+            "metadata_entries": metadata_entries,
+            "files": candidates.len(),
+            "lookups": lookup_count,
+            "worker_starts": worker_starts,
+            "metrics_preserved": true,
+        }),
+    )
+}
+
 #[test]
 #[ignore = "requires original Python corpus, trusted worker, explicit caps, and fresh output"]
 fn retained_python_corpus() -> io::Result<()> {
     let root = required_path("FDU_VERIFIED_SOURCE_ROOT")?;
     let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
-    let (projection, producer) = match env::var("FDU_RETAINED_PYTHON_FORMAT").as_deref() {
+    let format = env::var("FDU_RETAINED_PYTHON_FORMAT");
+    let module_request = if format.as_deref() == Ok("import-modules") {
+        Some(ModuleRequest::from_env()?)
+    } else {
+        None
+    };
+    let (projection, producer) = match format.as_deref() {
         Ok("graph-jsonl") => (WorkerProjection::ClassGraph, GRAPH_PRODUCER),
-        Ok("import-facts") => (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER),
+        Ok("import-facts" | "import-modules") => {
+            (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER)
+        }
         Ok("capture") | Err(env::VarError::NotPresent) => {
             (WorkerProjection::Declarations, PRODUCER)
         }
-        _ => return Err(io::Error::other("expected capture, graph-jsonl, or import-facts")),
+        _ => {
+            return Err(io::Error::other(
+                "expected capture, graph-jsonl, import-facts, or import-modules",
+            ));
+        }
     };
     let limits = PythonAdmissionLimits {
         source_bytes: REQUEST_BYTES,
@@ -79,7 +182,13 @@ fn retained_python_corpus() -> io::Result<()> {
         retained_files: positive_limit("FDU_RETAINED_PYTHON_FILES")?,
         retained_declarations: positive_limit("FDU_RETAINED_PYTHON_DECLARATIONS")?,
     };
-    let Corpus { mut index, candidates } = scan_corpus(&root, &["py"])?;
+    let Corpus { mut index, mut candidates } = scan_corpus(&root, &["py"])?;
+    if let Some(request) = &module_request {
+        candidates.retain(|(_, candidate)| candidate.relative_path.starts_with(&request.root));
+        if candidates.is_empty() {
+            return Err(io::Error::other("Python import root contains no selected source files"));
+        }
+    }
     let prepared = index.prepare_python_declarations(producer, limits);
     let mut worker = retained_worker_from("FDU_VERIFIED_PYTHON_PROBE", projection)?;
     let imports = matches!(projection, WorkerProjection::ImportGraph);
@@ -106,9 +215,7 @@ fn retained_python_corpus() -> io::Result<()> {
     if worker.starts() != 1 {
         return Err(io::Error::other("corpus worker did not remain in one process"));
     }
-    let mut join = RetainedPythonReportJoin::new(index)?;
-    let (files, declarations, retained_bytes) = join
-        .index()
+    let (files, declarations, retained_bytes) = index
         .content()
         .and_then(ContentIndex::python_usage)
         .ok_or_else(|| io::Error::other("producer store disappeared"))?;
@@ -118,9 +225,19 @@ fn retained_python_corpus() -> io::Result<()> {
     let parent = destination.parent().filter(|path| !path.as_os_str().is_empty());
     let mut temporary = tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))?;
     let mut output = BufWriter::new(temporary.as_file_mut());
-    if matches!(projection, WorkerProjection::ClassGraph) {
-        join.write_class_graph(&prepared, &mut output)?;
+    if let Some(request) = module_request {
+        write_import_modules(
+            &index,
+            &prepared,
+            &candidates,
+            &request,
+            worker.starts(),
+            &mut output,
+        )?;
+    } else if matches!(projection, WorkerProjection::ClassGraph) {
+        RetainedPythonReportJoin::new(index)?.write_class_graph(&prepared, &mut output)?;
     } else {
+        let mut join = RetainedPythonReportJoin::new(index)?;
         for (file, candidate) in &candidates {
             let file_key = join.take_file_key(&candidate.relative_path)?;
             let content =

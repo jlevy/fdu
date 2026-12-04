@@ -8,6 +8,8 @@ use super::*;
 
 #[cfg(any(unix, windows))]
 mod retained_python_corpus;
+#[cfg(any(unix, windows))]
+mod retained_python_modules;
 mod retained_python_tests;
 mod verified_parser_client;
 mod verified_source_replay;

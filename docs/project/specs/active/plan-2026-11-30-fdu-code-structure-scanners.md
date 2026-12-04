@@ -2092,11 +2092,16 @@ Retained byte accounting covers the related rows and owned strings.
 This private handoff is tracked in `fdu-kd6y`.
 
 The cross-file link experiment takes one explicit relative import root in the same
-capture under `fdu-j2d2`. The lookup uses that root’s complete metadata so that a
-missing parser result for a package initializer cannot turn the sibling module into a
-target. Refused, capped, stale or unavailable source facts have their own outcome.
-A resolved edge requires an eligible class anchored by a report-joined file node under
-the same producer preparation.
+capture under `fdu-j2d2`. Module choice reads the complete retained metadata beneath
+that root. This preserves package precedence when parser facts for an initializer are
+unavailable. Directories containing only data can still supply namespace paths.
+The private comparison under `fdu-gijs` checks the captured index inventory against a
+pinned Git manifest and compares each module choice with CPython’s source file finder.
+[Captured Python import-root QA](../../guides/scanner-qa-runbook.md#captured-python-import-roots)
+
+A resolved edge also requires an eligible class anchored by a report-joined file node
+under the same producer preparation.
+Refused, capped, stale or unavailable target facts need explicit outcomes.
 
 Keep re-exports and dynamic loaders outside the direct source claim.
 Before counting cross-file targets, qualify import cycles using bounded module
