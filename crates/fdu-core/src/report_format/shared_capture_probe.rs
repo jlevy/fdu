@@ -13,9 +13,21 @@ use crate::content::{AnalysisRequest, AnalysisSet, analyze_index};
 use crate::query::{Bound, Query, Report, Roots, Section, Selection, ViewSpec, report_roots};
 use crate::{Attrs, EntryId, EntryKind, Index, Observation, Op, ScanConfig};
 
-// The allocation is an identity scoped to this test process. Keeping either result
-// alive keeps its identity alive. Production will need a wire token and must measure
-// the cost of retaining analyzer state across output; this proof defines neither.
+// The allocation identifies one preparation within this test process. Both result
+// envelopes keep it alive, including when the preparation has been dropped.
+struct Captured<T> {
+    identity: Arc<()>,
+    value: T,
+}
+
+impl<T> Captured<T> {
+    fn shares_capture<U>(&self, other: &Captured<U>) -> bool {
+        Arc::ptr_eq(&self.identity, &other.identity)
+    }
+}
+
+type FileFacts = BTreeMap<String, (usize, Option<u64>)>;
+
 struct Capture {
     roots: Roots,
     indexes: Vec<Arc<Index>>,
@@ -36,7 +48,7 @@ impl Capture {
         Self { roots, indexes, root_keys, identity: Arc::new(()) }
     }
 
-    fn report(&self, limit: Bound) -> Report {
+    fn report(&self, limit: Bound) -> Captured<Report> {
         let query = Query {
             views: vec![ViewSpec::Files],
             selection: Selection {
@@ -48,11 +60,12 @@ impl Capture {
         };
         let request = crate::test_support::read_of(&self.indexes[0], query);
         let indexes: Vec<_> = self.indexes.iter().map(Arc::as_ref).collect();
-        report_roots(&indexes, &self.roots, &request, UNIX_EPOCH, None)
-            .expect("report reads captured indexes")
+        let report = report_roots(&indexes, &self.roots, &request, UNIX_EPOCH, None)
+            .expect("report reads captured indexes");
+        Captured { identity: Arc::clone(&self.identity), value: report }
     }
 
-    fn graph_files(&self) -> BTreeMap<String, (usize, Option<u64>)> {
+    fn graph_files(&self) -> Captured<FileFacts> {
         let mut facts = BTreeMap::new();
         for (position, index) in self.indexes.iter().enumerate() {
             let mut pending = vec![EntryId::ROOT];
@@ -75,27 +88,36 @@ impl Capture {
                 assert!(facts.insert(key, (position, lines)).is_none(), "duplicate graph key");
             }
         }
-        facts
+        Captured { identity: Arc::clone(&self.identity), value: facts }
     }
 
     fn report_keys(&self, report: &Report) -> BTreeMap<String, usize> {
         let json: Value =
             serde_json::from_str(&render(report, Format::Json, false).expect("report JSON"))
                 .expect("parse report JSON");
-        json["reports"][0]["files"]
-            .as_array()
-            .expect("file rows")
+        let rows = json["reports"][0]["files"].as_array().expect("file rows");
+        let keys: BTreeMap<_, _> = rows
             .iter()
             .map(|row| {
-                let position = row["root"].as_u64().unwrap_or(0) as usize;
-                let (encoding, hex) = if let Some(raw) = row.get("path_raw") {
-                    (raw["encoding"].as_str().unwrap(), raw["hex"].as_str().unwrap().to_owned())
+                let position = if self.roots.is_several() {
+                    usize::try_from(row["root"].as_u64().expect("root position"))
+                        .expect("root position fits usize")
                 } else {
-                    ("utf8", hex_bytes(row["path"].as_str().unwrap().bytes()))
+                    0
+                };
+                let (encoding, hex) = if let Some(raw) = row.get("path_raw") {
+                    (
+                        raw["encoding"].as_str().expect("native path encoding"),
+                        raw["hex"].as_str().expect("native path hex").to_owned(),
+                    )
+                } else {
+                    ("utf8", hex_bytes(row["path"].as_str().expect("display path").bytes()))
                 };
                 (file_key(&self.root_keys[position], encoding, &hex), position)
             })
-            .collect()
+            .collect();
+        assert_eq!(keys.len(), rows.len(), "duplicate report key");
+        keys
     }
 }
 
@@ -137,20 +159,23 @@ fn root_order_and_preview_change_positions_and_rows_without_rekeying_files() {
     });
     let forward = Capture::new(roots.to_vec());
     let reverse = Capture::new(roots.into_iter().rev().collect());
-    let forward_keys = forward.report_keys(&forward.report(Bound::All));
-    let reverse_keys = reverse.report_keys(&reverse.report(Bound::All));
+    let forward_keys = forward.report_keys(&forward.report(Bound::All).value);
+    let reverse_keys = reverse.report_keys(&reverse.report(Bound::All).value);
     assert_eq!(forward_keys.len(), 2);
     assert!(forward_keys.keys().eq(reverse_keys.keys()));
     for capture in [&forward, &reverse] {
-        let all = capture.report_keys(&capture.report(Bound::All));
-        let graph: BTreeMap<_, _> =
-            capture.graph_files().into_iter().map(|(key, (position, _))| (key, position)).collect();
-        assert_eq!(all, graph);
+        let all = capture.report(Bound::All);
         let preview = capture.report(Bound::Limit(1));
-        assert!(matches!(&preview.sections[0], Section::Files { total: 2, .. }));
-        let shown = capture.report_keys(&preview);
+        let graph = capture.graph_files();
+        assert!(graph.shares_capture(&all));
+        assert!(graph.shares_capture(&preview));
+        let positions: BTreeMap<_, _> =
+            graph.value.into_iter().map(|(key, (position, _))| (key, position)).collect();
+        assert_eq!(capture.report_keys(&all.value), positions);
+        assert!(matches!(&preview.value.sections[0], Section::Files { total: 2, .. }));
+        let shown = capture.report_keys(&preview.value);
         assert_eq!(shown.len(), 1);
-        assert!(shown.iter().all(|(key, position)| graph.get(key) == Some(position)));
+        assert!(shown.iter().all(|(key, position)| positions.get(key) == Some(position)));
     }
     assert!(forward_keys.iter().all(|(key, position)| reverse_keys[key] == 1 - position));
     assert!(!Arc::ptr_eq(&forward.identity, &reverse.identity));
@@ -171,20 +196,29 @@ fn hydration_at_the_same_metadata_clock_requires_a_new_capture() {
     assert_eq!(held.clock(), before_clock);
     let after = Capture::new(vec![Arc::clone(&held)]);
     let independent = Capture::new(vec![held]);
-    assert!(!Arc::ptr_eq(&before.identity, &after.identity));
-    assert!(!Arc::ptr_eq(&after.identity, &independent.identity));
     assert!(Arc::ptr_eq(&after.indexes[0], &independent.indexes[0]));
     let before_report = before.report(Bound::All);
     let after_report = after.report(Bound::All);
-    assert_eq!(before_report.requested_analysis, after_report.requested_analysis);
-    assert_eq!(before.report_keys(&before_report), after.report_keys(&after_report));
-    assert_eq!(before.graph_files().into_values().collect::<Vec<_>>(), [(0, None)]);
-    assert_eq!(after.graph_files().into_values().collect::<Vec<_>>(), [(0, Some(2))]);
-    assert_eq!(after.graph_files(), independent.graph_files());
-    let Section::Files { rows, .. } = &after_report.sections[0] else {
-        panic!("expected file rows");
+    assert_eq!(before_report.value.requested_analysis, after_report.value.requested_analysis);
+    assert_eq!(before.report_keys(&before_report.value), after.report_keys(&after_report.value));
+    let before_graph = before.graph_files();
+    let after_graph = after.graph_files();
+    let independent_graph = independent.graph_files();
+    drop((before, after, independent));
+    assert!(before_report.shares_capture(&before_graph));
+    assert!(after_report.shares_capture(&after_graph));
+    assert!(!before_report.shares_capture(&after_graph));
+    assert!(!after_report.shares_capture(&independent_graph));
+    assert_eq!(after_graph.value, independent_graph.value);
+    assert_eq!(before_graph.value.into_values().collect::<Vec<_>>(), [(0, None)]);
+    assert_eq!(after_graph.value.into_values().collect::<Vec<_>>(), [(0, Some(2))]);
+    let (Section::Files { rows: earlier, .. }, Section::Files { rows: later, .. }) =
+        (&before_report.value.sections[0], &after_report.value.sections[0])
+    else {
+        panic!("expected file rows in both reports");
     };
-    let metrics = &rows[0].metrics().expect("hydrated report measure").all;
+    assert_eq!(earlier[0].metrics().and_then(|row| row.all.metric("physical_lines")), None);
+    let metrics = &later[0].metrics().expect("hydrated report measure").all;
     assert_eq!(metrics.metric("physical_lines"), Some(2));
 }
 
@@ -219,7 +253,7 @@ fn report_raw_paths_disambiguate_colliding_native_names() {
     ));
     index.set_initial_freshness(false);
     let capture = Capture::new(vec![Arc::new(index)]);
-    let join = capture.report_keys(&capture.report(Bound::All));
+    let join = capture.report_keys(&capture.report(Bound::All).value);
     assert!(join.keys().map(String::as_str).eq(expected.iter().copied()));
-    assert!(capture.graph_files().keys().eq(join.keys()));
+    assert!(capture.graph_files().value.keys().eq(join.keys()));
 }
