@@ -5,7 +5,7 @@ title: Qualify scanner performance against code-only and native frontend baselin
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -19,7 +19,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-03T18:41:24.701Z
-updated_at: 2026-12-04T20:59:50.375Z
+updated_at: 2026-12-04T21:19:07.039Z
 started_at: 2026-12-04T20:59:50.374Z
 ---
 Measure each language on the same pinned bytes and projected work. Compare FDU lexer and scanner stage CPU, throughput, allocations, memory and storage to code-only and a comparable native frontend. Use the standard paired FDU performance loop, register comparable measurements and margins first, and publish positive, negative and inconclusive evidence. Keep the +3% unrequested-path gate separate from provisional 2x cold code-only CPU and the comparable-frontend screen. Report warm-cache reuse, edit and rewrite costs, and protective limits. Start with Python and extend as each scanner becomes runnable.
+
+## Notes
+
+PR #374 (e3abbb66) extends the guided parity stack with the reusable per-language benchmark matrix, hosted Lean header smoke, and adapter and graph-validator timing commands. Python, JavaScript, TypeScript and Rust pilots completed on the pinned original cohorts with exact output checks. Lean native replay and whole-worktree checks are pending hosted CI. Baseline FDU 0.7.0 summary and code CLI runs on three frozen cohorts and structural vs graph integrity validation on the retained JS output are recorded separately. The public graph end-to-end, warm-cache/edit behavior, and controlled non-regression gates remain open. Keep each run’s identity, resource scope and raw pairs with the performance evidence.
