@@ -1,6 +1,6 @@
 //! All authored class expressions, with names and containment kept distinct from binding.
 
-use std::{collections::HashMap, ffi::OsStr, io, path::Path};
+use std::{collections::HashMap, io, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -9,10 +9,10 @@ use oxc_ast::ast::{
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 use serde::Serialize;
 
-use super::parse_as;
+use super::admission;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Name {
@@ -131,13 +131,8 @@ impl<'source> Visit<'source> for Collector {
 }
 
 pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
-    let source_type = match path.extension().and_then(OsStr::to_str) {
-        Some("cjs") => SourceType::jsx().with_script(true),
-        Some("js" | "jsx" | "mjs") => SourceType::jsx().with_module(true),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source")),
-    };
     let allocator = Allocator::default();
-    let program = parse_as(&allocator, source, source_type)?;
+    let program = admission::parse(&allocator, source, path)?;
     let mut collector = Collector::default();
     collector.visit_program(&program);
     debug_assert!(collector.owners.is_empty() && collector.bindings.is_empty());
