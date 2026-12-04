@@ -16,7 +16,9 @@ use crate::content::content_python_declarations::{
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
-use super::retained_python_module_cycles::{CycleCoverage, CycleGraphBuilder, CycleLimits};
+use super::retained_python_module_cycles::{
+    CycleCoverage, CycleGraph, CycleGraphBuilder, CycleLimits,
+};
 use super::retained_python_modules::{
     CapturedModuleRoot, ModuleChoice, ModuleOutcome, parse_import_root,
 };
@@ -188,6 +190,12 @@ struct PrerequisiteSourceRow<'row, 'facts> {
     lookups: Vec<PrerequisiteLookup<'row, 'facts>>,
 }
 
+#[derive(Serialize)]
+struct CycleRow {
+    record: &'static str,
+    graph: CycleGraph,
+}
+
 fn written_module_lookups<'a>(
     resolver: &CapturedModuleRoot<'_>,
     importer: &Path,
@@ -344,13 +352,7 @@ fn write_import_modules(
             .ok_or_else(|| io::Error::other("Python lookup count overflow"))?;
     }
     if let Some(cycles) = cycles {
-        let graph = cycles.finish()?;
-        #[derive(Serialize)]
-        struct CycleRow<T> {
-            record: &'static str,
-            graph: T,
-        }
-        write_line(output, &CycleRow { record: "cycles", graph })?;
+        write_line(output, &CycleRow { record: "cycles", graph: cycles.finish()? })?;
     }
     write_line(
         output,
