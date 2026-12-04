@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "source_manifest_sha256": "0a75490967dc57227a9b5e156c0b4f06a0702229ad4684a5cefb252eb62b74e1",
+  "source_commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+  "caller_attested_fdu_build_commit": "471683f1ee5d1e7e94e3e10373e838118b5b411b",
+  "python": "3.12.3",
+  "files": 508,
+  "bytes": 7043301,
+  "qualified_imports": 2782,
+  "host": {
+    "os": "Linux",
+    "arch": "x86_64",
+    "release": "7.0.0-1020-azure"
+  },
+  "cache_regime": "warm command replay after a whole-corpus output check",
+  "largest_child_peak_rss_bytes": 1665970176,
+  "sha256": {
+    "lean": "db7f559d05795e7af52e42bc966c90240a39dcb9712161c54c97afa546e20c00",
+    "adapter": "7a3b26c7e59522e867302655e38161dc53b71802af46dda48b67b702c200efd7",
+    "fdu": "024371821d48c2ddbf6caa602cbd191ee35b2fe7ec2f92e1c2e956b6e963a0a7",
+    "benchmark": "054e5e621c925ad3804171246d21485c0b2efde2cc1a44ede365c7be89b70de2",
+    "oracle": "57ade03f3654d14b81bb95c8cd6d315af78e024a27eb596804b25cbc462ebc24"
+  },
+  "cpu_scope": "Python driver and child processes within each timed arm",
+  "scope": "Warm command replay with identical header facts. The FDU classifier consumes full files with one observing sink and writes rows for the driver to read. Lean loads its adapter, parses the header prefix, and serializes header tree JSON to a pipe. Native normalization and parity checks run outside paired timing. No imported modules, body elaboration, or parser-only speed claim.",
+  "pairs": [
+    {
+      "order": [
+        "fdu",
+        "lean"
+      ],
+      "fdu": {
+        "wall_ns": 118059810,
+        "user_cpu_ns": 115151000,
+        "system_cpu_ns": 3099000,
+        "serialized_bytes": 149896
+      },
+      "lean": {
+        "wall_ns": 913664091,
+        "user_cpu_ns": 655277000,
+        "system_cpu_ns": 280963000,
+        "serialized_bytes": 1428136
+      }
+    },
+    {
+      "order": [
+        "lean",
+        "fdu"
+      ],
+      "lean": {
+        "wall_ns": 927229744,
+        "user_cpu_ns": 666341000,
+        "system_cpu_ns": 285184000,
+        "serialized_bytes": 1428136
+      },
+      "fdu": {
+        "wall_ns": 114451873,
+        "user_cpu_ns": 107622000,
+        "system_cpu_ns": 6999000,
+        "serialized_bytes": 149896
+      }
+    }
+  ],
+  "hosted_provenance": {
+    "run_id": 47428556161,
+    "artifact_id": 15893710731,
+    "artifact_sha256": "f1beb17d668fd26c111f854b474ec7fefb0f73f03ef154bafc889761e495ba3d",
+    "receipt_sha256": "fe378975de7194f9863f40773b818caae122bc8937ab816c1b0bcccfe980062b",
+    "fdu_run_head": "ec2f0e4b2f1c590d4cd108c7c03c256d0b9fbd05",
+    "built_commit": "471683f1ee5d1e7e94e3e10373e838118b5b411b",
+    "files": 508,
+    "imports": 2782,
+    "medians_ms": {
+      "fdu": 116.2558415,
+      "lean": 920.4469175
+    }
+  }
+}
