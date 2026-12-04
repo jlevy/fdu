@@ -241,7 +241,16 @@ def compare_header(native: dict, scan: dict, source: bytes) -> dict:
     require(scan["complete"] == (stop is None), f"Inconsistent scanner completion: {name}")
     position = size if stop is None else stop[0]
     require(0 <= position <= size, f"Invalid scanner stop: {name}: {stop}")
-    result = {"file": name, "bytes": size, "scanner_stop": stop, "observed": len(scan["imports"])}
+    # The header observer commits only at LF or EOF. A stop in trailing trivia can
+    # therefore leave an import on the same physical line unconfirmed.
+    unverified = size if stop is None else source.rfind(b"\n", 0, position) + 1
+    result = {
+        "file": name,
+        "bytes": size,
+        "scanner_stop": stop,
+        "scanner_unverified_from": unverified,
+        "observed": len(scan["imports"]),
+    }
     if native["rejected"]:
         return {**result, "status": "native_rejected"}
     body = native["bodyOffset"]
@@ -256,7 +265,7 @@ def compare_header(native: dict, scan: dict, source: bytes) -> dict:
         require(0 <= command_start <= start < end <= command_end <= position, f"Bad range: {name}")
     missing = sorted(expected - actual)
     false = sorted(actual - expected)
-    unexpected_missing = [row for row in missing if row[3] <= position]
+    unexpected_missing = [row for row in missing if row[3] <= unverified]
     if false or unexpected_missing:
         status = "mismatch"
     elif missing or position < body:
@@ -276,7 +285,49 @@ def compare_header(native: dict, scan: dict, source: bytes) -> dict:
     }
 
 
+def verify_header_comparison() -> None:
+    source = b"import First\nimport Second -- comment\n"
+    first = (7, 12, 0, 12)
+    second = (20, 26, 13, 26)
+    imports = [
+        {
+            "type": "node",
+            "kind": "Lean.Parser.Module.import",
+            "children": [
+                {"type": "atom", "span": [start, start + 6]},
+                {"type": "ident", "span": [a, b], "text": source[a:b].decode()},
+            ],
+        }
+        for a, b, start, _ in (first, second)
+    ]
+    native = {
+        "file": "commented.lean",
+        "bytes": len(source),
+        "rejected": False,
+        "bodyOffset": len(source),
+        "header": {"type": "node", "children": imports},
+    }
+    scan = {
+        "bytes": len(source),
+        "complete": False,
+        "stop": (source.index(b"--"), "UnsupportedCommand"),
+        "imports": [first],
+    }
+    partial = compare_header(native, scan, source)
+    require(partial["status"] == "partial_header", "Mistook pending line for a complete import")
+    require(partial["missing"] == [second], "Lost the pending import from the denominator")
+    earlier = compare_header(native, {**scan, "imports": []}, source)
+    require(earlier["status"] == "mismatch", "Missed an omission on a confirmed line")
+    shifted = compare_header(native, {**scan, "imports": [(8, 12, 0, 12)]}, source)
+    require(shifted["status"] == "mismatch", "Accepted an incorrect import span")
+
+
 def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
+    work.mkdir(parents=True, exist_ok=True)
+    replay = work / "lean-corpus-scanner.tsv"
+    report = work / "lean-corpus-report.json"
+    replay.unlink(missing_ok=True)
+    report.unlink(missing_ok=True)
     root = release_source_root(lean)
     names = sorted(path.relative_to(root).as_posix() for path in (root / CORPUS).rglob("*.lean"))
     sources = {name: (root / name).read_bytes() for name in names}
@@ -286,11 +337,8 @@ def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
     for name, source in sources.items():
         digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(source).digest())
     require(digest.hexdigest() == CORPUS_DIGEST, "Pinned Init/Data source bytes changed")
-    work.mkdir(parents=True, exist_ok=True)
     manifest = work / "lean-corpus-manifest.txt"
     manifest.write_text("\n".join(names) + "\n", encoding="utf-8")
-    replay = work / "lean-corpus-scanner.tsv"
-    replay.unlink(missing_ok=True)
     env = {
         **os.environ,
         "FDU_LEAN_CORPUS_ROOT": str(root),
@@ -347,7 +395,6 @@ def verify_header_corpus(lean: Path, work: Path, source_commit: str) -> None:
         "missing": sum(len(row.get("missing", [])) for row in results),
         "false": sum(len(row.get("false", [])) for row in results),
     }
-    report = work / "lean-corpus-report.json"
     report.write_text(
         json.dumps({"summary": summary, "files": results}, indent=2) + "\n", encoding="utf-8"
     )
@@ -372,6 +419,7 @@ def main() -> None:
         help="Also compare original Init/Data headers and save the full report here",
     )
     args = parser.parse_args()
+    verify_header_comparison()
     if args.corpus_work_dir is not None and args.lean is None:
         parser.error("--corpus-work-dir requires --lean")
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))

@@ -81,15 +81,23 @@ fixture-only exactness tests.
 
 ### Lean Import Headers
 
-The whole-input replay covers the 508 Lean files under `Init/Data` in Lean 4.36.0,
-totaling 7,043,301 bytes.
-The scanner emitted 1,875 import spans and completed 64 inputs.
-It explicitly stopped in 444 files, including 443 at unsupported commands and one at
-non-ASCII code. All files agreed across three read schedules and matched the
-corresponding empty sink.
-The native corpus job compares import syntax on these same bytes.
-Module bodies can depend on syntax installed by imports and have their own qualification
-scope.
+Lean 4.36.0 parsed all 508 files under `Init/Data`, totaling 7,043,301 bytes, for import
+names and command ranges.
+The scanner matched 1,875 of 2,782 native import spans and emitted no extra spans.
+It reached EOF in 64 header-only inputs, matched the full import header in another 313,
+and had partial header evidence in 131. No native header was rejected.
+All files agreed across three read schedules and matched the corresponding empty sink.
+
+The scanner commits an import at the line ending or EOF. An unsupported trailing comment
+can therefore stop recognition after the import tokens without committing the import.
+The initial comparison flagged this in four files.
+The report records both the diagnostic byte and the start of the unverified line.
+All 907 missing imports remain in the native denominator, including the four on those
+stopped lines. Missing imports on earlier confirmed lines and false spans still fail the
+comparison.
+
+Lean module bodies can depend on syntax installed by imports.
+They have their own qualification scope.
 
 ## Source and Tool Pins
 
