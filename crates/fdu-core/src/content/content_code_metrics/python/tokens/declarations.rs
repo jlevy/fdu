@@ -1,6 +1,7 @@
 //! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
 //!
-//! Recognizes plain named classes and functions with distinct ASCII parameter names.
+//! Recognizes named classes with qualified or bounded generic bases, and named functions
+//! with distinct ASCII parameter names.
 //! Function headers can use qualified annotations with bounded generic arguments and
 //! unions, plus empty-call defaults. Broader header syntax stops the proof. The production
 //! scanner still needs the declaration, decorator, binding and recovery contracts.
@@ -74,7 +75,7 @@ impl NamePath {
     }
 }
 
-const ANNOTATION_DEPTH: usize = 16;
+const TYPE_ARGUMENT_DEPTH: usize = 16;
 
 #[derive(Clone, Copy)]
 enum TypePosition {
@@ -85,15 +86,15 @@ enum TypePosition {
     AfterComma,
 }
 
-/// A token-level subset of annotations: qualified paths, `None`, unions, and
+/// A token-level subset of type expressions: qualified paths, `None`, unions, and
 /// nonempty lists of type arguments with an optional trailing comma.
 #[derive(Clone, Copy)]
-struct Annotation {
+struct TypeExpression {
     position: TypePosition,
     depth: usize,
 }
 
-impl Annotation {
+impl TypeExpression {
     const START: Self = Self { position: TypePosition::Start, depth: 0 };
 
     fn complete(self) -> bool {
@@ -108,7 +109,7 @@ impl Annotation {
             (Start | AfterComma | Member, Kind::Name(Some(name)), _) if !keyword(name) => Path,
             (Path, _, b".") => Member,
             (Path, _, b"[") => {
-                if self.depth == ANNOTATION_DEPTH {
+                if self.depth == TYPE_ARGUMENT_DEPTH {
                     return Err(Stop::GroupingCap);
                 }
                 self.depth += 1;
@@ -129,16 +130,19 @@ impl Annotation {
 #[derive(Clone, Copy)]
 enum Phase {
     Name,
+    ClassTail,
+    ClassBaseStart,
+    ClassBase(TypeExpression),
+    ClassColon,
     Open,
     Parameter,
     AfterParameter,
-    ParameterType(Annotation),
+    ParameterType(TypeExpression),
     Default(NamePath),
     EmptyDefaultCall,
     AfterDefault,
     AfterParameters,
-    ReturnType(Annotation),
-    Colon,
+    ReturnType(TypeExpression),
 }
 
 impl Phase {
@@ -173,7 +177,17 @@ impl Header {
                     return Err(Stop::UnsupportedHeader);
                 }
                 self.name = Some((name.to_owned(), token.span.clone()));
-                if self.kind == DeclarationKind::Class { Phase::Colon } else { Phase::Open }
+                if self.kind == DeclarationKind::Class { Phase::ClassTail } else { Phase::Open }
+            }
+            (Phase::ClassTail, b"(") => Phase::ClassBaseStart,
+            (Phase::ClassBaseStart, b")") => Phase::ClassColon,
+            (Phase::ClassBase(base), b")") if base.complete() => Phase::ClassColon,
+            (Phase::ClassBase(base), b",") if base.complete() => Phase::ClassBaseStart,
+            (Phase::ClassBaseStart, _) => {
+                Phase::ClassBase(Self::accept_base(TypeExpression::START, token, operator)?)
+            }
+            (Phase::ClassBase(base), _) => {
+                Phase::ClassBase(Self::accept_base(base, token, operator)?)
             }
             (Phase::Open, b"(") => Phase::Parameter,
             (Phase::Parameter, b")") => Phase::AfterParameters,
@@ -190,7 +204,7 @@ impl Header {
                 self.parameters.push(name.to_owned());
                 Phase::AfterParameter
             }
-            (Phase::AfterParameter, b":") => Phase::ParameterType(Annotation::START),
+            (Phase::AfterParameter, b":") => Phase::ParameterType(TypeExpression::START),
             (phase, b"=") if phase.parameter_complete() => {
                 self.saw_default = true;
                 Phase::Default(NamePath::Start)
@@ -207,8 +221,10 @@ impl Header {
                 parameter_end(operator)
             }
             (Phase::Default(path), _) => Phase::Default(path.accept(&token.kind)?),
-            (Phase::AfterParameters, b"->") => Phase::ReturnType(Annotation::START),
-            (Phase::Colon | Phase::AfterParameters, b":") => return Ok(true),
+            (Phase::AfterParameters, b"->") => Phase::ReturnType(TypeExpression::START),
+            (Phase::ClassTail | Phase::ClassColon | Phase::AfterParameters, b":") => {
+                return Ok(true);
+            }
             (Phase::ReturnType(annotation), b":") if annotation.complete() => return Ok(true),
             (Phase::ReturnType(annotation), _) => {
                 Phase::ReturnType(annotation.accept(&token.kind, operator)?)
@@ -216,6 +232,19 @@ impl Header {
             _ => return Err(Stop::UnsupportedHeader),
         };
         Ok(false)
+    }
+
+    fn accept_base(
+        base: TypeExpression,
+        token: &Token<'_>,
+        operator: &[u8],
+    ) -> Result<TypeExpression, Stop> {
+        // `None` and unions are allowed within generic arguments. At the outer
+        // base level the supported expression is one qualified path or subscript.
+        if base.depth == 0 && (operator == b"|" || matches!(token.kind, Kind::Name(Some("None")))) {
+            return Err(Stop::UnsupportedHeader);
+        }
+        base.accept(&token.kind, operator)
     }
 }
 

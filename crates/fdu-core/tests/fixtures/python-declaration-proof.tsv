@@ -1,3 +1,8 @@
+class_bases	class	Empty	-	0	19	6	11	14
+class_bases	class	Café	-	22	296	28	33	164
+class_bases	class	Nested	22	169	213	175	181	208
+class_bases	function	read	22	219	296	223	227	267
+class_bases	class	Final	-	299	323	305	310	318
 generics	class	Store	-	0	216	6	11	12
 generics	function	café	0	17	216	21	26	194
 generics	async_function	consume	-	219	306	229	236	289

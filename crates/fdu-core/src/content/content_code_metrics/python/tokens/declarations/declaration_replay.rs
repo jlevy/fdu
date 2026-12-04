@@ -71,6 +71,7 @@ fn declarations_match_native_spans_and_lexical_parents_at_every_split() {
         ("layout", include_bytes!("../../../../../../tests/fixtures/python-layout.py").as_slice()),
         ("identifiers", include_bytes!("../../../../../../tests/fixtures/python-declaration-identifiers.py").as_slice()),
         ("generics", include_bytes!("../../../../../../tests/fixtures/python-declaration-generics.py").as_slice()),
+        ("class_bases", include_bytes!("../../../../../../tests/fixtures/python-declaration-class-bases.py").as_slice()),
     ];
     for (case, source) in cases {
         let wanted = expected(case);
@@ -148,7 +149,6 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
         "def bad(x = Path(1)): pass\nclass After: pass\n",
         "def bad(x = Path(), y): pass\nclass After: pass\n",
         "def bad() -> T | : pass\nclass After: pass\n",
-        "class Bad(Base): pass\nclass After: pass\n",
         "def bad(f, 𝒇): pass\nclass After: pass\n",
         "def bad(x, x): pass\nclass After: pass\n",
         "def bad(1): pass\nclass After: pass\n",
@@ -164,22 +164,56 @@ fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
 }
 
 #[test]
-fn generic_annotation_depth_is_bounded_without_losing_verified_prefixes() {
-    for depth in [ANNOTATION_DEPTH, ANNOTATION_DEPTH + 1] {
-        let annotation = format!("{}Leaf{}", "T[".repeat(depth), "]".repeat(depth));
-        let source =
-            format!("def before(): pass\ndef generic(x: {annotation}): pass\ndef after(): pass\n");
+fn unsupported_class_bases_do_not_leak_declarations_or_erase_completed_prefix() {
+    for header in [
+        "class Bad[,](Base)",
+        "class Bad[T](Base)",
+        "class Bad(Base,,)",
+        "class Bad(,)",
+        "class Bad(pkg.)",
+        "class Bad(Base[])",
+        "class Bad(Base[Item:])",
+        "class Bad(Base[Item][Other])",
+        "class Bad(Base | Other)",
+        "class Bad(None)",
+        "class Bad(factory())",
+        "class Bad(*bases)",
+        "class Bad(Base, metaclass=Meta)",
+        "class Bad(Base, feature=True)",
+    ] {
+        let source = format!("class Before: pass\n{header}: pass\nclass After: pass\n");
         for split in 0..=source.len() {
             for window in [1, 3, LINE_WINDOW_BYTES] {
                 let (records, stop) =
                     replay(source.as_bytes(), split, window, Limits::default(), None);
-                let names: Vec<_> = records.iter().map(|record| record.name.as_str()).collect();
-                if depth == ANNOTATION_DEPTH {
-                    assert_eq!(stop, None);
-                    assert_eq!(names, ["before", "generic", "after"]);
-                } else {
-                    assert_eq!(stop, Some(Stop::GroupingCap));
-                    assert_eq!(names, ["before"]);
+                assert_eq!(stop, Some(Stop::UnsupportedHeader), "{header}");
+                assert_eq!(records.len(), 1, "{header}");
+                assert_eq!(records[0].name, "Before", "{header}");
+            }
+        }
+    }
+}
+
+#[test]
+fn generic_type_arguments_are_bounded_without_losing_verified_prefixes() {
+    for depth in [TYPE_ARGUMENT_DEPTH, TYPE_ARGUMENT_DEPTH + 1] {
+        let annotation = format!("{}Leaf{}", "T[".repeat(depth), "]".repeat(depth));
+        for header in
+            [format!("def generic(x: {annotation})"), format!("class generic({annotation})")]
+        {
+            let source = format!("def before(): pass\n{header}: pass\ndef after(): pass\n");
+            for split in 0..=source.len() {
+                for window in [1, 3, LINE_WINDOW_BYTES] {
+                    let (records, stop) =
+                        replay(source.as_bytes(), split, window, Limits::default(), None);
+                    let names: Vec<_> = records.iter().map(|record| record.name.as_str()).collect();
+                    if depth == TYPE_ARGUMENT_DEPTH {
+                        assert_eq!(stop, None);
+                        assert_eq!(names, ["before", "generic", "after"]);
+                    } else {
+                        assert_eq!(stop, Some(Stop::GroupingCap));
+                        assert_eq!(names, ["before"]);
+                    }
                 }
             }
         }
