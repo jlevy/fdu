@@ -1,0 +1,310 @@
+//! Private retained Python declaration admission, dormant until explicitly prepared.
+//!
+//! Only the test worker adapter can prepare/capture this slice today. Admission and
+//! invalidation run at the ordinary content commit boundary; there is no public
+//! request, parser launch, persisted format, or inference/resolution here.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::{AnalysisCandidate, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
+use crate::{EntryId, Fingerprint};
+
+/// This slice has one fixed claim: Python class/def/async-def declarations. A
+/// change to that projection changes its version; it has no relationship claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PythonProducer {
+    pub analyzer: AnalyzerId,
+    pub version: AnalyzerVersion,
+    pub options: OptionsFingerprint,
+}
+
+/// Admission limits are identity, not a view truncation. No accepted prefix or
+/// omitted-count claim is produced on refusal. Bytes count source, row storage and
+/// path spelling, not allocator metadata, temporary validation memory, or RSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PythonAdmissionLimits {
+    pub source_bytes: usize,
+    pub declarations: usize,
+    pub retained_bytes: usize,
+    pub retained_files: usize,
+    pub retained_declarations: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PythonPreparation {
+    producer: PythonProducer,
+    limits: PythonAdmissionLimits,
+    // Keeps an old worker from publishing after re-preparation, even for the same
+    // producer and caps. The allocation also separates unrelated index instances.
+    lease: Arc<()>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PythonRefusal {
+    NotPrepared,
+    Identity,
+    Input,
+    SourceBytes,
+    Declarations,
+    RetainedBytes,
+    RetainedFiles,
+    RetainedDeclarations,
+    InvalidDeclaration,
+    #[cfg(test)]
+    Allocation,
+    #[cfg(test)]
+    Producer,
+    #[cfg(test)]
+    SourceUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PythonDeclarationKind {
+    Class,
+    Function,
+    AsyncFunction,
+}
+
+impl PythonDeclarationKind {
+    fn from_prefix(prefix: &str) -> Option<Self> {
+        // A syntax witness supplied by the qualified parser, not a replacement
+        // parser. Whitespace may include a backslash-newline between keywords.
+        if prefix.starts_with("class") {
+            Some(Self::Class)
+        } else if prefix.starts_with("async") {
+            Some(Self::AsyncFunction)
+        } else if prefix.starts_with("def") {
+            Some(Self::Function)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PythonDeclaration {
+    pub kind: PythonDeclarationKind,
+    pub owner: Option<u32>,
+    pub start: u32,
+    pub end: u32,
+    pub name_start: u32,
+    pub name_end: u32,
+    pub header_end: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PythonPayload {
+    source: Box<[u8]>,
+    declarations: Box<[PythonDeclaration]>,
+}
+
+/// Exact original bytes are retained with their offset witnesses for this bounded
+/// slice. The only constructor runs inside the verified-read callback in tests.
+/// Sharing the immutable payload also avoids copying source on `Index::clone`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PythonObservation {
+    prepared: PythonPreparation,
+    entry: EntryId,
+    revision: u64,
+    fingerprint: Fingerprint,
+    path: PathBuf,
+    payload: Arc<PythonPayload>,
+}
+
+pub(crate) type PythonCapture = Result<PythonObservation, PythonRefusal>;
+
+impl PythonObservation {
+    pub(crate) fn validate_input(&self, candidate: &AnalysisCandidate) -> bool {
+        candidate.classification.file_type.as_str() == "python"
+            && self.entry == candidate.entry_id
+            && self.revision == candidate.revision
+            && self.fingerprint == candidate.attrs.fingerprint()
+            && self.path == candidate.relative_path
+            && u64::try_from(self.payload.source.len()).ok() == Some(candidate.attrs.size)
+    }
+
+    fn validate(&self) -> Result<(), PythonRefusal> {
+        let limits = self.prepared.limits;
+        if self.payload.source.len() > limits.source_bytes {
+            return Err(PythonRefusal::SourceBytes);
+        }
+        if self.payload.declarations.len() > limits.declarations {
+            return Err(PythonRefusal::Declarations);
+        }
+        let source = std::str::from_utf8(&self.payload.source)
+            .map_err(|_| PythonRefusal::InvalidDeclaration)?;
+        let mut owners = BTreeMap::new();
+        for row in &self.payload.declarations {
+            let span = |start: u32, end: u32| {
+                source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+            };
+            if !(row.start < row.name_start
+                && row.name_start < row.name_end
+                && row.name_end < row.header_end
+                && row.header_end <= row.end)
+                || span(row.start, row.end).is_none()
+                || span(row.name_start, row.name_end).is_none()
+                || span(row.header_end, row.header_end).is_none()
+                || span(row.start, row.name_start).and_then(PythonDeclarationKind::from_prefix)
+                    != Some(row.kind)
+                || owners.last_key_value().is_some_and(|(previous, _)| previous >= &row.start)
+                || row
+                    .owner
+                    .is_some_and(|owner| owners.get(&owner).is_none_or(|end| *end < row.end))
+            {
+                return Err(PythonRefusal::InvalidDeclaration);
+            }
+            owners.insert(row.start, row.end);
+        }
+        Ok(())
+    }
+
+    fn bytes(&self, path: &Path) -> Option<usize> {
+        self.payload
+            .declarations
+            .len()
+            .checked_mul(std::mem::size_of::<PythonDeclaration>())?
+            .checked_add(self.payload.source.len())?
+            .checked_add(self.path.as_os_str().as_encoded_bytes().len())?
+            .checked_add(path.as_os_str().as_encoded_bytes().len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture(
+        prepared: PythonPreparation,
+        candidate: &AnalysisCandidate,
+        source: &[u8],
+        declarations: Vec<PythonDeclaration>,
+    ) -> Result<Self, PythonRefusal> {
+        if source.len() > prepared.limits.source_bytes {
+            return Err(PythonRefusal::SourceBytes);
+        }
+        if declarations.len() > prepared.limits.declarations {
+            return Err(PythonRefusal::Declarations);
+        }
+        let mut original = Vec::new();
+        original.try_reserve_exact(source.len()).map_err(|_| PythonRefusal::Allocation)?;
+        original.extend_from_slice(source);
+        let observed = Self {
+            prepared,
+            entry: candidate.entry_id,
+            revision: candidate.revision,
+            fingerprint: candidate.attrs.fingerprint(),
+            path: candidate.relative_path.clone(),
+            payload: Arc::new(PythonPayload {
+                source: original.into_boxed_slice(),
+                declarations: declarations.into_boxed_slice(),
+            }),
+        };
+        observed.validate()?;
+        Ok(observed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source(&self) -> &[u8] {
+        &self.payload.source
+    }
+
+    #[cfg(test)]
+    pub(crate) fn declarations(&self) -> &[PythonDeclaration] {
+        &self.payload.declarations
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PythonDeclarations {
+    prepared: PythonPreparation,
+    files: BTreeMap<PathBuf, Box<PythonObservation>>,
+    bytes: usize,
+    declarations: usize,
+}
+
+impl PythonDeclarations {
+    #[cfg(test)]
+    pub(super) fn prepare(producer: PythonProducer, limits: PythonAdmissionLimits) -> Self {
+        Self {
+            prepared: PythonPreparation { producer, limits, lease: Arc::new(()) },
+            files: BTreeMap::new(),
+            bytes: 0,
+            declarations: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn preparation(&self) -> PythonPreparation {
+        self.prepared.clone()
+    }
+
+    pub(super) fn commit(
+        &mut self,
+        path: PathBuf,
+        observation: Box<PythonObservation>,
+    ) -> Result<(), PythonRefusal> {
+        if self.prepared.producer != observation.prepared.producer
+            || self.prepared.limits != observation.prepared.limits
+            || !Arc::ptr_eq(&self.prepared.lease, &observation.prepared.lease)
+        {
+            return Err(PythonRefusal::Identity);
+        }
+        observation.validate()?;
+        let bytes = observation.bytes(&path).ok_or(PythonRefusal::RetainedBytes)?;
+        let limits = self.prepared.limits;
+        if self.files.len() >= limits.retained_files {
+            return Err(PythonRefusal::RetainedFiles);
+        }
+        let bytes = self.bytes.checked_add(bytes).ok_or(PythonRefusal::RetainedBytes)?;
+        if bytes > limits.retained_bytes {
+            return Err(PythonRefusal::RetainedBytes);
+        }
+        let declarations = self
+            .declarations
+            .checked_add(observation.payload.declarations.len())
+            .ok_or(PythonRefusal::RetainedDeclarations)?;
+        if declarations > limits.retained_declarations {
+            return Err(PythonRefusal::RetainedDeclarations);
+        }
+        // The metrics commit removes the previous record before this call. A
+        // refusal leaves that file unavailable, never a stale result or a prefix.
+        debug_assert!(!self.files.contains_key(&path));
+        self.bytes = bytes;
+        self.declarations = declarations;
+        self.files.insert(path, observation);
+        Ok(())
+    }
+
+    pub(super) fn invalidate(&mut self, path: &Path) {
+        self.files.retain(|file, observation| {
+            if file.starts_with(path) {
+                self.bytes -= observation.bytes(file).expect("admitted byte count fits");
+                self.declarations -= observation.payload.declarations.len();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn remove_file(&mut self, path: &Path) {
+        if let Some((stored_path, observation)) = self.files.remove_entry(path) {
+            self.bytes -= observation.bytes(&stored_path).expect("admitted byte count fits");
+            self.declarations -= observation.payload.declarations.len();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn file(
+        &self,
+        path: &Path,
+        prepared: &PythonPreparation,
+    ) -> Result<&PythonObservation, PythonRefusal> {
+        if self.prepared.producer != prepared.producer
+            || self.prepared.limits != prepared.limits
+            || !Arc::ptr_eq(&self.prepared.lease, &prepared.lease)
+        {
+            return Err(PythonRefusal::Identity);
+        }
+        self.files.get(path).map(Box::as_ref).ok_or(PythonRefusal::Input)
+    }
+}

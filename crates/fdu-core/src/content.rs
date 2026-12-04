@@ -20,6 +20,7 @@ mod content_code_metrics;
 mod content_index;
 mod content_markdown_metrics;
 mod content_model;
+pub(crate) mod content_python_declarations;
 #[cfg(test)]
 mod content_unit_sets_tests;
 #[cfg(test)]

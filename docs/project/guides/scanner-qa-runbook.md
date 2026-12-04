@@ -511,6 +511,60 @@ The VS Code file has a separate `alias-reference-zero` receipt and must have zer
 references under `--expect-zero`. The default replay requires a positive reference count
 and exact agreement for every file in the pinned inventory.
 
+#### CommonJS Written Calls
+
+Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
+The oracle compiles the function body with the CommonJS wrapper’s parameters before
+collecting written call facts from the TypeScript AST. Compilation checks the source
+without evaluating the body or loading its modules.
+
+The proof compares calls whose callee is the identifier `require`, including an
+optionally parenthesized identifier.
+Records include the complete call and identifier byte ranges, argument count, optional
+call flag, and the first argument’s shape.
+For quoted strings they preserve the exact source text and decoded value.
+Member calls such as `module.require(...)` and constructed calls are outside this
+projection. A written call can refer to a shadowing parameter or a reassigned function.
+Use separate binding and target evidence before admitting an import edge.
+
+The hosted run exports `package.json` and `lib/` from ESLint commit
+`e2772811a8595d161870835ff04822b25a2cdf45`, verifies the package’s CommonJS role, and
+requires all 392 original files to match.
+The denominator is 819 written calls, including 816 quoted arguments and three other
+expressions. Controls exercise optional and spread calls, missing and extra arguments,
+shadowed names, Unicode and malformed source.
+Node validates strict mode before the comparison accepts legacy literal syntax.
+The TypeScript oracle refuses some Node-admitted sources with Annex B HTML comments.
+Those refusals fail a corpus comparison and supply no partial records.
+
+The compiler binding oracle uses a virtual CommonJS wrapper and equates the symbol at
+each original callee anchor with the wrapper parameter when they share an identity.
+All 819 calls in the pinned ESLint inventory refer to that parameter in the compiler’s
+binding table. Held-out cases exercise local shadowing and unavailable compiler evidence
+inside `with`. Reassigning the parameter changes the possible value while its symbol
+identity stays the same.
+These records supply independent expectations for a binding-aware extractor.
+Resolving module targets still requires separate evidence.
+
+```shell
+mkdir -p "$qa/eslint" "$qa/results"
+git -C "$ESLINT_REPO" archive e2772811a8595d161870835ff04822b25a2cdf45 \
+  package.json lib | tar -xf - -C "$qa/eslint"
+jq -e '.type == "commonjs"' "$qa/eslint/package.json"
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" JAVASCRIPT_PROBE="$javascript_probe" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_requires.mjs
+node explorations/code-structure/compare_javascript_commonjs_requires.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-requires.json"
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_commonjs_binding_oracle.mjs
+node explorations/code-structure/collect_javascript_commonjs_binding_oracle.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-bindings.json"
+```
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
