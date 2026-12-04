@@ -30,6 +30,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+#[path = "javascript/admission.rs"]
+mod admission;
 #[path = "javascript/class_expressions.rs"]
 mod class_expressions;
 #[path = "javascript/commonjs.rs"]

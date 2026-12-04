@@ -3,7 +3,7 @@
 //! The separate census includes arrows outside this finite projection. Parenthesized
 //! initializers are excluded, while parentheses inside an arrow body remain in its span.
 
-use std::{ffi::OsStr, io, path::Path};
+use std::{io, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -11,10 +11,10 @@ use oxc_ast::ast::{
     VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_span::{GetSpan, Span};
 use serde::Serialize;
 
-use super::parse_as;
+use super::admission;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,13 +76,8 @@ impl<'source> Visit<'source> for Census {
 }
 
 pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
-    let source_type = match path.extension().and_then(OsStr::to_str) {
-        Some("cjs") => SourceType::jsx().with_script(true),
-        Some("js" | "jsx" | "mjs") => SourceType::jsx().with_module(true),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source")),
-    };
     let allocator = Allocator::default();
-    let program = parse_as(&allocator, source, source_type)?;
+    let program = admission::parse(&allocator, source, path)?;
     let mut census = Census::default();
     census.visit_program(&program);
     let mut arrows = Vec::new();

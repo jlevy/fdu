@@ -1,6 +1,6 @@
 //! Authored function expressions, distinct from methods, arrows and inferred names.
 
-use std::{collections::HashMap, ffi::OsStr, io, path::Path};
+use std::{collections::HashMap, io, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -9,10 +9,10 @@ use oxc_ast::ast::{
     Function, FunctionType, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 use serde::Serialize;
 
-use super::parse_as;
+use super::admission;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Name {
@@ -206,13 +206,8 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 }
 
 pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
-    let source_type = match path.extension().and_then(OsStr::to_str) {
-        Some("cjs") => SourceType::jsx().with_script(true),
-        Some("js" | "jsx" | "mjs") => SourceType::jsx().with_module(true),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source")),
-    };
     let allocator = Allocator::default();
-    let program = parse_as(&allocator, source, source_type)?;
+    let program = admission::parse(&allocator, source, path)?;
     let mut collector = Collector { source, comments: &program.comments, ..Collector::default() };
     collector.visit_program(&program);
     if let Some(error) = collector.error {
