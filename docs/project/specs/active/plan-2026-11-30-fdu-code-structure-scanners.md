@@ -5,12 +5,10 @@
 **Author:** fdu project, with Claude Opus 5.5
 
 **Status:** Draft, with the staged scope recorded below.
-Layer 4 starts after the design follow-up review closes `fdu-zhcm`. Layers 1 to 3
-implement its first phase, which needs nothing from that review; layer 4 and above start
-only after the review approves the plan (`fdu-zhcm`), which then closes in a small
-change of its own. It turns the
-[code structure research](../../research/research-2026-11-30-code-structure-and-semantic-indexes.md)
-into one focused approach, chosen by the maintainer after that research and its review.
+Layers 1 to 3 can land independently.
+The private retention and verified-source controls are part of qualifying the design.
+The public scanner contract still needs the review recorded in `fdu-zhcm`. Backend
+selection and release qualification have their own gates.
 
 ## Overview
 
@@ -184,6 +182,14 @@ own acceptance cells.
 The structure analyzer lives in `fdu-core`; the CLI and Python consume its records
 through the shared query and report APIs.
 Backend selection remains under `fdu-kako`.
+
+The first integration candidate passes verified source bytes to a bounded native helper
+and admits the reply through the engine’s existing observation boundary.
+The helper lets fdu recover if a parser exceeds its stack or must be terminated.
+The engine still owns inventory identity, eligibility, budgets and coverage.
+Qualify helper startup and reuse, child and aggregate memory, timeouts, and packaging on
+every advertised target before choosing this route for production.
+The in-process and streaming alternatives remain subject to the same measurements.
 
 ## Design
 
@@ -534,11 +540,14 @@ Other backend candidates must identify the inputs they actually use and preserve
 same source capture for composed records.
 The rule, stated once here and referred to everywhere else in this plan: **a unit’s
 identity covers every analyzer its records are computed from, so each declared input’s
-identity, version, and options join the dependent unit’s identity.** The structure
-unit’s identity therefore holds `code-sloc-v1`’s beside `code-structure-v1`’s, and the
-entity-metric unit ([below](#entity-tallies-and-entity-metrics)) declares structure and
-`code-sloc-v1` the same way, so lifting a structure cap misses the entity-metric set
-too. The rule qualifies a sentence in the principles, “The analyzers are independent”: a
+identity, version, and options join the dependent unit’s identity.** A lexer-derived
+producer declares `code-sloc-v1`. A whole-source parser declares its parser, dialect,
+projection and effective options.
+Shared file verification alone adds no dependency on the line counter’s lexical state.
+The entity-metric unit ([below](#entity-tallies-and-entity-metrics)) declares structure
+and every analyzer whose output it consumes, so lifting a relevant structure cap misses
+the dependent set too.
+The rule qualifies a sentence in the principles, “The analyzers are independent”: a
 metric’s value for a file depends only on the file and its own analyzer *and that
 analyzer’s declared inputs*, still never on which other analyzers a request ran.
 The principles require the amendment before the change, so layer 4 amends that sentence
@@ -546,9 +555,11 @@ in the
 [design principles](../../architecture/fdu-design-principles.md#one-scan-many-views)
 first and then states the rule in the engine architecture where it registers the unit.
 
-Structure includes `code`, as `code` includes `lines`. The analyzer normalizes a
-structure request to all three unit labels and retains the line and code results from
-the same pass. Requesting `code` by itself leaves structure alone.
+Normalize a structure request to the units the qualified backend requires.
+A backend using the line counter’s lexical state can obtain code results from the same
+pass. A parser reading verified source needs the shared lines record for sidecar
+composition and can share the read with code when both are requested.
+Requesting `code` by itself leaves structure alone.
 A dependent record also carries a digest of the specific input record it used.
 Composition checks the digest as well as identity and fingerprint, so independently
 saved records for two contents with the same filesystem fingerprint cannot be joined by
@@ -565,8 +576,9 @@ What this guarantees:
   files, two full reads, one per unit, where the one-set sidecar opened 4,818 on every
   run.
 - **Version changes reach exactly the units they affect.** A `code-structure-v1` version
-  bump misses the structure set alone; a `code-sloc-v1` bump misses the code and
-  structure sets; a lines change, which every record is composed onto, misses every set.
+  bump misses the structure set and units that consume it.
+  A `code-sloc-v1` bump misses code and the structure records that consume its lexer.
+  A lines change misses every set composed onto the lines record.
 - **Idempotent output.** Records are deterministic functions of the file’s bytes and the
   versions in their unit’s identity; restore rebuilds roll-ups in a fixed order; the
   same files give the same bytes out, cached or cold.
@@ -1353,7 +1365,7 @@ Beads are not PRs; each layer names the beads it closes.
 | 1 | Lean sources classified and their lines counted (#239) | `fdu-e1nf`, `fdu-l3eo` |
 | 2 | Per-analyzer content record sets (#241) | `fdu-mla0` |
 | 3 | Every requested metric on every row (#247) | `fdu-ew7q` |
-| 4 | Scanner framework, structure unit, tallies, and the Python scanner, its accuracy labelled unmeasured until layer 5 measures it | `fdu-7osi`, `fdu-kxnb`, `fdu-a51g` |
+| 4 | Private producer integration, structure unit, tallies and Python implementation | `fdu-7osi`, `fdu-anxf`, `fdu-kxnb`, `fdu-a51g` |
 | 5 | Accuracy harness and speed budget | `fdu-mxr2` |
 | 6 | JavaScript and TypeScript scanner | `fdu-2bdl` |
 | 7 | Rust scanner | `fdu-tloq` |
@@ -1362,14 +1374,18 @@ Beads are not PRs; each layer names the beads it closes.
 | 10 | Configuration records, cross-file link pass, and the `imports` preset | `fdu-qkpq` |
 | 11 | Compact export and adapters | `fdu-1blp`, `fdu-gjdc` |
 
-The design review is not a layer.
-`fdu-zhcm` stays open until the external review approves the plan, then closes in a
-small change of its own that marks the plan approved.
-Layers 1 through 3 are phase 1 and need nothing from that review, so they can merge once
-#229 does; production scanner work from layer 4 onward waits on it.
-Layer 4 ships the Python scanner before the harness that grades it, so the analyzer’s
-`accuracy` labels every Python facet `unmeasured` until layer 5 runs; swapping the two
-layers would leave the harness nothing to grade.
+Record the design disposition for the public scanner contract in a small change that
+closes `fdu-zhcm`. The independent qualification work can proceed through private
+integration checkpoints before that disposition.
+The first checkpoint (`fdu-anxf`) retains one Python declaration producer’s records
+after the same metadata version and classification checks the content index already
+uses. Exercise it with the verified-source helper on classes and synchronous and
+asynchronous function declarations.
+A failed or stale reply cannot supply a retained graph result, and replacing a producer
+result cannot double its counts.
+The public request additionally requires qualified backend, storage, coverage and
+delivery behavior. The first structure release includes only facets whose production
+implementation passes the exactness gates in this plan.
 The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 (`fdu-77wc`) sit outside the stack, and entity metrics (`fdu-twc0`) come after it.
 
@@ -1644,9 +1660,11 @@ strengthens them without new test code:
   with reliable complete records.
   A truncated fixture asserts that its exact tally exceeds the retained nodes by the
   number omitted at the symbol cap.
-- **Cache units.** A structure version bump leaves code records hit; a `code-sloc-v1`
-  version bump misses the structure set as well as the code set; a record set over its
-  bound is skipped and reported.
+- **Cache units.** A structure version bump leaves code records reusable.
+  Compare a lexer-derived owner and an independent parser owner after a `code-sloc-v1`
+  change. Require a miss for the owner that consumes the lexer and a hit for the owner
+  with the same effective inputs.
+  A record set over its bound is skipped and reported.
 
 ### Tier 2: Self-Check on This Repository
 
@@ -1964,6 +1982,17 @@ files. These projections can exercise the graph model before linking.
 Methods and fields, decoded docstrings, reference occurrences, and resolved targets
 still have separate gates.
 
+The standalone Python class-base comparison grades the root name’s lookup class, ordered
+dotted identifiers, and the authored subscription range.
+It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted
+bases across 377 pinned files.
+The compiler supplies the lexical lookup class, and the source receipt preserves the
+complete expression without evaluating its attributes or type arguments.
+Calls, operators, and receivers with an intermediate subscription stay unqualified.
+Resolved graph targets still require a source model that can prove the declaration or
+import behind the root and its members.
+[Python binding QA](../../guides/scanner-qa-runbook.md#python-class-base-binding-evidence)
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree
@@ -2046,8 +2075,9 @@ when requested. Release notes call out:
   Structure stays explicit.
 - **Phase 3.** Describe the bulk graph schema and how batch tools identify a complete
   stream and read coverage.
-- **Every structure analyzer change** re-analyzes the structure set once, and every
-  `code-sloc-v1` change re-analyzes the code and structure sets.
+- **Analyzer changes** re-analyze the affected record sets once.
+  A `code-sloc-v1` change reaches structure only where the producer declares it as an
+  input.
 
 ## Decision Register
 
