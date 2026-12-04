@@ -5,16 +5,18 @@ title: Preserve the metrics preset when graph analysis ships
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
 dependencies: []
 parent_id: is-01m8we1wqjwbpnvgrd0px7eeqf
+child_order_hints:
+  - is-01m90qbxe98q144cr7w0g57mjw
 hold: null
 hold_until: null
 created_at: 2026-12-03T23:03:28.795Z
-updated_at: 2026-12-03T23:29:52.200Z
+updated_at: 2026-12-04T14:29:39.400Z
 started_at: 2026-12-03T23:16:08.461Z
 ---
 Keep the released all spelling pinned to lines, code, and words. The proposed metrics spelling is an alias over the same analyzer set and default views. Select graph analysis explicitly. Test equal normalized requests, rendered answers, cache identities and work counters for all and metrics on Rust, CLI and Python, before and after an optional graph request.
