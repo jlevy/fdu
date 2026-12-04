@@ -292,9 +292,8 @@ impl AnalysisSet {
     /// one surface's flag parsing: the CLI and the Python binding must accept exactly the
     /// same words or the two surfaces disagree about what a request means.
     ///
-    /// `none` and `all` are totals and cannot be combined with anything, including each
-    /// other — `none,code` has no coherent reading, and silently letting one win is how a
-    /// caller ends up with analysis they did not ask for or did not get.
+    /// `metrics` and `all` each name the fixed lines, code, and words preset. These and
+    /// `none` must stand alone so a total cannot hide additional requested work.
     pub fn parse(value: &str) -> Result<Self, String> {
         Self::parse_labeled(value, "analyze")
     }
@@ -325,8 +324,8 @@ impl AnalysisSet {
             seen.push(token.clone());
             match token.as_str() {
                 "none" => total = Some(Self::NONE_LABEL),
-                "all" => {
-                    total = Some("all");
+                "all" | "metrics" => {
+                    total = Some(if token == "all" { "all" } else { "metrics" });
                     set = Self::ALL;
                 }
                 "lines" => set = set.with_lines(),
@@ -335,7 +334,7 @@ impl AnalysisSet {
                 other => {
                     return Err(Rejection::new(
                         other,
-                        "expected one of none, lines, code, words, all",
+                        "expected one of none, lines, code, words, all, metrics",
                     ));
                 }
             }
@@ -1063,6 +1062,8 @@ mod tests {
             ("code", AnalysisSet::NONE.with_code()),
             ("words", AnalysisSet::NONE.with_words()),
             ("all", AnalysisSet::ALL),
+            ("metrics", AnalysisSet::ALL),
+            ("  MeTrIcS  ", AnalysisSet::ALL),
             // Order is irrelevant: a set has no order, so neither spelling is preferred.
             ("code,words", AnalysisSet::ALL),
             ("words,code", AnalysisSet::ALL),
@@ -1089,6 +1090,9 @@ mod tests {
             ("full", "expected one of"),
             ("none,code", "cannot be combined"),
             ("all,code", "cannot be combined"),
+            ("metrics,code", "cannot be combined"),
+            ("all,metrics", "cannot be combined"),
+            ("metrics,metrics", "more than once"),
             ("none,all", "cannot be combined"),
         ];
         for (input, needle) in cases {

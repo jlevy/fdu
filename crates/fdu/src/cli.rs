@@ -234,6 +234,7 @@ VIEWS AND ANALYSIS
 
   Naming analyzers alone selects a view that displays them: code selects code,
   words selects documents, code,words selects both, and lines selects families.
+  all and metrics each request lines, code, and words.
   Name --view for a different projection; it always wins. Headers name views;
   columns name measurements: words is an analyzer, and documents is its view of
   prose and markup. --analyze words --view types counts words in every text type.
@@ -358,8 +359,8 @@ HOW FULL THE DISK IS
 SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Scope      PATH..., --scan-depth, --one-filesystem    what is scanned and cached
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
-  Content    --analyze none|lines|code|words|all        which file bodies are read
-                                                        beyond what the views imply
+  Content    --analyze none|lines|code|words|all|metrics
+             which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
              --since, --before, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
@@ -377,10 +378,11 @@ CONTENT ANALYSIS
   lines      physical, blank, and nonblank lines plus raw word counts
   code       standard SLOC from the versioned common-language analyzer
   words      normalized and reader-visible word volume
-  all        every shipped analyzer
+  all        lines, code, and words
+  metrics    alias for all
 
-  A comma-separated set: code,words runs both. none and all name the whole
-  axis and cannot be combined. code and words already include lines; adding lines
+  A comma-separated set: code,words runs both. none, all, and metrics stand alone
+  and cannot be combined. code and words already include lines; adding lines
   explicitly changes neither measurements nor work. lines alone measures physical
   text volume without language-specific code counting or word normalization.
   languages is metadata-only by default; --view code runs code analysis itself.
@@ -775,7 +777,7 @@ pub struct Cli {
     #[arg(long, value_name = "LIST", help_heading = "VIEWS")]
     pub view: Option<String>,
 
-    /// Analyzers to run beyond what the views imply: none, lines, code, words, or all.
+    /// Analyzers to run beyond what the views imply: none, lines, code, words, all, or metrics.
     ///
     /// Any analyzer, named or implied by a view, reads each eligible file missing from a
     /// compatible content cache.
@@ -3413,7 +3415,7 @@ mod tests {
         let vocabulary = ViewSpec::vocabulary();
         let accepted: Vec<&str> = vocabulary.split(", ").collect();
         assert_eq!(listed, accepted, "the View row should list exactly what --view accepts");
-        for set in ["none", "lines", "code", "words", "all"] {
+        for set in ["none", "lines", "code", "words", "all", "metrics"] {
             assert!(DOCS.contains(set), "the guide should list the {set} analyzer value");
             AnalysisSet::parse(set).unwrap_or_else(|_| panic!("{set} must parse"));
         }
@@ -3680,7 +3682,7 @@ mod tests {
         assert_eq!(request.query.words_per_page, Request::DEFAULTS.words_per_page);
 
         let invalid = query_error(&Cli { analyze: "deep".to_string(), ..cli() });
-        assert!(invalid.contains("none, lines, code, words, all"), "{invalid}");
+        assert!(invalid.contains("none, lines, code, words, all, metrics"), "{invalid}");
         assert!(invalid.contains("--analyze"), "the message names the flag: {invalid}");
         assert!(query_error(&Cli { words_per_page: 0, ..cli() }).contains("positive"));
     }

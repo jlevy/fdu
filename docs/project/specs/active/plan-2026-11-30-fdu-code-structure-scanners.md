@@ -2092,12 +2092,12 @@ and cost.
 | `--analyze=graph` | A bounded graph by default, for outlines and relationship views | Load the entity and relationship records the chosen view needs. An explicit `--view` chooses a different projection. |
 | Explicit bulk extraction | The available graph across the requested roots and selection, with record-level coverage | Read the retained records and link the available graph. Emit the export incrementally. |
 
-Keep the released `--analyze=all` preset fixed to lines, code and words.
-Add `--analyze=metrics` as an alias with identical normalized requests, default views,
-answers, cache identities and work counters.
-Both spellings reuse the same cache records before and after explicit graph requests.
-New analyzers require explicit selection.
-Bare `--view=graph` still produces a metadata projection.
+The released `--analyze=all` preset and its `--analyze=metrics` alias select the fixed
+lines, code and words units.
+Both normalize to the same request and default views, answers, cache identities and work
+counters. The shared grammar and ordinary-request acceptance are tracked in `fdu-kmow`.
+Acceptance after explicit graph requests remains in `fdu-25n3`. New analyzers require
+explicit selection. Bare `--view=graph` still produces a metadata projection.
 
 | Stage | Preset handling and defaults |
 | --- | --- |

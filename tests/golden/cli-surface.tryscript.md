@@ -89,8 +89,8 @@ VIEWS
       --words-per-page <N>  Logical words per derived document page [default: 250]
 
 CONTENT ANALYSIS
-      --analyze <LIST>  Analyzers to run beyond what the views imply: none, lines, code, words, or
-                        all [default: none]
+      --analyze <LIST>  Analyzers to run beyond what the views imply: none, lines, code, words, all,
+                        or metrics [default: none]
       --workers <N>     Content-analysis workers; zero selects available parallelism [default: 0]
 
 OUTPUT
@@ -402,7 +402,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | Axis | Question | Options |
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
-| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all` |
+| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
 | Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
@@ -474,7 +474,8 @@ metadata visible but does not retain a separate lower-level metric record for th
   has no header. Machine formats tag every report with `view` either way.
 
 `--analyze` names a set of analyzers, comma-separated, from `lines`, `code`, and
-`words`; `none` and `all` are totals and cannot be combined with anything else.
+`words`. `all` and `metrics` each request those three units.
+These and `none` stand alone.
 It runs in union with what the views imply, so `--analyze none --view code` still runs
 code analysis. Any analyzer may open eligible files and adds content work beyond the
 metadata walk. Compatible cached results prevent unchanged bodies from being reread.
@@ -1083,6 +1084,7 @@ VIEWS AND ANALYSIS
 
   Naming analyzers alone selects a view that displays them: code selects code,
   words selects documents, code,words selects both, and lines selects families.
+  all and metrics each request lines, code, and words.
   Name --view for a different projection; it always wins. Headers name views;
   columns name measurements: words is an analyzer, and documents is its view of
   prose and markup. --analyze words --view types counts words in every text type.
@@ -1210,8 +1212,8 @@ HOW FULL THE DISK IS
 SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Scope      PATH..., --scan-depth, --one-filesystem    what is scanned and cached
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
-  Content    --analyze none|lines|code|words|all        which file bodies are read
-                                                        beyond what the views imply
+  Content    --analyze none|lines|code|words|all|metrics
+             which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
              --since, --before, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
@@ -1227,10 +1229,11 @@ CONTENT ANALYSIS
   lines      physical, blank, and nonblank lines plus raw word counts
   code       standard SLOC from the versioned common-language analyzer
   words      normalized and reader-visible word volume
-  all        every shipped analyzer
+  all        lines, code, and words
+  metrics    alias for all
 
-  A comma-separated set: code,words runs both. none and all name the whole
-  axis and cannot be combined. code and words already include lines; adding lines
+  A comma-separated set: code,words runs both. none, all, and metrics stand alone
+  and cannot be combined. code and words already include lines; adding lines
   explicitly changes neither measurements nor work. lines alone measures physical
   text volume without language-specific code counting or word normalization.
   languages is metadata-only by default; --view code runs code analysis itself.

@@ -946,7 +946,7 @@ pub struct RequestSpec<'a> {
     pub control_budget: Option<&'a str>,
     /// The longest `.gitignore` line: a size or `all`.
     pub control_line_limit: Option<&'a str>,
-    /// Analyzers: a comma list of `none`, `lines`, `code`, `words`, or `all`.
+    /// Analyzers: `none`, `lines`, `code`, `words`, or the `all` / `metrics` preset.
     pub analyze: Option<&'a str>,
     /// What this read asks of the basis the axes above describe.
     pub read: ReadSpec<'a>,
@@ -3314,6 +3314,49 @@ mod tests {
             ViewSpec::resolve(Some("full,words"), AnalysisSet::NONE, "--view")
                 .expect_err("full is exclusive")
         );
+    }
+
+    #[test]
+    fn metrics_and_all_prepare_the_same_report_and_content_identity() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        std::fs::write(directory.path().join("main.rs"), "fn main() {}\n").expect("fixture source");
+        let (mut index, _) =
+            crate::scan::scan_into_index(directory.path(), &crate::ScanConfig::default())
+                .expect("scan fixture");
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+        for views in [None, Some("code,documents"), Some("files,types")] {
+            let request = |analyze| {
+                Request::build(
+                    &RequestSpec {
+                        analyze: Some(analyze),
+                        read: ReadSpec { views, ..ReadSpec::new() },
+                        ..RequestSpec::new(index.root_path())
+                    },
+                    instant(),
+                    &AxisNames::FIELDS,
+                )
+                .expect("metrics request")
+            };
+            let all = request("all");
+            let metrics = request("metrics");
+            assert_eq!(all.basis.content, metrics.basis.content);
+            assert_eq!(all.origin, metrics.origin);
+            let entries = crate::EntryTierIdentity::of_scope(index.scope());
+            assert_eq!(
+                crate::ContentTierIdentity::for_request(entries, all.basis.content),
+                crate::ContentTierIdentity::for_request(entries, metrics.basis.content),
+            );
+            let json = |request: &Request| {
+                let report = crate::query::report(&index, request, instant(), None)
+                    .expect("read prepared report");
+                crate::report_format::render(&report, crate::report_format::Format::Json, false)
+                    .expect("render report")
+            };
+            assert_eq!(json(&all), json(&metrics));
+        }
     }
 
     /// A request that builds its own basis enables what its content views imply, in union

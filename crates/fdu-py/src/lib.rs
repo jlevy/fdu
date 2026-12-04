@@ -1553,7 +1553,7 @@ fn parse_sort(value: &str) -> PyResult<&'static str> {
 fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let contract = PyDict::new(py);
     contract.set_item("cache_policies", ["auto", "on", "off"])?;
-    contract.set_item("analysis", ["none", "lines", "code", "words", "all"])?;
+    contract.set_item("analysis", ["none", "lines", "code", "words", "all", "metrics"])?;
     // Derived, never copied. A hand-written list here is a second definition of a
     // grammar the library owns, and a parity test comparing two copies of the same
     // mistake passes: this list had drifted out of ViewSpec::ALL order and the

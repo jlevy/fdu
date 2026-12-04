@@ -801,6 +801,99 @@ def check_population_code_and_cache(entrypoint: Path) -> None:
         assert not fdu.list_caches(cache_dir=cache)
 
 
+def check_metrics_alias(entrypoint: Path) -> None:
+    """Both spellings share answers and cached records across the installed surfaces."""
+    with tempfile.TemporaryDirectory(prefix="fdu-metrics-alias-") as directory:
+        scratch = Path(directory)
+        root = scratch / "source"
+        root.mkdir()
+        (root / "main.rs").write_text("fn main() {}\n// note\n", encoding="utf-8")
+        (root / "notes.md").write_text("# Notes\n\nSome words.\n", encoding="utf-8")
+
+        def python(analyze: fdu.Analysis, cache: Path | None = None, stale: bool = False) -> dict:
+            report = fdu.report(
+                root,
+                fdu.Query(selection=fdu.Selection(size=fdu.SizeMetric.APPARENT)),
+                analysis=fdu.AnalysisOptions(analyze=analyze),
+                cache=fdu.CachePolicy.OFF if cache is None else fdu.CachePolicy.ON,
+                cache_dir=cache,
+                stale_ok=stale,
+            )
+            return json.loads(report.render(fdu.Format.JSON))
+
+        def command(analyze: fdu.Analysis, cache: Path | None = None, stale: bool = False) -> dict:
+            arguments = [
+                str(entrypoint),
+                str(root),
+                f"--analyze={analyze}",
+                "--format=json",
+                "--size=apparent",
+                "--color=never",
+            ]
+            arguments.extend(
+                ["--cache=off"] if cache is None else ["--cache=on", "--cache-dir", str(cache)]
+            )
+            if stale:
+                arguments.append("--stale-ok")
+            result = subprocess.run(arguments, check=True, capture_output=True, encoding="utf-8")
+            return json.loads(result.stdout)
+
+        def assert_answer(actual: dict, expected: dict) -> None:
+            for field in (
+                "request",
+                "status",
+                "selected",
+                "scanned",
+                "analysis",
+                "ignore_rules",
+                "reports",
+            ):
+                assert actual[field] == expected[field], (field, actual[field], expected[field])
+
+        expected = python(fdu.Analysis.ALL)
+        assert expected["request"]["analyze"] == ["lines", "code", "words"]
+        assert [report["view"] for report in expected["reports"]] == ["code", "documents"]
+        for spelling in (fdu.Analysis.ALL, fdu.Analysis.METRICS):
+            assert_answer(python(spelling), expected)
+            assert_answer(command(spelling), expected)
+
+        for invalid, message in (
+            ("metrics,code", "cannot be combined"),
+            ("code,metrics", "cannot be combined"),
+            ("all,metrics", "cannot be combined"),
+            ("metrics,none", "cannot be combined"),
+            ("metrics,metrics", "appears more than once"),
+        ):
+            try:
+                fdu.report(root, analysis=fdu.AnalysisOptions(analyze=invalid))
+            except fdu.InvalidArgumentError as error:
+                assert message in str(error), (invalid, str(error))
+            else:
+                raise AssertionError(f"{invalid!r} must be rejected")
+            refused = subprocess.run(
+                [str(entrypoint), str(root), f"--analyze={invalid}"],
+                capture_output=True,
+                encoding="utf-8",
+            )
+            assert refused.returncode == 2 and message in refused.stderr, refused
+
+        for warmer, reader in (
+            (fdu.Analysis.ALL, fdu.Analysis.METRICS),
+            (fdu.Analysis.METRICS, fdu.Analysis.ALL),
+        ):
+            cache = scratch / f"cli-{warmer}"
+            assert_answer(command(warmer, cache), expected)
+            cached = python(reader, cache, stale=True)
+            assert_answer(cached, expected)
+            assert cached["provenance"]["tiers"]["content"]["source"] == "cached"
+
+            cache = scratch / f"python-{warmer}"
+            assert_answer(python(warmer, cache), expected)
+            cached = command(reader, cache, stale=True)
+            assert_answer(cached, expected)
+            assert cached["provenance"]["tiers"]["content"]["source"] == "cached"
+
+
 def check_several_roots_report_as_one() -> None:
     """A path, a path-like, or a sequence of them; overlap and emptiness are refused."""
 
@@ -1130,6 +1223,7 @@ def main() -> None:
     ), (wire, cli_wire)
 
     check_population_code_and_cache(entrypoint)
+    check_metrics_alias(entrypoint)
     print(f"fdu {fdu.__version__} public API ok")
 
 

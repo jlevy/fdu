@@ -232,9 +232,9 @@ class Analysis(StrEnum):
     """A value the content axis accepts: one analyzer, or a total naming the whole axis.
 
     Analyzers compose, so a request is a comma-separated set -- ``"code,words"`` runs
-    both. ``NONE`` and ``ALL`` name the whole axis and cannot be combined with anything
-    else. ``LINES`` comes free with any analyzer, because a file being read for one
-    metric is already being counted for the other.
+    both. ``ALL`` and ``METRICS`` each request the fixed lines, code, and words preset.
+    These and ``NONE`` stand alone. ``LINES`` comes free with any analyzer, because a
+    file being read for one metric is already being counted for the other.
     """
 
     NONE = "none"
@@ -242,6 +242,7 @@ class Analysis(StrEnum):
     CODE = "code"
     WORDS = "words"
     ALL = "all"
+    METRICS = "metrics"
 
 
 class CacheScope(StrEnum):
