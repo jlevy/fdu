@@ -1,0 +1,374 @@
+//! Authored lexical lookup classes for simple base names in a Ruff syntax tree.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use ruff_python_ast::visitor::{self, Visitor};
+use ruff_python_ast::{
+    Alias, Comprehension, ExceptHandler, Expr, ExprContext, Identifier, Parameters, Pattern, Stmt,
+    TypeParam, TypeParams,
+};
+use ruff_text_size::Ranged;
+use serde::Serialize;
+
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct BaseLookup<'source> {
+    class_name: String,
+    base_ordinal: usize,
+    span: (u32, u32),
+    text: &'source str,
+    name: Option<String>,
+    lookup: &'static str,
+}
+
+#[derive(Default)]
+struct Names<'ast> {
+    locals: BTreeSet<&'ast str>,
+    globals: BTreeSet<&'ast str>,
+    nonlocals: BTreeSet<&'ast str>,
+}
+
+impl<'ast> Names<'ast> {
+    fn add(&mut self, name: &'ast Identifier) {
+        self.locals.insert(name.as_str());
+    }
+
+    fn parameters(&mut self, parameters: &'ast Parameters) {
+        for parameter in parameters.iter_non_variadic_params() {
+            self.add(&parameter.parameter.name);
+        }
+        for parameter in
+            [parameters.vararg.as_deref(), parameters.kwarg.as_deref()].into_iter().flatten()
+        {
+            self.add(&parameter.name);
+        }
+    }
+
+    fn annotations(&mut self, parameters: &'ast Parameters) {
+        for parameter in parameters
+            .iter_non_variadic_params()
+            .map(|parameter| &parameter.parameter)
+            .chain(parameters.vararg.as_deref())
+            .chain(parameters.kwarg.as_deref())
+        {
+            if let Some(annotation) = &parameter.annotation {
+                self.visit_annotation(annotation);
+            }
+        }
+    }
+
+    fn defaults(&mut self, parameters: &'ast Parameters) {
+        for parameter in parameters.iter_non_variadic_params() {
+            if let Some(default) = &parameter.default {
+                self.visit_expr(default);
+            }
+        }
+    }
+
+    fn type_parameters(&mut self, parameters: &'ast TypeParams) {
+        for parameter in &parameters.type_params {
+            match parameter {
+                TypeParam::TypeVar(parameter) => self.add(&parameter.name),
+                TypeParam::TypeVarTuple(parameter) => self.add(&parameter.name),
+                TypeParam::ParamSpec(parameter) => self.add(&parameter.name),
+            }
+        }
+    }
+}
+
+impl<'ast> Visitor<'ast> for Names<'ast> {
+    fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        match statement {
+            Stmt::FunctionDef(definition) => {
+                self.add(&definition.name);
+                for decorator in &definition.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                self.defaults(&definition.parameters);
+                if definition.type_params.is_none() {
+                    // A regular definition evaluates its annotations in this scope.
+                    // Assignment expressions there bind names before any future read.
+                    self.annotations(&definition.parameters);
+                    if let Some(returns) = &definition.returns {
+                        self.visit_annotation(returns);
+                    }
+                }
+            }
+            Stmt::ClassDef(definition) => {
+                self.add(&definition.name);
+                for decorator in &definition.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(arguments) = &definition.arguments
+                    && definition.type_params.is_none()
+                {
+                    self.visit_arguments(arguments);
+                }
+            }
+            Stmt::Global(declaration) => {
+                self.globals.extend(declaration.names.iter().map(Identifier::as_str));
+            }
+            Stmt::Nonlocal(declaration) => {
+                self.nonlocals.extend(declaration.names.iter().map(Identifier::as_str));
+            }
+            Stmt::TypeAlias(alias) => self.visit_expr(&alias.name),
+            _ => visitor::walk_stmt(self, statement),
+        }
+    }
+
+    fn visit_expr(&mut self, expression: &'ast Expr) {
+        match expression {
+            Expr::Name(name) if matches!(name.ctx, ExprContext::Store | ExprContext::Del) => {
+                self.locals.insert(name.id.as_str());
+            }
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = &lambda.parameters {
+                    self.defaults(parameters);
+                }
+            }
+            _ => visitor::walk_expr(self, expression),
+        }
+    }
+
+    fn visit_comprehension(&mut self, comprehension: &'ast Comprehension) {
+        // Iteration targets are local to the comprehension. Assignment expressions in
+        // its enclosing iterable, filters, or result bind the containing Python scope.
+        self.visit_expr(&comprehension.iter);
+        for condition in &comprehension.ifs {
+            self.visit_expr(condition);
+        }
+    }
+
+    fn visit_alias(&mut self, alias: &'ast Alias) {
+        let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+        let binding = name.split('.').next().expect("import identifier");
+        self.locals.insert(binding);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'ast ExceptHandler) {
+        let ExceptHandler::ExceptHandler(handler) = handler;
+        if let Some(name) = &handler.name {
+            self.add(name);
+        }
+        if let Some(expression) = &handler.type_ {
+            self.visit_expr(expression);
+        }
+        self.visit_body(&handler.body);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'ast Pattern) {
+        let capture = match pattern {
+            Pattern::MatchAs(pattern) => pattern.name.as_ref(),
+            Pattern::MatchStar(pattern) => pattern.name.as_ref(),
+            Pattern::MatchMapping(pattern) => pattern.rest.as_ref(),
+            _ => None,
+        };
+        if let Some(name) = capture {
+            self.add(name);
+        }
+        visitor::walk_pattern(self, pattern);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeKind {
+    Module,
+    Function,
+    Class,
+    Generic,
+}
+
+struct Scope<'ast> {
+    kind: ScopeKind,
+    private: Option<&'ast str>,
+    names: Names<'ast>,
+}
+
+impl Scope<'_> {
+    fn contains(&self, names: &BTreeSet<&str>, name: &str) -> bool {
+        if self.private.is_none() || !name.starts_with('_') {
+            return names.contains(name);
+        }
+        names.iter().any(|binding| mangle(self.private, binding) == name)
+    }
+}
+
+fn mangle<'name>(private: Option<&str>, name: &'name str) -> Cow<'name, str> {
+    if let Some(class) = private
+        && name.starts_with("__")
+        && !name.ends_with("__")
+        && !name.contains('.')
+    {
+        let class = class.trim_start_matches('_');
+        if !class.is_empty() {
+            return Cow::Owned(format!("_{class}{name}"));
+        }
+    }
+    Cow::Borrowed(name)
+}
+
+fn enclosed(scopes: &[Scope<'_>], name: &str) -> bool {
+    for scope in scopes.iter().rev() {
+        match scope.kind {
+            ScopeKind::Module => return false,
+            ScopeKind::Class => {
+                if name == "__class__" {
+                    return true;
+                }
+            }
+            ScopeKind::Function | ScopeKind::Generic => {
+                if scope.contains(&scope.names.globals, name) {
+                    return false;
+                }
+                if !scope.contains(&scope.names.nonlocals, name)
+                    && scope.contains(&scope.names.locals, name)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn lookup(scopes: &[Scope<'_>], name: &str) -> &'static str {
+    let (scope, outer) = scopes.split_last().expect("module scope");
+    if scope.kind == ScopeKind::Module {
+        return "module_lookup";
+    }
+    if scope.kind == ScopeKind::Generic {
+        if scope.contains(&scope.names.locals, &mangle(scope.private, name)) {
+            return "local_slot";
+        }
+        if outer.last().is_some_and(|parent| parent.kind == ScopeKind::Class) {
+            return if enclosed(outer, name) { "namespace_or_cell" } else { "namespace_or_global" };
+        }
+        return if enclosed(outer, name) { "enclosing_slot" } else { "global_lookup" };
+    }
+
+    let name = mangle(scope.private, name);
+    if scope.contains(&scope.names.globals, &name) {
+        return "global_lookup";
+    }
+    let local = scope.contains(&scope.names.locals, &name)
+        && !scope.contains(&scope.names.nonlocals, &name);
+    let captured = !local && enclosed(outer, &name);
+    match (scope.kind, local, captured) {
+        (ScopeKind::Class, _, true) => "namespace_or_cell",
+        (ScopeKind::Class, _, false) => "namespace_lookup",
+        (ScopeKind::Function, true, _) => "local_slot",
+        (ScopeKind::Function, false, true) => "enclosing_slot",
+        (ScopeKind::Function, false, false) => "global_lookup",
+        _ => unreachable!("module and generic scopes are handled above"),
+    }
+}
+
+struct Collector<'ast, 'source> {
+    source: &'source str,
+    scopes: Vec<Scope<'ast>>,
+    records: Vec<BaseLookup<'source>>,
+    error: Option<&'static str>,
+}
+
+impl<'ast, 'source> Collector<'ast, 'source> {
+    fn walk_scope(
+        &mut self,
+        kind: ScopeKind,
+        private: Option<&'ast str>,
+        body: &'ast [Stmt],
+        parameters: Option<&'ast Parameters>,
+    ) {
+        let mut names = Names::default();
+        if let Some(parameters) = parameters {
+            names.parameters(parameters);
+        }
+        names.visit_body(body);
+        self.scopes.push(Scope { kind, private, names });
+        self.visit_body(body);
+        self.scopes.pop();
+    }
+
+    fn push_generics(&mut self, parameters: &'ast TypeParams, private: Option<&'ast str>) {
+        let mut names = Names::default();
+        names.type_parameters(parameters);
+        self.scopes.push(Scope { kind: ScopeKind::Generic, private, names });
+    }
+
+    fn record_base(&mut self, class_name: &str, base: &Expr, ordinal: usize) {
+        let range = base.range();
+        let start = range.start().to_u32();
+        let end = range.end().to_u32();
+        let Some(text) = self.source.get(start as usize..end as usize) else {
+            self.error = Some("base range lies outside the original source");
+            return;
+        };
+        let (name, lookup) = match base {
+            Expr::Name(name) => {
+                (Some(name.id.as_str().to_owned()), lookup(&self.scopes, name.id.as_str()))
+            }
+            _ => (None, "unsupported_expression"),
+        };
+        self.records.push(BaseLookup {
+            class_name: class_name.to_owned(),
+            base_ordinal: ordinal,
+            span: (start, end),
+            text,
+            name,
+            lookup,
+        });
+    }
+}
+
+impl<'ast> Visitor<'ast> for Collector<'ast, '_> {
+    fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        if self.error.is_some() {
+            return;
+        }
+        match statement {
+            Stmt::ClassDef(definition) => {
+                let private = Some(definition.name.as_str());
+                if let Some(parameters) = &definition.type_params {
+                    self.push_generics(parameters, private);
+                }
+                if let Some(arguments) = &definition.arguments {
+                    for (ordinal, base) in arguments.args.iter().enumerate() {
+                        self.record_base(definition.name.as_str(), base, ordinal);
+                    }
+                }
+                self.walk_scope(ScopeKind::Class, private, &definition.body, None);
+                if definition.type_params.is_some() {
+                    self.scopes.pop();
+                }
+            }
+            Stmt::FunctionDef(definition) => {
+                let private = self.scopes.last().and_then(|scope| scope.private);
+                if let Some(parameters) = &definition.type_params {
+                    self.push_generics(parameters, private);
+                }
+                self.walk_scope(
+                    ScopeKind::Function,
+                    private,
+                    &definition.body,
+                    Some(&definition.parameters),
+                );
+                if definition.type_params.is_some() {
+                    self.scopes.pop();
+                }
+            }
+            _ => visitor::walk_stmt(self, statement),
+        }
+    }
+}
+
+pub(super) fn collect<'source>(
+    source: &'source str,
+    body: &[Stmt],
+) -> Result<Vec<BaseLookup<'source>>, &'static str> {
+    let mut collector = Collector { source, scopes: Vec::new(), records: Vec::new(), error: None };
+    collector.walk_scope(ScopeKind::Module, None, body, None);
+    if let Some(error) = collector.error {
+        return Err(error);
+    }
+    collector.records.sort_unstable_by_key(|record| record.span.0);
+    Ok(collector.records)
+}

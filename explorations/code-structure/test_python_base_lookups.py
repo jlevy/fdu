@@ -1,0 +1,129 @@
+"""Run independently labelled class-base lookup and refusal controls."""
+
+import argparse
+import codecs
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from collect_python_binding_oracle import class_base_loads
+from compare_python_base_lookups import compare_rows, compare_source
+from test_python_binding_oracle import SCOPE_SOURCE
+
+EXTRA_SCOPES = b"""
+class Base: pass
+def outer(Base):
+    def declares_global():
+        global Base
+        def inner():
+            class InheritedGlobal(Base): pass
+    class IgnoresClassGlobal:
+        global Base
+        def method(self):
+            class Closure(Base): pass
+    class LocalName:
+        Base = str
+        class ClassLocal(Base): pass
+def captured(Base):
+    class LocalCell(Base): pass
+    def use(): return Base
+class Generic[T](T):
+    class ParentGeneric[S](T): pass
+    class GlobalInGeneric[S](Base): pass
+class Private:
+    __Base = object
+    class PrivateInClass(__Base): pass
+    class PrivateTypeParameter[__T](__T): pass
+def local_bindings():
+    class LoopTarget(Loop): pass
+    for Loop in (): pass
+    class MatchCapture(Capture): pass
+    match None:
+        case {"n": Capture}: pass
+    class ExceptName(Error): pass
+    try: pass
+    except Exception as Error: pass
+    class WalrusOwner(Walrus): pass
+    [(Walrus := i) for i in ()]
+    class ComprehensionTarget(Comprehension): pass
+    [Comprehension for Comprehension in ()]
+def annotation_bindings():
+    class ParameterAnnotation(ParameterName): pass
+    class ReturnAnnotation(ReturnName): pass
+    def nested(value: (ParameterName := int)) -> (ReturnName := int): pass
+"""
+
+EXTRA_EXPECTED = {
+    "InheritedGlobal": "global_lookup",
+    "Closure": "enclosing_slot",
+    "ClassLocal": "namespace_lookup",
+    "LocalCell": "local_slot",
+    "Generic": "local_slot",
+    "ParentGeneric": "namespace_or_cell",
+    "GlobalInGeneric": "namespace_or_global",
+    "PrivateInClass": "namespace_lookup",
+    "PrivateTypeParameter": "local_slot",
+    "LoopTarget": "local_slot",
+    "MatchCapture": "local_slot",
+    "ExceptName": "local_slot",
+    "WalrusOwner": "local_slot",
+    "ComprehensionTarget": "global_lookup",
+    "ParameterAnnotation": "local_slot",
+    "ReturnAnnotation": "local_slot",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    candidate = args.candidate.resolve(strict=True)
+    first = compare_source(
+        candidate, SCOPE_SOURCE, class_base_loads(SCOPE_SOURCE, "scope.py")
+    )
+    statuses = [row["status"] for row in first]
+    if statuses != ["exact"] * 8 + ["unsupported_expression", "no_load"]:
+        raise AssertionError(first)
+
+    extra = compare_source(
+        candidate, EXTRA_SCOPES, class_base_loads(EXTRA_SCOPES, "extra.py")
+    )
+    if any(row["status"] != "exact" for row in extra):
+        raise AssertionError([row for row in extra if row["status"] != "exact"])
+    observed = {
+        row["candidate"]["class_name"]: row["candidate"]["lookup"] for row in extra
+    }
+    if observed != EXTRA_EXPECTED:
+        raise AssertionError(observed)
+
+    wrong_lookup = [dict(row["candidate"]) for row in extra]
+    wrong_lookup[0]["lookup"] = "namespace_lookup"
+    wrong_lookup[1]["span"] = wrong_lookup[0]["span"]
+    reference = class_base_loads(EXTRA_SCOPES, "extra.py")
+    corrupted = compare_rows(reference, wrong_lookup)
+    if [row["status"] for row in corrupted[:2]] != ["mismatch", "mismatch"]:
+        raise AssertionError(corrupted[:2])
+    try:
+        compare_rows(reference, wrong_lookup[:-1])
+    except ValueError as error:
+        if "denominator differs" not in str(error):
+            raise
+    else:
+        raise AssertionError("a missing candidate record was accepted")
+
+    base = "Ke\u0301"
+    bytes_source = codecs.BOM_UTF8 + f"class Ω({base}): pass\r\n".encode()
+    bytes_rows = compare_source(
+        candidate, bytes_source, class_base_loads(bytes_source, "original.py")
+    )
+    [row] = bytes_rows
+    if row["status"] != "exact" or row["candidate"]["text"] != base:
+        raise AssertionError(row)
+
+    print(
+        "Python binding controls passed: lexical slots, class scopes and original bytes"
+    )
+
+
+if __name__ == "__main__":
+    main()

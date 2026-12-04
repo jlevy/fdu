@@ -21,6 +21,9 @@ use ruff_python_parser::{ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use serde::Serialize;
 
+#[path = "python/class_base_scope.rs"]
+mod class_base_scope;
+
 type Record<'source> = (&'static str, &'source str, Option<u32>, u32, u32, u32, u32, u32);
 
 type ImportAlias = (String, Option<String>, u32, u32);
@@ -53,6 +56,7 @@ enum Projection {
     Members,
     Signatures,
     TypeParameters,
+    BaseLookups,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -64,6 +68,7 @@ enum Records<'source> {
     Members(Vec<MemberRecord<'source>>),
     Signatures(Vec<SignatureRecord<'source>>),
     TypeParameters(Vec<TypeParameterRecord<'source>>),
+    BaseLookups(Vec<class_base_scope::BaseLookup<'source>>),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -588,6 +593,11 @@ fn project<'source>(
             Projection::Members => Records::Members(Vec::new()),
             Projection::Signatures => Records::Signatures(Vec::new()),
             Projection::TypeParameters => Records::TypeParameters(Vec::new()),
+            Projection::BaseLookups => {
+                return class_base_scope::collect(source, &module.body)
+                    .map(Records::BaseLookups)
+                    .map_err(str::to_owned);
+            }
         },
         error: None,
     };
@@ -600,6 +610,7 @@ fn project<'source>(
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
+        Records::BaseLookups(_) => unreachable!("base scopes have their own collector"),
         Records::Signatures(records) => records.sort_unstable_by_key(|record| record.0),
         Records::TypeParameters(records) => {
             records.sort_unstable_by_key(|record| (record.1, record.2))
@@ -752,18 +763,22 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--type-parameters" => {
             (Projection::TypeParameters, path)
         }
+        (Some(flag), Some(path), None) if flag == "--base-lookups" => {
+            (Projection::BaseLookups, path)
+        }
         (Some(path), None, None)
             if path != "--imports"
                 && path != "--attributes"
                 && path != "--members"
                 && path != "--signatures"
-                && path != "--type-parameters" =>
+                && path != "--type-parameters"
+                && path != "--base-lookups" =>
         {
             (Projection::Declarations, path)
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!("       python-probe --worker");
