@@ -15,8 +15,10 @@ A manifest records every staged input’s SHA-256 and the source checkout’s co
 
 The backend delegates source publication to pinned maturin 1.14.1’s `build_sdist` hook.
 No worker executable is required or compiled at this step.
-The archive audit verifies every inventoried byte and rejects native artifacts,
-duplicate members, multiple archive roots, path escapes, links, or devices.
+The archive audit verifies every inventoried byte and rejects native binaries, regular
+or thin archives, LLVM bitcode, and known compiled-file suffixes, including versioned
+shared libraries. It also rejects duplicate members, multiple archive roots, path
+escapes, links, or devices.
 The recursive include pattern is `worker-src/**/*`: Cargo’s package listing omits the
 nested workspace, and maturin’s glob library needs a final file wildcard to include it.
 
@@ -96,7 +98,10 @@ TMPDIR="$scratch_volume/unit-tmp" python3.12 -I -B \
 
 These controls reject changed, missing, linked, or escaping source inputs, existing
 Cargo targets, a reported cached artifact, and build-setting overrides before publishing
-a wheel. They do not compile Rust.
+a wheel. Archive controls include an ar-wrapped arm64 Mach-O object whose archive member
+and digest are present in the source inventory, renamed compiled signatures, and opaque
+compiled-file suffixes.
+They do not compile Rust.
 
 ## Qualification Still Required
 

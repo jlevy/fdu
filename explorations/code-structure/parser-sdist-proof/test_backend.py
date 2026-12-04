@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +21,127 @@ spec = importlib.util.spec_from_file_location("sdist_backend", HERE / "backend.p
 assert spec is not None and spec.loader is not None
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
+proof_spec = importlib.util.spec_from_file_location("sdist_proof", HERE / "prove.py")
+assert proof_spec is not None and proof_spec.loader is not None
+proof = importlib.util.module_from_spec(proof_spec)
+proof_spec.loader.exec_module(proof)
+
+
+class SdistArchiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="fdu-sdist-archive-controls-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def archive_with(self, extra: dict[str, bytes]) -> Path:
+        # The native-rejection controls carry a valid inventory, so neither a missing
+        # member nor a stale digest can explain their refusal.
+        files = dict.fromkeys(
+            (
+                "backend/fdu_sdist_backend.py",
+                "backend/atomic_write.py",
+                "worker-src/native-frontends/Cargo.toml",
+                "worker-src/native-frontends/Cargo.lock",
+                "worker-src/native-frontends/src/lib.rs",
+                "worker-src/native-frontends/src/worker_protocol.rs",
+                "worker-src/native-frontends/src/bin/python.rs",
+                "worker-src/native-frontends/src/bin/javascript.rs",
+                "python/fdu_packaging_probe/supervise_worker.py",
+            ),
+            b"source-only inventory fixture\n",
+        )
+        files["pyproject.toml"] = (
+            b'[build-system]\nrequires = ["maturin==1.14.1"]\n'
+            b'build-backend = "fdu_sdist_backend"\nbackend-path = ["backend"]\n'
+        )
+        files.update(extra)
+        files["source-inputs.json"] = json.dumps(
+            {
+                "schema": 1,
+                "source_commit": "test-only",
+                "files": {name: proof.audit.sha256(data) for name, data in files.items()},
+            }
+        ).encode()
+        files["PKG-INFO"] = b"Metadata-Version: 2.4\nName: fixture\nVersion: 0.0.0\n"
+        path = self.root / "fixture.tar.gz"
+        with (
+            backend.atomic_write.open_atomic(path, "wb") as output,
+            tarfile.open(fileobj=output, mode="w:gz") as archive,
+        ):
+            for name, data in sorted(files.items()):
+                member = tarfile.TarInfo(f"fixture-0.0.0/{name}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        return path
+
+    @staticmethod
+    def macho_archive() -> bytes:
+        # A little-endian arm64 MH_OBJECT header in a regular ar member.
+        object_bytes = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 1, 0, 0, 0, 0)
+        header = f"{'worker.o':<16}{0:<12}{0:<6}{0:<6}{'644':<8}{len(object_bytes):<10}`\n"
+        return b"!<arch>\n" + header.encode("ascii") + object_bytes
+
+    def test_source_inventory_passes(self) -> None:
+        report = proof.inspect_sdist(self.archive_with({}))
+        self.assertEqual(report["members"], 12)
+
+    def test_inventoried_macho_archive_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "sdist contains a .*artifact"):
+            proof.inspect_sdist(
+                self.archive_with({"worker-src/native-frontends/prebuilt.a": self.macho_archive()})
+            )
+
+    def test_compiled_signatures_without_compiled_suffix_are_refused(self) -> None:
+        for label, data in (
+            ("ar", self.macho_archive()),
+            ("thin-ar", b"!<thin>\n"),
+            ("raw-bitcode", b"BC\xc0\xde"),
+            ("wrapped-bitcode", b"\xde\xc0\x17\x0b"),
+            ("thin-macho", b"\xcf\xfa\xed\xfe"),
+            ("fat-macho", b"\xca\xfe\xba\xbe"),
+            ("elf", b"\x7fELF"),
+            ("pe", b"MZ"),
+        ):
+            with (
+                self.subTest(format=label),
+                self.assertRaisesRegex(ValueError, "sdist contains a .*artifact"),
+            ):
+                proof.inspect_sdist(self.archive_with({"worker-src/prebuilt.data": data}))
+
+    def test_compiled_suffixes_without_known_magic_are_refused(self) -> None:
+        for suffix in (
+            ".a",
+            ".bc",
+            ".bundle",
+            ".class",
+            ".dll",
+            ".dylib",
+            ".exe",
+            ".lib",
+            ".lo",
+            ".o",
+            ".obj",
+            ".pyd",
+            ".pyc",
+            ".pyo",
+            ".rlib",
+            ".rmeta",
+            ".so",
+            ".so.1.2",
+            ".wasm",
+            ".LIB",
+            ".SO.1",
+        ):
+            with (
+                self.subTest(suffix=suffix),
+                self.assertRaisesRegex(ValueError, "sdist contains a .*artifact"),
+            ):
+                proof.inspect_sdist(
+                    self.archive_with({f"worker-src/prebuilt{suffix}": b"opaque build output\n"})
+                )
+
+    def test_compiled_suffix_inside_source_name_is_not_a_compiled_suffix(self) -> None:
+        proof.inspect_sdist(self.archive_with({"worker-src/fixture.so.rs": b"fn source() {}\n"}))
 
 
 class SourceBoundaryTests(unittest.TestCase):
