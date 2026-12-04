@@ -79,6 +79,21 @@ export function projectTypeScriptEsmDeclarations(ts, filename, text) {
   const exportSources = [];
   const directNames = new Map();
   let checker;
+  let moduleBindings;
+  const getChecker = () => checker ??= typeScriptProgram(ts, filename, tree, text);
+  const authoredDeclarations = (symbol) => (symbol?.declarations ?? []).filter((declaration) => authoredTypeScriptBinding(ts, declaration));
+  function directExport(exported, name) {
+    // The export symbol can omit later `var` declarations of the same local
+    // binding. Ask the checker for the module scope's symbol instead.
+    moduleBindings ??= new Map(getChecker().getSymbolsInScope(tree, ts.SymbolFlags.Value | ts.SymbolFlags.ExportValue)
+      .map((symbol) => [symbol.getName(), symbol]));
+    const declarations = authoredDeclarations(moduleBindings.get(name.text));
+    if (declarations.length > 1) return definition(exported, "multiple_declarations");
+    const direct = directNames.get(declarations[0]?.name);
+    if (!direct) return definition(exported, "unavailable_local_declaration");
+    return definition(exported, "declaration", direct);
+  }
+
   for (const node of tree.statements) {
     if (ts.isVariableStatement(node)) {
       const names = [];
@@ -111,11 +126,9 @@ export function projectTypeScriptEsmDeclarations(ts, filename, text) {
           for (const element of node.exportClause.elements) exports.push(definition(element.name.text, kind));
         }
       } else if (node.exportClause && ts.isNamedExports(node.exportClause)) {
-        if (!checker) checker = typeScriptProgram(ts, filename, tree, text);
         for (const element of node.exportClause.elements) {
           const name = element.name.text;
-          const declarations = (checker.getExportSpecifierLocalTargetSymbol(element)?.declarations ?? [])
-            .filter((declaration) => authoredTypeScriptBinding(ts, declaration));
+          const declarations = authoredDeclarations(getChecker().getExportSpecifierLocalTargetSymbol(element));
           if (declarations.length > 1) exports.push(definition(name, "multiple_declarations"));
           else {
             const declaration = declarations[0];
@@ -139,9 +152,9 @@ export function projectTypeScriptEsmDeclarations(ts, filename, text) {
     if (ts.isVariableStatement(node)) {
       const names = [];
       for (const item of node.declarationList.declarations) typescriptBindingNames(ts, item.name, names);
-      for (const name of names) exports.push(definition(name.text, "declaration", directNames.get(name)));
+      for (const name of names) exports.push(directExport(name.text, name));
     } else if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
-      if (node.name) exports.push(definition(defaultExport ? "default" : node.name.text, "declaration", directNames.get(node.name)));
+      if (node.name) exports.push(directExport(defaultExport ? "default" : node.name.text, node.name));
       else exports.push(definition("default", "anonymous_default_declaration"));
     }
   }
@@ -213,6 +226,12 @@ export function projectOxcEsmDeclarations(oxc, filename, text) {
   const locals = new Map();
   const imported = new Set();
   const vars = oxcModuleVarOccurrences(statements);
+  const multipleDeclarations = (name) => Math.max(locals.get(name)?.length ?? 0, vars.get(name) ?? 0) > 1;
+  function directExport(exported, { kind, name }) {
+    if (multipleDeclarations(name.name)) return definition(exported, "multiple_declarations");
+    return definition(exported, "declaration", { kind, ...token(name) });
+  }
+
   for (const node of statements) {
     if (node.type === "ImportDeclaration") for (const specifier of node.specifiers) imported.add(specifier.local.name);
     for (const { kind, name } of oxcDirectDeclarations(node)) pushValue(locals, name.name, { kind, ...token(name) });
@@ -232,20 +251,20 @@ export function projectOxcEsmDeclarations(oxc, filename, text) {
       if (node.exported) exports.push(definition(token(node.exported).name, kind));
     } else if (node.type === "ExportDefaultDeclaration") {
       const [direct] = oxcDirectDeclarations(node);
-      if (direct) exports.push(definition("default", "declaration", { kind: direct.kind, ...token(direct.name) }));
+      if (direct) exports.push(directExport("default", direct));
       else if (node.declaration.type === "FunctionDeclaration" || node.declaration.type === "ClassDeclaration") {
         exports.push(definition("default", "anonymous_default_declaration"));
       } else exports.push(definition("default", "default_expression"));
     } else if (node.type === "ExportNamedDeclaration") {
       if (node.source) exportSources.push({ ...source(node.source), kind: "named_reexport" });
-      for (const { kind, name } of oxcDirectDeclarations(node)) exports.push(definition(name.name, "declaration", { kind, ...token(name) }));
+      for (const direct of oxcDirectDeclarations(node)) exports.push(directExport(direct.name.name, direct));
       for (const specifier of node.specifiers) {
         const exported = token(specifier.exported).name;
         const local = token(specifier.local).name;
         const direct = locals.get(local) ?? [];
         if (node.source) exports.push(definition(exported, "named_reexport"));
         else if (imported.has(local)) exports.push(definition(exported, "imported_reexport"));
-        else if (Math.max(direct.length, vars.get(local) ?? 0) > 1) exports.push(definition(exported, "multiple_declarations"));
+        else if (multipleDeclarations(local)) exports.push(definition(exported, "multiple_declarations"));
         else if (direct.length === 1) exports.push(definition(exported, "declaration", direct[0]));
         else exports.push(definition(exported, "unavailable_local_declaration"));
       }

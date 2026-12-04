@@ -127,6 +127,44 @@ export { default as indirect } from './named.js';
   assert.deepEqual(joinDeclarationTarget(importer, { configured: true }, member("default"), path, modules), { status: "configured_import" });
 });
 
+test("direct exports require one authored module declaration for the exported name", () => {
+  const cases = [
+    ["export var X=1; var X;", "X"],
+    ["var X; export var X=1;", "X"],
+    ["export var X=1; if (condition) { var X; }", "X"],
+    ["if (condition) { var X; } export var X=1;", "X"],
+    ["export var { key: X } = value; var X;", "X"],
+    ["export var [X] = values; var [X] = other;", "X"],
+  ];
+  for (const [text, name] of cases) {
+    assert.deepEqual(esmSyntax("target.js", text), { status: "accepted" }, text);
+    assert.deepEqual(project("target.js", text).exports, [
+      { name, kind: "multiple_declarations", declaration: null },
+    ], text);
+  }
+
+  const accepted = [
+    "export var X=1; function separate() { var X; }",
+    "export var X=1; if (condition) { let X; }",
+    "export var X = () => {}; X.metadata = 1;",
+    "export var { key: X } = value; function separate() { var X; }",
+  ];
+  for (const text of accepted) {
+    const span = locate(text, "X");
+    assert.deepEqual(esmSyntax("target.js", text), { status: "accepted" }, text);
+    assert.deepEqual(project("target.js", text).exports, [
+      { name: "X", kind: "declaration", declaration: { kind: "variable", name: "X", span } },
+    ], text);
+  }
+
+  const mixed = "export var { key: X, keep: Y } = input; var X; export { X as Alias };";
+  assert.deepEqual(project("target.js", mixed).exports, [
+    { name: "X", kind: "multiple_declarations", declaration: null },
+    { name: "Y", kind: "declaration", declaration: { kind: "variable", name: "Y", span: locate(mixed, "Y") } },
+    { name: "Alias", kind: "multiple_declarations", declaration: null },
+  ]);
+});
+
 test("module syntax, expression defaults and anonymous declarations are distinct from authored named targets", () => {
   const refused = esmSyntax("refused.js", "export { missing }; export const valid = 1;");
   assert.equal(refused.status, "syntax_refused");
@@ -169,7 +207,7 @@ test("the CLI regenerates both upstream receipts and keeps the qualified path at
   const sources = [
     ["broken.js", 'import Good from "./target.js"; export { unavailable };\n'],
     ["cjs.cjs", "module.exports = 1;\n"],
-    ["entry.js", `import Def, { name as local, absent } from "./target.js";
+    ["entry.js", `import Def, { name as local, absent, repeated } from "./target.js";
 import Other from "./cjs.cjs";
 import Missing from "./missing.js";
 import Broken from "./broken.js";
@@ -177,7 +215,7 @@ import Queried from "./target.js?mode=2";
 import { name as Encoded } from "./sub/%2e%2e/target.js";
 `],
     ["sub/entry.js", 'import Escaped from "../../sources/target.js";\n'],
-    ["target.js", "export default class Authored {} export const name = 1;\n"],
+    ["target.js", "export default class Authored {} export const name = 1; export var repeated=1; var repeated;\n"],
   ];
   const hash = (value) => createHash("sha256").update(value).digest("hex");
   for (const [path, source] of sources) writeFileAtomicSync(join(root, path), source);
@@ -200,7 +238,8 @@ import { name as Encoded } from "./sub/%2e%2e/target.js";
   assert.equal(good.status, 0, good.stderr || good.stdout);
   const report = JSON.parse(readFileSync(output));
   assert.deepEqual(report.summary.outcomes, {
-    linked: 3, missing_export: 1, path_excluded: 3, path_missing: 1, importer_unavailable: 1, target_unavailable: 1,
+    linked: 3, missing_export: 1, multiple_declarations: 1, path_excluded: 3, path_missing: 1,
+    importer_unavailable: 1, target_unavailable: 1,
   });
   assert.equal(report.summary.syntax.syntax_refused, 1);
   assert.deepEqual(report.summary.linkedKinds, { default: 1, named: 2 });
@@ -208,6 +247,7 @@ import { name as Encoded } from "./sub/%2e%2e/target.js";
   const { links } = report.files.find(({ source }) => source === "entry.js");
   const first = links[0];
   assert.deepEqual(first.result, { status: "linked", path: "target.js", declaration: { kind: "class", name: "Authored", span: [21, 29] } });
+  assert.deepEqual(links.find(({ local }) => local.name === "repeated").result, { status: "multiple_declarations", path: "target.js" });
   assert.deepEqual(links.find(({ local }) => local.name === "Queried").result, { status: "path_excluded", reason: "url_query" });
   assert.deepEqual(links.find(({ local }) => local.name === "Encoded").result, links.find(({ local }) => local.name === "local").result);
   const outside = report.files.find(({ source }) => source === "sub/entry.js").links[0];

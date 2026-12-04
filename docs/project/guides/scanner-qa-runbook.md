@@ -536,6 +536,8 @@ imported name token.
 
 TypeScript and Oxc independently project named top-level function, class, and variable
 identifiers, including same-file aliases in an export list.
+A binding with multiple authored module declarations has an explicit outcome, since
+there is no unique declaration range to link.
 A default expression and an anonymous default declaration receive their own outcomes.
 Namespace and empty imports, remote re-exports, star forwarding, and unavailable exports
 also have explicit outcomes.
