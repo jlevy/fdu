@@ -247,6 +247,11 @@ requests with CPython.
 It uses the pinned interpreter’s source file finder to check each choice without
 executing imports.
 
+| Original import root | Metadata entries | Python files | Lookups | Source here | External |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 8 | 4 | 39 | 1 | 38 |
+| Metabrowser source | 654 | 269 | 213 | 24 | 189 |
+
 A complete `pkg/__init__.py` takes precedence over a sibling `pkg.py`. A namespace
 directory can contribute a package path even when it contains only data.
 A matched symlink or compiled-loader file at a candidate location gives an explicit
