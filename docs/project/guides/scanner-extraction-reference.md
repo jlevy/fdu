@@ -163,9 +163,9 @@ qualification work.
 The Python 3.12 candidate separately projects PEP 695 type parameters on written
 `class`, `def`, `async def` and `type` declarations.
 Each ordered record contains
-`[owner_kind, owner_start, index, kind, name, name_span, bound_span, constraints_span,
-constraint_element_spans]`. The owner starts at its defining keyword, including `async`;
-the zero-based index is its position in that owner’s type parameter list.
+`[owner_kind, owner_start, index, kind, name, name_span, bound_span, constraints_span, constraint_element_spans]`.
+The owner starts at its defining keyword, including `async`; the zero-based index is its
+position in that owner’s type parameter list.
 Kinds are `type_var`, `type_var_tuple` and `param_spec`.
 
 Names retain their original spelling and UTF-8 byte range, even when CPython normalizes

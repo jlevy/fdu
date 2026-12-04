@@ -103,7 +103,8 @@ The proof pins the revision and complete source inventory.
 Its
 [record fields and limits](../../../docs/project/guides/scanner-extraction-reference.md#python-type-parameter-declarations)
 keep bound and constraint syntax separate from type inference and resolution.
-Shared hosted workflow integration is a separate step.
+The hosted native corpus workflow runs the same labelled controls and requires all 118
+records from the five pinned originals.
 
 ## Measure Parser and Projection Cost
 
