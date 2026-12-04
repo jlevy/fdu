@@ -5,7 +5,7 @@ title: Qualify bounded SCC and coverage outcomes for Python imports
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -15,7 +15,7 @@ parent_id: is-01m9175v31y4931a3apfs975m5
 hold: null
 hold_until: null
 created_at: 2026-12-04T20:21:02.325Z
-updated_at: 2026-12-04T21:43:18.918Z
+updated_at: 2026-12-04T21:45:08.332Z
 started_at: 2026-12-04T21:29:13.285Z
 ---
 Build two adjacency projections from the qualified occurrence records. Primary contains explicit source destinations and unsuppressed known initializer prerequisites. Possible adds qualified conditional member choices. Keep lexical occurrence roles and coverage separate from topology. Neither graph claims runtime order or execution of conditional or deferred imports.
@@ -27,3 +27,5 @@ Report cycle membership of the proposed class edge, endpoint cycles, another rea
 ## Notes
 
 Draft #376 at 73d8bda3 adds primary and possible relations, bounded iterative SCC, and a separately attested mutual-reachability oracle. Historical #371 captures from artifact 15889199304 were downloaded in memory, archive hash verified, and only four raw/qualification files retained with checksums. The reference reattests all 273 originals and 9,528 lookups. FDU has 4 vertices, 10 edges in either relation, 3 cyclic vertices. Metabrowser has 269 vertices, 1,435 primary edges and 1,504 possible edges, with 48 and 56 cyclic vertices. Astra reviews independently reproduced counts, exercised 531 small directed graphs and 1,045 invalid receipts, and verified the reviewed platform-gate restoration. Native Rust and full hosted gates remain pending. Reachability dispositions for all 22 imported class candidate links are still future work; this draft has static adjacency and SCC output only.
+
+The saved class-candidate-topology-preflight.json joins all 22 prior candidates to their exact captured module keys. All 22 correspond to direct primary and possible source edges. Eight Metabrowser links have endpoints in the same cyclic component. The FDU opened-to-_api candidate enters a cyclic component from outside and both closures include incomplete coverage. A blanket possible-relation rule withholding on a source cycle, another reachable cyclic component, or incomplete source closure would flag 21 of 22 candidates. The corresponding target-closure rule flags 15. These are topology diagnostics from pinned captures, not a decision about which authored class identities to withhold. Finish native cycle qualification, then decide the imported-class outcome using the declared claim and evaluate all 22 dispositions.
