@@ -2107,6 +2107,13 @@ Keep re-exports and dynamic loaders outside the direct source claim.
 Before counting cross-file targets, qualify import cycles using bounded module
 dependencies, including imports in package initializers.
 An inheritance-only view cannot detect those cycles.
+The private dependency capture supplies written statements and aliases from the same
+verified parse as declarations and bases.
+It includes imports outside inheritance, including nested and conditional imports.
+This qualifies the original occurrences.
+The linker still needs a bounded module map and explicit outcomes for cycles and
+unavailable targets.
+[Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 The planned link describes an authored class identity.
 Runtime object identity and dynamic mutation have separate evidence requirements.
 

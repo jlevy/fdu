@@ -4,8 +4,11 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::dependencies::{dependency_bytes, validate_dependencies};
+
 use super::{
-    ClassBaseBinding, PythonClassBase, PythonDeclaration, PythonDeclarationKind, PythonRefusal,
+    ClassBaseBinding, PythonClassBase, PythonDeclaration, PythonDeclarationKind, PythonDependency,
+    PythonRefusal,
 };
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -37,6 +40,8 @@ pub(crate) struct PythonImportBase {
 pub(crate) struct PythonImportFacts {
     pub classes: Box<[(Box<str>, u32)]>,
     pub bases: Box<[PythonImportBase]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<Box<[PythonDependency]>>,
 }
 
 impl PythonImportFacts {
@@ -79,6 +84,9 @@ impl PythonImportFacts {
         {
             return Err(PythonRefusal::InvalidImportFacts);
         }
+        if let Some(dependencies) = &self.dependencies {
+            validate_dependencies(dependencies, declarations, source, limit)?;
+        }
         Ok(())
     }
 
@@ -89,15 +97,20 @@ impl PythonImportFacts {
             .classes
             .iter()
             .try_fold(class_rows, |sum, (name, _)| sum.checked_add(name.len()))?;
-        self.bases.iter().try_fold(class_bytes.checked_add(base_rows)?, |sum, base| {
-            if let ImportBaseBinding::Import { binding, member, module, .. } = &base.binding {
-                sum.checked_add(binding.len())?
-                    .checked_add(member.len())?
-                    .checked_add(module.as_deref().map_or(0, str::len))
-            } else {
-                Some(sum)
-            }
-        })
+        let import_bytes =
+            self.bases.iter().try_fold(class_bytes.checked_add(base_rows)?, |sum, base| {
+                if let ImportBaseBinding::Import { binding, member, module, .. } = &base.binding {
+                    sum.checked_add(binding.len())?
+                        .checked_add(member.len())?
+                        .checked_add(module.as_deref().map_or(0, str::len))
+                } else {
+                    Some(sum)
+                }
+            })?;
+        match &self.dependencies {
+            Some(rows) => import_bytes.checked_add(dependency_bytes(rows)?),
+            None => Some(import_bytes),
+        }
     }
 }
 

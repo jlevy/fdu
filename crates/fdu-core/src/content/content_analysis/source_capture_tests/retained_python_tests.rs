@@ -527,6 +527,7 @@ fn retained_import_facts_reject_forged_bindings_and_anchors() {
         let facts = PythonImportFacts {
             classes: Box::new([(name.into(), start)]),
             bases: Box::new([serde_json::from_value(witness).expect("syntactically valid frame")]),
+            dependencies: None,
         };
         PythonObservation::capture_projection(
             prepared.clone(),

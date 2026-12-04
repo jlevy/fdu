@@ -8,8 +8,9 @@ use serde::Serialize;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    ImportBaseBinding, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
-    PythonDeclarationKind, PythonImportBase, PythonImportFacts, PythonPreparation, PythonProducer,
+    DependencyAlias, ImportBaseBinding, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
+    PythonDeclarationKind, PythonDependency, PythonImportBase, PythonImportFacts,
+    PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
@@ -30,6 +31,11 @@ const GRAPH_PRODUCER: PythonProducer = PythonProducer {
 
 const IMPORT_GRAPH_PRODUCER: PythonProducer = PythonProducer {
     analyzer: AnalyzerId("ruff-python-parser-0.0.23/py312/import-graph-facts"),
+    ..PRODUCER
+};
+
+const DEPENDENCY_PRODUCER: PythonProducer = PythonProducer {
+    analyzer: AnalyzerId("ruff-python-parser-0.0.23/py312/import-dependency-facts"),
     ..PRODUCER
 };
 
@@ -166,12 +172,13 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("import-facts" | "import-modules") => {
             (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER)
         }
+        Ok("import-dependencies") => (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER),
         Ok("capture") | Err(env::VarError::NotPresent) => {
             (WorkerProjection::Declarations, PRODUCER)
         }
         _ => {
             return Err(io::Error::other(
-                "expected capture, graph-jsonl, import-facts, or import-modules",
+                "expected capture, graph-jsonl, import-facts, import-modules, or import-dependencies",
             ));
         }
     };
@@ -191,7 +198,8 @@ fn retained_python_corpus() -> io::Result<()> {
     }
     let prepared = index.prepare_python_declarations(producer, limits);
     let mut worker = retained_worker_from("FDU_VERIFIED_PYTHON_PROBE", projection)?;
-    let imports = matches!(projection, WorkerProjection::ImportGraph);
+    let dependencies = matches!(projection, WorkerProjection::ImportDependencies);
+    let imports = matches!(projection, WorkerProjection::ImportGraph) || dependencies;
     let mut bytes = 0_u64;
     // Finish the whole request before exporting any rows. Reading the store below
     // therefore proves that earlier files survived subsequent content commits.
@@ -313,6 +321,12 @@ fn retained_python_corpus() -> io::Result<()> {
                 "class_base": std::mem::size_of::<PythonClassBase>(),
                 "class_export": std::mem::size_of::<(Box<str>, u32)>(),
                 "import_base": std::mem::size_of::<PythonImportBase>(),
+            });
+        }
+        if dependencies {
+            summary["dependency_row_bytes"] = serde_json::json!({
+                "statement": std::mem::size_of::<PythonDependency>(),
+                "alias": std::mem::size_of::<DependencyAlias>(),
             });
         }
         write_line(&mut output, &summary)?;

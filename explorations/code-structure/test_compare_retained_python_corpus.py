@@ -23,6 +23,7 @@ from compare_retained_python_corpus import (
     check_receipt,
     limits_for,
     qualify_capture,
+    qualify_import_facts,
 )
 from qualify_retained_python_graph import expected_graph, qualify_graph
 
@@ -280,6 +281,35 @@ class RetainedCorpusTest(unittest.TestCase):
                 summary=summary | {"retained_bytes": self.summary["retained_bytes"]},
                 imports=True,
             )
+
+    def test_written_import_dependencies_require_every_alias(self):
+        source = b"def load():\n    from .pkg import A, B as C\n"
+        imports = [
+            [
+                "from_import",
+                "pkg",
+                1,
+                0,
+                16,
+                42,
+                [["A", None, 33, 34], ["B", "C", 36, 42]],
+            ]
+        ]
+        record = {
+            "class_bases": [],
+            "import_facts": {"classes": [], "bases": [], "dependencies": imports},
+        }
+        facts = qualify_import_facts(
+            record, source, "pkg/loader.py", 2, dependencies=True
+        )
+        self.assertEqual(
+            (facts["statement"], facts["alias"], facts["dependency_utf8_bytes"]), (1, 2, 6)
+        )
+        with self.assertRaisesRegex(ValueError, "dependency facts exceed their limit"):
+            qualify_import_facts(record, source, "pkg/loader.py", 1, dependencies=True)
+        imports[0][-1].pop()
+        with self.assertRaisesRegex(ValueError, "written import dependencies differ"):
+            qualify_import_facts(record, source, "pkg/loader.py", 2, dependencies=True)
 
     @patch("compare_retained_python_corpus.compare")
     def test_class_graph_refuses_wrong_anchor_and_unfinished_stream(self, candidate):
