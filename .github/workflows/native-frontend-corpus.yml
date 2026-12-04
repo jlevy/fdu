@@ -591,5 +591,6 @@ jobs:
           path: |
             ${{ runner.temp }}/fdu-native-frontend/results/*.json
             ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
