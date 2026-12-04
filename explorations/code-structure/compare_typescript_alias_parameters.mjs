@@ -37,9 +37,12 @@ function inferredNames(extendsType) {
   const pending = [extendsType];
   while (pending.length) {
     const node = pending.pop();
-    // A nested conditional owns its inference declarations, even when it is
-    // itself part of this conditional's extends operand.
-    if (node.type === "TSConditionalType") continue;
+    // Only the nested extends operand belongs to that conditional's inference
+    // scope. Its check and both branches still belong to the surrounding extends.
+    if (node.type === "TSConditionalType") {
+      pending.push(node.checkType, node.trueType, node.falseType);
+      continue;
+    }
     if (node.type === "TSInferType") names.push(node.typeParameter.name.name);
     pending.push(...children(node));
   }
