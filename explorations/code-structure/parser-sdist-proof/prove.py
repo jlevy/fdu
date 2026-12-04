@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tomllib
@@ -19,6 +20,20 @@ assert spec is not None and spec.loader is not None
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 atomic = audit.atomic_write
+
+# Source archives cannot carry compiled inputs hidden inside a static library or
+# renamed to a source-like member. Keep this broader policy local to the sdist proof.
+COMPILED_MAGICS = (
+    *audit.NATIVE_MAGICS,
+    b"!<arch>\n",
+    b"!<thin>\n",
+    b"BC\xc0\xde",
+    b"\xde\xc0\x17\x0b",
+)
+COMPILED_SUFFIX = re.compile(
+    r"\.(?:a|bc|bundle|class|dll|dylib|exe|lib|lo|o|obj|pyd|pyc|pyo|rlib|rmeta|wasm|so(?:\.\d+)*)\Z",
+    re.IGNORECASE,
+)
 
 
 def inspect_sdist(path: Path) -> dict:
@@ -38,8 +53,9 @@ def inspect_sdist(path: Path) -> dict:
                 assert stream is not None
                 data = stream.read()
                 audit.require(
-                    not data.startswith(audit.NATIVE_MAGICS),
-                    "sdist contains a native artifact",
+                    not data.startswith(COMPILED_MAGICS)
+                    and COMPILED_SUFFIX.search(name.name) is None,
+                    f"sdist contains a compiled artifact: {name}",
                 )
                 relative = str(PurePosixPath(*name.parts[1:]))
                 audit.require(relative not in contents, "duplicate normalized sdist member")
