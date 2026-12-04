@@ -792,6 +792,51 @@ node explorations/code-structure/compare_javascript_commonjs_relative_targets.mj
   "$qa/results/eslint-commonjs-relative-targets.json"
 ```
 
+#### CommonJS Export Assignments
+
+Replay the same 392-file ESLint source inventory.
+Node compiles each file in CommonJS wrapper grammar without running the body.
+TypeScript and Oxc then independently compare writes rooted at the authored
+`module.exports` and `exports` spellings.
+[Node CommonJS wrapper](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#the-module-wrapper)
+
+A direct simple assignment such as `module.exports = Handler` or `exports.run = run`
+links the written right-hand identifier when the wrapper scope gives it one authored
+top-level function, class, or variable declaration.
+Duplicate declarations keep their own outcome because there is no single name range to
+link. A property write on a function or variable preserves its lexical declaration
+anchor.
+
+An object literal on the right preserves its first-level property, shorthand, method,
+accessor, spread, and prototype-setter occurrences.
+Identifier values may point to a local declaration.
+Dynamic keys keep their written range, and repeated keys keep their separate
+occurrences. The comparison records embedded assignments, compound writes, optional
+receivers, and direct occurrences of wrapper rebinding separately.
+The receipt describes authored syntax and lexical anchors.
+The runtime identity of the receiver and the module’s final exports require separate
+analysis. Node initializes `exports` from `module.exports`, and later assignments can
+change either reference independently.
+[Node exports shortcut](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#exports-shortcut)
+
+The original inventory has 386 whole-value assignments and eight named property writes.
+One file has no assignment in this projection.
+The 342 object literals expose 799 authored members.
+The direct assignments supply 20 unique lexical anchors, and their object members supply
+another 155. The originals contain no wrapper declarations or out-of-scope assignment
+forms in this census.
+The held-out cases cover those forms, shadowing, duplicate declarations, and malformed
+inputs.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-exports.json"
+```
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
