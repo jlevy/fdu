@@ -41,7 +41,7 @@ unsafe def main (args : List String) : IO Unit := do
       pure #[]
     | "module" => do
       -- Load the pinned standard notation table, independently of the input's imports.
-      initSearchPath (← findSysroot)
+      initSearchPath (← getBuildDir)
       enableInitializersExecution
       let env ← importModules #[{ module := `Init }] {} (loadExts := true)
       Parser.testParseModuleAux env input state messages #[]
