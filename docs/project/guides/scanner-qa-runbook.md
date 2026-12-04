@@ -860,6 +860,32 @@ Direct accessors are explicitly unsupported.
 Controls check construct signatures, malformed index parameters and modifiers, and
 changes to the record order, owner and ranges.
 
+#### TypeScript Enum Members
+
+The comparison follows every written enum member in original source order and identifies
+its owning enum declaration by identifier start and member ordinal.
+Member ranges leave out commas.
+Keys keep their original byte ranges and text, including quotes or backticks and
+excluding computed-key brackets.
+An initializer carries its written range, including any parentheses.
+
+The pinned TypeScript compiler cohort contains 1,483 members and 1,012 initializer
+ranges. The unchanged tbd and Radix cohorts supply 397 zero-member files.
+Identifiers are the only positive key kind in those originals.
+Held-out fixtures check plain and computed strings and computed templates, nested and
+duplicate declarations, modifier admission, and invalid keys.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_ENUM_MEMBERS=1 \
+  node --test explorations/code-structure/test_compare_typescript_enum_members.mjs
+```
+
+The native frontend workflow compares the complete original records and checks the
+source manifests even for the zero cohorts.
+This probe keeps written initializers available for a separate comparison of enum values
+and references.
+
 #### TypeScript Heritage References
 
 The TypeScript compiler and Oxc compare each written `extends` and `implements`
