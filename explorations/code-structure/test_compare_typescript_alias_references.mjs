@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { projectOxcAliasReferences, projectTypeScriptAliasReferences } from "./compare_typescript_alias_references.mjs";
@@ -125,4 +132,37 @@ test("the same alias spelling in different scopes retains distinct owner anchors
     assert.deepEqual(projectTypeScriptAliasReferences(ts, label, raw), result);
     assert.deepEqual(projectOxcAliasReferences(oxc, label, raw), result);
   }
+});
+
+test("whole-file receipts require the pinned inventory and their declared reference denominator", (t) => {
+  const work = mkdtempSync(join(tmpdir(), "fdu-alias-reference-test-"));
+  t.after(() => rmSync(work, { force: true, recursive: true }));
+  const root = join(work, "sources");
+  mkdirSync(root);
+  const output = join(work, "receipt.json");
+  const sourceName = "whole.ts";
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const script = fileURLToPath(new URL("compare_typescript_alias_references.mjs", import.meta.url));
+  const run = (source, expectZero, pin) => {
+    writeFileAtomicSync(join(root, sourceName), source);
+    const digest = pin ?? hash(`${JSON.stringify(sourceName)}\t${hash(source)}\n`);
+    const args = [script, process.env.TYPESCRIPT_DIR, process.env.OXC_DIR, root, digest, output];
+    if (expectZero) args.push("--expect-zero");
+    return spawnSync(process.execPath, args, { encoding: "utf8" });
+  };
+  for (const [source, references] of [["type X = Target;", 1], ["type X = string;", 0]]) {
+    for (const expectZero of [false, true]) {
+      const replay = run(source, expectZero);
+      assert.equal(replay.status, (references === 0) === expectZero ? 0 : 1, replay.stderr);
+      const receipt = JSON.parse(readFileSync(output));
+      assert.equal(receipt.expectation, expectZero ? "zero_references" : "positive_references");
+      assert.equal(receipt.summary.references, references);
+      assert.equal(receipt.summary.exactFiles, 1);
+    }
+  }
+  rmSync(output);
+  const mismatch = run("type X = Target;", false, "0".repeat(64));
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  assert.match(mismatch.stderr, /Source inventory differs from its registered digest/u);
+  assert.throws(() => readFileSync(output), { code: "ENOENT" });
 });

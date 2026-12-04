@@ -78,7 +78,14 @@ compare_javascript() {
             .references == 120 and .withTypeArguments == 3 and .typeArguments == 6 and
             .byKind == {class_extends:106,class_implements:2,interface_extends:12} and
             .byShape == {identifier:120,qualified_name:0,expression:0} and
-            .excluded == {classExpression:0,anonymousClass:0}' "$heritage"
+            .excluded == {classExpression:0,anonymousClass:0}' "$heritage" || return
+        local aliases="$reports/tbd-typescript-alias-references.json"
+        node "$scripts/compare_typescript_alias_references.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$aliases" || return
+        jq -e '.expectation == "positive_references" and (.summary | .files == 391 and .exactFiles == 391 and
+            .disagreements == 0 and .filesWithReferences == 28 and .aliases == 143 and .references == 81 and
+            .qualified == 39 and .withArguments == 53 and .argumentItems == 62 and
+            .excluded == {typeQuery:53,importType:0,typeofImportType:0})' "$aliases"
     elif [[ "$language" == javascript && -z "$verified_test" ]]; then
         local targets="$reports/javascript-esm-relative-targets.json"
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \

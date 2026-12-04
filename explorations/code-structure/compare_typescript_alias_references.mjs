@@ -260,10 +260,12 @@ function compareCorpus(ts, oxc, root, pin) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [typescript, oxc, sourceRoot, pin, output, ...extra] = process.argv.slice(2);
-  assert.ok(typescript && oxc && sourceRoot && /^[a-f0-9]{64}$/u.test(pin) && output && !extra.length,
-    "Usage: node compare_typescript_alias_references.mjs TYPESCRIPT_DIR OXC_DIR SOURCE_ROOT SOURCE_SHA256 OUTPUT_JSON");
+  const expectZero = extra.length === 1 && extra[0] === "--expect-zero";
+  assert.ok(typescript && oxc && sourceRoot && /^[a-f0-9]{64}$/u.test(pin) && output && (!extra.length || expectZero),
+    "Usage: node compare_typescript_alias_references.mjs TYPESCRIPT_DIR OXC_DIR SOURCE_ROOT SOURCE_SHA256 OUTPUT_JSON [--expect-zero]");
   const report = compareCorpus(loadTypeScript(typescript), await loadOxc(oxc), sourceRoot, pin);
+  report.expectation = expectZero ? "zero_references" : "positive_references";
   writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report.summary, null, 2));
-  if (!report.summary.references || report.summary.disagreements) process.exitCode = 1;
+  if ((report.summary.references === 0) !== expectZero || report.summary.disagreements) process.exitCode = 1;
 }
