@@ -3,9 +3,9 @@ type: is
 id: is-01m90jxe5n9nc15jqe7s5j2kh5
 title: Prove standalone real-parser source-distribution rebuild
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -14,9 +14,14 @@ dependencies: []
 parent_id: is-01m90fhdvgy77vkqb3rmh13k9c
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T13:11:50.708Z
-updated_at: 2026-12-04T14:00:14.231Z
+updated_at: 2026-12-04T14:12:54.668Z
 started_at: 2026-12-04T13:12:13.491Z
+closed_at: 2026-12-04T14:12:54.667Z
+close_reason: "PR #328 at 8e99b624 passed final independent archive review and 23 hosted checks. Two isolated Mac arm64 source rebuilds produced 142 fresh Cargo artifacts apiece and installed both real workers. The corrected inspector refuses inventoried compiled archives and bitcode; all copied build inputs of the second tested archive match this head. Production platform matrix and resource limits remain under fdu-jn03 and fdu-yjmg."
+resolution: null
+duplicate_of: null
 ---
 Build a nonshipping source-distribution proof at the pinned macOS wheel baseline. Package all real worker Cargo source and locked build inputs, rebuild into fresh dedicated target/build directories without prebuilts or original-checkout access, install the resulting wheel and replay both real parsers. Keep ordinary packaging unchanged. Stage and statically validate first; pace local disk or use an isolated hosted build. Record actual rebuilt inputs and remaining platform or deployment-floor gaps.
 
