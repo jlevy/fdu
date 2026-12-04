@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 20
+version: 21
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -20,7 +20,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-04T16:20:58.773Z
+updated_at: 2026-12-04T16:40:54.124Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -54,3 +54,5 @@ The registry and scanner fixtures left enough room to try the unchanged held-out
 After the parallel Python, Lean, Rust and JS/TS builds finished, a separate agent used the exact frozen harness sampler while only hosted CI and read-only reviews were active. Eight steady CPU busy readings were 37.26%, 26.68%, 22.80%, 25.15%, 20.38%, 20.93%, 25.90%, and 22.66%. Four exceeded the established 25% ceiling. No timed cell or checkout detachment was attempted. The registered binaries remain pinned.
 
 The registered 2026-12-04T15:50:46Z cell executed all seven jobs (42 warmups and 280 timed samples) and exited 2. The measured engine digest was c832fc0915c9d573a17a15461b0d2c09c246481ac1919c60c38d90acda364f1f at both boundaries, different from the immutable preregistered digest. The corpus itself still matches all 1,307 Git archive file payloads exactly, with no added or missing paths. Every aggregate fingerprint field other than engine digest and its components matched the registration. The digest includes per-entry change times, inode and device identities. The historical aggregate cannot identify the particular entry attribute that changed. All 280 timed observations are invalid, with additional CPU budget failures on 10 before and 11 after checks. The raw terminal log and harness JSON/Markdown are retained as run-isolated-empty-sink-20261204T155046Z in the overnight evidence. Preserve this rejected cell. A new registered cell requires a fresh frozen metadata fingerprint of byte-verified source and an independently quiet run using the same exact binaries, jobs, paired sample count, and +3% criterion.
+
+Separate preregistration isolated-empty-sink-reregistered-20261204T1621Z uses the same byte-verified corpus and frozen probes, with re-registered actual metadata baseline SHA 112e3b7688bb8f54bcf20b6aee61ec04fdcc945a19a04eddb5033c066950111d. It executed all 322 invocations from 16:27:28Z and exited 3. Metadata matched before and after, with no tree drift or mutation. The quiet-host CPU limit invalidated 81 of 280 timed observations across all seven jobs. No speed verdict. Both full raw runs are durably preserved. The new recorder handles a blocked experiment with no valid metrics, and ledger artifacts are in progress.
