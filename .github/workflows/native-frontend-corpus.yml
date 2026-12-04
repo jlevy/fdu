@@ -13,6 +13,7 @@ on:
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_exports.mjs
       - explorations/code-structure/*compare_javascript_class_extends.mjs
+      - explorations/code-structure/*javascript_class_expression*.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
