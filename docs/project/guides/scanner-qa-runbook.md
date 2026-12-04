@@ -1610,6 +1610,7 @@ requests. Collect counters separately from timings.
 Compare to a native frontend only on cases specified in advance that project comparable
 work. Keep the larger correctness run and its partial files in the evidence even when
 they fall outside a registered speed comparison.
+[Language benchmark matrix](scanner-performance-benchmarks.md) ·
 [Performance loop](performance-loop.md)
 
 ## 7. Save the QA Evidence

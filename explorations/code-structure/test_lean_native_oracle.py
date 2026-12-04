@@ -614,6 +614,18 @@ def verify_header_comparison() -> None:
         )
 
 
+def pinned_header_sources(root: Path) -> dict[str, bytes]:
+    names = sorted(path.relative_to(root).as_posix() for path in (root / CORPUS).rglob("*.lean"))
+    sources = {name: (root / name).read_bytes() for name in names}
+    require(len(names) == 508, "Pinned Init/Data file count changed")
+    require(sum(map(len, sources.values())) == 7_043_301, "Pinned Init/Data byte count changed")
+    digest = hashlib.sha256()
+    for name, source in sources.items():
+        digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(source).digest())
+    require(digest.hexdigest() == CORPUS_DIGEST, "Pinned Init/Data source bytes changed")
+    return sources
+
+
 def verify_header_corpus(
     lean: Path, work: Path, source_commit: str, *, require_exact: bool
 ) -> None:
@@ -623,14 +635,9 @@ def verify_header_corpus(
     replay.unlink(missing_ok=True)
     report.unlink(missing_ok=True)
     root = release_source_root(lean)
-    names = sorted(path.relative_to(root).as_posix() for path in (root / CORPUS).rglob("*.lean"))
-    sources = {name: (root / name).read_bytes() for name in names}
+    sources = pinned_header_sources(root)
+    names = list(sources)
     source_bytes = sum(map(len, sources.values()))
-    require(len(names) == 508 and source_bytes == 7_043_301, "Pinned Init/Data inventory changed")
-    digest = hashlib.sha256()
-    for name, source in sources.items():
-        digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(source).digest())
-    require(digest.hexdigest() == CORPUS_DIGEST, "Pinned Init/Data source bytes changed")
     manifest = work / "lean-corpus-manifest.txt"
     manifest.write_text("\n".join(names) + "\n", encoding="utf-8")
     env = {
@@ -639,6 +646,7 @@ def verify_header_corpus(
         "FDU_LEAN_CORPUS_MANIFEST": str(manifest),
         "FDU_LEAN_CORPUS_OUTPUT": str(replay),
     }
+    env.pop("FDU_LEAN_BENCHMARK_SINGLE_SCHEDULE", None)
     subprocess.run(
         [
             "cargo",
