@@ -1733,9 +1733,10 @@ kind, never pooled: a random sample of Mathlib is mostly theorems, so a pooled e
 rate would say nothing about `class`, `structure`, or `inductive`. The kind oracle is
 doc-gen4’s declaration kinds on Lean core’s `src/Init/` and one Mathlib subtree, which
 between them hold every kind.
-Where doc-gen4 is not run, a seeded hand-labelled sample stratified by kind stands in:
-300 declarations of each kind, or every one of a kind that has fewer, where no error in
-300 rules out a 1% error rate at 95% confidence.
+During development, a seeded hand-labelled sample stratified by kind can show where more
+oracle work is needed.
+Release qualification needs independent evidence for the complete registered kind
+census, whether it comes from doc-gen4 or reviewed labels.
 And `.ilean` also lists declarations no source keyword introduces: auto-named instances,
 structure projections, and `@[to_additive]` copies.
 The harness matches by range, not by name: a declaration whose range another already has
@@ -1884,6 +1885,13 @@ These are distinct projections.
 Each unfinished lane must rerun the same corpus with zero missing, extra and mismatched
 facts, then qualify the other kinds and relationships it exposes.
 [Baseline and tool pins](../../research/evidence/code-structure-corpus-2026-12-04.md)
+
+The first hosted follow-up matched all 2,782 Lean import name and command spans and
+5,024 of 9,646 Python declaration records.
+Python emitted no extra or mismatched records, but 178 files stopped and 4,622 facts
+were missing. The Lean result covers headers.
+Import flags, targets and bodies still need evidence.
+[Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
 
 | Work | Acceptance | Beads |
 | --- | --- | --- |

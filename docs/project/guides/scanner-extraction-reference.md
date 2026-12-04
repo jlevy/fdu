@@ -48,11 +48,12 @@ Methods and constructors still appear as function or asynchronous-function recor
 The observer keeps a declaration only after confirming its close.
 
 The bounded header grammar handles qualified and generic class bases, named parameters
-with bounded type annotations and unions, and simple qualified-name or empty-call
-defaults. Unsupported headers can stop a file, including common parameter separators,
-variadic syntax and ordinary defaults.
-Decorators, docstrings, fields, assignments, base-class edges, annotation edges, imports
-and calls are outside this replay’s output.
+with bounded type annotations and unions, including argument lists in `Callable`, and
+simple qualified-name or empty-call defaults.
+It recognizes `/`, bare `*`, `*args`, and `**kwargs` in supported signatures.
+Other headers, including those with numeric and string defaults, can still stop the
+observer. Decorators, docstrings, fields, assignments, base-class edges, annotation
+edges, imports and calls are outside this replay’s output.
 
 The diagnostic JSON and JSON Lines graph encodes directory and file nodes and
 declaration nodes. A file node carries its key, root key, relative path, directory
@@ -115,12 +116,14 @@ expressions. Whole-corpus qualification currently covers names and their ranges.
 
 ### Lean 4
 
-Header mode recognizes optional `module` and `prelude`, then `import` and
-`public import` in module headers with supported ASCII qualified names.
-The command range starts at `import` or `public` and ends at the module name.
-The trailing line-comment case can commit at LF or EOF. `import all`, inline block or
-documentation comments, raw CR and other unsupported header forms can stop the observer.
-It carries no target key, resolved module metadata or import flag.
+Header mode recognizes optional `module` and `prelude`, then `import` with supported
+ASCII module names. With `module`, it accepts `public` then `meta` before `import`, and
+`all` after `import` when `public` is absent.
+The command range starts at the first modifier or `import` and ends at the module name.
+The trailing line-comment case can commit at LF or EOF. Inline block or documentation
+comments, raw CR and unsupported module names can still stop the observer.
+The records carry name and command ranges.
+Import flags and target resolution have no fields in this replay.
 
 A standalone declaration fixture reads limited `def`, `theorem` and `axiom` forms.
 It tracks simple namespace and section state to check the source context without
@@ -138,8 +141,9 @@ entities, and resolved targets require separate evidence.
 
 - The Rust result covers 5,195 function names and name spans in 149 files.
   Complete function-item ranges have separate fixture evidence.
-- The Python result covers 2,242 of 9,646 declaration records in 450 files.
-  The reported records have exact name, kind, parent and ranges in that comparison.
+- The latest Python run matched 5,024 of 9,646 declaration records in 450 files,
+  including exact name, kind, parent and ranges.
+  Coverage remains partial.
 - The JavaScript project comparison used 373 `.js` and 165 `.mjs` files.
   All 1,234 matched declaration records are function implementations.
   The TypeScript comparison used 390 `.ts` and one `.mts` file.
@@ -147,8 +151,8 @@ entities, and resolved targets require separate evidence.
   missing from the probe output.
   JSX and TSX have targeted fixtures, with no files of either extension in these two
   corpus measurements.
-- The Lean corpus comparison measures imports only.
-  Declaration kinds and body grammar have narrower fixture evidence.
+- The Lean corpus comparison matched all 2,782 import names and command spans in 508
+  files. Declaration kinds and body grammar have narrower fixture evidence.
 
 [Per-corpus native denominators and stop reasons](../research/evidence/code-structure-corpus-2026-12-04.md)
 

@@ -504,6 +504,18 @@ def main() -> None:
     )
     compare_names(pilot_actual, pilot_expected)
     print("Matched 2 native import and declaration spans on the complete fixed-Init module")
+    qualified = FIXTURE.with_name("QualifiedImportKeywords.lean")
+    qualified_source = qualified.read_bytes()
+    qualified_header = native(lean, "header", qualified.name, qualified_source)
+    compare_names(
+        projection(qualified_header, qualified_source),
+        [
+            ["import", "Sort.Basic", [22, 32], [15, 32]],
+            ["import", "all.Init", [47, 55], [33, 55]],
+            ["import", "Sort.Meta", [72, 81], [56, 81]],
+        ],
+    )
+    print("Matched native header spans for qualified keyword roots")
     for invalid in (
         b"def broken := (\n",
         b"axiom forall : Type\n",

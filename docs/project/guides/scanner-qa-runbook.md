@@ -119,8 +119,11 @@ cp "$qa/python-fdu/comparison.json" "$qa/results/python-fdu.json"
 Read both summaries.
 Look for changes in native acceptance, AST declaration count, comparable spans, exact
 per-file records, stop reasons, and counter agreement.
-The driver exits successfully when it can write the evidence, including evidence of a
-mismatch. Apply the decision table in step 4.
+The default run writes evidence for diagnosis even when records differ.
+Hosted CI uses `--check-observed` to require native verification of emitted declarations
+and agreement across read schedules.
+It also pins both inventory digests.
+Incomplete coverage still needs the strict test in step 4.
 
 ### Rust Function Names
 
@@ -280,7 +283,7 @@ stops.
 | A checked fixture changes, an emitted source span is false, or metric and chunk schedules disagree | Investigate and record a minimal reproduction. Keep the changed projection unqualified until its evidence is repaired. |
 | A file ends with a trusted prefix or an explicit unsupported construct | Keep it partial. Include native facts after the stop as missing in the full corpus total. A matching prefix can still prove its retained facts. |
 | A previously verified fact disappears or first stops move earlier | Record which files and spans lost coverage. Check whether the change corrects an old false claim or introduced a regression. |
-| The same named facet gains exact matches with its denominator intact | Record the improvement and the remaining exclusions. Use the scanner plan’s existing qualification thresholds when assessing admission. |
+| The same named facet gains exact matches with its denominator intact | Record the improvement and the remaining exclusions. Apply the plan’s exact qualification requirements before release. |
 
 Inspect the first changed file and the first differing original byte range before
 reviewing totals. Keep counts for comparator failures, native rejections, and native
@@ -374,8 +377,8 @@ For example, native Python declarations can grade observed parentage, and native
 headers can grade original import names and ranges.
 Seeing an import string does not establish its resolved target.
 The JS/TS prototype and Rust name scanner cover narrower projections than a graph
-writer. The plan’s qualification thresholds and separate native oracles apply when the
-corresponding producer emits the facet.
+writer. The plan’s exact qualification requirements and separate native oracles apply
+when the corresponding producer emits the facet.
 [Accuracy criteria](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#coverage-and-accuracy)
 
 The current private Python replay can exercise ownership before a production writer is

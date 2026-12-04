@@ -154,7 +154,7 @@ impl Header {
         if !cursor.word(b"import") {
             return Err(Stop::UnsupportedCommand);
         }
-        let all = cursor.word(b"all");
+        let all = !cursor.starts_qualified_name() && cursor.word(b"all");
         if (!self.has_module && (public || meta || all)) || (public && all) {
             return Err(Stop::UnsupportedCommand);
         }
@@ -519,8 +519,17 @@ impl Cursor<'_> {
         Some(token)
     }
 
+    fn starts_qualified_name(&self) -> bool {
+        matches!(self.tokens.get(self.index..), Some([first, dot, ..])
+            if dot.atom == Atom::Symbol(b'.') && first.end == dot.start)
+    }
+
     fn import_name(&mut self) -> Option<Range<usize>> {
-        let first = self.name()?;
+        let first = *self.tokens.get(self.index)?;
+        if !(first.name() || first.identifier() && self.starts_qualified_name()) {
+            return None;
+        }
+        self.index += 1;
         let mut end = first.end;
         while self.symbol(b'.') {
             let dot = self.tokens[self.index - 1];

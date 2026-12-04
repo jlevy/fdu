@@ -227,6 +227,22 @@ fn module_import_modifiers_and_qualified_keywords_keep_original_ranges() {
 }
 
 #[test]
+fn qualified_keyword_roots_are_names_not_modifiers() {
+    let source = include_bytes!(
+        "../../../../../../explorations/code-structure/fixtures/lean-native/QualifiedImportKeywords.lean"
+    );
+    check_splits(
+        source,
+        &[
+            Event::Import { name: 22..32, command: 15..32 },
+            Event::Import { name: 47..55, command: 33..55 },
+            Event::Import { name: 72..81, command: 56..81 },
+        ],
+        true,
+    );
+}
+
+#[test]
 fn invalid_import_modifiers_stop_before_later_imports() {
     for line in [
         b"public import all Demo.Invalid\n".as_slice(),
@@ -235,6 +251,7 @@ fn invalid_import_modifiers_stop_before_later_imports() {
         b"meta meta import Demo.Invalid\n",
         b"import all all Demo.Invalid\n",
         b"meta import all Demo. Sort\n",
+        b"import Sort .Basic\n",
     ] {
         let source =
             [b"module\nimport Demo.Valid\n".as_slice(), line, b"import Demo.Later\n"].concat();

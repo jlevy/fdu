@@ -182,6 +182,37 @@ Computed dynamic imports, type queries and `require` calls are outside this proj
 The same manifests as the declaration and template runs identify the original source
 bytes.
 
+## Hosted Follow-up on Python and Lean
+
+The hosted checks ran pull request #303 at head ffcb28ef with test merge 7285d8eb. Both
+Python corpus manifests and all source digests matched the original run.
+All 2,242 previously exact records survived, and the two read schedules and empty-sink
+metrics agreed on every file.
+
+| Python Corpus | Exact Files | Exact Declarations | Missing | Extra or Wrong Range or Parent |
+| --- | ---: | ---: | ---: | ---: |
+| FDU | 121 / 181 | 1,737 / 3,901 | 2,164 | 0 |
+| Metabrowser | 151 / 269 | 3,287 / 5,745 | 2,458 | 0 |
+| Both | 272 / 450 | 5,024 / 9,646 | 4,622 | 0 |
+
+| Python Corpus | Classes | Functions | Asynchronous Functions |
+| --- | ---: | ---: | ---: |
+| FDU | 225 / 488 | 1,512 / 3,413 | No native instances |
+| Metabrowser | 714 / 927 | 2,333 / 4,044 | 240 / 774 |
+
+The added forms include positional-only, keyword-only and variadic parameter markers and
+ellipsis in supported annotation and default expressions.
+Unsupported headers still stopped 177 files, and the declaration cap stopped one.
+The full projection therefore remains below target.
+[Hosted CPython comparison](https://github.com/jlevy/fdu/actions/runs/47302824607)
+
+The Lean observer matched all 2,782 import names and command spans in the 508 pinned
+files. It completed 68 header-only files and verified the full import header before a
+body stop in the other 440. No import occurrence was missing or extra.
+The comparison covers source names and spans.
+Modifier flags, resolved targets and module bodies have separate projections.
+[Hosted Lean comparison](https://github.com/jlevy/fdu/actions/runs/47302824521)
+
 ## Source and Tool Pins
 
 Each corpus includes regular tracked files with the selected source extension.
