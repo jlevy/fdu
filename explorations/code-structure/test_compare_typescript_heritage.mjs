@@ -115,9 +115,13 @@ test("written heritage preserves contextual references inside their lexical envi
     ["async function host() { class Leaf extends (await Parent) {} }", ["(await Parent)"]],
     ['class Leaf extends wrap("super.Base", /new.target/) {}', ['wrap("super.Base", /new.target/)']],
   ];
-  for (const [source, references] of cases) {
-    // Parse these independent JavaScript controls without executing their source.
-    assert.doesNotThrow(() => new Script(source), source);
+  // Parse these independent JavaScript controls without executing their source.
+  for (const [source] of cases) assert.doesNotThrow(() => new Script(source), source);
+  const typescriptOnly = [
+    ["enum Values { A = (function () { class Leaf extends new.target {} return 1; })() }", ["new.target"]],
+    ["namespace Library { function host() { class Leaf extends new.target {} } }", ["new.target"]],
+  ];
+  for (const [source, references] of [...cases, ...typescriptOnly]) {
     const raw = Buffer.from(source);
     const expected = projectHeritage(ts, filename, raw);
     assert.equal(expected.status, "accepted", source);
@@ -145,6 +149,8 @@ test("contextually invalid heritage and suppression comments cannot produce part
     "function f() { class Host { method() { class Invalid extends new.target {} } } }",
     "function f() { class Host { field = class extends new.target {}; } }",
     "function f() { class Host { static { class Invalid extends new.target {} } } }",
+    "function f() { enum Values { A = (() => { class Invalid extends new.target {} return 1; })() } }",
+    "function f() { namespace Library { class Invalid extends new.target {} } }",
     "class Host extends Parent { constructor(value = class extends super.Base {}) { super(); } }",
     "class Host extends Parent { constructor() { () => { class Invalid extends super() {} }; } }",
     "class Host extends Parent { method(@dec(class extends super.Base {}) value: T) {} }",

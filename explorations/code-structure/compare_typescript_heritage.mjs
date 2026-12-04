@@ -75,6 +75,7 @@ function oxcHeritageContext(occurrence, usage) {
       arrow = true;
       continue;
     }
+    if (usage === "new.target" && (node.type === "TSEnumDeclaration" || node.type === "TSModuleDeclaration")) return false;
     if (node.type === "FunctionDeclaration") return usage === "new.target";
     if (node.type === "FunctionExpression") {
       const member = frame.parent.node;

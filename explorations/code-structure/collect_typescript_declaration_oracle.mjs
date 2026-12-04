@@ -451,6 +451,7 @@ function typescriptHeritageContext(ts, occurrence, usage) {
       arrow = true;
       continue;
     }
+    if (usage === "new.target" && (ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node))) return false;
     if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return usage === "new.target";
     const constructor = ts.isConstructorDeclaration(node);
     const method = constructor || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
