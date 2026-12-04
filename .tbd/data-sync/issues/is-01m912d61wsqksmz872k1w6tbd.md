@@ -5,7 +5,7 @@ title: Join retained Python imported bases to captured class nodes
 kind: task
 status: in_progress
 priority: 1
-version: 8
+version: 9
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -20,7 +20,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T17:42:35.323Z
-updated_at: 2026-12-04T19:13:36.840Z
+updated_at: 2026-12-04T19:23:15.660Z
 started_at: 2026-12-04T17:47:55.034Z
 ---
 Join direct Python from-import base identities to exported classes from the same immutable capture. Use explicit import roots, qualify source discovery independently with the CPython file finder, require verified file keys and unique class anchors, and keep missing, ambiguous, external, and out-of-scope cases explicit. Start with the exact FDU package and Metabrowser source cohorts whose graphs now preserve every base; preserve ordinary and unlinked graph behavior. Never follow runtime loaders, re-exports, extension modules or imports outside the declared captured scope.
@@ -29,6 +29,6 @@ Join direct Python from-import base identities to exported classes from the same
 
 Preflight matched each original base range in the existing standalone import and retained graph receipts. There are 22 candidate captured target identities, one from the FDU package and 21 from Metabrowser. This does not yet verify edges emitted by FDU. Independent review is specifying completeness for the declared source import roots, exact captured target qualification, and conservative cycle behavior.
 
-FDU PR #364 is green at ba8e7352 and qualifies 252 source-module lookups over 662 captured inventory entries. FDU PR #366 at fb42b8d0 adds the retained written-dependency projection. CPython matches all 5,166 statements and 8,943 aliases across 450 pinned originals. Astra found no implementation defects, and hosted Clippy passed after its lint fix. The remaining hosted gates and the required local make check are outstanding while spud-ext2 is unmounted. The guide on PR #365 is current through #366.
+FDU PR #364 is green at ba8e7352 and qualifies 252 source-module lookups over 662 captured inventory entries. FDU PR #366 at fb42b8d0 adds the retained written-dependency projection. CPython matches all 5,166 statements and 8,943 aliases across 450 pinned originals. Astra found no implementation defects. All 23 hosted checks passed on the final head, including the exact native replay and Windows tests. The required local make check is outstanding while spud-ext2 is unmounted. The guide on PR #365 is current through #366.
 
 fdu-e040 owns the next dependency-cycle proof. The 22 preflight class targets are review witnesses pending that proof and exact retained graph emission.
