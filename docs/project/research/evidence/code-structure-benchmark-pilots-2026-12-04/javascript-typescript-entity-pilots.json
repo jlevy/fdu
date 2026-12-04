@@ -38,7 +38,8 @@
       5533101000,
       4544253875
     ],
-    "adapter_normalized_output_bytes": 1155333
+    "adapter_normalized_output_bytes": 1155333,
+    "adapter_qualification_sha256": "a4566197fa2f4fc7c7dd9c8f0eb2c462694cc15e3a039fb9c2baf3f0409ee4a0"
   },
   "typescript": {
     "files": 391,
@@ -69,6 +70,23 @@
       820931208,
       985530542
     ],
-    "adapter_normalized_output_bytes": 211821
-  }
+    "adapter_normalized_output_bytes": 211821,
+    "adapter_qualification_sha256": "8be06c776a4325750ef33cd9299a4eecec068af41b872fc06c5f15069b573726"
+  },
+  "adapter_tools_sha256": {
+    "benchmark": "f04e4022f9d60de3cab9c0a634a9f6bdc2290ad540563392cda121cbb32aa98b",
+    "typescript_5_9_3_implementation": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+    "typescript_package": "822ef7ca6452205657b6288b066481ecf508bfbf43455d715cf7d3ec457561e6",
+    "oracle": "f49635c6f720583ee4ccb3d4334872029212a29c8f61eb40ab5d8867acaae5d7"
+  },
+  "adapter_pair_order": [
+    [
+      "native",
+      "typescript"
+    ],
+    [
+      "typescript",
+      "native"
+    ]
+  ]
 }

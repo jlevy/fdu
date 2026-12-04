@@ -39,5 +39,6 @@
     "syn": "8956ce5d1ad0b4241331bcf999f308e4bd05d7f39dfc254b14dfa88114486f3f",
     "rust_analyzer": "408be6269b4a73bdec188f081f9672465651ac51632bd286ec3146c54470c2af",
     "rustfmt": "842c6d2d670efe6f4a58bf5cef0d9b88cc4868f0d6166fb8380e8ab0a7918d2d"
-  }
+  },
+  "driver_note": "Pilot runner and helper script digests were not retained. Executable SHA-256 values were rechecked against recorded identity prefixes."
 }

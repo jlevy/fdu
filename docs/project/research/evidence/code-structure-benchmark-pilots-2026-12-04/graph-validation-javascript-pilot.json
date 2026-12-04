@@ -84,5 +84,6 @@
         "system_cpu_ns": 19768000
       }
     }
-  ]
+  ],
+  "driver_note": "The historical pilot preceded the benchmark script digest field. The structural schema and graph integrity verifier digests were recorded."
 }

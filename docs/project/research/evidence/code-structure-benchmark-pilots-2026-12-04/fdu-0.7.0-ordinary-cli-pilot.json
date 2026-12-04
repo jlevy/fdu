@@ -378,5 +378,28 @@
         "code": 42.824041
       }
     }
-  }
+  },
+  "argv": [
+    [
+      "fdu",
+      "--cache",
+      "off",
+      "--view",
+      "summary",
+      "--format",
+      "json",
+      "<frozen-source-root>"
+    ],
+    [
+      "fdu",
+      "--cache",
+      "off",
+      "--view",
+      "code",
+      "--format",
+      "json",
+      "<frozen-source-root>"
+    ]
+  ],
+  "driver_note": "Ad hoc driver hash was not recorded. It compared JSON and stderr with each warmup outside timing and removed only scan/observation and age reference timestamps."
 }
