@@ -717,6 +717,33 @@ node --experimental-vm-modules --experimental-import-meta-resolve \
   "$qa/results/metabrowser-js-esm-declaration-targets.json"
 ```
 
+#### TypeScript Interface Members
+
+Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
+the compiled probe. It matches complete authored signature records and retains the
+expected occurrence count even when the candidate refuses or drops a record.
+
+| Original cohort | Files | Properties | Methods | Call signatures | Index signatures | Total members |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tbd | 391 | 1,943 | 60 | 0 | 2 | 2,005 |
+| Radix TSX | 6 | 52 | 2 | 0 | 0 | 54 |
+| TypeScript compiler | 2 | 1,831 | 1,139 | 4 | 3 | 2,977 |
+
+```shell
+node explorations/code-structure/compare_typescript_interface_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-interface-members.json" \
+  --native-probe "$qa/native-target/release/javascript-probe"
+```
+
+The interface identifier and member ordinal distinguish overloads and separately written
+interfaces with the same name.
+Preserve the original half-open byte ranges and the optional and readonly flags.
+Direct accessors are explicitly unsupported.
+Controls check construct signatures, malformed index parameters and modifiers, and
+changes to the record order, owner and ranges.
+
 #### TypeScript Heritage References
 
 The TypeScript compiler and Oxc compare each written `extends` and `implements`

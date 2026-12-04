@@ -80,6 +80,22 @@ A computed key spelled `["constructor"]` remains a written method.
 The two pinned positive originals require an independently observed key in JavaScript
 and in TypeScript.
 
+### TypeScript Interface Members
+
+The interface projection records every written immediate property, method, call,
+construct and index signature on a named interface.
+A record carries its interface’s identifier start, source ordinal, member range, written
+key where present, optional and readonly flags, and written type range.
+Keys retain original spelling, including the expression range inside a computed key.
+
+An overload or a member of a repeated interface declaration keeps its own source
+identity. Inherited and inferred members lie outside this projection.
+Direct accessors have an explicit unsupported outcome.
+The three pinned source cohorts contain 5,036 member occurrences across 399 originals.
+They cover properties, methods, calls and index signatures.
+Qualification controls cover construct syntax.
+[Interface-member replay](scanner-qa-runbook.md#typescript-interface-members)
+
 ### TypeScript Constructor Parameter Properties
 
 The native candidate emits a record for each written parameter property in an
