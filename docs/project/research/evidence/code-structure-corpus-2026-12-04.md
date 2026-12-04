@@ -52,6 +52,15 @@ Each complete source had identical observations and counters in the two read sch
 and its counters matched the corresponding empty sink.
 A repeated run reproduced the two comparison JSON files byte for byte.
 
+The retained receipts separate declaration kinds.
+FDU’s Python scope has no native asynchronous-function denominator.
+Every matched record includes its original ranges and parent.
+
+| Python Corpus | Classes | Functions | Asynchronous Functions |
+| --- | ---: | ---: | ---: |
+| FDU | 160 / 488 | 651 / 3,413 | No native instances |
+| Metabrowser | 463 / 927 | 891 / 4,044 | 77 / 774 |
+
 ### JavaScript and TypeScript Templates
 
 The shared-classifier candidate compared template delimiters, replacement delimiters,

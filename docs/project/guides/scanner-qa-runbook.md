@@ -311,16 +311,6 @@ Artifacts, repro commands, and tracking issues:
 Speed evidence, if run:
 ```
 
-Keep failed-run logs and any reports alongside successful ones.
-Save command output with `2>&1 | tee "$qa/results/<check>.log"` and keep the pipeline
-exit status via Bash’s `pipefail`. Copy the result files out of scratch before cleaning
-it. The evidence directory from step 1 is outside the checkout and disposable scratch.
-
-```shell
-cp -R "$qa/results/." "$evidence/"
-printf 'Evidence directory %s\n' "$evidence"
-```
-
 ## 5. Check a Graph Export
 
 Run the graph checks when the tested checkout exposes a writer for the requested
@@ -419,6 +409,18 @@ Compare to a native frontend only on cases specified in advance that project com
 work. Keep the larger correctness run and its partial files in the evidence even when
 they fall outside a registered speed comparison.
 [Performance loop](performance-loop.md)
+
+## 7. Save the QA Evidence
+
+Keep failed-run logs and any reports alongside successful ones.
+Save command output with `2>&1 | tee "$qa/results/<check>.log"` and keep the pipeline
+exit status via Bash’s `pipefail`. Copy the result files out of scratch before cleaning
+it. The evidence directory from step 1 is outside the checkout and disposable scratch.
+
+```shell
+cp -R "$qa/results/." "$evidence/"
+printf 'Evidence directory %s\n' "$evidence"
+```
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

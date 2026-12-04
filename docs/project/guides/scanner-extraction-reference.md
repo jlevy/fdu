@@ -48,9 +48,9 @@ Methods and constructors still appear as function or asynchronous-function recor
 The observer keeps a declaration only after confirming its close.
 
 The bounded header grammar handles qualified and generic class bases, named parameters
-with bounded type annotations and unions, and supported empty-call defaults.
-Unsupported headers can stop a file, including common parameter separators, variadic
-syntax and ordinary defaults.
+with bounded type annotations and unions, and simple qualified-name or empty-call
+defaults. Unsupported headers can stop a file, including common parameter separators,
+variadic syntax and ordinary defaults.
 Decorators, docstrings, fields, assignments, base-class edges, annotation edges, imports
 and calls are outside this replay’s output.
 
@@ -61,6 +61,8 @@ An entity node carries its key, owning file key, parent key, kind, name, produce
 declaration, name and header positions.
 This producer emits no edges, and identifies its revision using the input receipt
 digest. It exercises lexical containment and source ownership in both transports.
+Its source-completeness flag describes observer completion and read-schedule agreement.
+The native comparison reports missing or wrong records separately.
 [Python declaration observer](../../../crates/fdu-core/src/content/content_code_metrics/python/tokens/declarations.rs)
 ·
 [Diagnostic graph replay](../../../explorations/code-structure/replay_python_graph_qa.py)
