@@ -190,7 +190,7 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                 )["exact"]
             )
 
-    def test_relative_lookup_refuses_punctuation_inside_package_components(self):
+    def test_relative_lookup_refuses_unqualified_directory_components(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "capture"
             source = b"from .target import Base\nclass Child(Base): pass\n"
@@ -201,14 +201,28 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                     "data-with-dash/use.py": source,
                     "data.with.dot/target.py": b"class Base: pass\n",
                     "data-with-dash/target.py": b"class Base: pass\n",
+                    "🦀/use.py": source,
+                    "🦀/target.py": b"class Base: pass\n",
+                    "café/use.py": source,
+                    "café/target.py": b"class Base: pass\n",
+                    "café.py": b"class Base: pass\n",
+                    "named.py": "from café import Base\nclass Child(Base): pass\n".encode(),
                 },
             )
             rows = expected_sources(root, manifest)
-            for path in ("src/data.with.dot/use.py", "src/data-with-dash/use.py"):
+            for path in (
+                "src/data.with.dot/use.py",
+                "src/data-with-dash/use.py",
+                "src/🦀/use.py",
+                "src/café/use.py",
+            ):
                 [lookup] = rows[path]["lookups"]
                 self.assertEqual(lookup["outcome"], "unsupported")
                 self.assertIsNone(lookup["module"])
                 self.assertIsNone(lookup["target"])
+            [written] = rows["src/named.py"]["lookups"]
+            self.assertEqual(written["outcome"], "source")
+            self.assertEqual(written["target"], "café.py")
 
     def test_lookup_witnesses_obey_original_binding_scope(self):
         source = (
