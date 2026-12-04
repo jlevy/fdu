@@ -45,7 +45,7 @@ capture_sources() {
     FDU_VERIFIED_SOURCE_ROOT="$root" FDU_VERIFIED_SOURCE_LANGUAGE="$language" \
         FDU_VERIFIED_SOURCE_OUTPUT="$work/$cohort.jsonl" \
         "$verified_test" --ignored --exact \
-        content::content_analysis::source_capture_tests::corpus_replay::verified_source_corpus || return
+        content::content_analysis::source_capture_tests::verified_source_replay::verified_source_corpus || return
     "$python312" -I -B "$scripts/stage_verified_source_corpus.py" \
         --capture "$work/$cohort.jsonl" --qualification "$qualification/$cohort.json" \
         --reader "$verified_test" --report "$reports/$cohort-source-handoff.json" \
