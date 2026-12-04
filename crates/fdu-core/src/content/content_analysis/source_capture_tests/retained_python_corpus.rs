@@ -3,6 +3,7 @@
 use std::env;
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -16,6 +17,9 @@ use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, Conten
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_modules::{CapturedModuleRoot, ModuleChoice, parse_import_root};
+use super::retained_python_prerequisites::{
+    ImporterIdentity, ModulePrerequisites, importer_identity, qualify_prerequisites,
+};
 use super::retained_python_tests::PRODUCER;
 use super::verified_parser_client::{
     MAX_FACTS, REQUEST_BYTES, WorkerProjection, observe_retained_python, retained_worker_from,
@@ -67,19 +71,26 @@ fn write_line(output: &mut dyn io::Write, record: &impl Serialize) -> io::Result
     output.write_all(b"\n")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModuleProjection {
+    Bases,
+    Written,
+    Prerequisites,
+}
+
 struct ModuleRequest {
     root: PathBuf,
     metadata_entries: usize,
-    written_imports: bool,
+    projection: ModuleProjection,
 }
 
 impl ModuleRequest {
-    fn from_env(written_imports: bool) -> io::Result<Self> {
+    fn from_env(projection: ModuleProjection) -> io::Result<Self> {
         let text = env::var("FDU_RETAINED_PYTHON_IMPORT_ROOT").map_err(io::Error::other)?;
         Ok(Self {
             root: parse_import_root(&text)?,
             metadata_entries: positive_limit("FDU_RETAINED_PYTHON_METADATA_ENTRIES")?,
-            written_imports,
+            projection,
         })
     }
 }
@@ -126,6 +137,22 @@ struct WrittenModuleLookup<'a> {
     alias: Option<&'a DependencyAlias>,
     choice: Option<ModuleChoice>,
     exclusion: Option<MemberExclusion>,
+}
+
+#[derive(Serialize)]
+struct PrerequisiteLookup<'row, 'facts> {
+    #[serde(flatten)]
+    lookup: &'row WrittenModuleLookup<'facts>,
+    #[serde(flatten)]
+    prerequisites: ModulePrerequisites<'row>,
+}
+
+#[derive(Serialize)]
+struct PrerequisiteSourceRow<'row, 'facts> {
+    record: &'static str,
+    file: &'row str,
+    importer: ImporterIdentity,
+    lookups: Vec<PrerequisiteLookup<'row, 'facts>>,
 }
 
 fn written_module_lookups<'a>(
@@ -177,14 +204,18 @@ fn written_module_lookups<'a>(
 }
 
 fn write_import_modules(
-    index: &Index,
+    index: Index,
     prepared: &PythonPreparation,
     candidates: &[(String, AnalysisCandidate)],
     request: &ModuleRequest,
     worker_starts: usize,
     output: &mut dyn io::Write,
 ) -> io::Result<()> {
-    let resolver = CapturedModuleRoot::new(index, &request.root, request.metadata_entries)?;
+    let index = Arc::new(index);
+    let resolver = CapturedModuleRoot::new(&index, &request.root, request.metadata_entries)?;
+    let report = (request.projection == ModuleProjection::Prerequisites)
+        .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(&index)))
+        .transpose()?;
     let metadata = resolver.metadata();
     let metadata_entries = metadata.len();
     for row in metadata {
@@ -199,17 +230,7 @@ fn write_import_modules(
             })?;
         let facts =
             retained.import_facts().ok_or_else(|| io::Error::other("import facts missing"))?;
-        let lookups = if request.written_imports {
-            let dependencies = facts
-                .dependencies
-                .as_deref()
-                .ok_or_else(|| io::Error::other("retained written import dependencies missing"))?;
-            let lookups =
-                written_module_lookups(&resolver, &candidate.relative_path, dependencies)?;
-            let count = lookups.len();
-            write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
-            count
-        } else {
+        let lookups = if request.projection == ModuleProjection::Bases {
             let mut lookups = Vec::new();
             for base in &facts.bases {
                 let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
@@ -228,6 +249,37 @@ fn write_import_modules(
             }
             let count = lookups.len();
             write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+            count
+        } else {
+            let dependencies = facts
+                .dependencies
+                .as_deref()
+                .ok_or_else(|| io::Error::other("retained written import dependencies missing"))?;
+            let lookups =
+                written_module_lookups(&resolver, &candidate.relative_path, dependencies)?;
+            let count = lookups.len();
+            if let Some(report) = &report {
+                let importer =
+                    importer_identity(&resolver, report, &request.root, &candidate.relative_path)?;
+                let rows = lookups
+                    .iter()
+                    .map(|lookup| {
+                        let prerequisites = qualify_prerequisites(
+                            lookup.choice.as_ref(),
+                            &importer,
+                            report,
+                            &request.root,
+                        )?;
+                        Ok(PrerequisiteLookup { lookup, prerequisites })
+                    })
+                    .collect::<io::Result<_>>()?;
+                write_line(
+                    output,
+                    &PrerequisiteSourceRow { record: "source", file, importer, lookups: rows },
+                )?;
+            } else {
+                write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+            }
             count
         };
         lookup_count = lookup_count
@@ -255,8 +307,11 @@ fn retained_python_corpus() -> io::Result<()> {
     let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
     let format = env::var("FDU_RETAINED_PYTHON_FORMAT");
     let module_request = match format.as_deref() {
-        Ok("import-modules") => Some(ModuleRequest::from_env(false)?),
-        Ok("import-loads") => Some(ModuleRequest::from_env(true)?),
+        Ok("import-modules") => Some(ModuleRequest::from_env(ModuleProjection::Bases)?),
+        Ok("import-loads") => Some(ModuleRequest::from_env(ModuleProjection::Written)?),
+        Ok("import-prerequisites") => {
+            Some(ModuleRequest::from_env(ModuleProjection::Prerequisites)?)
+        }
         _ => None,
     };
     let (projection, producer) = match format.as_deref() {
@@ -264,7 +319,7 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("import-facts" | "import-modules") => {
             (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER)
         }
-        Ok("import-dependencies" | "import-loads") => {
+        Ok("import-dependencies" | "import-loads" | "import-prerequisites") => {
             (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER)
         }
         Ok("capture") | Err(env::VarError::NotPresent) => {
@@ -272,7 +327,7 @@ fn retained_python_corpus() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, or import-dependencies",
+                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, import-prerequisites, or import-dependencies",
             ));
         }
     };
@@ -329,7 +384,7 @@ fn retained_python_corpus() -> io::Result<()> {
     let mut output = BufWriter::new(temporary.as_file_mut());
     if let Some(request) = module_request {
         write_import_modules(
-            &index,
+            index,
             &prepared,
             &candidates,
             &request,

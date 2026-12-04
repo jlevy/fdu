@@ -136,7 +136,11 @@ pub(crate) struct RetainedPythonReportJoin {
 
 impl RetainedPythonReportJoin {
     pub(crate) fn new(index: Index) -> io::Result<Self> {
-        let capture = Capture::new(vec![Arc::new(index)]);
+        Self::from_snapshot(Arc::new(index))
+    }
+
+    pub(crate) fn from_snapshot(index: Arc<Index>) -> io::Result<Self> {
+        let capture = Capture::new(vec![index]);
         let report = capture.report(Bound::All);
         let graph = capture.graph_files();
         let pending = capture.report_keys(&report.value);
@@ -150,6 +154,19 @@ impl RetainedPythonReportJoin {
 
     pub(crate) fn index(&self) -> &Index {
         &self.capture.indexes[0]
+    }
+
+    pub(crate) fn verify_file_key(&self, path: &Path) -> io::Result<String> {
+        let no_row = || io::Error::other(format!("no captured report row for {path:?}"));
+        let index = self.index();
+        let id = index.lookup(path).ok_or_else(no_row)?;
+        // Use the index's spelling, including native separators, as the report does.
+        let captured_path = index.path_of(id).ok_or_else(no_row)?;
+        let key = self.capture.graph_file_key(0, &captured_path);
+        if self.pending.get(&key) != Some(&0) {
+            return Err(no_row());
+        }
+        Ok(key)
     }
 
     pub(crate) fn take_file_key(&mut self, path: &Path) -> io::Result<String> {

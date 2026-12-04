@@ -309,6 +309,36 @@ Each record preserves its original statement range and owner, with the written a
 range where applicable.
 The qualifier matches the complete ordered records against CPython.
 
+### Python Module Identity and Prerequisites
+
+Use `FDU_RETAINED_PYTHON_FORMAT=import-prerequisites` and qualify with
+`--module-prerequisites`. This mode joins every importer, source destination and
+initializer to a file key from the captured report.
+A namespace has a module name and directory path.
+
+Infer an importer name from its original ASCII Python file path under the chosen root.
+The finder must select the same file for that name.
+A shadowed source keeps its file key and inferred name with `unselected` coverage.
+A path outside the inference grammar records `unsupported_name`. An explicit load can
+select the same file under a second name, such as `pkg` and `pkg.__init__`. Keep their
+module identities distinct.
+
+Each written occurrence keeps its earlier lookup, explicit destination and ordered
+initializer list.
+Mark an implicit initializer as an already introduced ancestor only for
+a qualified importer in that package.
+An explicitly requested package stays a destination even when the same file also appears
+as an ancestor initializer.
+
+| Original import root | Qualified importers | Source destinations | Ancestor initializer occurrences | Other prerequisites |
+| --- | ---: | ---: | ---: | ---: |
+| FDU package | 4 | 17 | 23 | 0 |
+| Metabrowser source | 269 | 1,577 | 2,480 | 399 |
+
+The independent qualifier checks file keys and role order for all 9,528 written lookup
+occurrences. Held-out cases include two names selecting one initializer, a shadowed
+source file and a valid initializer before a missing terminal.
+
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
 File and total declaration limits equal each pinned cohort’s counts.
