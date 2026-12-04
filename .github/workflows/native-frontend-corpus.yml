@@ -181,38 +181,41 @@ jobs:
             --import-root crates/fdu-py/python --inventory-prefix crates/fdu-py/python/fdu \
             --source-manifest-sha256 9e81224e9c8dcd82e7682abe0df27f56b02e31bf91b7c9c2c3479772c3f6de2d \
             --output "$work/results/python-fdu-base-loads.json"
-          jq -e '.summary | .files == 4 and .written_bases == 52 and .outcomes.observed_load == 51' \
+          jq -e '.summary | .files == 4 and .written_bases == 52 and .outcomes.observed_load == 52' \
             "$work/results/python-fdu-base-loads.json"
           "$PYTHON312" -I -B "$base_loads" --repo "$work/metabrowser.git" \
             --commit 0047ed0abd7037421d2295b3165a7b24de5b912f \
             --import-root src --inventory-prefix src/metabrowser \
             --source-manifest-sha256 4df2c4c0f3b65a089b65193a0de651d494f51e0e83b7fe1e661c9b5375d2f45c \
             --output "$work/results/python-metabrowser-base-loads.json"
-          jq -e '.summary | .files == 269 and .written_bases == 450 and .outcomes.observed_load == 436' \
+          jq -e '.summary | .files == 269 and .written_bases == 450 and .outcomes.observed_load == 450' \
             "$work/results/python-metabrowser-base-loads.json"
           "$PYTHON312" -I -B "$base_loads" --repo "$work/pydantic.git" \
             --commit 5f033e46c54fea1b59b6894d6527daf49475e690 \
             --import-root . --inventory-prefix pydantic \
             --source-manifest-sha256 9595a6a874ca278fa599d1f7e44c898af8d358fa181ed7b376ba90941f64c5d9 \
             --output "$work/results/python-pydantic-base-loads.json"
-          jq -e '.summary | .files == 104 and .written_bases == 330 and .outcomes.observed_load == 292' \
+          jq -e '.summary | .files == 104 and .written_bases == 330 and .outcomes.observed_load == 330' \
             "$work/results/python-pydantic-base-loads.json"
           python_probe="$CARGO_TARGET_DIR/release/python-probe"
           "$PYTHON312" -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
           compare_base_lookups() {
-            local name=$1 repo=$2 import_root=$3 prefix=$4 bases=$5 exact=$6
+            local name=$1 repo=$2 import_root=$3 prefix=$4 bases=$5 names=$6 attrs=$7 subscriptions=$8
             local receipt="$work/results/python-$name-base-lookup-comparison.json"
             "$PYTHON312" -I -B explorations/code-structure/compare_python_base_lookups.py \
               --candidate "$python_probe" --repo "$repo" --import-root "$import_root" \
               --inventory-prefix "$prefix" --oracle "$work/results/python-$name-base-loads.json" \
               --output "$receipt"
-            jq -e --argjson bases "$bases" --argjson exact "$exact" \
-              '.summary | .bases == $bases and .outcomes.exact == $exact and
-                .outcomes.unsupported_expression == ($bases - $exact)' "$receipt"
+            jq -e --argjson bases "$bases" --argjson names "$names" \
+              --argjson attrs "$attrs" --argjson subscriptions "$subscriptions" \
+              '.summary | .bases == $bases and .outcomes.exact == $names and
+                (.outcomes.exact_attribute // 0) == $attrs and
+                (.outcomes.exact_subscript // 0) == $subscriptions and
+                .bases == ($names + $attrs + $subscriptions)' "$receipt"
           }
-          compare_base_lookups fdu "$GITHUB_WORKSPACE" crates/fdu-py/python crates/fdu-py/python/fdu 52 51
-          compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436
-          compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292
+          compare_base_lookups fdu "$GITHUB_WORKSPACE" crates/fdu-py/python crates/fdu-py/python/fdu 52 51 0 1
+          compare_base_lookups metabrowser "$work/metabrowser.git" src src/metabrowser 450 436 7 7
+          compare_base_lookups pydantic "$work/pydantic.git" . pydantic 330 292 19 19
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash

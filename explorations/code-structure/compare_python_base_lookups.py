@@ -22,7 +22,11 @@ def expected_lookup(oracle):
     if oracle["outcome"] == "unsupported_expression":
         return "unsupported_expression"
     loads = oracle["compiler_loads"]
-    if len(loads) > 1 and oracle["authored_name"] != "__classdict__":
+    compound = oracle.get("compound")
+    root = (
+        compound["segments"][0] if compound is not None else oracle.get("authored_name")
+    )
+    if len(loads) > 1 and root != "__classdict__":
         # Generic scopes inside a class load its synthetic namespace before an actual
         # name lookup at the same source span. Only the final user-name load is compared.
         loads = [
@@ -78,9 +82,11 @@ def compare_rows(oracle, actual):
             "name": native.get("authored_name"),
             "text": native["source_text"],
         }
+        compound = native.get("compound")
         lookup = expected_lookup(native)
-        identity_exact = all(
-            observed.get(key) == value for key, value in anchor.items()
+        identity_exact = (
+            all(observed.get(key) == value for key, value in anchor.items())
+            and observed.get("compound") == compound
         )
         if not identity_exact or (
             lookup is not None and observed.get("lookup") != lookup
@@ -90,12 +96,18 @@ def compare_rows(oracle, actual):
             status = native["outcome"]
         elif lookup == "unsupported_expression":
             status = "unsupported_expression"
+        elif compound is not None:
+            status = "exact_" + compound["kind"]
         else:
             status = "exact"
         rows.append(
             {
                 "status": status,
-                "expected": {**anchor, "lookup": lookup},
+                "expected": {
+                    **anchor,
+                    **({"compound": compound} if compound is not None else {}),
+                    "lookup": lookup,
+                },
                 "candidate": observed,
             }
         )
@@ -155,7 +167,7 @@ def main():
         parser.error("this comparison requires CPython 3.12.13 without optimization")
     receipt_bytes = args.oracle.read_bytes()
     oracle = json.loads(receipt_bytes)
-    if oracle["projection"] != "python-class-base-compiler-lookups-v1":
+    if oracle["projection"] != "python-class-base-compiler-references-v1":
         parser.error("expected the CPython class-base compiler receipt")
     revision, inventory = source_inventory(
         args.repo, oracle["source_commit"], args.import_root, args.inventory_prefix
@@ -171,7 +183,7 @@ def main():
     files, counts = compare_inventory(candidate, args.repo, inventory, oracle)
     summary = {"files": len(files), "bases": sum(counts.values()), "outcomes": counts}
     report = {
-        "projection": "python-class-base-lookups-v1",
+        "projection": "python-class-base-references-v1",
         "source_commit": revision,
         "source_manifest_sha256": inventory_digest,
         "oracle_sha256": hashlib.sha256(receipt_bytes).hexdigest(),

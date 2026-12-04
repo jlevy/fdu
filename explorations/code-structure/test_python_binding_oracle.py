@@ -58,7 +58,7 @@ class BindingCompilerOracle(unittest.TestCase):
                 ("NamespaceChild", "observed_load", ["LOAD_NAME"]),
                 ("ClassClosureChild", "observed_load", ["LOAD_FROM_DICT_OR_DEREF"]),
                 ("TypeParameterChild", "observed_load", ["LOAD_FAST"]),
-                ("AttributeChild", "unsupported_expression", []),
+                ("AttributeChild", "observed_load", ["LOAD_NAME"]),
                 ("UnreachableChild", "no_load", []),
             ],
         )

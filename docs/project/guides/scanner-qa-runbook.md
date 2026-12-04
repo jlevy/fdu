@@ -306,10 +306,15 @@ python3.12 -I -B explorations/code-structure/test_python_binding_oracle.py
 ```
 
 The corpus runner records original byte spans and the compiler’s code object, name and
-opcode for each simple base name.
+opcode for each simple base name or the root name of a supported compound base.
 The three pinned packages contain 832 written bases across 377 files.
-The oracle finds 779 loads and keeps 53 compound expressions as a separate denominator.
-A compiler optimization may remove an unreachable load.
+The oracle finds one lookup class for every base after accounting for the compiler’s
+synthetic namespace loads.
+A dotted base records its ordered identifier segments and root byte range.
+A subscript on a name or dotted base also records the original range from the opening
+bracket through the closing bracket.
+The segments use Python’s normalized identifiers, and the expression text preserves the
+original spelling. A compiler optimization may remove an unreachable load.
 Its absence is visible in the receipt and does not establish that a name is unbound.
 
 The standalone Ruff candidate (`python-probe --base-lookups`) independently derives
@@ -326,10 +331,13 @@ Run the candidate controls with the executable from the locked native build:
 python3.12 -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
 ```
 
-The original-file comparisons require all 779 simple lookup classes and all 53 compound
-expressions to be accounted for.
+The original-file comparisons require exact records for all 779 simple names, 26 dotted
+bases, and 27 subscripted bases.
 The controls include parameters, explicit global and nonlocal, later assignments and
-annotations, pattern and exception bindings, and PEP 695 scopes.
+annotations, pattern and exception bindings, PEP 695 scopes, original newline and
+Unicode spellings, and comments containing a bracket.
+A call, an operator, or a compound receiver such as `Base[T].Part` remains an explicit
+unsupported expression.
 A class namespace may still fall back at runtime.
 The graph must preserve that uncertainty when its admitted facts cannot determine a
 target.

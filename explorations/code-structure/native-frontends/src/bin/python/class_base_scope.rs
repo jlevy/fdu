@@ -1,12 +1,13 @@
-//! Authored lexical lookup classes for simple base names in a Ruff syntax tree.
+//! Authored class-base references and their lexical lookup classes.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{
-    Alias, Comprehension, ExceptHandler, Expr, ExprContext, Identifier, Parameters, Pattern, Stmt,
-    TypeParam, TypeParams,
+    Alias, Comprehension, ExceptHandler, Expr, ExprContext, ExprName, Identifier, Parameters,
+    Pattern, Stmt, TypeParam, TypeParams,
 };
 use ruff_text_size::Ranged;
 use serde::Serialize;
@@ -17,8 +18,38 @@ pub(super) struct BaseLookup<'source> {
     base_ordinal: usize,
     span: (u32, u32),
     text: &'source str,
+    #[serde(flatten)]
+    reference: BaseReference,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct CompoundBase {
+    kind: &'static str,
+    segments: Vec<String>,
+    root_span: (u32, u32),
+    type_arguments_span: Option<(u32, u32)>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct BaseReference {
     name: Option<String>,
     lookup: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compound: Option<CompoundBase>,
+}
+
+fn dotted_receiver(mut expression: &Expr) -> Option<(&ExprName, Vec<String>)> {
+    let mut segments = Vec::new();
+    while let Expr::Attribute(attribute) = expression {
+        segments.push(attribute.attr.as_str().to_owned());
+        expression = &attribute.value;
+    }
+    let Expr::Name(root) = expression else {
+        return None;
+    };
+    segments.push(root.id.as_str().to_owned());
+    segments.reverse();
+    Some((root, segments))
 }
 
 #[derive(Default)]
@@ -275,6 +306,7 @@ fn lookup(scopes: &[Scope<'_>], name: &str) -> &'static str {
 
 struct Collector<'ast, 'source> {
     source: &'source str,
+    tokens: &'ast Tokens,
     scopes: Vec<Scope<'ast>>,
     records: Vec<BaseLookup<'source>>,
     error: Option<&'static str>,
@@ -312,20 +344,70 @@ impl<'ast, 'source> Collector<'ast, 'source> {
             self.error = Some("base range lies outside the original source");
             return;
         };
-        let (name, lookup) = match base {
-            Expr::Name(name) => {
-                (Some(name.id.as_str().to_owned()), lookup(&self.scopes, name.id.as_str()))
+        let reference = match self.reference(base) {
+            Ok(reference) => reference,
+            Err(error) => {
+                self.error = Some(error);
+                return;
             }
-            _ => (None, "unsupported_expression"),
         };
         self.records.push(BaseLookup {
             class_name: class_name.to_owned(),
             base_ordinal: ordinal,
             span: (start, end),
             text,
-            name,
-            lookup,
+            reference,
         });
+    }
+
+    fn reference(&self, base: &Expr) -> Result<BaseReference, &'static str> {
+        if let Expr::Name(name) = base {
+            let name = name.id.as_str();
+            return Ok(BaseReference {
+                name: Some(name.to_owned()),
+                lookup: lookup(&self.scopes, name),
+                compound: None,
+            });
+        }
+        let receiver = match base {
+            Expr::Subscript(subscription) => &*subscription.value,
+            _ => base,
+        };
+        let Some((root, segments)) = dotted_receiver(receiver) else {
+            return Ok(BaseReference {
+                name: None,
+                lookup: "unsupported_expression",
+                compound: None,
+            });
+        };
+        let (kind, type_arguments_span) = if let Expr::Subscript(subscription) = base {
+            // The first opening bracket after the AST receiver is the operator.
+            // Tokens exclude brackets that occur inside comments.
+            let opening = self
+                .tokens
+                .after(receiver.range().end())
+                .iter()
+                .take_while(|token| token.range().end() <= subscription.range.end())
+                .find(|token| token.kind() == TokenKind::Lsqb)
+                .ok_or("subscript opening is outside its AST span")?;
+            (
+                "subscript",
+                Some((opening.range().start().to_u32(), subscription.range.end().to_u32())),
+            )
+        } else {
+            ("attribute", None)
+        };
+        let compound = CompoundBase {
+            kind,
+            segments,
+            root_span: (root.range.start().to_u32(), root.range.end().to_u32()),
+            type_arguments_span,
+        };
+        Ok(BaseReference {
+            name: None,
+            lookup: lookup(&self.scopes, root.id.as_str()),
+            compound: Some(compound),
+        })
     }
 }
 
@@ -373,8 +455,10 @@ impl<'ast> Visitor<'ast> for Collector<'ast, '_> {
 pub(super) fn collect<'source>(
     source: &'source str,
     body: &[Stmt],
+    tokens: &Tokens,
 ) -> Result<Vec<BaseLookup<'source>>, &'static str> {
-    let mut collector = Collector { source, scopes: Vec::new(), records: Vec::new(), error: None };
+    let mut collector =
+        Collector { source, tokens, scopes: Vec::new(), records: Vec::new(), error: None };
     collector.walk_scope(ScopeKind::Module, None, body, None);
     if let Some(error) = collector.error {
         return Err(error);

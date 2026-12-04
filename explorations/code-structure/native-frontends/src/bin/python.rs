@@ -594,7 +594,7 @@ fn project<'source>(
             Projection::Signatures => Records::Signatures(Vec::new()),
             Projection::TypeParameters => Records::TypeParameters(Vec::new()),
             Projection::BaseLookups => {
-                return class_base_scope::collect(source, &module.body)
+                return class_base_scope::collect(source, &module.body, parsed.tokens())
                     .map(Records::BaseLookups)
                     .map_err(str::to_owned);
             }
