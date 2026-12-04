@@ -79,6 +79,21 @@ The separately pinned Preact demo supplies a positive module binding whose body 
 JSX inside a nested callback.
 [Original-cohort checks](scanner-qa-runbook.md#javascript-module-arrow-bindings)
 
+### JavaScript Class Expressions
+
+Each written expression has an original byte range and may carry its own identifier, a
+direct identifier binding, and an enclosing named declaration.
+These attributes stay separate so an anonymous class bound to a named variable retains
+its written spelling.
+Bindings require the expression to be the immediate initializer of a `var`, `let`, or
+`const` identifier. A class expression itself does not establish a named declaration
+owner for descendants.
+
+The independent references agree on 453 expressions across 945 frozen originals.
+Class expression members, broader binding resolution and public graph integration have
+separate qualification work.
+[Class expression replay](scanner-qa-runbook.md#javascript-class-expressions)
+
 ### Written Class Members
 
 The class member comparison follows authored occurrences.
@@ -294,7 +309,7 @@ documentation or resolved relationships.
 | Language | Categories still requiring qualification or implementation |
 | --- | --- |
 | Python | Module variables and type-alias entities; annotation-reference targets; decoded documentation; broader compound and imported-base resolution; Python 3.13 type-parameter defaults |
-| JavaScript | General arrow bindings, function-expression and class-expression entities; full declaration/body envelopes and signature attributes; cross-scope and cross-file inheritance targets and broader package/re-export linking |
+| JavaScript | General arrow bindings, function-expression entities and members of class expressions; wider declaration/body envelopes and signature attributes; cross-scope and cross-file inheritance targets and broader package/re-export linking |
 | TypeScript | JavaScript gaps plus namespace, enum-variant and interface-member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
 | Rust | Declaration kinds beyond functions, their attributes and type relationships; use targets and production retention |
 | Lean 4 | FDU body extraction beyond limited fixtures, declaration kinds beyond the native reference’s direct definitions/theorems, imported targets and source relationships |

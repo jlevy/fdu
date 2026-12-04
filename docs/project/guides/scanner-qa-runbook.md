@@ -749,6 +749,34 @@ The separately pinned Preact demo contributes the module-level `HookView` arrow 
 body contains JSX inside a nested callback.
 [Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
 
+#### JavaScript Class Expressions
+
+This comparison checks each written class expression in source order.
+The row carries the expression’s original byte range, the optional internal identifier,
+any immediate identifier binding from `var`, `let`, or `const`, and the nearest
+enclosing named function or class declaration when present.
+A binding does not supply the class’s internal name.
+Parenthesized initializers, destructuring and later assignments stay outside the direct
+binding projection.
+
+Use the same TypeScript and Oxc package pins as the arrow comparison.
+The four pinned cohorts include zero-expression files and total 945 originals.
+The independent parsers agree on 453 expressions, including 41 internal names, 350
+direct bindings, and 48 enclosing declaration anchors.
+Use the native probe to qualify the candidate on those same bytes.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_class_expressions.mjs
+node explorations/code-structure/compare_javascript_class_expressions.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expressions.json"
+```
+
+The full workflow checks Metabrowser, ESLint, Preact, and the pinned Node fixture
+separately. Require `status: exact` on each native receipt.
+The reference-only command accepts `-` as the probe and reports `reference_exact`.
+
 #### JavaScript ESM Declaration Targets
 
 A relative import path identifies a file.
