@@ -402,6 +402,29 @@ function compareAliasImportWitness(work) {
   compareAliasReferences(cohort, root, work);
 }
 
+function compareInterfaceLibraryWitness(work) {
+  const root = join(work, "typescript-interface-library");
+  mkdirSync(root);
+  assert.equal(typescript.version, "5.9.3");
+  const filename = "lib.es5.d.ts";
+  const raw = readFileSync(resolve(typescriptPath, "lib", filename));
+  assert.equal(raw.length, 218439);
+  assert.equal(createHash("sha256").update(raw).digest("hex"),
+    "c430d44666289dae81f30fa7b2edebf186ecc91a2d4c71266ea6ae76388792e1");
+  writeFileAtomicSync(join(root, filename), raw);
+  const receipt = resolve(reports, "typescript-es5-interface-members.json");
+  assert.ok(replayNode("compare_typescript_interface_members.mjs", [
+    typescriptPath, oxcPath, root, "dbba838fbb6cc1d8704219f3ae07fb902480aa635449ad6ae50d5a7a815def2e",
+    receipt, "--native-probe", resolve(binaries, "javascript-probe"),
+  ], work), "TypeScript ES5 library interface members differ");
+  const observed = JSON.parse(readFileSync(receipt));
+  assert.equal(observed.candidate.mode, "native");
+  assert.deepEqual(observed.summary, {
+    files: 1, exactFiles: 1, filesWithMembers: 1, members: 827, disagreements: 0,
+    byKind: { property: 230, method: 487, call: 22, construct: 70, index: 18 },
+  });
+}
+
 const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
 try {
   mkdirSync(reports, { recursive: true });
@@ -415,6 +438,7 @@ try {
     }
   }
   compareAliasImportWitness(work);
+  compareInterfaceLibraryWitness(work);
 } finally {
   rmSync(work, { recursive: true });
 }

@@ -75,7 +75,8 @@ Initializer parentheses, destructuring, nested arrows, callbacks and assignments
 the broader arrow census.
 The five pinned JavaScript cohorts contain 320 admitted bindings across 946 originals.
 The Preact tests cover excluded nested JSX bindings.
-The separately pinned Preact demo supplies one positive module binding with a JSX body.
+The separately pinned Preact demo supplies a positive module binding whose body contains
+JSX inside a nested callback.
 [Original-cohort checks](scanner-qa-runbook.md#javascript-module-arrow-bindings)
 
 ### Written Class Members
@@ -108,9 +109,9 @@ Keys retain original spelling, including the expression range inside a computed 
 An overload or a member of a repeated interface declaration keeps its own source
 identity. Inherited and inferred members lie outside this projection.
 Direct accessors have an explicit unsupported outcome.
-The three pinned source cohorts contain 5,036 member occurrences across 399 originals.
-They cover properties, methods, calls and index signatures.
-Qualification controls cover construct syntax.
+The three pinned Git cohorts contain 5,036 member occurrences across 399 originals.
+The separately pinned TypeScript 5.9.3 ES5 declaration library contributes 827 records,
+including 70 construct signatures.
 [Interface-member replay](scanner-qa-runbook.md#typescript-interface-members)
 
 ### TypeScript Constructor Parameter Properties

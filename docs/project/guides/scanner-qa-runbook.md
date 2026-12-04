@@ -715,8 +715,8 @@ node explorations/code-structure/compare_javascript_module_arrows.mjs \
 Use the corresponding `eslint`, `preact`, `preact-demo` and `node` cohort names for the
 other roots. The Preact browser tests have 35 identifier-bound arrows inside callbacks
 and zero admitted module bindings.
-The separately pinned Preact demo contributes the module-level `HookView` arrow with a
-JSX body.
+The separately pinned Preact demo contributes the module-level `HookView` arrow whose
+body contains JSX inside a nested callback.
 [Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
 
 #### JavaScript ESM Declaration Targets
@@ -777,11 +777,15 @@ Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler original
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.
 
-| Original cohort | Files | Properties | Methods | Call signatures | Index signatures | Total members |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| tbd | 391 | 1,943 | 60 | 0 | 2 | 2,005 |
-| Radix TSX | 6 | 52 | 2 | 0 | 0 | 54 |
-| TypeScript compiler | 2 | 1,831 | 1,139 | 4 | 3 | 2,977 |
+| Original cohort | Files | Properties | Methods | Call signatures | Construct signatures | Index signatures | Total members |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tbd | 391 | 1,943 | 60 | 0 | 0 | 2 | 2,005 |
+| Radix TSX | 6 | 52 | 2 | 0 | 0 | 0 | 54 |
+| TypeScript compiler | 2 | 1,831 | 1,139 | 4 | 0 | 3 | 2,977 |
+| TypeScript 5.9.3 ES5 declaration library | 1 | 230 | 487 | 22 | 70 | 18 | 827 |
+
+The hosted driver checks the full ES5 declaration library from the installed TypeScript
+5.9.3 package as a separate byte-pinned original.
 
 ```shell
 node explorations/code-structure/compare_typescript_interface_members.mjs \
