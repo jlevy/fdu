@@ -572,6 +572,7 @@ python-concurrency:
 PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-structure/graph_verify.py ../../explorations/code-structure/test_graph_verify.py \
 	../../explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py ../../explorations/code-structure/test_accuracy_identity.py \
 	../../explorations/code-structure/test_accuracy_rollup.py ../../explorations/code-structure/test_python_event_expectations.py \
+	../../explorations/code-structure/test_extractor_ownership.py \
 	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py
 
 test-code-analysis-differential:
@@ -585,6 +586,7 @@ test-structure-fixtures:
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_accuracy_identity.py
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_accuracy_rollup.py
+	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_extractor_ownership.py
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_python_event_expectations.py
 
 # pytest imports the editable install, whose compiled half uv rebuilds only when a cache
