@@ -5,7 +5,7 @@ title: Replay FDU lexical and fixture metrics against native language frontends
 kind: task
 status: open
 priority: 2
-version: 14
+version: 15
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
@@ -25,7 +25,8 @@ child_order_hints:
   - is-01m8zh93jbjzmm8w2wmy3p2arp
   - is-01m8zjk6nm1nqpapw9ga4pz4ba
   - is-01m8zjk715qdyykzt9w2w6bmtc
+  - is-01m8zk43rk0gb3c0zn4rf3sw7f
 created_at: 2026-12-03T18:41:24.229Z
-updated_at: 2026-12-04T03:47:01.284Z
+updated_at: 2026-12-04T03:56:14.994Z
 ---
 Build a test-only normalized byte-span and metric projection, starting with CPython and the production Python event stream. Compare identical fixtures through the native reference frontend and FDU. Require exact supported spans, projected counts, and source identities. Pin adapter, frontend, dialect, inputs, encoding and mapping. Run the same check on registered corpus strata and separate agreement from exclusions, unsupported source, and known recovery limits. Extend to JavaScript, TypeScript, Rust and Lean as each scanner arrives, then backfill the existing line-count dialects without claiming coverage before each adapter is validated.
