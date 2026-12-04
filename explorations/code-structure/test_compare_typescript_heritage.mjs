@@ -108,6 +108,7 @@ test("written heritage preserves contextual references inside their lexical envi
     ["class Host extends Parent { static { class Leaf extends super.Base {} } }", ["Parent", "super.Base"]],
     ["class Host extends Parent { field = (() => { class Leaf extends super.Base {} })(); }", ["Parent", "super.Base"]],
     ["function host() { class Leaf extends new.target {} }", ["new.target"]],
+    ["function host() { class Leaf extends new./* trivia */target {} }", ["new./* trivia */target"]],
     ["const host = function () { const f = () => { class Leaf extends new.target {} }; };", ["new.target"]],
     ["function host() { class Outer { [(() => { class Leaf extends new.target {} })()]() {} } }", ["new.target"]],
     ["function* host() { class Leaf extends (yield Parent) {} }", ["(yield Parent)"]],
@@ -129,6 +130,8 @@ test("contextually invalid heritage and suppression comments cannot produce part
   const standard = [
     "class Invalid extends super.Base {}",
     "class Invalid extends new.target {}",
+    String.raw`function f() { class Invalid extends new.\u0074arget {} }`,
+    "function f() { class Invalid extends new.other {} }",
     "const f = () => { class Invalid extends new.target {} };",
     "const f = () => { class Invalid extends super.Base {} };",
     "class Host extends Parent { method() { function f() { class Invalid extends super.Base {} } } }",

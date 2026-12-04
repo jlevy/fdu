@@ -471,10 +471,10 @@ function typescriptHeritageContext(ts, occurrence, usage) {
   return false;
 }
 
-function typescriptHeritageUsage(ts, frame) {
+function typescriptHeritageUsage(ts, sourceFile, frame) {
   const { node, parent } = frame;
-  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword && node.name.text === "target") {
-    return "new.target";
+  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword) {
+    return node.name.getText(sourceFile) === "target" ? "new.target" : "invalid new meta-property";
   }
   if (node.kind !== ts.SyntaxKind.SuperKeyword) return null;
   const access = parent.node;
@@ -501,8 +501,8 @@ export function projectHeritage(ts, filename, raw) {
   while (pending.length) {
     const frame = pending.pop();
     const { node, insideHeritage } = frame;
-    const usage = insideHeritage && typescriptHeritageUsage(ts, frame);
-    if (usage && (usage === "bare super" || !typescriptHeritageContext(ts, frame, usage))) {
+    const usage = insideHeritage && typescriptHeritageUsage(ts, sourceFile, frame);
+    if (usage && (usage === "bare super" || usage === "invalid new meta-property" || !typescriptHeritageContext(ts, frame, usage))) {
       return reject(`Invalid ${usage} context in heritage`);
     }
     if (insideHeritage && node.typeArguments && (!node.typeArguments.length || node.typeArguments.hasTrailingComma)) {
