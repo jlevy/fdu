@@ -5,7 +5,7 @@ title: Qualify scanner performance against code-only and native frontend baselin
 kind: task
 status: in_progress
 priority: 2
-version: 14
+version: 17
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -21,10 +21,12 @@ child_order_hints:
   - is-01m91j4yf9w2yf1trcrmb5d6dk
   - is-01m91j4ywcz6djdjaj2rac8288
   - is-01m91j4z98vgkc0mc7x7dbjjay
+  - is-01m91qp9dsk1b5pwh6fbcd0zpd
+  - is-01m91qp9vz2tmrzh37rxtxr3mp
 hold: null
 hold_until: null
 created_at: 2026-12-03T18:41:24.701Z
-updated_at: 2026-12-04T22:29:15.280Z
+updated_at: 2026-12-04T23:54:34.238Z
 started_at: 2026-12-04T20:59:50.374Z
 ---
 Measure each language on the same pinned bytes and projected work. Compare FDU lexer and scanner stage CPU, throughput, allocations, memory and storage to code-only and a comparable native frontend. Use the standard paired FDU performance loop, register comparable measurements and margins first, and publish positive, negative and inconclusive evidence. Keep the +3% unrequested-path gate separate from provisional 2x cold code-only CPU and the comparable-frontend screen. Report warm-cache reuse, edit and rewrite costs, and protective limits. Start with Python and extend as each scanner becomes runnable.
@@ -40,3 +42,5 @@ PR #374 now ec2f0e4b, with benchmark source unchanged since reviewed a0d230fa. R
 Hosted Lean run 47428556161 at ec2f0e4b passed, including single-thread smoke, 508 pinned files and 2,782 exact imports. GitHub merge-build commit 471683f1 has ec2f0e4b as its second parent. Archive 15893710731 verified; raw receipt and exact run provenance committed to #374. Median of two shared-runner pairs was 116.3 ms for the full-source FDU classifier adapter and 920.4 ms for the official Lean header command including startup and syntax-tree JSON. The atomic manifest audit repair is now #374 at 5befaca8 and passed locally. Exact-host retest is 47434138877; controlled selected-graph and production ordinary-request performance remain open.
 
 Exact Lean hosted rerun 47434138877 at 5befaca8 passed with 508 sources and 2,782 exact header records. Artifact 15895093783 verified. Draft #379 now runs qualification-bound timing smokes for four additional languages and retains new paired measurements. Track SWC Next at fdu-4v6u, controlled old/new at fdu-ey84, Rust parser-core at fdu-hio8 and equivalent graph validators at fdu-5yww. Production graph performance follows public parity fdu-23kl.
+
+At stack head c61e51ce, verified all seven archive-bound timing receipts from hosted run 47444409152, artifact 15900815096. Two-pair adapter medians in ms: Python Ruff/CPython FDU 74.1/1628.4 and Metabrowser 100.1/1911.0; JavaScript Oxc/TypeScript 259.7/2078.1; TypeScript Oxc/TypeScript 78.2/436.2; Rust Syn/rust-analyzer with rustfmt and full-tree transport 1506.4/16371.2. Separate Lean 47434138877 adapter pair medians 96.0/758.6 over 508 originals. The pinned workloads have exact records and executable smoke replays. Treat shared hosts and unequal work boundaries as adapter engineering evidence. Compare independently qualified stage-equivalent native tools before setting a speed target. Register separate syntax-only, exact projection, and complete command cells. Record wall, CPU, throughput, memory and raw paired trials. Recheck ordinary-request overhead against the +3% guard separately.

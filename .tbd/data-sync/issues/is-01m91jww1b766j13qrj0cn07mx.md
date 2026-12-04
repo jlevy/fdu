@@ -3,9 +3,9 @@ type: is
 id: is-01m91jww1b766j13qrj0cn07mx
 title: Qualify authored Python base targets independently of runtime import availability
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -14,9 +14,14 @@ dependencies: []
 parent_id: is-01m9175v31y4931a3apfs975m5
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T22:30:46.569Z
-updated_at: 2026-12-04T23:11:41.453Z
+updated_at: 2026-12-04T23:54:20.605Z
 started_at: 2026-12-04T22:43:43.518Z
+closed_at: 2026-12-04T23:54:20.604Z
+close_reason: "Draft #382 exact head c61e51ce passed 23 hosted checks and two Astra reviews. Native capture and CPython agree on all 502 original bases and 22 written target identities in run 47444409152 artifact 15900815096."
+resolution: null
+duplicate_of: null
 ---
 Reconcile all 22 original imported-base candidates against the qualified retained module graph and separately prove the authored source declaration. Require a matching qualified module and captured source key, a unique direct written class anchor, and independently checked local binding without competing writes, deletion, wildcard imports or opaque reexports. Keep known SCC membership and incomplete coverage on their existing validity boundary. Use explicit link, missing, ambiguous and incomplete outcomes. Run same-source CPython entry-order and decorator-substitution controls without claiming runtime import availability. Review the relation semantics and wire identity before public exposure.
 
