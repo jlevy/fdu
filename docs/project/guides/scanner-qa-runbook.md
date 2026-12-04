@@ -610,8 +610,10 @@ empty files so the comparison can test path discovery without loading code.
 
 The target pin covers all 398 regular files in `lib/`. The occurrence pin covers its 392
 JavaScript sources. The hosted check accounts for all 819 written calls.
-It compares 664 paths, with 633 suffix matches, 20 directory indexes, and 11 exact
-paths. The other calls account for 39 built-ins, 99 bare requests, 14 outside the
+Before resolving a path, the comparison reruns the pinned TypeScript binding oracle on
+the original bytes and requires every call and binding to agree with the joined
+receipts. It compares 664 paths, with 633 suffix matches, 20 directory indexes, and 11
+exact paths. The other calls account for 39 built-ins, 99 bare requests, 14 outside the
 registered tree, and three expression arguments.
 The held-out controls exercise missing files, path spelling, package configuration, and
 a path that would leave and re-enter the mirror.
@@ -620,7 +622,7 @@ Package and `node_modules` lookup require their own evidence.
 ```shell
 node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
 node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
-  "$qa/eslint/lib" \
+  "$TYPESCRIPT_DIR" "$qa/eslint/lib" \
   83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
   e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0 \
   "$qa/results/eslint-commonjs-requires.json" "$qa/results/eslint-commonjs-bindings.json" \
