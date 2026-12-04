@@ -7,18 +7,23 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::content::content_python_declarations::{
-    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
+    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind, PythonProducer,
 };
-use crate::content::{AnalysisApplyOutcome, ContentIndex};
+use crate::content::{AnalysisApplyOutcome, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_tests::PRODUCER;
 use super::verified_parser_client::{
-    MAX_FACTS, REQUEST_BYTES, observe_retained_python, worker_from,
+    MAX_FACTS, REQUEST_BYTES, class_graph_worker_from, observe_retained_python, worker_from,
 };
 use super::verified_source_replay::{Corpus, required_path, scan_corpus};
 
 type Row<'a> = (&'static str, &'a str, Option<u32>, u32, u32, u32, u32, u32);
+
+const GRAPH_PRODUCER: PythonProducer = PythonProducer {
+    analyzer: AnalyzerId("ruff-python-parser-0.0.23/py312/class-graph"),
+    ..PRODUCER
+};
 
 #[derive(Serialize)]
 struct CaptureRecord<'a> {
@@ -62,8 +67,13 @@ fn retained_python_corpus() -> io::Result<()> {
         retained_declarations: positive_limit("FDU_RETAINED_PYTHON_DECLARATIONS")?,
     };
     let Corpus { mut index, candidates } = scan_corpus(&root, &["py"])?;
-    let prepared = index.prepare_python_declarations(PRODUCER, limits);
-    let mut worker = worker_from("FDU_VERIFIED_PYTHON_PROBE")?;
+    let producer = if graph { GRAPH_PRODUCER } else { PRODUCER };
+    let prepared = index.prepare_python_declarations(producer, limits);
+    let mut worker = if graph {
+        class_graph_worker_from("FDU_VERIFIED_PYTHON_PROBE")?
+    } else {
+        worker_from("FDU_VERIFIED_PYTHON_PROBE")?
+    };
     let mut bytes = 0_u64;
     // Finish the whole request before exporting any rows. Reading the store below
     // therefore proves that earlier files survived subsequent content commits.

@@ -16,7 +16,8 @@ use serde_json::value::RawValue;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    PythonDeclaration, PythonDeclarationKind, PythonObservation, PythonPreparation, PythonRefusal,
+    PythonClassBase, PythonDeclaration, PythonDeclarationKind, PythonObservation,
+    PythonPreparation, PythonRefusal,
 };
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentProvenance,
@@ -35,6 +36,7 @@ const DEADLINE: Duration = Duration::from_secs(15);
 
 pub(super) struct Worker {
     probe: PathBuf,
+    class_graph: bool,
     running: Option<Process>,
     next_id: u32,
     starts: usize,
@@ -48,9 +50,9 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(probe: &Path) -> io::Result<Self> {
+    fn spawn(probe: &Path, class_graph: bool) -> io::Result<Self> {
         let child = Command::new(probe)
-            .arg("--worker")
+            .arg(if class_graph { "--class-graph-worker" } else { "--worker" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -118,7 +120,7 @@ impl Worker {
                 "probe must be an executable file",
             ));
         }
-        Ok(Self { probe, running: None, next_id: 1, starts: 0 })
+        Ok(Self { probe, class_graph: false, running: None, next_id: 1, starts: 0 })
     }
 
     fn exchange(&mut self, frame: Vec<u8>, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -130,7 +132,7 @@ impl Worker {
         }
         let started = Instant::now();
         if self.running.is_none() {
-            self.running = Some(Process::spawn(&self.probe)?);
+            self.running = Some(Process::spawn(&self.probe, self.class_graph)?);
             self.starts += 1;
         }
         let result = timeout
@@ -344,6 +346,44 @@ struct PythonFact(PythonKind, String, Option<u32>, u32, u32, u32, u32, u32);
 #[serde(transparent)]
 struct PythonFacts(#[serde(deserialize_with = "bounded_rows")] Vec<PythonFact>);
 
+impl PythonFacts {
+    fn into_declarations(self) -> Vec<PythonDeclaration> {
+        self.0
+            .into_iter()
+            .map(|fact| {
+                let PythonFact(kind, _, owner, start, end, name_start, name_end, header_end) = fact;
+                PythonDeclaration {
+                    kind: match kind {
+                        PythonKind::Class => PythonDeclarationKind::Class,
+                        PythonKind::Function => PythonDeclarationKind::Function,
+                        PythonKind::AsyncFunction => PythonDeclarationKind::AsyncFunction,
+                    },
+                    owner,
+                    start,
+                    end,
+                    name_start,
+                    name_end,
+                    header_end,
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PythonGraphFacts {
+    declarations: PythonFacts,
+    #[serde(deserialize_with = "bounded_rows")]
+    bases: Vec<PythonClassBase>,
+}
+
+impl Projection for PythonGraphFacts {
+    fn validate(&self, source: &str) -> io::Result<()> {
+        self.declarations.validate(source)
+    }
+}
+
 impl Projection for PythonFacts {
     fn validate(&self, source: &str) -> io::Result<()> {
         let mut declarations = std::collections::BTreeMap::new();
@@ -524,6 +564,12 @@ pub(super) fn worker_from(variable: &str) -> io::Result<Worker> {
     Worker::new(Path::new(&probe))
 }
 
+pub(super) fn class_graph_worker_from(variable: &str) -> io::Result<Worker> {
+    let mut worker = worker_from(variable)?;
+    worker.class_graph = true;
+    Ok(worker)
+}
+
 /// The producer constructor runs only inside the real verified source callback.
 /// Refusals carry the metrics result back to the same index commit; no second read.
 pub(super) fn observe_retained_python(
@@ -542,39 +588,24 @@ pub(super) fn observe_retained_python(
             limit: REQUEST_BYTES,
             cancelled: None,
             parse: |bytes: &[u8]| {
-                let facts = worker
-                    .project::<PythonFacts>("source.py", bytes)
-                    .map_err(|_| PythonRefusal::Producer)?;
-                let rows = facts
-                    .0
-                    .into_iter()
-                    .map(|fact| {
-                        let PythonFact(
-                            kind,
-                            _,
-                            owner,
-                            start,
-                            end,
-                            name_start,
-                            name_end,
-                            header_end,
-                        ) = fact;
-                        PythonDeclaration {
-                            kind: match kind {
-                                PythonKind::Class => PythonDeclarationKind::Class,
-                                PythonKind::Function => PythonDeclarationKind::Function,
-                                PythonKind::AsyncFunction => PythonDeclarationKind::AsyncFunction,
-                            },
-                            owner,
-                            start,
-                            end,
-                            name_start,
-                            name_end,
-                            header_end,
-                        }
-                    })
-                    .collect();
-                PythonObservation::capture(prepared.clone(), candidate, bytes, rows)
+                let (facts, bases) = if worker.class_graph {
+                    let graph = worker
+                        .project::<PythonGraphFacts>("source.py", bytes)
+                        .map_err(|_| PythonRefusal::Producer)?;
+                    (graph.declarations, Some(graph.bases))
+                } else {
+                    let facts = worker
+                        .project::<PythonFacts>("source.py", bytes)
+                        .map_err(|_| PythonRefusal::Producer)?;
+                    (facts, None)
+                };
+                PythonObservation::capture_projection(
+                    prepared.clone(),
+                    candidate,
+                    bytes,
+                    facts.into_declarations(),
+                    bases,
+                )
             },
             staged: &mut staged,
         },

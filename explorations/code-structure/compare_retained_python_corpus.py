@@ -6,12 +6,15 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from atomic_write import open_atomic
 from compare_python_corpus import (
     entries,
     native,
@@ -43,6 +46,7 @@ COHORTS = {
 }
 TEST = "content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus"
 PRODUCER = "ruff-python-parser-0.0.23/py312/declarations"
+GRAPH_PRODUCER = "ruff-python-parser-0.0.23/py312/class-graph"
 SUMMARY_FIELDS = frozenset(
     {
         "declarations",
@@ -269,6 +273,21 @@ def same_bytes(left, right):
         return not second.read(1)
 
 
+def repeat_request(reader, probe, root, work, limits, format_name):
+    outputs = [work / f"{format_name}-{index}.jsonl" for index in range(2)]
+    for output in outputs:
+        run = run_request(reader, probe, root, output, limits, format_name=format_name)
+        if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
+            raise ValueError(
+                f"retained {format_name} request failed: {run.stdout}\n{run.stderr}"
+            )
+    if not same_bytes(*outputs):
+        raise ValueError(
+            f"fresh retained {format_name} requests did not produce identical bytes"
+        )
+    return outputs[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cohort", choices=COHORTS, required=True)
@@ -309,30 +328,19 @@ def main():
         work = Path(temporary)
         root = work / "originals"
         stage_originals(args.repo, cohort, receipt, root)
-        captures = [work / f"request-{index}.jsonl" for index in range(2)]
-        for capture in captures:
-            run = run_request(args.reader, args.probe, root, capture, limits)
-            if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
-                raise ValueError(f"retained request failed: {run.stdout}\n{run.stderr}")
-        if not same_bytes(*captures):
-            raise ValueError(
-                "fresh retained requests did not produce byte-identical captures"
-            )
-        with captures[0].open(encoding="utf-8", newline="") as stream:
+        capture = repeat_request(args.reader, args.probe, root, work, limits, "capture")
+        with capture.open(encoding="utf-8", newline="") as stream:
             result = qualify_capture(stream, receipt, limits, args.probe)
-        graph = work / "class-graph.jsonl"
-        run = run_request(
-            args.reader, args.probe, root, graph, limits, format_name="graph-jsonl"
+        graph = repeat_request(
+            args.reader, args.probe, root, work, limits, "graph-jsonl"
         )
-        if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
-            raise ValueError(f"retained class graph failed: {run.stdout}\n{run.stderr}")
         with graph.open(encoding="utf-8", newline="") as stream:
             result["class_graph"] = qualify_graph(
-                stream, result["files"], root, PRODUCER
+                stream, result["files"], root, GRAPH_PRODUCER
             )
-        if not result["class_graph"]["classes"]:
+        if not result["class_graph"]["resolved_edges"]:
             raise ValueError(
-                "retained class graph has no positive declaration evidence"
+                "retained class graph has no positively verified inheritance anchors"
             )
         result["class_graph"]["sha256"] = file_hash(graph)
         for format_name in ("capture", "graph-jsonl"):
@@ -358,7 +366,11 @@ def main():
         if hashes != {"reader": file_hash(args.reader), "probe": file_hash(args.probe)}:
             raise ValueError("executable bytes changed during qualification")
         if args.graph_output:
-            write_bytes_atomic(args.graph_output, graph.read_bytes())
+            with (
+                graph.open("rb") as source,
+                open_atomic(args.graph_output, "wb") as dest,
+            ):
+                shutil.copyfileobj(source, dest, length=65536)
         result.update(
             {
                 "schema": 1,
@@ -370,8 +382,9 @@ def main():
                 "executable_sha256": hashes,
                 "oracle": receipt["oracle"],
                 "fresh_requests": 2,
-                "capture_sha256": file_hash(captures[0]),
+                "capture_sha256": file_hash(capture),
                 "deterministic_capture_bytes": True,
+                "deterministic_graph_bytes": True,
                 "one_byte_refusal": {
                     "reason": "RetainedBytes",
                     "output_published": False,
