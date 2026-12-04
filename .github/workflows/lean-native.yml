@@ -1,0 +1,69 @@
+name: Lean native syntax
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/lean-native.yml
+      - supply-chain-policy.json
+      - scripts/check-supply-chain*
+      - explorations/code-structure/lean-native-oracle.lean
+      - explorations/code-structure/test_lean_native_oracle.py
+      - explorations/code-structure/fixtures/lean-native/**
+      - explorations/code-structure/fixtures/expectations/Lean.lean
+      - explorations/code-structure/fixtures/expectations/LeanHazards.lean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-native-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  supply-chain:
+    name: Supply-chain provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.18.0
+      - run: node --test scripts/check-supply-chain.test.mjs scripts/check-uv-version.test.mjs scripts/check-warnings-policy.test.mjs scripts/cargo-target.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  native:
+    name: Lean 4.36.0 fixture and header syntax
+    needs: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TMPDIR: ${{ runner.temp }}
+      CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-lean-native-target
+      UV_CACHE_DIR: ${{ runner.temp }}/fdu-lean-native-uv
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the final release and run every native case
+        shell: bash
+        run: |
+          set -euo pipefail
+          lean_tmp="$(mktemp -d "$RUNNER_TEMP/fdu-lean-native.XXXXXX")"
+          trap 'rm -rf -- "$lean_tmp"' EXIT
+          archive="$lean_tmp/lean.tar.zst"
+          curl --fail --location --retry 3 \
+            https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst \
+            --output "$archive"
+          printf '%s  %s\n' \
+            2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb \
+            "$archive" | sha256sum --check --strict -
+          tar --zstd -xf "$archive" -C "$lean_tmp"
+          rm -- "$archive"
+          python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
+            --lean "$lean_tmp/lean-4.36.0-linux/bin/lean"
