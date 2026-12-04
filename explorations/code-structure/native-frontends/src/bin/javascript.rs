@@ -32,6 +32,8 @@ use serde_json::value::RawValue;
 
 #[path = "javascript/commonjs.rs"]
 mod commonjs;
+#[path = "javascript/interface_members.rs"]
+mod interface_members;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -878,6 +880,7 @@ enum ProbeProjection {
     Entities,
     Members { include_computed: bool },
     ParameterProperties,
+    InterfaceMembers,
     CommonJsRequires,
 }
 
@@ -918,6 +921,7 @@ fn run() -> io::Result<()> {
             (ProbeProjection::Members { include_computed: true }, arguments.next())
         }
         Some("--parameter-properties") => (ProbeProjection::ParameterProperties, arguments.next()),
+        Some("--interface-members") => (ProbeProjection::InterfaceMembers, arguments.next()),
         Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
@@ -936,7 +940,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --commonjs-requires] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --interface-members | --commonjs-requires] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -951,6 +955,9 @@ fn run() -> io::Result<()> {
         }
         ProbeProjection::ParameterProperties => {
             serde_json::to_writer(&mut output, &project_parameter_properties(&source, path)?)
+        }
+        ProbeProjection::InterfaceMembers => {
+            serde_json::to_writer(&mut output, &interface_members::project(&source, path)?)
         }
         ProbeProjection::CommonJsRequires => {
             serde_json::to_writer(&mut output, &commonjs::project(&source, path)?)

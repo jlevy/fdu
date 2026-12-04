@@ -3,10 +3,14 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
-import { compareInterfaceMemberSources, projectOxcInterfaceMembers, projectTypeScriptInterfaceMembers } from "./compare_typescript_interface_members.mjs";
+import { compareInterfaceMemberSources, projectNativeInterfaceMembers, projectOxcInterfaceMembers, projectTypeScriptInterfaceMembers } from "./compare_typescript_interface_members.mjs";
 
 const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
 const oxc = await loadOxc(process.env.OXC_DIR);
+const nativeProbe = process.env.JAVASCRIPT_PROBE;
+if (process.env.FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS === "1") assert.ok(nativeProbe, "Native interface-member controls require JAVASCRIPT_PROBE");
+const projectors = [projectTypeScriptInterfaceMembers.bind(null, ts), projectOxcInterfaceMembers.bind(null, oxc)];
+if (nativeProbe) projectors.push(projectNativeInterfaceMembers.bind(null, nativeProbe));
 
 function check(source, filename = "member.tsx") {
   const raw = Buffer.from(source);
@@ -14,6 +18,7 @@ function check(source, filename = "member.tsx") {
   const candidate = projectOxcInterfaceMembers(oxc, filename, raw);
   assert.equal(reference.status, "accepted", JSON.stringify(reference));
   assert.deepEqual(candidate, reference, source);
+  if (nativeProbe) assert.deepEqual(projectNativeInterfaceMembers(nativeProbe, filename, raw), reference, source);
   return reference.interfaceMembers;
 }
 
@@ -24,8 +29,8 @@ test("an authored property keeps its complete range, owner, key and type", () =>
     key: { kind: "identifier", span: [23, 24], raw: "x" },
     optional: true, readonly: true, typeSpan: [27, 28],
   }] };
-  for (const result of [projectTypeScriptInterfaceMembers(ts, "member.ts", raw), projectOxcInterfaceMembers(oxc, "member.ts", raw)]) {
-    assert.deepEqual(result, expected);
+  for (const project of projectors) {
+    assert.deepEqual(project("member.ts", raw), expected);
   }
 });
 
@@ -110,14 +115,14 @@ test("malformed member grammar and broken file tails refuse every row", () => {
   ]);
   sources.push("interface I { good: T } const tail = ;", "interface I { get x(): T; bad: T = 1; }");
   for (const source of sources) {
-    for (const result of [projectTypeScriptInterfaceMembers(ts, "bad.ts", Buffer.from(source)),
-      projectOxcInterfaceMembers(oxc, "bad.ts", Buffer.from(source))]) {
+    for (const project of projectors) {
+      const result = project("bad.ts", Buffer.from(source));
       assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
       assert.deepEqual(result.interfaceMembers, []);
       assert.ok(result.diagnostics.length);
     }
   }
-  for (const project of [projectTypeScriptInterfaceMembers.bind(null, ts), projectOxcInterfaceMembers.bind(null, oxc)]) {
+  for (const project of projectors) {
     for (const [name, raw] of [["bad.ts", Buffer.from([0xff])], ["bad.js", Buffer.from("interface I { good: T }")]]) {
       assert.equal(project(name, raw).status, "native_rejected");
       assert.deepEqual(project(name, raw).interfaceMembers, []);
@@ -149,12 +154,35 @@ test("valid direct interface accessors are explicit unsupported outcomes with no
     assert.equal(reference.status, "unsupported_member");
     assert.deepEqual(reference.interfaceMembers, []);
     assert.deepEqual(projectOxcInterfaceMembers(oxc, "accessor.ts", raw), reference);
+    if (nativeProbe) assert.deepEqual(projectNativeInterfaceMembers(nativeProbe, "accessor.ts", raw), reference);
   }
   assert.equal(check("interface I { p: { get value(): T; set value(x:T); } }").length, 1);
 });
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const inventory = (sources) => hash(sources.map(({ source, raw }) => `${JSON.stringify(source)}\t${hash(raw)}\n`).join(""));
+
+test("native process admission rejects partial output, crashes and missing diagnostics", () => {
+  const raw = Buffer.from("\uFEFF// 🦀\r\ninterface Empty {}\r\n");
+  const accepted = { status: "accepted", diagnostics: [], interfaceMembers: [] };
+  const reply = (result) => projectNativeInterfaceMembers("probe", "source.tsx", raw, (command, args, options) => {
+    assert.equal(command, "probe");
+    assert.deepEqual(args, ["--interface-members", "--stdin", "source.tsx"]);
+    assert.equal(options.input, raw);
+    return result;
+  });
+  assert.deepEqual(reply({ status: 0, stderr: "", stdout: JSON.stringify(accepted) }), accepted);
+  assert.equal(reply({ status: 2, stderr: "syntax refused", stdout: "" }).status, "native_rejected");
+  for (const result of [
+    { status: 2, stderr: "syntax refused", stdout: JSON.stringify(accepted) },
+    { status: 2, stderr: "", stdout: "" },
+    { status: 1, stderr: "crashed", stdout: "" },
+    { status: null, signal: "SIGKILL", stderr: "", stdout: "" },
+    { status: 0, stderr: "unexpected diagnostic", stdout: JSON.stringify(accepted) },
+    { status: 0, stderr: "", stdout: "not json" },
+    { error: new Error("spawn failed") },
+  ]) assert.throws(() => reply(result));
+});
 
 test("the exact comparison catches occurrence, field, order and admission changes in each file", () => {
   const sources = [

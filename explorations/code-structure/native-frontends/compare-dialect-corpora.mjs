@@ -20,6 +20,16 @@ const typescriptPath = resolve(references, "typescript");
 const oxcPath = resolve(references, "oxc-parser");
 const typescript = loadTypeScript(typescriptPath);
 const scripts = fileURLToPath(new URL("../", import.meta.url));
+const interfaceMemberExpectations = {
+  "radix-tsx": {
+    files: 6, exactFiles: 6, filesWithMembers: 3, members: 54, disagreements: 0,
+    byKind: { property: 52, method: 2, call: 0, construct: 0, index: 0 },
+  },
+  "typescript-enums": {
+    files: 2, exactFiles: 2, filesWithMembers: 2, members: 2977, disagreements: 0,
+    byKind: { property: 1831, method: 1139, call: 4, construct: 0, index: 3 },
+  },
+};
 const heritageExpectations = {
   "radix-tsx": {
     references: 22, withTypeArguments: 3, typeArguments: 6,
@@ -283,6 +293,16 @@ function compare(cohort, work) {
     assert.deepEqual(summary.byShape, { identifier: references, qualified_name: 0, expression: 0 });
     assert.deepEqual(summary.excluded, { classExpression: 0, anonymousClass: 0 });
     compareAliasReferences(cohort, root, work);
+  }
+  if (interfaceMemberExpectations[cohort.name]) {
+    const receipt = resolve(reports, `${cohort.name}-interface-members.json`);
+    assert.ok(replayNode("compare_typescript_interface_members.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt,
+      "--native-probe", resolve(binaries, "javascript-probe"),
+    ], work), `${cohort.name}: native interface members differ`);
+    const members = JSON.parse(readFileSync(receipt));
+    assert.equal(members.candidate.mode, "native");
+    assert.deepEqual(members.summary, interfaceMemberExpectations[cohort.name]);
   }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,

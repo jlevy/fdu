@@ -1,6 +1,7 @@
 // Authored interface members only. The Oxc rehearsal never receives compiler facts.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
@@ -14,6 +15,9 @@ import { loadOxc } from "./compare_typescript_heritage.mjs";
 
 const extensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
 const memberKinds = ["property", "method", "call", "construct", "index"];
+// A whole compiler source can produce thousands of records in one response.
+const nativeMaxBuffer = 32 * 1024 * 1024;
+const nativeTimeoutMs = 30_000;
 const refused = (diagnostics, status = "native_rejected") => ({ status, diagnostics, interfaceMembers: [] });
 const reject = (message, status) => refused([{ message }], status);
 
@@ -245,6 +249,22 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
   return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
 }
 
+/** Send unchanged original bytes to the native CLI; a refusal must have no stdout. */
+export function projectNativeInterfaceMembers(probe, filename, raw, execute = spawnSync) {
+  const result = execute(probe, ["--interface-members", "--stdin", filename], {
+    input: raw, encoding: "utf8", timeout: nativeTimeoutMs, maxBuffer: nativeMaxBuffer,
+  });
+  if (result.error) throw result.error;
+  if (result.status === 2) {
+    assert.equal(result.stdout, "", "Native refusal emitted partial interface-member facts");
+    assert.ok(result.stderr.trim(), "Native refusal has no diagnostic");
+    return reject(result.stderr.trim());
+  }
+  assert.equal(result.status, 0, result.stderr || `Native candidate terminated: ${result.signal}`);
+  assert.equal(result.stderr, "", "Native success emitted unexpected diagnostics");
+  return JSON.parse(result.stdout);
+}
+
 /** Compare each original file, preserving empty files, duplicate occurrences and order. */
 export function compareInterfaceMemberSources(ts, sources, pin, candidate) {
   assert.ok(sources.length, "No TypeScript originals supplied");
@@ -284,14 +304,19 @@ export function compareInterfaceMemberSources(ts, sources, pin, candidate) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [typescript, oxcDirectory, root, pin, output, ...extra] = process.argv.slice(2);
-  assert.ok(typescript && oxcDirectory && root && /^[a-f0-9]{64}$/u.test(pin) && output && !extra.length,
-    "Usage: node compare_typescript_interface_members.mjs TYPESCRIPT_DIR OXC_DIR SOURCE_ROOT SOURCE_SHA256 OUTPUT_JSON");
-  const oxc = await loadOxc(oxcDirectory);
+  const [typescript, oxcDirectory, root, pin, output, flag, nativeProbe, ...extra] = process.argv.slice(2);
+  assert.ok(typescript && oxcDirectory && root && /^[a-f0-9]{64}$/u.test(pin) && output && !extra.length &&
+    ((!flag && !nativeProbe) || (flag === "--native-probe" && nativeProbe)),
+  "Usage: node compare_typescript_interface_members.mjs TYPESCRIPT_DIR OXC_DIR SOURCE_ROOT SOURCE_SHA256 OUTPUT_JSON [--native-probe JAVASCRIPT_PROBE]");
+  const oxc = nativeProbe ? null : await loadOxc(oxcDirectory);
   const sources = sourceFiles(root).map((source) => ({ source, raw: readFileSync(join(root, source)) }));
   const report = compareInterfaceMemberSources(loadTypeScript(typescript), sources, pin,
-    (source, raw) => projectOxcInterfaceMembers(oxc, source, raw));
-  report.candidate = { name: "oxc-parser", version: "0.95.0", astType: "ts", mode: "rehearsal" };
+    (source, raw) => nativeProbe ? projectNativeInterfaceMembers(resolve(nativeProbe), source, raw)
+      : projectOxcInterfaceMembers(oxc, source, raw));
+  report.candidate = nativeProbe ? {
+    name: "javascript-probe", oxcVersion: "0.159.0", mode: "native",
+    sha256: createHash("sha256").update(readFileSync(nativeProbe)).digest("hex"),
+  } : { name: "oxc-parser", version: "0.95.0", astType: "ts", mode: "rehearsal" };
   writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report.summary, null, 2));
   if (!report.summary.members || report.summary.disagreements) process.exitCode = 1;

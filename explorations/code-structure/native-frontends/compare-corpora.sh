@@ -66,6 +66,13 @@ compare_javascript() {
         --typescript-oracle "$references/typescript" --imports-oracle "$imports" \
         --source-manifest-sha256 "$source_inventory" || return
     if [[ "$language" == typescript && -z "$verified_test" ]]; then
+        local interface_members="$reports/tbd-typescript-interface-members.json"
+        node "$scripts/compare_typescript_interface_members.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$interface_members" \
+            --native-probe "$binaries/javascript-probe" || return
+        jq -e '.candidate.mode == "native" and (.summary == {
+            files:391,exactFiles:391,filesWithMembers:143,members:2005,disagreements:0,
+            byKind:{property:1943,method:60,call:0,construct:0,index:2}})' "$interface_members" || return
         local targets="$reports/typescript-relative-targets.json"
         node "$scripts/compare_typescript_relative_targets.mjs" "$references/typescript" "$root" \
             "$source_inventory" "$imports" "$targets" || return
