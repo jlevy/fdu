@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 
 use super::{Format, hex_bytes, raw_os_identity, render};
+use crate::content::content_python_declarations::PythonPreparation;
 use crate::content::{AnalysisRequest, AnalysisSet, analyze_index};
 use crate::query::{Bound, Query, Report, Roots, Section, Selection, ViewSpec, report_roots};
 use crate::{Attrs, EntryId, EntryKind, Index, Observation, Op, ScanConfig};
@@ -167,6 +168,19 @@ impl RetainedPythonReportJoin {
             )));
         }
         Ok(())
+    }
+
+    pub(crate) fn write_class_graph(
+        self,
+        prepared: &PythonPreparation,
+        output: &mut dyn io::Write,
+    ) -> io::Result<()> {
+        super::graph_sink_probe::write_retained_class_graph(
+            &self.capture.indexes[0],
+            prepared,
+            self.pending,
+            output,
+        )
     }
 }
 
