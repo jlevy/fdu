@@ -2050,6 +2050,19 @@ This source-only proof is tracked in `fdu-5pzg`; broader linking and production 
 admission remain under `fdu-cmer`.
 [Direct type-target QA](../../guides/scanner-qa-runbook.md#typescript-direct-type-declaration-targets)
 
+The named-import target proof joins qualified direct alias uses to actual exported type
+declarations within the captured inventory.
+Oxc derives the source binding, relative target path and direct export independently; a
+closed TypeScript program checks the resulting declaration identity.
+The previously qualified inventory-only Bundler profile supplies path semantics without
+loading project or package configuration.
+All 403 originals and 1,618 references remain visible.
+Five uses add cross-file declaration targets; package imports, a missing captured
+module, indirect exports and unqualified scopes remain explicit exclusions.
+Target module augmentations and merged declarations need broader binding evidence.
+This proof is tracked in `fdu-lpnm`, with production graph admission still separate.
+[Imported type-target QA](../../guides/scanner-qa-runbook.md#typescript-imported-type-declaration-targets)
+
 #### Retained Python Class Graph
 
 The private verification path reads source once and projects declaration and base facts
