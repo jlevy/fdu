@@ -13,6 +13,7 @@ on:
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
+      - explorations/code-structure/*typescript_alias_binding_oracle.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
@@ -102,7 +103,8 @@ jobs:
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
             node --test explorations/code-structure/test_compare_typescript_heritage.mjs \
-              explorations/code-structure/test_compare_typescript_alias_references.mjs
+              explorations/code-structure/test_compare_typescript_alias_references.mjs \
+              explorations/code-structure/test_typescript_alias_binding_oracle.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
