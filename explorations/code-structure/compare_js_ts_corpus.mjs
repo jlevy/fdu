@@ -1,5 +1,5 @@
 // Compare an extracted project tree with the standalone bounded fixture probe.
-// node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact] [--typescript-oracle DIR]
+// Add --native-probe for a parser-backed executable accepting --stdin SOURCE_NAME.
 // The root must already contain only the intended scopes. Symlinks are skipped.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
@@ -10,7 +10,8 @@ import { extname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
-import { loadTypeScript, projectDeclarations } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectDeclarations, projectImports } from "./collect_typescript_declaration_oracle.mjs";
+import { difference } from "./native-frontends/record-comparison.mjs";
 
 const [packageDirectory, binary, corpusRoot, language, output, ...extraArguments] = process.argv.slice(2);
 const languages = new Map([
@@ -18,13 +19,32 @@ const languages = new Map([
   ["typescript", new Set([".ts", ".tsx", ".mts", ".cts"])],
 ]);
 assert.ok(packageDirectory && binary && corpusRoot && languages.has(language) && output,
-  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact] [--typescript-oracle DIR]");
+  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [options]");
 const { values: options } = parseArgs({
   args: extraArguments,
-  options: { "require-exact": { type: "boolean" }, "typescript-oracle": { type: "string" } },
+  options: {
+    "require-exact": { type: "boolean" },
+    "typescript-oracle": { type: "string" },
+    "native-probe": { type: "boolean" },
+    "source-manifest-sha256": { type: "string" },
+    "imports-oracle": { type: "string" },
+  },
 });
 const typescript = options["typescript-oracle"] === undefined
   ? null : loadTypeScript(options["typescript-oracle"]);
+assert.ok(!options["native-probe"] || typescript, "Native probe comparison requires --typescript-oracle");
+assert.ok(options["imports-oracle"] === undefined || options["native-probe"],
+  "Import comparison requires --native-probe");
+const explicitJsx = options["native-probe"] && language === "javascript" ? "jsx" : undefined;
+const importOracle = options["imports-oracle"] === undefined ? null
+  : JSON.parse(readFileSync(options["imports-oracle"], "utf8"));
+const importCases = importOracle ? new Map(importOracle.cases.map((row) => [row.source, row])) : null;
+if (importOracle) {
+  assert.equal(importOracle.schema, 1);
+  assert.equal(importOracle.language, language);
+  assert.deepEqual(importOracle.oracle, { name: "oxc-parser", version: "0.95.0", astType: "ts" });
+  assert.equal(importCases.size, importOracle.cases.length, "duplicate import oracle source path");
+}
 
 const pkg = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
 assert.equal(pkg.name, "oxc-parser");
@@ -131,36 +151,30 @@ function probe(path, bytes) {
   };
 }
 
-function difference(wanted, actual, stopOffset) {
-  const key = ({ kind, name, start, end }) => JSON.stringify([kind, name, start, end]);
-  const expected = new Map(wanted.map((fact) => [key(fact), fact]));
-  assert.equal(expected.size, wanted.length, "duplicate native identity");
-  const extra = [];
-  const metadataDisagreements = [];
-  let matched = 0;
-  for (const fact of actual) {
-    const identity = key(fact);
-    const native = expected.get(identity);
-    if (native === undefined) {
-      extra.push(fact);
-    } else {
-      matched++;
-      expected.delete(identity);
-      if (fact.group !== native.group || fact.role !== native.role) {
-        metadataDisagreements.push({ probe: fact, native });
-      }
-    }
+function nativeProbe(source, raw) {
+  const result = spawnSync(resolve(binary), ["--stdin", source], {
+    input: raw, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status === 2) {
+    assert.equal(result.stdout, "", `${source}: refused probe emitted facts`);
+    return {
+      complete: false,
+      stop: { offset: 0, reason: "native probe refused source" },
+      diagnostic: result.stderr.trim(),
+      declarations: [], templateRaw: [], imports: [],
+    };
   }
-  const missing = [...expected.values()];
-  return {
-    nativeFacts: wanted.length, matched, missing, extra, metadataDisagreements,
-    missingPastStop: missing.filter(({ end }) => end > stopOffset).length,
-  };
+  assert.equal(result.status, 0, `${source}: ${result.stderr || result.signal}`);
+  const { declarations, templateRaw, imports } = JSON.parse(result.stdout);
+  assert.ok(Array.isArray(declarations) && Array.isArray(templateRaw), `${source}: missing probe facts`);
+  assert.ok(!importOracle || Array.isArray(imports), `${source}: missing probe import projection`);
+  return { complete: true, stop: null, declarations, templateRaw, imports };
 }
 
 function factSummary() {
   return {
-    nativeFacts: 0, matched: 0, missing: 0, extra: 0, metadataDisagreements: 0,
+    nativeFacts: 0, matched: 0, missing: 0, extra: 0, metadataDisagreements: 0, orderMismatches: 0,
     missingPastStop: 0, missingThroughStop: 0, exactCompleteFiles: 0,
     exactCompleteFilesWithFacts: 0, observedOnNativeRejectedFiles: 0,
   };
@@ -172,9 +186,11 @@ function accumulate(total, difference, complete) {
   total.missing += difference.missing.length;
   total.extra += difference.extra.length;
   total.metadataDisagreements += difference.metadataDisagreements.length;
+  if (difference.orderMismatch) total.orderMismatches++;
   total.missingPastStop += difference.missingPastStop;
   total.missingThroughStop += difference.missing.length - difference.missingPastStop;
-  if (complete && !difference.missing.length && !difference.extra.length && !difference.metadataDisagreements.length) {
+  if (complete && !difference.missing.length && !difference.extra.length &&
+      !difference.metadataDisagreements.length && !difference.orderMismatch) {
     total.exactCompleteFiles++;
     if (difference.nativeFacts) total.exactCompleteFilesWithFacts++;
   }
@@ -189,6 +205,8 @@ const summary = {
   nativeAcceptedFiles: 0, nativeRejectedFiles: 0, projectionErrorFiles: 0,
   stopReasons: Object.create(null), declarations: factSummary(), templateRaw: factSummary(),
 };
+const importTotals = importOracle ? factSummary() : undefined;
+const importCrossCheck = importOracle ? { matchedFiles: 0, matchedImports: 0 } : undefined;
 const crossCheck = typescript ? {
   oracle: { name: "typescript", version: typescript.version, diagnostics: "syntactic" },
   matchedFiles: 0, matchedDeclarations: 0, rejectedFiles: 0, differingFiles: 0,
@@ -200,8 +218,28 @@ for (const path of files) {
   const bytes = raw.length;
   const sha256 = createHash("sha256").update(raw).digest("hex");
   manifest.update(`${JSON.stringify(source)}\t${sha256}\n`);
-  const observed = probe(path, bytes);
+  const observed = options["native-probe"] ? nativeProbe(source, raw) : probe(path, bytes);
   const result = { source, bytes, sha256, complete: observed.complete, stop: observed.stop };
+  if (observed.diagnostic) result.probeDiagnostic = observed.diagnostic;
+  if (importCases) {
+    const reference = importCases.get(source);
+    assert.ok(reference && reference.sha256 === sha256 && reference.bytes === bytes,
+      `${source}: import oracle source identity differs`);
+    importCases.delete(source);
+    const independentlyObserved = projectImports(typescript, source, raw);
+    if (independentlyObserved.status === "accepted" && isDeepStrictEqual(reference.facts, independentlyObserved.imports)) {
+      importCrossCheck.matchedFiles++;
+      importCrossCheck.matchedImports += independentlyObserved.imports.length;
+    } else {
+      result.importOracleDisagreement = { oxc: reference, typescript: independentlyObserved };
+    }
+    if (Array.isArray(reference.facts)) {
+      result.imports = difference(reference.facts, observed.imports, observed.stop?.offset ?? bytes, true);
+      accumulate(importTotals, result.imports, observed.complete);
+    } else {
+      result.importsUnavailable = reference.nativeErrors;
+    }
+  }
   const second = crossCheck ? projectDeclarations(typescript, source, raw) : null;
   if (second?.status === "native_rejected") {
     crossCheck.rejectedFiles++;
@@ -217,7 +255,7 @@ for (const path of files) {
     summary.stopReasons[reason] = (summary.stopReasons[reason] ?? 0) + 1;
   }
   const text = raw.toString("utf8");
-  const native = isUtf8(raw) ? parseSync(source, text, { astType: "ts" }) : undefined;
+  const native = isUtf8(raw) ? parseSync(source, text, { astType: "ts", lang: explicitJsx }) : undefined;
   if (!native || native.errors.length) {
     if (second?.status === "accepted") result.declarationCrossCheck = second;
     summary.nativeRejectedFiles++;
@@ -252,17 +290,37 @@ for (const path of files) {
     }
   }
   for (const kind of ["declarations", "templateRaw"]) {
-    result[kind] = difference(wanted[kind], observed[kind], observed.stop?.offset ?? bytes);
+    result[kind] = difference(wanted[kind], observed[kind], observed.stop?.offset ?? bytes, options["native-probe"]);
     accumulate(summary[kind], result[kind], observed.complete);
   }
 }
 
+const sourceManifestSha256 = manifest.digest("hex");
+assert.ok(!importCases?.size && (!importOracle || importOracle.sourceManifestSha256 === sourceManifestSha256),
+  "Import oracle inventory differs from compared sources");
 const report = {
-  schema: 1, language, oracle: { name: pkg.name, version: pkg.version, astType: "ts" },
-  sourceManifestSha256: manifest.digest("hex"), summary, declarationCrossCheck: crossCheck, cases,
+  schema: 1, language, oracle: { name: pkg.name, version: pkg.version, astType: "ts", lang: explicitJsx },
+  candidate: options["native-probe"] ? {
+    protocol: "source-bytes-stdin", executableSha256: createHash("sha256").update(readFileSync(binary)).digest("hex"),
+  } : undefined,
+  writtenImportComparison: importOracle ? {
+    oracle: importOracle.oracle, summary: importTotals, independentCrossCheck: importCrossCheck,
+  } : undefined,
+  sourceManifestSha256, summary, declarationCrossCheck: crossCheck, cases,
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
+if (options["source-manifest-sha256"] !== undefined && options["source-manifest-sha256"] !== sourceManifestSha256) {
+  console.error(`Source inventory differs from registered digest: ${sourceManifestSha256}`);
+  process.exitCode = 1;
+}
 console.log(JSON.stringify(summary, null, 2));
+if (importOracle) {
+  console.log(JSON.stringify({ writtenImports: importTotals, importCrossCheck }, null, 2));
+  if (importCrossCheck.matchedFiles !== summary.files) {
+    console.error("Independent written import comparison differs or is incomplete");
+    process.exitCode = 1;
+  }
+}
 if (crossCheck) {
   console.log(JSON.stringify({ declarationCrossCheck: crossCheck }, null, 2));
   if (crossCheck.matchedFiles !== summary.files) {
@@ -271,7 +329,9 @@ if (crossCheck) {
   }
 }
 
-if (options["require-exact"] && [summary.declarations, summary.templateRaw].some(
+const requiredFacets = [summary.declarations, summary.templateRaw];
+if (importTotals) requiredFacets.push(importTotals);
+if (options["require-exact"] && requiredFacets.some(
   (facet) => facet.exactCompleteFiles !== summary.files,
 )) {
   console.error("JavaScript or TypeScript corpus projection differs or is incomplete");

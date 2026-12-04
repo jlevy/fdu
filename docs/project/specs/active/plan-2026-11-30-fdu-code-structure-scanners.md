@@ -1897,6 +1897,14 @@ Its precision claim is scoped to the declared source model and tested inputs.
 
 ### Exactness Delivery
 
+The native frontend trials under `fdu-kako` use a locked Ruff or Oxc parser in a
+standalone executable and reuse the frozen source inventories and independent frontend
+comparisons. This isolates the backend choice from the shared production read, content
+sidecar, and graph writer.
+Use the measured projections to choose a backend after scope, memory, portability and
+ordinary-request performance checks.
+[Native frontend replay](../../../../explorations/code-structure/native-frontends/README.md)
+
 The whole-source QA baseline found 5,195 of 5,195 Rust function names, 2,242 of 9,646
 Python declarations, 1,234 of 4,957 JavaScript declarations, 785 of 1,491 TypeScript
 declarations and 1,891 of 2,782 Lean import occurrences.

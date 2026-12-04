@@ -1,0 +1,480 @@
+//! Native JavaScript and TypeScript candidate for the frozen corpus projections.
+//! Parse complete original bytes and emit no facts if the parser reports a diagnostic.
+
+use std::{
+    env,
+    fmt::Write as _,
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    BindingIdentifier, BindingPattern, Declaration, ExportAllDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, Expression, Function, FunctionType,
+    ImportDeclaration, ImportExpression, ImportOrExportKind, Program, Statement, StringLiteral,
+    TemplateElement, VariableDeclaration,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_span::{SourceType, Span};
+use serde::Serialize;
+use serde_json::value::RawValue;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FunctionRole {
+    Signature,
+    Implementation,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DeclarationFact {
+    Function { name: String, start: u32, end: u32, group: u32, role: FunctionRole },
+    GenericArrow { name: String, start: u32, end: u32 },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct TemplateRaw {
+    kind: &'static str,
+    start: u32,
+    end: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ImportKind {
+    StaticImport,
+    ExportFrom,
+    DynamicImport,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ImportSpecifier {
+    Unicode(String),
+    EscapedUtf16(Box<RawValue>),
+}
+
+impl ImportSpecifier {
+    fn from_literal(literal: &StringLiteral<'_>) -> io::Result<Self> {
+        if let Some(specifier) = literal.value.as_str() {
+            return Ok(Self::Unicode(specifier.to_owned()));
+        }
+
+        // Escape every code unit so the JSON value preserves lone surrogates.
+        let mut json = String::from("\"");
+        for unit in literal.value.encode_utf16() {
+            write!(json, "\\u{unit:04x}").map_err(io::Error::other)?;
+        }
+        json.push('"');
+        RawValue::from_string(json).map(Self::EscapedUtf16).map_err(io::Error::other)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportFact {
+    kind: ImportKind,
+    start: u32,
+    end: u32,
+    raw: String,
+    specifier: ImportSpecifier,
+    statement_type_only: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Projection {
+    declarations: Vec<DeclarationFact>,
+    template_raw: Vec<TemplateRaw>,
+    imports: Vec<ImportFact>,
+}
+
+enum TopLevel<'ast, 'source> {
+    Function(&'ast Function<'source>),
+    Variables(&'ast VariableDeclaration<'source>),
+}
+
+impl<'ast, 'source> TopLevel<'ast, 'source> {
+    fn from_statement(statement: &'ast Statement<'source>) -> Option<Self> {
+        match statement {
+            Statement::FunctionDeclaration(function) => Some(Self::Function(function)),
+            Statement::VariableDeclaration(variables) => Some(Self::Variables(variables)),
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::FunctionDeclaration(function) => Some(Self::Function(function)),
+                Declaration::VariableDeclaration(variables) => Some(Self::Variables(variables)),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    Some(Self::Function(function))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+fn function_fact<'a>(
+    function: &'a Function<'_>,
+    overload: &mut Option<(&'a str, u32)>,
+) -> Option<DeclarationFact> {
+    let BindingIdentifier { name, span, .. } = function.id.as_ref()?;
+    let name = name.as_str();
+    let Span { start, end, .. } = *span;
+    let group =
+        overload.filter(|(previous, _)| *previous == name).map_or(start, |(_, group)| group);
+    let role = if function.r#type == FunctionType::TSDeclareFunction {
+        *overload = Some((name, group));
+        FunctionRole::Signature
+    } else {
+        *overload = None;
+        FunctionRole::Implementation
+    };
+    Some(DeclarationFact::Function { name: name.to_owned(), start, end, group, role })
+}
+
+fn generic_arrow_facts(
+    variables: &VariableDeclaration<'_>,
+) -> impl Iterator<Item = DeclarationFact> {
+    variables.declarations.iter().filter_map(|declarator| {
+        let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
+            return None;
+        };
+        let Some(Expression::ArrowFunctionExpression(arrow)) = &declarator.init else {
+            return None;
+        };
+        arrow.type_parameters.as_ref()?;
+        Some(DeclarationFact::GenericArrow {
+            name: identifier.name.as_str().to_owned(),
+            start: identifier.span.start,
+            end: identifier.span.end,
+        })
+    })
+}
+
+fn declaration_facts(program: &Program<'_>) -> Vec<DeclarationFact> {
+    let mut facts = Vec::new();
+    let mut overload = None;
+    for statement in &program.body {
+        match TopLevel::from_statement(statement) {
+            Some(TopLevel::Function(function)) => {
+                if let Some(fact) = function_fact(function, &mut overload) {
+                    facts.push(fact);
+                } else {
+                    overload = None;
+                }
+            }
+            Some(TopLevel::Variables(variables)) => {
+                overload = None;
+                facts.extend(generic_arrow_facts(variables));
+            }
+            None => overload = None,
+        }
+    }
+    facts
+}
+
+struct ImportReference {
+    kind: ImportKind,
+    span: Span,
+    specifier: io::Result<ImportSpecifier>,
+    statement_type_only: bool,
+}
+
+impl ImportReference {
+    fn into_fact(self, source: &str) -> io::Result<ImportFact> {
+        let Span { start, end, .. } = self.span;
+        let raw = source.get(start as usize..end as usize).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "import span is outside the original UTF-8")
+        })?;
+        Ok(ImportFact {
+            kind: self.kind,
+            start,
+            end,
+            raw: raw.to_owned(),
+            specifier: self.specifier?,
+            statement_type_only: self.statement_type_only,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Occurrences {
+    templates: Vec<TemplateRaw>,
+    imports: Vec<ImportReference>,
+}
+
+impl Occurrences {
+    fn add_import(
+        &mut self,
+        kind: ImportKind,
+        literal: &StringLiteral<'_>,
+        statement_type_only: bool,
+    ) {
+        self.imports.push(ImportReference {
+            kind,
+            span: literal.span,
+            specifier: ImportSpecifier::from_literal(literal),
+            statement_type_only,
+        });
+    }
+}
+
+impl<'source> Visit<'source> for Occurrences {
+    fn visit_template_element(&mut self, element: &TemplateElement<'source>) {
+        // The native span already excludes delimiters and contains byte offsets.
+        let Span { start, end, .. } = element.span;
+        self.templates.push(TemplateRaw { kind: "template_raw", start, end });
+    }
+
+    fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'source>) {
+        self.add_import(
+            ImportKind::StaticImport,
+            &declaration.source,
+            declaration.import_kind == ImportOrExportKind::Type,
+        );
+        walk::walk_import_declaration(self, declaration);
+    }
+
+    fn visit_export_from_declaration(&mut self, declaration: &ExportFromDeclaration<'source>) {
+        self.add_import(
+            ImportKind::ExportFrom,
+            &declaration.source,
+            declaration.export_kind == ImportOrExportKind::Type,
+        );
+        walk::walk_export_from_declaration(self, declaration);
+    }
+
+    fn visit_export_all_declaration(&mut self, declaration: &ExportAllDeclaration<'source>) {
+        self.add_import(
+            ImportKind::ExportFrom,
+            &declaration.source,
+            declaration.export_kind == ImportOrExportKind::Type,
+        );
+        walk::walk_export_all_declaration(self, declaration);
+    }
+
+    fn visit_import_expression(&mut self, expression: &ImportExpression<'source>) {
+        let mut specifier = &expression.source;
+        while let Expression::ParenthesizedExpression(parenthesized) = specifier {
+            specifier = &parenthesized.expression;
+        }
+        if let Expression::StringLiteral(literal) = specifier {
+            self.add_import(ImportKind::DynamicImport, literal, false);
+        }
+        walk::walk_import_expression(self, expression);
+    }
+}
+
+fn project(source: &str, path: &Path) -> io::Result<Projection> {
+    let source_type = SourceType::from_path(path)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let source_type =
+        if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type };
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{:?}", parsed.diagnostics),
+        ));
+    }
+
+    let declarations = declaration_facts(&parsed.program);
+    let mut occurrences = Occurrences::default();
+    occurrences.visit_program(&parsed.program);
+    occurrences.templates.sort_unstable_by_key(|fact| (fact.start, fact.end));
+    let mut imports = occurrences
+        .imports
+        .into_iter()
+        .map(|reference| reference.into_fact(source))
+        .collect::<io::Result<Vec<_>>>()?;
+    imports.sort_unstable_by_key(|fact| (fact.start, fact.end));
+    Ok(Projection { declarations, template_raw: occurrences.templates, imports })
+}
+
+fn run() -> io::Result<()> {
+    let mut arguments = env::args_os().skip(1);
+    let (source_name, source) = match (arguments.next(), arguments.next(), arguments.next()) {
+        (Some(mode), Some(source_name), None) if mode == "--stdin" => {
+            let mut source = String::new();
+            io::stdin().lock().read_to_string(&mut source)?;
+            (source_name, source)
+        }
+        (Some(path), None, None) if path != "--stdin" => {
+            let source = fs::read_to_string(&path)?;
+            (path, source)
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "usage: javascript-probe SOURCE_PATH | javascript-probe --stdin SOURCE_NAME",
+            ));
+        }
+    };
+    let facts = project(&source, Path::new(&source_name))?;
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &facts).map_err(io::Error::other)?;
+    writeln!(output)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("javascript-probe: {error}");
+            if error.kind() == io::ErrorKind::InvalidData {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice(source: &str, start: u32, end: u32) -> &str {
+        &source[start as usize..end as usize]
+    }
+
+    #[test]
+    fn projects_named_top_level_functions_and_direct_generic_arrows() {
+        let source = concat!(
+            "export function lookup(x: string): string;\n",
+            "export function lookup(x: number): number;\n",
+            "export function lookup(x: unknown) { function local() {} return x; }\n",
+            "export const identity = <T,>(x: T): T => x, ordinary = () => {};\n",
+            "const wrapped = (<T,>(x: T): T => x);\n",
+            "export default async function entry() {}\n",
+        );
+        let facts = project(source, Path::new("fixture.ts")).unwrap();
+        let lookup_group = u32::try_from(source.find("lookup").unwrap()).unwrap();
+        let entry_group = u32::try_from(source.find("entry").unwrap()).unwrap();
+        let mut result = Vec::new();
+        for fact in facts.declarations {
+            match fact {
+                DeclarationFact::Function { name, start, end, group, role } => {
+                    assert_eq!(slice(source, start, end), name);
+                    assert_eq!(group, if name == "lookup" { lookup_group } else { entry_group });
+                    result.push((name, Some(role)));
+                }
+                DeclarationFact::GenericArrow { name, start, end } => {
+                    assert_eq!(slice(source, start, end), name);
+                    result.push((name, None));
+                }
+            }
+        }
+        assert_eq!(
+            result,
+            [
+                ("lookup".into(), Some(FunctionRole::Signature)),
+                ("lookup".into(), Some(FunctionRole::Signature)),
+                ("lookup".into(), Some(FunctionRole::Implementation)),
+                ("identity".into(), None),
+                ("entry".into(), Some(FunctionRole::Implementation)),
+            ]
+        );
+    }
+
+    #[test]
+    fn emits_original_byte_ranges_for_nested_template_quasis() {
+        let source =
+            concat!("// café 🐌\r\nconst v = tag\x60début\r\n$", "{\x60内部\x60}fin$", "{1}\x60;");
+        let facts = project(source, Path::new("fixture.js")).unwrap();
+        let quasis: Vec<_> =
+            facts.template_raw.iter().map(|fact| slice(source, fact.start, fact.end)).collect();
+        assert_eq!(quasis, ["début\r\n", "内部", "fin", ""]);
+    }
+
+    #[test]
+    fn javascript_allows_jsx_and_typescript_selects_it_by_extension() {
+        let source = "function render() {return <span>markup</span>;}";
+        for path in ["fixture.js", "fixture.jsx", "fixture.mjs", "fixture.cjs", "fixture.tsx"] {
+            assert_eq!(project(source, Path::new(path)).unwrap().declarations.len(), 1);
+        }
+        assert!(project(source, Path::new("fixture.ts")).is_err());
+    }
+
+    #[test]
+    fn extracts_only_written_import_occurrences_with_original_spelling() {
+        let source = concat!(
+            "// café 🐌\r\n",
+            "import type {Foo} from './input.js';\n",
+            "import {type Bar, baz} from './mixed.js';\n",
+            "export type {Foo} from \"./types.js\";\n",
+            "export * from './forward.js';\n",
+            "const direct = import(('./mod\\u002ejs'));\n",
+            "const nested = import(import('./nested.js'));\n",
+            "const unknown = import(name);\n",
+            "const template = import(\x60./template.js\x60);\n",
+            "const commonjs = require('./common.cjs');\n",
+            "type Remote = import('./type.ts').Foo;\n",
+            "import old = require('./legacy');\n",
+            "export { direct };\n",
+        );
+        let facts = project(source, Path::new("fixture.ts")).unwrap();
+        let imports: Vec<_> = facts
+            .imports
+            .iter()
+            .map(|fact| {
+                assert_eq!(slice(source, fact.start, fact.end), fact.raw);
+                let ImportSpecifier::Unicode(specifier) = &fact.specifier else {
+                    panic!("expected an ordinary Unicode specifier");
+                };
+                (&fact.kind, fact.raw.as_str(), specifier.as_str(), fact.statement_type_only)
+            })
+            .collect();
+        assert_eq!(
+            imports,
+            [
+                (&ImportKind::StaticImport, "'./input.js'", "./input.js", true),
+                (&ImportKind::StaticImport, "'./mixed.js'", "./mixed.js", false),
+                (&ImportKind::ExportFrom, "\"./types.js\"", "./types.js", true),
+                (&ImportKind::ExportFrom, "'./forward.js'", "./forward.js", false),
+                (&ImportKind::DynamicImport, "'./mod\\u002ejs'", "./mod.js", false),
+                (&ImportKind::DynamicImport, "'./nested.js'", "./nested.js", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn reifies_original_utf16_import_code_units_without_altering_other_facts() {
+        let source = include_str!("../../fixtures/javascript-import-surrogates.cjs");
+        let projection = project(source, Path::new("fixture.cjs")).unwrap();
+        assert_eq!(projection.declarations.len(), 1);
+        assert_eq!(projection.imports.len(), 2);
+        let first = &projection.imports[0];
+        assert_eq!(slice(source, first.start, first.end), first.raw);
+        assert_eq!(first.raw, r#""./left\uD800😀\uDC00-tail.js""#);
+        let ImportSpecifier::EscapedUtf16(value) = &first.specifier else {
+            panic!("expected the original UTF-16 specifier");
+        };
+        assert_eq!(
+            value.get(),
+            concat!(
+                r#""\u002e\u002f\u006c\u0065\u0066\u0074\ud800\ud83d\ude00\udc00"#,
+                r#"\u002d\u0074\u0061\u0069\u006c\u002e\u006a\u0073""#,
+            )
+        );
+        let ordinary = &projection.imports[1];
+        assert_eq!(slice(source, ordinary.start, ordinary.end), ordinary.raw);
+        let ImportSpecifier::Unicode(specifier) = &ordinary.specifier else {
+            panic!("ordinary string must use Unicode serialization");
+        };
+        assert_eq!(specifier, r"./literal\ud800.js");
+    }
+
+    #[test]
+    fn diagnostics_refuse_the_entire_projection() {
+        assert!(project("function valid() {} const = ;", Path::new("fixture.js")).is_err());
+    }
+}

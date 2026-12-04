@@ -1,0 +1,556 @@
+//! Candidate Python 3.12 parser projection for the whole-source corpus comparison.
+
+use std::borrow::Cow;
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+use ruff_python_ast::statement_visitor::StatementVisitor;
+use ruff_python_ast::token::{Token, TokenKind};
+use ruff_python_ast::{Alias, Identifier, Mod, PySourceType, PythonVersion, Stmt};
+use ruff_python_parser::{ParseOptions, parse_unchecked};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use serde::Serialize;
+
+type Record<'source> = (&'static str, &'source str, Option<u32>, u32, u32, u32, u32, u32);
+
+type ImportAlias = (String, Option<String>, u32, u32);
+type ImportRecord = (&'static str, Option<String>, u32, Option<u32>, u32, u32, Vec<ImportAlias>);
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Declarations,
+    Imports,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Records<'source> {
+    Declarations(Vec<Record<'source>>),
+    Imports(Vec<ImportRecord>),
+}
+
+fn encoding_cookie(line: &str) -> Option<&str> {
+    let comment = line.trim_start_matches([' ', '\t', '\x0c']).strip_prefix('#')?;
+    comment.match_indices("coding").find_map(|(offset, marker)| {
+        let text = comment[offset + marker.len()..]
+            .strip_prefix([':', '='])?
+            .trim_start_matches([' ', '\t']);
+        let end = text
+            .find(|character: char| {
+                !character.is_ascii_alphanumeric() && !matches!(character, '_' | '-' | '.')
+            })
+            .unwrap_or(text.len());
+        (end != 0).then_some(&text[..end])
+    })
+}
+
+fn validate_encoding(source: &str) -> Result<(), &'static str> {
+    // A UTF-8 byte sequence alone does not establish that Python reads it as UTF-8.
+    // PEP 263 permits a cookie on line two only after a blank line or a comment.
+    let mut lines = source.strip_prefix('\u{feff}').unwrap_or(source).split('\n');
+    let first = lines.next().unwrap_or_default();
+    let cookie = encoding_cookie(first).or_else(|| {
+        let first = first.trim_start_matches([' ', '\t', '\x0c']);
+        if first.is_empty() || first.starts_with(['#', '\r']) {
+            lines.next().and_then(encoding_cookie)
+        } else {
+            None
+        }
+    });
+    if let Some(cookie) = cookie {
+        let normalized =
+            cookie.chars().take(12).collect::<String>().to_ascii_lowercase().replace('_', "-");
+        if normalized != "utf-8" && !normalized.starts_with("utf-8-") {
+            return Err("the corpus projection requires a UTF-8 source encoding");
+        }
+    }
+    Ok(())
+}
+
+fn significant(token: &Token) -> bool {
+    let kind = token.kind();
+    !kind.is_trivia() && !matches!(kind, TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent)
+}
+
+struct Collector<'source, 'parsed> {
+    source: &'source str,
+    tokens: &'parsed [Token],
+    parent: Option<u32>,
+    records: Records<'source>,
+    error: Option<&'static str>,
+}
+
+impl<'source> Collector<'source, '_> {
+    fn declaration_prefix(
+        &self,
+        kind: &'static str,
+        identifier: &Identifier,
+    ) -> Result<(TextSize, usize), &'static str> {
+        let name = identifier.range;
+        let name_index = self.tokens.partition_point(|token| token.start() < name.start());
+        let Some(token) = self.tokens.get(name_index) else {
+            return Err("declaration identifier has no token");
+        };
+        if token.kind() != TokenKind::Identifier || token.range() != name {
+            return Err("declaration identifier disagrees with its source token");
+        }
+        // Ruff's AST includes decorators at the start of each declaration.
+        // The reference interval starts at the defining keyword, including async.
+        let mut preceding =
+            self.tokens[..name_index].iter().rev().filter(|token| significant(token));
+        let keyword = preceding.next().ok_or("declaration has no defining keyword")?;
+        let expected = if kind == "class" { TokenKind::Class } else { TokenKind::Def };
+        if keyword.kind() != expected {
+            return Err("unexpected declaration keyword");
+        }
+        let start = if kind == "async_function" {
+            preceding
+                .next()
+                .filter(|token| token.kind() == TokenKind::Async)
+                .ok_or("asynchronous declaration has no async token")?
+                .start()
+        } else {
+            keyword.start()
+        };
+
+        Ok((start, name_index))
+    }
+
+    fn declaration_record(
+        &self,
+        kind: &'static str,
+        name: TextRange,
+        range: TextRange,
+        body: &[Stmt],
+        prefix: (TextSize, usize),
+    ) -> Result<Record<'source>, &'static str> {
+        let (start, name_index) = prefix;
+        let spelling = self
+            .source
+            .get(name.start().to_usize()..name.end().to_usize())
+            .ok_or("identifier range is outside the source")?;
+
+        // The last colon before the first body statement terminates the header.
+        // Earlier colons may belong to annotations, dicts, slices or lambdas.
+        let body_start = body.first().ok_or("declaration has no body statement")?.start();
+        let body_index = self.tokens.partition_point(|token| token.start() < body_start);
+        let header_end = self
+            .tokens
+            .get(name_index + 1..body_index)
+            .and_then(|tokens| tokens.iter().rfind(|token| token.kind() == TokenKind::Colon))
+            .ok_or("declaration header has no terminating colon")?
+            .end();
+
+        // Ruff's node range deliberately omits a terminal semicolon. CPython
+        // includes the trailing separator of the final simple-statement suite.
+        let end_index = self.tokens.partition_point(|token| token.start() < range.end());
+        let end = self
+            .tokens
+            .get(end_index)
+            .filter(|token| token.kind() == TokenKind::Semi)
+            .map_or(range.end(), Ranged::end);
+
+        if !(range.start() <= start
+            && start < name.start()
+            && name.start() < name.end()
+            && name.end() < header_end
+            && header_end <= body_start
+            && body_start < range.end()
+            && end.to_usize() <= self.source.len())
+        {
+            return Err("inconsistent declaration byte ranges");
+        }
+
+        Ok((
+            kind,
+            spelling,
+            self.parent,
+            start.to_u32(),
+            end.to_u32(),
+            name.start().to_u32(),
+            name.end().to_u32(),
+            header_end.to_u32(),
+        ))
+    }
+}
+
+fn import_record(
+    stmt: &Stmt,
+    parent: Option<u32>,
+    source_len: usize,
+) -> Result<Option<ImportRecord>, &'static str> {
+    let (kind, module, level, aliases): (_, _, _, &[Alias]) = match stmt {
+        Stmt::Import(node) => ("import", None, 0, &node.names),
+        Stmt::ImportFrom(node) => {
+            ("from_import", node.module.as_ref().map(Identifier::as_str), node.level, &node.names)
+        }
+        _ => return Ok(None),
+    };
+    let start = stmt.start();
+    let end = stmt.end();
+    if start >= end || end.to_usize() > source_len || aliases.is_empty() {
+        return Err("inconsistent import statement");
+    }
+    let aliases = aliases
+        .iter()
+        .map(|alias| {
+            let alias_start = alias.start();
+            let alias_end = alias.end();
+            if !(start < alias_start && alias_start < alias_end && alias_end <= end)
+                || !alias.name.is_valid()
+            {
+                return Err("inconsistent import alias");
+            }
+            Ok((
+                alias.name.as_str().to_owned(),
+                alias.asname.as_ref().map(|name| name.as_str().to_owned()),
+                alias_start.to_u32(),
+                alias_end.to_u32(),
+            ))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Some((
+        kind,
+        module.map(str::to_owned),
+        level,
+        parent,
+        start.to_u32(),
+        end.to_u32(),
+        aliases,
+    )))
+}
+
+impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.error.is_some() {
+            return;
+        }
+        let (kind, identifier, body) = match stmt {
+            Stmt::ClassDef(node) => ("class", &node.name, node.body.as_slice()),
+            Stmt::FunctionDef(node) => (
+                if node.is_async { "async_function" } else { "function" },
+                &node.name,
+                node.body.as_slice(),
+            ),
+            _ => {
+                if let Records::Imports(records) = &mut self.records {
+                    match import_record(stmt, self.parent, self.source.len()) {
+                        Ok(Some(record)) => records.push(record),
+                        Ok(None) => {}
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                ruff_python_ast::statement_visitor::walk_stmt(self, stmt);
+                return;
+            }
+        };
+
+        let prefix = match self.declaration_prefix(kind, identifier) {
+            Ok(prefix) => prefix,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        if matches!(self.records, Records::Declarations(_)) {
+            match self.declaration_record(kind, identifier.range, stmt.range(), body, prefix) {
+                Ok(record) => {
+                    if let Records::Declarations(records) = &mut self.records {
+                        records.push(record);
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        }
+        let previous = self.parent.replace(prefix.0.to_u32());
+        self.visit_body(body);
+        self.parent = previous;
+    }
+}
+
+fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> {
+    validate_encoding(source)?;
+    if source.as_bytes().contains(&0) {
+        return Err("Python source cannot contain a null byte".into());
+    }
+    if u32::try_from(source.len()).is_err() {
+        return Err("source exceeds parser byte offsets".into());
+    }
+    let options =
+        ParseOptions::from(PySourceType::Python).with_target_version(PythonVersion::PY312);
+    let parsed = parse_unchecked(source, options);
+    if let Some(error) = parsed.errors().first() {
+        return Err(error.to_string());
+    }
+    if let Some(error) = parsed.unsupported_syntax_errors().first() {
+        return Err(error.to_string());
+    }
+    let Mod::Module(module) = parsed.syntax() else {
+        return Err("expected a Python module".into());
+    };
+    let mut collector = Collector {
+        source,
+        tokens: parsed.tokens(),
+        parent: None,
+        records: match projection {
+            Projection::Declarations => Records::Declarations(Vec::new()),
+            Projection::Imports => Records::Imports(Vec::new()),
+        },
+        error: None,
+    };
+    collector.visit_body(&module.body);
+    if let Some(error) = collector.error {
+        return Err(error.into());
+    }
+    match &mut collector.records {
+        Records::Declarations(records) => records.sort_unstable_by_key(|record| record.3),
+        Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
+    }
+    Ok(collector.records)
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let (projection, path) = match (args.next(), args.next(), args.next()) {
+        (Some(flag), Some(path), None) if flag == "--imports" => (Projection::Imports, path),
+        (Some(path), None, None) if path != "--imports" => (Projection::Declarations, path),
+        _ => {
+            eprintln!("usage: python-probe [--imports] (SOURCE_PATH | --stdin)");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (label, source) = if path == "--stdin" {
+        let mut bytes = Vec::new();
+        let result = io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes);
+        (Cow::Borrowed("<stdin>"), result)
+    } else {
+        (path.to_string_lossy(), fs::read(&path))
+    };
+    let bytes = match source {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{label}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let records = match std::str::from_utf8(&bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|source| collect(source, projection))
+    {
+        Ok(records) => records,
+        Err(error) => {
+            eprintln!("{label}: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    let result = serde_json::to_writer(&mut stdout, &records)
+        .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("could not write Python records: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(source: &str) -> Result<Vec<Record<'_>>, String> {
+        let Records::Declarations(records) = collect(source, Projection::Declarations)? else {
+            unreachable!("declaration collection always returns declaration records");
+        };
+        Ok(records)
+    }
+
+    fn import_facts(source: &str) -> serde_json::Value {
+        serde_json::to_value(collect(source, Projection::Imports).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn matches_cpython_import_syntax_names_levels_and_ranges() {
+        let source = concat!(
+            "import os.path, K . mod as 𝒆; import sys\n",
+            "from ... import (\n",
+            "    one as two,\n",
+            "    three,  # stay in suite\n",
+            ")\n",
+            "from .foo import *\n",
+            "from ... . K import x\n",
+        );
+        assert_eq!(
+            import_facts(source),
+            serde_json::json!([
+                [
+                    "import",
+                    null,
+                    0,
+                    null,
+                    0,
+                    33,
+                    [["os.path", null, 7, 14], ["K.mod", "e", 16, 33]]
+                ],
+                ["import", null, 0, null, 35, 45, [["sys", null, 42, 45]]],
+                [
+                    "from_import",
+                    null,
+                    3,
+                    null,
+                    46,
+                    109,
+                    [["one", "two", 68, 78], ["three", null, 84, 89]]
+                ],
+                ["from_import", "foo", 1, null, 110, 128, [["*", null, 127, 128]]],
+                ["from_import", "K", 4, null, 129, 152, [["x", null, 151, 152]]]
+            ])
+        );
+    }
+
+    #[test]
+    fn keeps_import_owners_through_suites_and_decorators_with_original_crlf() {
+        let source = concat!(
+            "\u{feff}# coding: UTF-8\r\n",
+            "@dec\r\n",
+            "class Outer:\r\n",
+            "    import os\r\n",
+            "    if flag:\r\n",
+            "        from ..pkg import item\r\n",
+            "        @wrapped\r\n",
+            "        async def run():\r\n",
+            "            from . import (\r\n",
+            "                foo as bar,\r\n",
+            "            )\r\n",
+            "    else:\r\n",
+            "        import sys\r\n",
+        );
+        assert_eq!(
+            import_facts(source),
+            serde_json::json!([
+                ["import", null, 0, 26, 44, 53, [["os", null, 51, 53]]],
+                ["from_import", "pkg", 2, 26, 77, 99, [["item", null, 95, 99]]],
+                ["from_import", null, 1, 127, 157, 216, [["foo", "bar", 190, 200]]],
+                ["import", null, 0, 26, 237, 247, [["sys", null, 244, 247]]]
+            ])
+        );
+    }
+
+    #[test]
+    fn rejects_imports_in_a_file_with_a_syntax_error() {
+        assert!(collect("import verified\nfrom broken import (", Projection::Imports).is_err());
+    }
+
+    #[test]
+    fn matches_cpython_decorators_unicode_and_lexical_parents() {
+        // Expected tuples from CPython 3.12.13 AST/tokenize on these exact bytes.
+        let source = concat!(
+            "@dec({'v': 1})\n",
+            "class Outer[T](Base, metaclass=Meta):\n",
+            "    if ready:\n",
+            "        @wrap\n",
+            "        async def K(self, /, value: T | None = None, *, flag=True):\n",
+            "            def inner() -> lambda x: x: return 0\n",
+            "            return inner\n",
+            "    else:\n",
+            "        def alt(self): ...\n",
+            "def after(): pass;\n",
+        );
+        assert_eq!(
+            project(source).unwrap(),
+            [
+                ("class", "Outer", None, 15, 261, 21, 26, 52),
+                ("async_function", "K", Some(15), 89, 224, 99, 102, 150),
+                ("function", "inner", Some(89), 163, 199, 167, 172, 190),
+                ("function", "alt", Some(15), 243, 261, 247, 250, 257),
+                ("function", "after", None, 262, 280, 266, 271, 274),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_declarations_in_compound_suites_under_the_same_parent() {
+        let source = concat!(
+            "class type:\n",
+            "    try:\n",
+            "        match 0:\n",
+            "            case 0:\n",
+            "                def match(): pass\n",
+            "    except* Exception:\n",
+            "        async def case(): pass\n",
+            "    finally:\n",
+            "        def type(): pass\n",
+        );
+        assert_eq!(
+            project(source).unwrap(),
+            [
+                ("class", "type", None, 0, 183, 6, 10, 11),
+                ("function", "match", Some(0), 74, 91, 78, 83, 86),
+                ("async_function", "case", Some(0), 123, 145, 133, 137, 140),
+                ("function", "type", Some(0), 167, 183, 171, 175, 178),
+            ]
+        );
+    }
+
+    #[test]
+    fn retains_original_crlf_and_bom_offsets() {
+        let source = "\u{feff}# coding: UTF-8\r\nclass É:\r\n    def fête(self):\r\n        def g(): pass\r\n";
+        assert_eq!(
+            project(source).unwrap(),
+            [
+                ("class", "É", None, 20, 74, 26, 28, 29),
+                ("function", "fête", Some(20), 35, 74, 39, 44, 51),
+                ("function", "g", Some(35), 61, 74, 65, 66, 69),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_only_the_trailing_semicolon_of_a_suite() {
+        let source = concat!(
+            "class C:\n",
+            "    if True:\n",
+            "        x=1;\n",
+            "    else:\n",
+            "        def g(): ...;\n",
+        );
+        assert_eq!(
+            project(source).unwrap(),
+            [("class", "C", None, 0, 66, 6, 7, 8), ("function", "g", Some(0), 53, 66, 57, 58, 61),]
+        );
+        for (source, end) in [
+            ("def f(): pass; pass\n", 19),
+            ("def f(): pass  ; # actual comment\n", 16),
+            ("def f(): pass \\\n ;\n", 18),
+        ] {
+            assert_eq!(project(source).unwrap(), [("function", "f", None, 0, end, 4, 5, 8)]);
+        }
+    }
+
+    #[test]
+    fn encoding_cookie_name_ends_at_a_non_ascii_character() {
+        // CPython's PEP 263 cookie accepts the ASCII "utf-8" prefix here.
+        let source = "# coding: utf-8é\ndef f(): pass\n";
+        assert_eq!(project(source).unwrap(), [("function", "f", None, 18, 31, 22, 23, 26)]);
+    }
+
+    #[test]
+    fn refuses_invalid_or_unsupported_source_as_a_whole() {
+        for source in [
+            "def complete(): pass\ndef unfinished(",
+            "def complete(): pass\nvalue = '\0'\n",
+            "def complete(): pass\ndef too_new[T = int](): pass\n",
+            "#!/usr/bin/python\n# coding: latin-1\ndef declared(): pass\n",
+            "\u{feff}# coding: latin-1\ndef declared(): pass\n",
+        ] {
+            assert!(project(source).is_err(), "{source:?}");
+        }
+        assert!(project("value = 1\n# coding: latin-1\ndef later(): pass\n").is_ok());
+    }
+}

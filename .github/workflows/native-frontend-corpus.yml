@@ -1,0 +1,106 @@
+name: Native frontend corpus
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-frontend-corpus.yml
+      - explorations/code-structure/native-frontends/**
+      - explorations/code-structure/compare_js_ts_corpus.mjs
+      - explorations/code-structure/collect_js_ts_import_oracle.mjs
+      - explorations/code-structure/*typescript_declaration_oracle.mjs
+      - explorations/code-structure/compare_python*.py
+      - scripts/check-supply-chain.mjs
+      - supply-chain-policy.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-frontend-corpus-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  supply-chain:
+    name: Supply-chain provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.18.0
+      - run: node --test scripts/check-supply-chain.test.mjs scripts/check-uv-version.test.mjs scripts/check-warnings-policy.test.mjs scripts/cargo-target.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  native-corpora:
+    name: Native parser probes on pinned original corpora
+    needs: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # 1.100.0
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.12.1"
+          enable-cache: false
+      - name: Build and test the locked candidate and oracle tools
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          tools=explorations/code-structure/native-frontends
+          npm ci --ignore-scripts --prefix "$tools/references"
+          node --test "$tools/record-comparison.test.mjs"
+          cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
+          cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
+          cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
+          cargo build --manifest-path "$tools/Cargo.toml" --locked --all-features --release
+          node explorations/code-structure/test_typescript_declaration_oracle.mjs \
+            "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe"
+      - name: Compare the original whole-file inputs
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          mkdir -p "$work"
+          git fetch --no-tags --depth=1 origin f400fc843e329301ba5c3e252a4afa2762ec5427
+          git init --bare "$work/metabrowser.git"
+          git -C "$work/metabrowser.git" fetch --no-tags --depth=1 \
+            https://github.com/jlevy/metabrowser 0047ed0abd7037421d2295b3165a7b24de5b912f
+          git init --bare "$work/tbd.git"
+          git -C "$work/tbd.git" fetch --no-tags --depth=1 \
+            https://github.com/jlevy/tbd 0006467fa4533d20aed5640b4cb396cb7d7ff204
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          export PYTHON312
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
+            "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
+      - name: Preserve original-file comparison reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-frontend-corpora
+          path: ${{ runner.temp }}/fdu-native-frontend/results/*.json
+          if-no-files-found: ignore

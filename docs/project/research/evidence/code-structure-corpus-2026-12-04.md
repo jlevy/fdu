@@ -276,6 +276,31 @@ The same draft retained all 2,782 exact Lean header records and added a native f
 for adjacent qualified keyword names.
 [Hosted Lean follow-up](https://github.com/jlevy/fdu/actions/runs/47305149043)
 
+## Native Parser Trials
+
+The standalone parser candidates preserve the original Python, JavaScript and TypeScript
+source inventories. The same bytes go to each probe and its reference frontend.
+These trials compare emitted records including source spans, containment where
+projected, and record order.
+They require every input to finish.
+
+| Probe and original corpus | Files | Exact declarations | Exact written imports | Exact raw template spans |
+| --- | ---: | ---: | ---: | ---: |
+| Ruff parser 0.0.23, Python in FDU | 181 | 3,901 / 3,901 | 1,670 / 1,670 | — |
+| Ruff parser 0.0.23, Python in Metabrowser | 269 | 5,745 / 5,745 | 3,496 / 3,496 | — |
+| Oxc 0.159.0, JavaScript in Metabrowser | 538 | 4,957 / 4,957 | 1,282 / 1,282 | 20,946 / 20,946 |
+| Oxc 0.159.0, TypeScript in tbd | 391 | 1,491 / 1,491 | 2,550 / 2,550 | 8,093 / 8,093 |
+
+Python uses CPython 3.12.13 for declaration and import facts.
+JavaScript and TypeScript use TypeScript 5.9.3 alongside the Oxc 0.95.0 reference for
+top-level declarations and written imports.
+Raw template spans also have hand-labelled fixtures.
+The table covers the registered projections.
+Wider JavaScript and TypeScript nesting and entity kinds, declaration attributes,
+resolved relationships, and production graph and performance parity require separate
+evidence.
+[Probe replay](../../../../explorations/code-structure/native-frontends/README.md)
+
 ## Source and Tool Pins
 
 Each corpus includes regular tracked files with the selected source extension.

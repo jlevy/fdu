@@ -3,7 +3,7 @@
 // Emits one JSON report per file; exits 1 if any input fails the syntactic gate.
 // This freezes compare_js_ts_corpus.mjs's declaration denominator, not the wider
 // proposed graph: top-level named functions and directly initialized generic arrows.
-// No template facts, nested entities, symbol resolution or type checking are claimed.
+// The import projection is a separate API. Neither projection resolves symbols or modules.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -26,13 +26,11 @@ export function loadTypeScript(packageDirectory) {
   return ts;
 }
 
-/** Project only after the whole source passes TypeScript's syntactic diagnostics. */
-export function projectDeclarations(ts, filename, raw) {
+function parseSource(ts, filename, raw) {
   assert.ok(extensions.has(extname(filename)), `Unsupported source extension: ${filename}`);
   assert.ok(Buffer.isBuffer(raw), "Pass the original UTF-8 bytes");
   if (!isUtf8(raw)) {
     return {
-      status: "native_rejected", declarations: [],
       diagnostics: [{ code: "invalid_utf8", start: null, end: null, message: "Source is not valid UTF-8" }],
     };
   }
@@ -64,6 +62,12 @@ export function projectDeclarations(ts, filename, raw) {
     end: diagnostic.start === undefined ? null : byte(diagnostic.start + (diagnostic.length ?? 0)),
     message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
   }));
+  return { source, sourceFile, diagnostics };
+}
+
+/** Project only after the whole source passes TypeScript's syntactic diagnostics. */
+export function projectDeclarations(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
   if (diagnostics.length) return { status: "native_rejected", diagnostics, declarations: [] };
 
   // Accepted identifier spans arrive in source order at code point boundaries.
@@ -102,6 +106,55 @@ export function projectDeclarations(ts, filename, raw) {
     }
   }
   return { status: "accepted", diagnostics: [], declarations };
+}
+
+/** Independently project written import occurrences with no module resolution. */
+export function projectImports(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, imports: [] };
+
+  const occurrences = [];
+  const pending = [sourceFile];
+  while (pending.length) {
+    const node = pending.pop();
+    let kind;
+    let literal;
+    let statementTypeOnly = false;
+    if (ts.isImportDeclaration(node)) {
+      kind = "static_import";
+      literal = node.moduleSpecifier;
+      statementTypeOnly = node.importClause?.isTypeOnly === true;
+    } else if (ts.isExportDeclaration(node)) {
+      kind = "export_from";
+      literal = node.moduleSpecifier;
+      statementTypeOnly = node.isTypeOnly === true;
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      kind = "dynamic_import";
+      literal = node.arguments[0];
+      while (literal && ts.isParenthesizedExpression(literal)) literal = literal.expression;
+    }
+    if (literal && ts.isStringLiteral(literal)) {
+      occurrences.push({
+        kind, start: literal.getStart(sourceFile), end: literal.end, specifier: literal.text, statementTypeOnly,
+      });
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+
+  // Convert ordered UTF-16 source offsets in one traversal of the original text.
+  occurrences.sort((left, right) => left.start - right.start || left.end - right.end);
+  let previousEnd = 0;
+  let previousByteEnd = 0;
+  const imports = occurrences.map(({ kind, start, end, specifier, statementTypeOnly }) => {
+    assert.ok(start >= previousEnd, "Import literal ranges must be disjoint");
+    const raw = source.slice(start, end);
+    const byteStart = previousByteEnd + Buffer.byteLength(source.slice(previousEnd, start));
+    const byteEnd = byteStart + Buffer.byteLength(raw);
+    previousEnd = end;
+    previousByteEnd = byteEnd;
+    return { kind, start: byteStart, end: byteEnd, raw, specifier, statementTypeOnly };
+  });
+  return { status: "accepted", diagnostics: [], imports };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

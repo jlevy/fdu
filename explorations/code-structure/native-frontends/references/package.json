@@ -1,0 +1,9 @@
+{
+  "name": "fdu-native-frontend-references",
+  "private": true,
+  "description": "Pinned reference parsers for the JS and TypeScript extraction probes",
+  "dependencies": {
+    "oxc-parser": "0.95.0",
+    "typescript": "5.9.3"
+  }
+}
