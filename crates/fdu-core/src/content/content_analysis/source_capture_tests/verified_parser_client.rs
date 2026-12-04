@@ -654,7 +654,8 @@ fn verified_typescript_parser_returns_admitted_entity_witness() -> io::Result<()
     let mut worker = worker_from("FDU_VERIFIED_JS_PROBE")?;
     let root = tempfile::tempdir()?;
     let source = "@decorator(() => { function \\u0066() {} })\nclass Owner {}\n";
-    std::fs::write(root.path().join("source.ts"), source)?;
+    crate::snapshot::write_atomically(&root.path().join("source.ts"), source.as_bytes())
+        .map_err(io::Error::other)?;
     let (mut index, _) = crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default())
         .map_err(io::Error::other)?;
     index.prepare_content_analysis(REQUEST);
