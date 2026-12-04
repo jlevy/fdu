@@ -8,6 +8,7 @@ on:
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
+      - explorations/code-structure/*compare_javascript_esm_declaration_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
@@ -107,6 +108,10 @@ jobs:
             node --test explorations/code-structure/test_compare_typescript_heritage.mjs \
               explorations/code-structure/test_compare_typescript_alias_references.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            node --experimental-vm-modules --experimental-import-meta-resolve \
+              --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py

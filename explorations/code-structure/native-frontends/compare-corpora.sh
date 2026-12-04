@@ -91,7 +91,20 @@ compare_javascript() {
         node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \
             "$references/typescript" "$root" "$source_inventory" "$imports" "$targets" || return
         jq -e '.summary | .files == 538 and .written == 1282 and .compared == 1139 and
-            .outcomes.resolved == 1139 and .disagreements == 0' "$targets"
+            .outcomes.resolved == 1139 and .disagreements == 0' "$targets" || return
+        local links="$reports/javascript-esm-declaration-targets.json"
+        node --experimental-vm-modules --experimental-import-meta-resolve \
+            "$scripts/compare_javascript_esm_declaration_targets.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$imports" "$targets" "$links" || return
+        jq -e '.summary == {
+            files:538, exactFiles:538, disagreements:0, syntax:{accepted:538},
+            moduleOccurrences:{static_import:1202, dynamic_import:76, export_from:4},
+            bindings:{named:1626, no_bindings:461, default:109},
+            reexportStatements:{named_reexport:4},
+            outcomes:{linked:1594, imported_reexport:1, import_without_bindings:461, path_excluded:140},
+            linkedKinds:{named:1594}, linkedDeclarationKinds:{function:557, variable:1037},
+            pathExclusions:{absolute_or_url:140}
+        }' "$links"
     fi
 }
 

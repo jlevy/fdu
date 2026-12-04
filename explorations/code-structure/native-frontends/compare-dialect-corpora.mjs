@@ -227,6 +227,17 @@ function compareEsmWitness(work) {
   assert.equal(summary.written, 2);
   assert.equal(summary.compared, 1);
   assert.equal(summary.outcomes.resolved, 1);
+  const links = resolve(reports, "yocto-queue-esm-declaration-targets.json");
+  assert.ok(replayNode("compare_javascript_esm_declaration_targets.mjs", [
+    typescriptPath, oxcPath, root, cohort.sourceManifestSha256, imports, targets, links,
+  ], work, ["--experimental-vm-modules", "--experimental-import-meta-resolve"]), "Yocto-queue authored declaration target differs");
+  const observed = JSON.parse(readFileSync(links)).summary;
+  assert.deepEqual(observed, {
+    files: 2, exactFiles: 2, disagreements: 0, syntax: { accepted: 2 },
+    moduleOccurrences: { static_import: 2 }, bindings: { default: 2 }, reexportStatements: {},
+    outcomes: { path_excluded: 1, linked: 1 }, linkedKinds: { default: 1 }, linkedDeclarationKinds: { class: 1 },
+    pathExclusions: { bare_specifier: 1 },
+  });
 }
 
 function compareAliasImportWitness(work) {
