@@ -3,9 +3,9 @@ type: is
 id: is-01m91kqs8fbddsb8rb9rardaak
 title: Qualify restricted JavaScript formal parameter and static block syntax
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -16,9 +16,14 @@ child_order_hints:
   - is-01m91mepmtpjpvzm5wrcxxd94f
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T22:45:28.462Z
-updated_at: 2026-12-04T23:11:39.657Z
+updated_at: 2026-12-04T23:17:38.579Z
 started_at: 2026-12-04T22:45:36.676Z
+closed_at: 2026-12-04T23:17:38.578Z
+close_reason: "Draft #380 exact head f526454a passed all 23 hosted checks and both independent senior reviews. Verified native artifact 15899831273 from run 47442040739 attempt 2; all 13 pinned original-corpus receipts are exact. The adjacent reserved identifier scope is tracked in fdu-dyn3."
+resolution: null
+duplicate_of: null
 ---
 Bring the isolated JavaScript arrow, class-expression and function-expression admission paths into agreement with independent Node syntax checks for await and yield in formal defaults and class static blocks, including await for-of and resource statements when present. Keep nested function bodies and evaluated class keys valid in their own contexts. First confirm parser recovery on both pinned Oxc versions, add bounded AST checks only to the optional private projections, and requalify all frozen original cohorts with unchanged occurrence counts.
 
