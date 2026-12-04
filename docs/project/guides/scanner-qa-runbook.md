@@ -778,6 +778,69 @@ names, mixed imports, escaped names, duplicate parameters, byte anchors and tamp
 This is a parameter-identity proof; other binding targets and public graph edges still
 need separate qualification.
 
+#### TypeScript Direct Type Declaration Targets
+
+A written type name needs a declaration identity before it can become a graph link.
+Matching its spelling alone is insufficient: an import, a generic parameter, or a merged
+declaration can use the same name.
+This candidate proves a limited source-only lookup independently of the compiler.
+It supports unqualified type references in direct source-level alias bodies and a unique
+direct class, interface, type alias or enum declaration in that same file.
+Forward declarations and self references are included.
+
+The Oxc candidate builds its binding census, scope exclusions and target identities from
+original bytes and Oxc syntax alone.
+A separate TypeScript AST walk checks those structural facts independently, without a
+type checker. Only then does the comparator require every eligible target to match the
+retained compiler binding receipt.
+Both missing links and wrong links fail; every excluded occurrence remains in the
+original denominator with its compiler observations.
+
+Each written reference adds `directTarget` and retains `compilerBindings` separately:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome: linked` | This eligible occurrence names the recorded same-source declaration |
+| `target.kind` | `class`, `interface`, `type_alias` or `enum` |
+| `target.start`, `target.end` | Complete original declaration range in UTF-8 bytes, including export modifiers and decorators |
+| `target.name` | Original written name range and text, including any identifier escapes |
+| `outcome: excluded`, `reason` | An explicit boundary of this proof, not a missing or invalid type claim |
+| `sourceBindings`, `scopeProblems` on each file | Authored direct bindings and any source-wide scope exclusions |
+
+Qualified names, aliases in nested scopes, alias parameters, and references inside
+conditional, mapped or signature type scopes are excluded.
+Expression scopes inside alias bodies are excluded as well.
+Imports, duplicate declarations and all same-name source bindings stay separate,
+including legal declaration merges and mixed import/local names.
+Top-level control flow or blocks can introduce hoisted bindings; a file containing those
+forms, a global augmentation, or a namespace export needs a broader scope proof.
+Type-local exclusions are intentionally conservative, even where a particular occurrence
+might be safe to link.
+They do not narrow the independently tested alias-parameter candidate above.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_direct_type_targets.mjs
+node explorations/code-structure/compare_typescript_direct_type_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-direct-type-targets.json"
+```
+
+The five pinned cohorts retain all 1,618 occurrences across 403 originals, including the
+separate zero witness, with zero disagreements.
+They qualify 1,057 target occurrences: 14 in tbd, 12 in Radix and 1,031 in the compiler
+originals. These comprise 888 interface, 167 type-alias and two enum links.
+Class targets have held-out controls but no positive occurrence in these corpora.
+The remaining 561 occurrences retain their exclusion reasons and compiler evidence.
+Seven held-out groups cover forward targets, modifiers, decorators, merges, mixed
+imports, shadowing, local and augmented scopes, escaped names, byte anchors, syntax
+refusal and deliberate receipt or candidate corruption.
+This establishes identities within the isolated compiler host; project resolution,
+semantic validity, excluded binding forms and production graph admission need further
+qualification.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.

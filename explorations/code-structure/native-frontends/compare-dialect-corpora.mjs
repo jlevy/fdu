@@ -84,6 +84,19 @@ const aliasParameterExpectations = {
   "vscode-computed-members": { aliasParameters: 0, otherRootOutcomes: {} },
   "typescript-alias-import-types": { aliasParameters: 1, otherRootOutcomes: {} },
 };
+const directTypeExpectations = {
+  "radix-tsx": {
+    linked: 12, excluded: 36, byTargetKind: { type_alias: 7, interface: 5 },
+    exclusions: { alias_parameter: 3, source_import: 3, qualified_reference: 30 },
+  },
+  "typescript-enums": {
+    linked: 1031, excluded: 457, byTargetKind: { type_alias: 155, interface: 874, enum: 2 },
+    exclusions: { type_local_scope: 60, qualified_reference: 374, multiple_source_bindings: 5,
+      no_direct_type_declaration: 10, alias_parameter: 7, source_import: 1 },
+  },
+  "vscode-computed-members": { linked: 0, excluded: 0, byTargetKind: {}, exclusions: {} },
+  "typescript-alias-import-types": { linked: 0, excluded: 1, byTargetKind: {}, exclusions: { type_local_scope: 1 } },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -177,6 +190,15 @@ function compareAliasReferences(cohort, root, work) {
   assert.deepEqual(parameters.summary, {
     files: cohort.files.length, exactFiles: cohort.files.length, references, roots: references,
     aliasParameters, otherBindings: references - aliasParameters, disagreements: 0, otherRootOutcomes,
+  });
+  const directReceipt = resolve(reports, `${cohort.name}-direct-type-targets.json`);
+  assert.ok(replayNode("compare_typescript_direct_type_targets.mjs",
+    [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, directReceipt], work), `${cohort.name}: direct type declaration identities differ`);
+  const direct = JSON.parse(readFileSync(directReceipt));
+  assert.equal(direct.expectation, expectation);
+  assert.deepEqual(direct.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, disagreements: 0,
+    ...directTypeExpectations[cohort.name],
   });
 }
 
