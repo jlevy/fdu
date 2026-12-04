@@ -3795,7 +3795,7 @@ fn cache_size_detail(bytes: u64, color: bool) -> String {
 mod graph_sink_probe;
 
 #[cfg(test)]
-mod shared_capture_probe;
+pub(crate) mod shared_capture_probe;
 
 #[cfg(test)]
 mod tests {

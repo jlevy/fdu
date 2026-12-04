@@ -2,6 +2,7 @@
 #![cfg(any(unix, windows))]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -75,20 +76,24 @@ impl Capture {
                 if index.kind(&path) != Some(EntryKind::File) {
                     continue;
                 }
-                let (encoding, hex) = match raw_os_identity(path.as_os_str()) {
-                    Some((encoding, bytes)) => (encoding, bytes),
-                    None => ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())),
-                };
                 let lines = index
                     .content()
                     .and_then(|content| content.file(&path))
                     .and_then(|file| file.lines.value())
                     .map(|metrics| metrics.physical_lines);
-                let key = file_key(&self.root_keys[position], encoding, &hex);
+                let key = self.graph_file_key(position, &path);
                 assert!(facts.insert(key, (position, lines)).is_none(), "duplicate graph key");
             }
         }
         Captured { identity: Arc::clone(&self.identity), value: facts }
+    }
+
+    fn graph_file_key(&self, position: usize, path: &Path) -> String {
+        let (encoding, hex) = match raw_os_identity(path.as_os_str()) {
+            Some((encoding, bytes)) => (encoding, bytes),
+            None => ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())),
+        };
+        file_key(&self.root_keys[position], encoding, &hex)
     }
 
     fn report_keys(&self, report: &Report) -> BTreeMap<String, usize> {
@@ -121,6 +126,50 @@ impl Capture {
     }
 }
 
+/// Pair retained Python ownership with real report rows from the same immutable index.
+/// The pending keys prove the corpus exports every report file exactly once.
+pub(crate) struct RetainedPythonReportJoin {
+    capture: Capture,
+    pending: BTreeMap<String, usize>,
+}
+
+impl RetainedPythonReportJoin {
+    pub(crate) fn new(index: Index) -> io::Result<Self> {
+        let capture = Capture::new(vec![Arc::new(index)]);
+        let report = capture.report(Bound::All);
+        let graph = capture.graph_files();
+        let pending = capture.report_keys(&report.value);
+        if !report.shares_capture(&graph)
+            || !graph.value.iter().map(|(key, (position, _))| (key, position)).eq(pending.iter())
+        {
+            return Err(io::Error::other("retained graph files differ from the captured report"));
+        }
+        Ok(Self { capture, pending })
+    }
+
+    pub(crate) fn index(&self) -> &Index {
+        &self.capture.indexes[0]
+    }
+
+    pub(crate) fn take_file_key(&mut self, path: &Path) -> io::Result<String> {
+        let key = self.capture.graph_file_key(0, path);
+        if self.pending.remove(&key) != Some(0) {
+            return Err(io::Error::other(format!("no unused captured report row for {path:?}")));
+        }
+        Ok(key)
+    }
+
+    pub(crate) fn finish(self) -> io::Result<()> {
+        if !self.pending.is_empty() {
+            return Err(io::Error::other(format!(
+                "{} captured report rows have no retained source record",
+                self.pending.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
 fn native_root_bytes(path: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
@@ -146,6 +195,30 @@ fn file_key(root: &str, encoding: &str, hex: &str) -> String {
 
 fn scan(path: &Path) -> Index {
     crate::scan::scan_into_index(path, &ScanConfig::default()).expect("fixture scan").0
+}
+
+#[test]
+fn retained_python_join_refuses_duplicate_and_uncovered_report_rows() {
+    let root = tempfile::tempdir().expect("fixture root");
+    for path in ["one.py", "two.py"] {
+        std::fs::write(root.path().join(path), "pass\n").expect("fixture source");
+    }
+    let mut join = RetainedPythonReportJoin::new(scan(root.path())).expect("report and graph join");
+    assert_eq!(
+        join.take_file_key(Path::new("one.py")).expect("existing row"),
+        "f:r0:u:6f6e652e7079"
+    );
+    assert!(join.take_file_key(Path::new("one.py")).is_err());
+    assert!(join.take_file_key(Path::new("missing.py")).is_err());
+    assert!(join.finish().is_err(), "one report row still has no declaration file");
+
+    let mut join = RetainedPythonReportJoin::new(scan(root.path())).expect("report and graph join");
+    assert_eq!(
+        join.take_file_key(Path::new("two.py")).expect("existing row"),
+        "f:r0:u:74776f2e7079"
+    );
+    join.take_file_key(Path::new("one.py")).expect("existing row");
+    join.finish().expect("both report rows are claimed");
 }
 
 #[test]

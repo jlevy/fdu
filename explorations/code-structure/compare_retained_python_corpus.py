@@ -124,6 +124,7 @@ def qualify_capture(capture, receipt, limits, binary):
         if set(record) != {
             "record",
             "file",
+            "file_key",
             "status",
             "bytes",
             "source",
@@ -131,6 +132,11 @@ def qualify_capture(capture, receipt, limits, binary):
         }:
             raise ValueError("unexpected retained-source fields")
         name = record["file"]
+        file_key = "f:r0:u:" + os.fsencode(Path(*relative_path(name).parts)).hex()
+        if record["file_key"] != file_key:
+            raise ValueError(
+                f"{name}: retained source is joined to the wrong report file"
+            )
         if previous is not None and previous >= name:
             raise ValueError("retained files are not in canonical path order")
         previous = name
@@ -158,6 +164,7 @@ def qualify_capture(capture, receipt, limits, binary):
         rows.append(
             {
                 "path": name,
+                "file_key": file_key,
                 "git_blob": blob,
                 "bytes": len(source),
                 "sha256": pin["sha256"],

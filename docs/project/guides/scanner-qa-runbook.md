@@ -138,6 +138,11 @@ After changes to private producer admission or retained access, run the same ori
 Python cohorts through one real Index per request.
 The test uses the verified content callback and its existing metrics commit, retains
 every admitted file, then exports declarations from the completed store.
+Each file’s declaration record carries the file key joined to the real report from the
+same immutable Index.
+Compare the report keys with a graph inventory walk and consume each report row once.
+The comparator independently derives the expected key from the original native path and
+refuses a record attached to another file’s key.
 CPython checks all eight declaration fields, including the owner anchor and original
 byte ranges.
 The driver also compares the current full-source worker output and the prior
