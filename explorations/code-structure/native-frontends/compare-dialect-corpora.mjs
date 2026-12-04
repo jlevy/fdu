@@ -224,6 +224,19 @@ function compare(cohort, work) {
   writeFileAtomicSync(resolve(reports, comparisonName), compared);
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  if (cohort.name === "preact-jsx") {
+    const heritage = resolve(reports, `${cohort.name}-class-extends.json`);
+    assert.ok(replayNode("compare_javascript_class_extends.mjs", [
+      typescriptPath, oxcPath, "jsx", root, cohort.sourceManifestSha256, heritage,
+    ], work), `${cohort.name}: written class extends and same-block targets differ`);
+    const { summary } = JSON.parse(readFileSync(heritage));
+    assert.deepEqual(summary, {
+      files: cohort.files.length, exactFiles: cohort.files.length, filesWithReferences: 12, references: 154, linked: 3,
+      scopes: { nested_declaration: 152, expression: 2 }, shapes: { identifier: 154 },
+      outcomes: { no_class_in_same_scope: 149, outside_class_statement_list: 2, same_file_class: 3 },
+      targetOrder: { earlier: 3 }, failures: {},
+    });
+  }
   if (cohort.name === "radix-tsx") {
     const targets = resolve(reports, "radix-tsx-relative-targets.json");
     assert.ok(replayNode("compare_typescript_relative_targets.mjs", [

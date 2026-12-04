@@ -12,6 +12,7 @@ on:
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_exports.mjs
+      - explorations/code-structure/*compare_javascript_class_extends.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
@@ -368,6 +369,42 @@ jobs:
             memberOutcomes:{linked:155, opaque_value:316},
             targetKinds:{variable:43, function:99, class:33}, failures:{}
           }' "$exports"
+          node --test explorations/code-structure/test_compare_javascript_class_extends.mjs
+          heritage="$work/results/javascript-eslint-class-extends.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" commonjs "$work/eslint-originals/lib" "$source_pin" "$heritage"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithReferences:19, references:30, linked:6,
+            scopes:{direct_declaration:21,expression:9}, shapes:{identifier:30},
+            outcomes:{no_class_in_same_scope:15,same_file_class:6,outside_class_statement_list:9},
+            targetOrder:{earlier:6}, failures:{}
+          }' "$heritage"
+      - name: Compare authored class extends on pinned Node.js files
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          root="$work/node-heritage-originals"
+          references="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules"
+          commit=20da4aeadabc5b0a01e3fcf520f91df8285c68a2
+          pin=bebfc2f2595cef0a410228d947b847726919d438fc8a9c35504fdc408fb60362
+          mkdir -p "$root/lib/internal" "$work/results"
+          for file in lib/internal/blob.js lib/internal/errors.js lib/internal/url.js; do
+            gh api "repos/nodejs/node/contents/$file?ref=$commit" \
+              --header 'Accept: application/vnd.github.raw+json' > "$root/$file"
+          done
+          heritage="$work/results/javascript-node-class-extends.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
+          jq -e '.summary == {
+            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
+            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
+            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
+          }' "$heritage"
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
