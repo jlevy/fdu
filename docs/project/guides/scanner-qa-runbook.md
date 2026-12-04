@@ -132,6 +132,47 @@ Supply the existing native tools directly.
 The version checks in the drivers keep a tool upgrade from being mistaken for a scanner
 change. Run from the FDU checkout with the shell variables from step 1 still set.
 
+### Retained Python Declaration Handoff
+
+After changes to private producer admission or retained access, run the same original
+Python cohorts through one real Index per request.
+The test uses the verified content callback and its existing metrics commit, retains
+every admitted file, then exports declarations from the completed store.
+CPython checks all eight declaration fields, including the owner anchor and original
+byte ranges.
+The driver also compares the current full-source worker output and the prior
+receipt’s file, blob and declaration counts.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_compare_retained_python_corpus.py
+for cohort in fdu metabrowser; do
+  repo="$fdu_repo"
+  if [[ "$cohort" == metabrowser ]]; then repo="$METABROWSER_REPO"; fi
+  python3.12 -I -B explorations/code-structure/compare_retained_python_corpus.py \
+    --cohort "$cohort" --repo "$repo" \
+    --qualification "$evidence/python-$cohort-declarations.json" \
+    --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
+    --scratch "$qa" --output "$evidence/retained-python-$cohort.json"
+done
+```
+
+Require all 181 FDU originals with 3,901 declarations and all 269 Metabrowser originals
+with 5,745 declarations.
+Each cohort runs twice in fresh requests; complete captures must be byte-identical, each
+request must use one worker process, and ordinary metrics must remain unchanged.
+A third request with a one-byte retention allowance must explicitly refuse admission and
+publish no capture. Executable hashes are checked before and after the replay and
+retained in its report.
+
+The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
+retained payload per request.
+File and total declaration limits equal each pinned cohort’s counts.
+Charged payload includes original source, typed rows and both stored path spellings; it
+excludes allocation overhead, temporary validation, parser workers and RSS. These are
+qualification limits, not production defaults.
+Preparation and worker launch remain test-only, with no public graph route.
+Keep production resource and performance qualification separate.
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.

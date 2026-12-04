@@ -4,7 +4,9 @@ use std::env;
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::content::{AnalysisApplyOutcome, AnalysisObservation, ContentProvenance};
+use crate::content::{
+    AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentProvenance,
+};
 use crate::emit::{Event, JsonSink, Scalar, Shape, Sink as _};
 use crate::scan::{ScanConfig, scan_into_index};
 
@@ -13,7 +15,7 @@ use super::REQUEST;
 
 const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
 
-fn required_path(variable: &str) -> io::Result<PathBuf> {
+pub(super) fn required_path(variable: &str) -> io::Result<PathBuf> {
     env::var_os(variable).map(PathBuf::from).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, format!("{variable} is required"))
     })
@@ -58,16 +60,16 @@ fn write_line(output: &mut dyn io::Write, fields: &[(&'static str, Scalar<'_>)])
     output.write_all(b"\n")
 }
 
-#[test]
-#[ignore = "requires a pinned source archive tree, dialect, and fresh output path"]
-fn verified_source_corpus() -> io::Result<()> {
-    let root = required_path("FDU_VERIFIED_SOURCE_ROOT")?;
-    let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
-    let extensions = selected_extensions()?;
+pub(super) struct Corpus {
+    pub index: crate::Index,
+    pub candidates: Vec<(String, AnalysisCandidate)>,
+}
+
+pub(super) fn scan_corpus(root: &Path, extensions: &[&str]) -> io::Result<Corpus> {
     // The pinned inventory includes every tracked regular source in its selected roots.
     // No ignore filtering happens here. The independent comparator verifies membership.
     let config = ScanConfig { read_controls: false, ..ScanConfig::default() };
-    let (mut index, scan) = scan_into_index(&root, &config).map_err(io::Error::other)?;
+    let (mut index, scan) = scan_into_index(root, &config).map_err(io::Error::other)?;
     if !scan.is_complete() {
         return Err(io::Error::other(format!("corpus metadata scan failed: {:?}", scan.errors)));
     }
@@ -87,6 +89,15 @@ fn verified_source_corpus() -> io::Result<()> {
     if candidates.is_empty() || candidates.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(io::Error::other("corpus has no selected sources or ambiguous source paths"));
     }
+    Ok(Corpus { index, candidates })
+}
+
+#[test]
+#[ignore = "requires a pinned source archive tree, dialect, and fresh output path"]
+fn verified_source_corpus() -> io::Result<()> {
+    let root = required_path("FDU_VERIFIED_SOURCE_ROOT")?;
+    let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
+    let Corpus { mut index, candidates } = scan_corpus(&root, selected_extensions()?)?;
 
     let parent = destination.parent().filter(|path| !path.as_os_str().is_empty());
     let mut temporary = tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))?;
