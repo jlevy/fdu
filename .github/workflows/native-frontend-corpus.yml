@@ -9,6 +9,12 @@ on:
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
+      - explorations/code-structure/*stage_verified_source_corpus.py
+      - crates/fdu-core/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/atomic-write.mjs
+      - scripts/atomic_write.py
       - scripts/check-supply-chain.mjs
       - supply-chain-policy.json
 
@@ -78,6 +84,7 @@ jobs:
           node explorations/code-structure/test_typescript_declaration_oracle.mjs \
             "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe"
       - name: Compare the original whole-file inputs
+        id: original-corpora
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
@@ -113,10 +120,37 @@ jobs:
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           node "$tools/compare-dialect-corpora.mjs" "$work" "$work/results" \
             "$CARGO_TARGET_DIR/release" "$tools/references/node_modules"
+      - name: Replay original corpora through the verified FDU reader
+        if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-verified-reader-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          export PYTHON312
+          "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
+          cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+            --message-format=json > "$work/verified-reader-build.jsonl"
+          FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
+            [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+                and .profile.test and .executable != null) | .executable]
+            | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+          ' "$work/verified-reader-build.jsonl")"
+          export FDU_VERIFIED_SOURCE_TEST FDU_VERIFIED_QUALIFICATION_DIR="$work/results"
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
+            "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
+            "$work/metabrowser.git" "$work/tbd.git"
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-frontend-corpora
-          path: ${{ runner.temp }}/fdu-native-frontend/results/*.json
+          path: |
+            ${{ runner.temp }}/fdu-native-frontend/results/*.json
+            ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
