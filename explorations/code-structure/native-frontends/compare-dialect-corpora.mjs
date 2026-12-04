@@ -97,6 +97,16 @@ function compare(cohort, work) {
   writeFileAtomicSync(resolve(reports, comparisonName), compared);
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  if (cohort.name === "radix-tsx") {
+    const targets = resolve(reports, "radix-tsx-relative-targets.json");
+    assert.ok(replayNode("compare_typescript_relative_targets.mjs", [
+      typescriptPath, root, cohort.sourceManifestSha256, importOracle, targets,
+    ], work), "Radix relative source targets differ from the compiler");
+    const { summary } = JSON.parse(readFileSync(targets));
+    assert.equal(summary.files, cohort.files.length);
+    assert.equal(summary.written, 65);
+    assert.equal(summary.resolved, 3);
+  }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,
     selfClosingElement: counts.selfClosingElement + file.selfClosingElement,

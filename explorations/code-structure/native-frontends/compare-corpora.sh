@@ -64,7 +64,14 @@ compare_javascript() {
     node "$scripts/compare_js_ts_corpus.mjs" "$oxc" "$binaries/javascript-probe" "$root" \
         "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities --class-members \
         --typescript-oracle "$references/typescript" --imports-oracle "$imports" \
-        --source-manifest-sha256 "$source_inventory"
+        --source-manifest-sha256 "$source_inventory" || return
+    if [[ "$language" == typescript && -z "$verified_test" ]]; then
+        local targets="$reports/typescript-relative-targets.json"
+        node "$scripts/compare_typescript_relative_targets.mjs" "$references/typescript" "$root" \
+            "$source_inventory" "$imports" "$targets" || return
+        jq -e '.summary | .files == 391 and .written == 2550 and .resolved == 1486 and .disagreements == 0' \
+            "$targets"
+    fi
 }
 
 compare_python() {
