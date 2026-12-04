@@ -92,6 +92,38 @@ JavaScript and TypeScript entities as well as declarations, imports and template
 The probe fixtures cover syntax that the registered corpora may contain only sparsely,
 including JSX, escaped identifiers, and Python docstrings with concatenation and CRLF.
 
+### Verified Reader Handoff
+
+After changes to source opening, reads or observation commit, rerun the native
+comparisons on bytes from FDU’s verified reader.
+Begin with the normal native replay and keep its qualification receipts.
+Use the same optimized probe binaries for the reader replay.
+This checks the engine-to-parser input boundary before structure facts are stored in the
+production graph.
+
+```shell
+cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+  --message-format=json > "$qa/verified-reader-build.jsonl"
+export FDU_VERIFIED_SOURCE_TEST=$(jq -ser '
+  [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+      and .profile.test and .executable != null) | .executable]
+  | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+' "$qa/verified-reader-build.jsonl")
+export FDU_VERIFIED_QUALIFICATION_DIR="$evidence"
+tools=explorations/code-structure/native-frontends
+PYTHON312=python3.12 bash "$tools/compare-corpora.sh" \
+  "$qa" "$evidence/verified-reader" "$qa/native-target/release" \
+  "$PWD/$tools/references/node_modules" "$METABROWSER_REPO" "$TBD_REPO"
+```
+
+The ignored Rust test scans each pinned archive and writes its original bytes only after
+the index accepts the corresponding observation.
+The staging script checks the complete inventory, per-file SHA-256, and the stream’s
+terminal counts before the parser comparison runs.
+Its handoff receipt records the reader binary, raw capture and original qualification
+digests. The captures contain source text and stay in scratch.
+Keep the resulting fact receipts with the first replay and the build identity.
+
 Use the [extraction reference](scanner-extraction-reference.md) to identify the exact
 fields and relationships a check can grade.
 

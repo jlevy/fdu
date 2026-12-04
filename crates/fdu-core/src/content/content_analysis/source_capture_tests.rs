@@ -6,6 +6,8 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
+mod corpus_replay;
+
 const REQUEST: AnalysisRequest = AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 };
 
 struct Fixture {

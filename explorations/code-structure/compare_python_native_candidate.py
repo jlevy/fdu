@@ -162,6 +162,11 @@ def main():
     parser.add_argument("--source-manifest-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--verified-source-dir",
+        type=Path,
+        help="use the original bytes staged from FDU's verified-source corpus capture",
+    )
+    parser.add_argument(
         "--projection", choices=["declarations", "imports", "attributes"], default="declarations"
     )
     parser.add_argument("directories", nargs="+")
@@ -192,13 +197,18 @@ def main():
     ) as git:
         for record in records:
             source = read_blob(git, record["git_blob"])
+            candidate_source = source
+            if args.verified_source_dir is not None:
+                candidate_source = (args.verified_source_dir / record["path"]).read_bytes()
+                if source != candidate_source:
+                    raise ValueError(f"captured bytes differ from the Git blob: {record['path']}")
             if args.projection == "declarations":
                 expected, error, native_count = native(source, record["path"])
             else:
                 expected, error, native_count = native_syntax_records(
                     source, record["path"], args.projection
                 )
-            outcome = compare(binary, source, expected, error, args.projection)
+            outcome = compare(binary, candidate_source, expected, error, args.projection)
             record.update(bytes=len(source), sha256=hashlib.sha256(source).hexdigest(), **outcome)
             totals["files"] += 1
             totals[record["status"] + "_files"] += 1
@@ -227,6 +237,8 @@ def main():
         "summary": totals,
         "files": records,
     }
+    if args.verified_source_dir is not None:
+        receipt["candidate_input"] = "verified-fdu-source"
     if args.projection == "attributes":
         receipt["native_attribute_counts"] = attribute_counts
     write_text_atomic(
