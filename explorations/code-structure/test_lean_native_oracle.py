@@ -4,7 +4,8 @@ An explicit existing Lean executable is required for native checks. --check-fixt
 only checks source identities and handwritten name spans, and reports that limitation.
 The selected native tier installs nothing, writes no compiler outputs, and never loads
 Mathlib imports or elaborates the input fixtures. The optional corpus tier builds an
-ignored FDU unit test and compares import ranges in whole upstream Init/Data files.
+ignored FDU unit test and compares import spans and written modifiers in whole upstream
+Init/Data files.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ ADAPTER = ROOT / "lean-native-oracle.lean"
 COMMAND = "Lean.Parser.Command."
 CORPUS = "Init/Data"
 CORPUS_DIGEST = "0a75490967dc57227a9b5e156c0b4f06a0702229ad4684a5cefb252eb62b74e1"
+CORPUS_IMPORTS = 2_782
+IMPORT_FLAGS = ("public", "meta", "all")
 SCANNER_TEST = (
     "content::content_code_metrics::lean_declarations::lean_header_replay::lean_large_header_corpus"
 )
@@ -85,13 +88,34 @@ def span(node: dict) -> list[int]:
     return [min(value[0] for value in ranges), max(value[1] for value in ranges)]
 
 
-def import_projection(header: dict, source: bytes) -> list:
-    names = []
+def import_occurrences(header: dict, source: bytes):
+    """Read the original token leaves of the pinned Lean import grammar."""
     for node in descendants(header):
         if node.get("kind") == "Lean.Parser.Module.import":
             name, name_span = only_ident(node, source)
-            names.append(["import", name, name_span, span(node)])
-    return names
+            words = []
+            for child in descendants(node):
+                if child["type"] == "atom":
+                    require(child["span"] is not None, "Native import token lacks original span")
+                    start, end = child["span"]
+                    word = source[start:end].decode("utf-8")
+                    require(word == child["text"].strip(), "Native import token spelling changed")
+                    words.append(word)
+            require(
+                "import" in words
+                and words
+                == [word for word in ("public", "meta", "import", "all") if word in words],
+                f"Unexpected native import tokens: {words}",
+            )
+            flags = tuple(flag in words for flag in IMPORT_FLAGS)
+            yield name, name_span, span(node), flags
+
+
+def import_projection(header: dict, source: bytes) -> list:
+    return [
+        ["import", name, name_span, command_span]
+        for name, name_span, command_span, _ in import_occurrences(header, source)
+    ]
 
 
 def projection(result: dict, source: bytes) -> list:
@@ -223,9 +247,14 @@ def scanner_rows(output: Path) -> dict[str, dict]:
                 require(name not in files and complete in {"true", "false"}, f"Invalid file: {row}")
                 current = {"bytes": int(size), "complete": complete == "true", "imports": []}
                 files[name] = current
-            case ["import", *offsets] if current is not None and "stop" not in current:
-                require(len(offsets) == 4, f"Invalid import: {row}")
-                current["imports"].append(tuple(map(int, offsets)))
+            case ["import", a, b, c, d, public, meta, all_] if (
+                current is not None and "stop" not in current
+            ):
+                flags = (public, meta, all_)
+                require(all(flag in {"true", "false"} for flag in flags), f"Invalid import: {row}")
+                current["imports"].append(
+                    ((int(a), int(b), int(c), int(d)), tuple(flag == "true" for flag in flags))
+                )
             case ["stop", offset, reason] if current is not None and "stop" not in current:
                 current["stop"] = (int(offset), reason)
             case _:
@@ -255,18 +284,27 @@ def compare_header(native: dict, scan: dict, source: bytes) -> dict:
         return {**result, "status": "native_rejected"}
     body = native["bodyOffset"]
     require(0 <= body <= size, f"Invalid native body offset: {name}")
-    expected = {
-        (*identifier, *command)
-        for _, _, identifier, command in import_projection(native["header"], source)
-    }
-    actual = set(scan["imports"])
+    expected_rows = list(import_occurrences(native["header"], source))
+    expected = {(*identifier, *command): flags for _, identifier, command, flags in expected_rows}
+    require(len(expected) == len(expected_rows), f"Duplicate native span: {name}")
+    actual = dict(scan["imports"])
     require(len(actual) == len(scan["imports"]), f"Duplicate scanner span: {name}")
     for start, end, command_start, command_end in actual:
         require(0 <= command_start <= start < end <= command_end <= position, f"Bad range: {name}")
-    missing = sorted(expected - actual)
-    false = sorted(actual - expected)
+    missing = sorted(expected.keys() - actual.keys())
+    false = sorted(actual.keys() - expected.keys())
+    common = sorted(expected.keys() & actual.keys())
+    flag_disagreements = [
+        {
+            "spans": key,
+            "native": dict(zip(IMPORT_FLAGS, expected[key], strict=True)),
+            "scanner": dict(zip(IMPORT_FLAGS, actual[key], strict=True)),
+        }
+        for key in common
+        if actual[key] != expected[key]
+    ]
     unexpected_missing = [row for row in missing if row[3] <= unverified]
-    if false or unexpected_missing:
+    if false or unexpected_missing or flag_disagreements:
         status = "mismatch"
     elif missing or position < body:
         status = "partial_header"
@@ -279,9 +317,15 @@ def compare_header(native: dict, scan: dict, source: bytes) -> dict:
         "status": status,
         "native_body_offset": body,
         "native_imports": len(expected),
-        "matched": len(expected & actual),
+        "matched": len(common) - len(flag_disagreements),
+        "matched_names_and_spans": len(common),
+        "native_written_flags": {
+            flag: sum(flags[index] for flags in expected.values())
+            for index, flag in enumerate(IMPORT_FLAGS)
+        },
         "missing": missing,
         "false": false,
+        "flag_disagreements": flag_disagreements,
     }
 
 
@@ -294,7 +338,7 @@ def verify_header_comparison() -> None:
             "type": "node",
             "kind": "Lean.Parser.Module.import",
             "children": [
-                {"type": "atom", "span": [start, start + 6]},
+                {"type": "atom", "text": "import", "span": [start, start + 6]},
                 {"type": "ident", "span": [a, b], "text": source[a:b].decode()},
             ],
         }
@@ -311,15 +355,25 @@ def verify_header_comparison() -> None:
         "bytes": len(source),
         "complete": False,
         "stop": (source.index(b"--"), "UnsupportedCommand"),
-        "imports": [first],
+        "imports": [(first, (False, False, False))],
     }
     partial = compare_header(native, scan, source)
     require(partial["status"] == "partial_header", "Mistook pending line for a complete import")
     require(partial["missing"] == [second], "Lost the pending import from the denominator")
     earlier = compare_header(native, {**scan, "imports": []}, source)
     require(earlier["status"] == "mismatch", "Missed an omission on a confirmed line")
-    shifted = compare_header(native, {**scan, "imports": [(8, 12, 0, 12)]}, source)
+    shifted = compare_header(native, {**scan, "imports": [((8, 12, 0, 12), (False,) * 3)]}, source)
     require(shifted["status"] == "mismatch", "Accepted an incorrect import span")
+    for index, flag in enumerate(IMPORT_FLAGS):
+        changed_flags = tuple(i == index for i in range(len(IMPORT_FLAGS)))
+        changed = compare_header(native, {**scan, "imports": [(first, changed_flags)]}, source)
+        require(
+            changed["status"] == "mismatch"
+            and changed["matched_names_and_spans"] == 1
+            and changed["matched"] == 0
+            and len(changed["flag_disagreements"]) == 1,
+            f"Accepted an incorrect written {flag} modifier at an exact span",
+        )
 
 
 def verify_header_corpus(
@@ -377,7 +431,7 @@ def verify_header_corpus(
     require([row["file"] for row in native] == names, "Native corpus outputs changed")
     results = [compare_header(row, observed[row["file"]], sources[row["file"]]) for row in native]
     summary = {
-        "scope": f"{CORPUS} import names and command spans; module bodies unverified",
+        "scope": f"{CORPUS} import names, command spans and written flags; module bodies unverified",
         "source_repository": "https://github.com/leanprover/lean4",
         "source_commit": source_commit,
         "source_digest": CORPUS_DIGEST,
@@ -394,6 +448,12 @@ def verify_header_corpus(
         "native_imports": sum(row.get("native_imports", 0) for row in results),
         "accepted_without_imports": sum(row.get("native_imports") == 0 for row in results),
         "matched": sum(row.get("matched", 0) for row in results),
+        "matched_names_and_spans": sum(row.get("matched_names_and_spans", 0) for row in results),
+        "native_written_flags": {
+            flag: sum(row.get("native_written_flags", {}).get(flag, 0) for row in results)
+            for flag in IMPORT_FLAGS
+        },
+        "flag_disagreements": sum(len(row.get("flag_disagreements", [])) for row in results),
         "missing": sum(len(row.get("missing", [])) for row in results),
         "false": sum(len(row.get("false", [])) for row in results),
     }
@@ -408,6 +468,11 @@ def verify_header_corpus(
             all(row["status"] in {"complete_source", "exact_header"} for row in results),
             "Native Lean import comparison differs or has an incomplete header",
         )
+        require(
+            summary["native_imports"] == summary["matched"] == CORPUS_IMPORTS,
+            "Pinned Lean import denominator changed",
+        )
+        require(all(summary["native_written_flags"].values()), "Unmeasured written import flag")
 
 
 def main() -> None:
@@ -516,6 +581,33 @@ def main() -> None:
         ],
     )
     print("Matched native header spans for qualified keyword roots")
+    written = FIXTURE.with_name("WrittenImportFlags.lean")
+    written_source = written.read_bytes()
+    written_header = native(lean, "header", written.name, written_source)
+    require(
+        [
+            (name, flags)
+            for name, _, _, flags in import_occurrences(written_header["header"], written_source)
+        ]
+        == [
+            ("Demo.Private", (False, False, True)),
+            ("Demo.Runtime", (False, True, False)),
+            ("Demo.More", (False, True, True)),
+            ("Demo.Public", (True, True, False)),
+            ("Demo.Sort.Basic", (True, False, False)),
+            ("Demo.Sort", (False, False, False)),
+        ],
+        "Written Lean import fixture disagrees with native modifier atoms",
+    )
+    require(
+        [
+            flags
+            for _, _, _, flags in import_occurrences(qualified_header["header"], qualified_source)
+        ]
+        == [(False, False, False), (True, False, False), (False, True, True)],
+        "Qualified keyword roots changed native import modifiers",
+    )
+    print("Matched all six valid combinations of written Lean import modifiers")
     for invalid in (
         b"def broken := (\n",
         b"axiom forall : Type\n",
@@ -531,6 +623,8 @@ def main() -> None:
     require(suffix.returncode != 0, "Header mode accepted a body")
     for invalid in (
         b"public import Demo.Core\n",
+        b"module\npublic import all Demo.Core\n",
+        b"module\npublic meta import all Demo.Core\n",
         b"import Demo.Core\r\n",
         b"import Demo.Core\r",
         b"import\tDemo.Core\n",

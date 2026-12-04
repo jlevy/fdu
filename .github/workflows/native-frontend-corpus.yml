@@ -184,6 +184,9 @@ jobs:
             | if length == 1 then .[0] else error("expected one fdu_core test executable") end
           ' "$work/verified-reader-build.jsonl")"
           export FDU_VERIFIED_SOURCE_TEST FDU_VERIFIED_QUALIFICATION_DIR="$work/results"
+          export FDU_VERIFIED_JS_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/javascript-probe"
+          export FDU_VERIFIED_PYTHON_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/python-probe"
+          "$FDU_VERIFIED_SOURCE_TEST" verified_parser_client --ignored
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
             "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
