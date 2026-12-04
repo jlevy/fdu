@@ -71,6 +71,12 @@ compare_javascript() {
             "$source_inventory" "$imports" "$targets" || return
         jq -e '.summary | .files == 391 and .written == 2550 and .resolved == 1486 and .disagreements == 0' \
             "$targets"
+    elif [[ "$language" == javascript && -z "$verified_test" ]]; then
+        local targets="$reports/javascript-esm-relative-targets.json"
+        node --experimental-import-meta-resolve "$scripts/compare_javascript_esm_relative_targets.mjs" \
+            "$references/typescript" "$root" "$source_inventory" "$imports" "$targets" || return
+        jq -e '.summary | .files == 538 and .written == 1282 and .compared == 1139 and
+            .outcomes.resolved == 1139 and .disagreements == 0' "$targets"
     fi
 }
 
