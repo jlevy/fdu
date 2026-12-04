@@ -20,7 +20,8 @@ from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 
-FIXTURE = Path(__file__).parent / "fixtures" / "rust-native" / "admission.expected.json"
+ROOT = Path(__file__).parent
+FIXTURE = ROOT / "fixtures" / "rust-native" / "admission.expected.json"
 NAMED_KINDS = {
     "CONST",
     "ENUM",
@@ -150,6 +151,27 @@ def compare(actual: dict, expected: dict) -> None:
     require(actual["declarations"] == expected["declarations"], "Native declarations changed")
 
 
+def verify_function_consumer_names(binary: Path, rustfmt: Path, admission: bytes) -> None:
+    """Check the same native name-span rows as the shared Rust consumer tests."""
+    fixtures = ROOT.parent.parent / "crates" / "fdu-core" / "tests" / "fixtures"
+    fixture = fixtures / "rust-scanner-functions.rs"
+    prefix_end = admission.index(b"#[cfg(test)]")
+    rows = []
+    for label, source in (("fixture", fixture.read_bytes()), ("admission", admission[:prefix_end])):
+        syntax_guard(rustfmt, source)
+        for kind, name, (start, end), _, _ in native_projection(binary, source)["declarations"]:
+            if kind != "FN":
+                continue
+            raw = name.startswith("r#")
+            if raw:
+                start += 2
+                name = name.removeprefix("r#")
+            rows.append(f"{label}\t{name}\t{start}\t{end}\t{str(raw).lower()}")
+    expected = fixture.with_suffix(".tsv").read_text(encoding="utf-8").splitlines()
+    require(rows == expected, "Native function-consumer name spans changed")
+    print(f"Matched {len(rows)} native Rust function name spans for consumer replay")
+
+
 def rejected(label: str, action: Callable[[], None], message: str) -> None:
     try:
         action()
@@ -220,6 +242,7 @@ def main() -> None:
     syntax_guard(rustfmt, source)
     actual = native_projection(binary, source)
     compare(actual, expected)
+    verify_function_consumer_names(binary, rustfmt, source)
     if args.self_test:
         negative_probes(source, expected, actual, binary, rustfmt)
     print(
