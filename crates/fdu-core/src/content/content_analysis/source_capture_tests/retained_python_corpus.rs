@@ -8,9 +8,9 @@ use serde::Serialize;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    DependencyAlias, ImportBaseBinding, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
-    PythonDeclarationKind, PythonDependency, PythonImportBase, PythonImportFacts,
-    PythonPreparation, PythonProducer,
+    DependencyAlias, DependencyKind, ImportBaseBinding, PythonAdmissionLimits, PythonClassBase,
+    PythonDeclaration, PythonDeclarationKind, PythonDependency, PythonImportBase,
+    PythonImportFacts, PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
@@ -70,14 +70,16 @@ fn write_line(output: &mut dyn io::Write, record: &impl Serialize) -> io::Result
 struct ModuleRequest {
     root: PathBuf,
     metadata_entries: usize,
+    written_imports: bool,
 }
 
 impl ModuleRequest {
-    fn from_env() -> io::Result<Self> {
+    fn from_env(written_imports: bool) -> io::Result<Self> {
         let text = env::var("FDU_RETAINED_PYTHON_IMPORT_ROOT").map_err(io::Error::other)?;
         Ok(Self {
             root: parse_import_root(&text)?,
             metadata_entries: positive_limit("FDU_RETAINED_PYTHON_METADATA_ENTRIES")?,
+            written_imports,
         })
     }
 }
@@ -93,10 +95,85 @@ struct ObservedImport<'a> {
 }
 
 #[derive(Serialize)]
-struct ImportModuleRow<'a> {
+struct ImportModuleRow<'a, Lookup> {
     record: &'static str,
     file: &'a str,
-    lookups: Vec<ObservedImport<'a>>,
+    lookups: Vec<Lookup>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LoadRole {
+    ImportAlias,
+    FromModule,
+    PossibleFromMember,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MemberExclusion {
+    Star,
+    UnqualifiedPackage,
+}
+
+#[derive(Serialize)]
+struct WrittenModuleLookup<'a> {
+    role: LoadRole,
+    statement_span: [u32; 2],
+    owner: Option<u32>,
+    requested_module: Option<&'a str>,
+    level: u32,
+    alias: Option<&'a DependencyAlias>,
+    choice: Option<ModuleChoice>,
+    exclusion: Option<MemberExclusion>,
+}
+
+fn written_module_lookups<'a>(
+    resolver: &CapturedModuleRoot<'_>,
+    importer: &Path,
+    dependencies: &'a [PythonDependency],
+) -> io::Result<Vec<WrittenModuleLookup<'a>>> {
+    let mut lookups = Vec::new();
+    for PythonDependency(kind, requested, level, owner, start, end, aliases) in dependencies {
+        let mut push = |role, alias, choice, exclusion| {
+            lookups.push(WrittenModuleLookup {
+                role,
+                statement_span: [*start, *end],
+                owner: *owner,
+                requested_module: requested.as_deref(),
+                level: *level,
+                alias,
+                choice,
+                exclusion,
+            });
+        };
+        match kind {
+            DependencyKind::Import => {
+                for alias in aliases {
+                    let choice = resolver.resolve(importer, 0, Some(alias.0.as_ref()))?;
+                    push(LoadRole::ImportAlias, Some(alias), Some(choice), None);
+                }
+            }
+            DependencyKind::FromImport => {
+                let choice = resolver.resolve(importer, *level, requested.as_deref())?;
+                let package =
+                    if choice.represents_package() { choice.module.clone() } else { None };
+                push(LoadRole::FromModule, None, Some(choice), None);
+                for alias in aliases {
+                    let (choice, exclusion) = if alias.0.as_ref() == "*" {
+                        (None, Some(MemberExclusion::Star))
+                    } else if let Some(package) = &package {
+                        let module = format!("{package}.{}", alias.0);
+                        (Some(resolver.resolve(importer, 0, Some(&module))?), None)
+                    } else {
+                        (None, Some(MemberExclusion::UnqualifiedPackage))
+                    };
+                    push(LoadRole::PossibleFromMember, Some(alias), choice, exclusion);
+                }
+            }
+        }
+    }
+    Ok(lookups)
 }
 
 fn write_import_modules(
@@ -122,25 +199,40 @@ fn write_import_modules(
             })?;
         let facts =
             retained.import_facts().ok_or_else(|| io::Error::other("import facts missing"))?;
-        let mut lookups = Vec::new();
-        for base in &facts.bases {
-            let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
-                continue;
-            };
-            let requested_module = module.as_deref();
-            let choice = resolver.resolve(&candidate.relative_path, *level, requested_module)?;
-            lookups.push(ObservedImport {
-                class_start: base.class_start,
-                base_ordinal: base.base_ordinal,
-                level: *level,
-                requested_module,
-                choice,
-            });
-        }
+        let lookups = if request.written_imports {
+            let dependencies = facts
+                .dependencies
+                .as_deref()
+                .ok_or_else(|| io::Error::other("retained written import dependencies missing"))?;
+            let lookups =
+                written_module_lookups(&resolver, &candidate.relative_path, dependencies)?;
+            let count = lookups.len();
+            write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+            count
+        } else {
+            let mut lookups = Vec::new();
+            for base in &facts.bases {
+                let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
+                    continue;
+                };
+                let requested_module = module.as_deref();
+                let choice =
+                    resolver.resolve(&candidate.relative_path, *level, requested_module)?;
+                lookups.push(ObservedImport {
+                    class_start: base.class_start,
+                    base_ordinal: base.base_ordinal,
+                    level: *level,
+                    requested_module,
+                    choice,
+                });
+            }
+            let count = lookups.len();
+            write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+            count
+        };
         lookup_count = lookup_count
-            .checked_add(lookups.len())
+            .checked_add(lookups)
             .ok_or_else(|| io::Error::other("Python lookup count overflow"))?;
-        write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
     }
     write_line(
         output,
@@ -162,23 +254,25 @@ fn retained_python_corpus() -> io::Result<()> {
     let root = required_path("FDU_VERIFIED_SOURCE_ROOT")?;
     let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
     let format = env::var("FDU_RETAINED_PYTHON_FORMAT");
-    let module_request = if format.as_deref() == Ok("import-modules") {
-        Some(ModuleRequest::from_env()?)
-    } else {
-        None
+    let module_request = match format.as_deref() {
+        Ok("import-modules") => Some(ModuleRequest::from_env(false)?),
+        Ok("import-loads") => Some(ModuleRequest::from_env(true)?),
+        _ => None,
     };
     let (projection, producer) = match format.as_deref() {
         Ok("graph-jsonl") => (WorkerProjection::ClassGraph, GRAPH_PRODUCER),
         Ok("import-facts" | "import-modules") => {
             (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER)
         }
-        Ok("import-dependencies") => (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER),
+        Ok("import-dependencies" | "import-loads") => {
+            (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER)
+        }
         Ok("capture") | Err(env::VarError::NotPresent) => {
             (WorkerProjection::Declarations, PRODUCER)
         }
         _ => {
             return Err(io::Error::other(
-                "expected capture, graph-jsonl, import-facts, import-modules, or import-dependencies",
+                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, or import-dependencies",
             ));
         }
     };
