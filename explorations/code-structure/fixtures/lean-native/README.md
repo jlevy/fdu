@@ -21,8 +21,8 @@ The [path-filtered PR workflow](../../../../.github/workflows/lean-native.yml) r
 repository provenance gate before downloading the final release registered in
 `supply-chain-policy.json`. It checks the archive digest before extraction, uses hosted
 temporary storage, and requires every native case to run.
-The Python preflight checks source identity and handwritten expectations. The native
-run also rejects a wrong Lean version or commit, changed name spans,
+The Python preflight checks source identity and handwritten expectations.
+The native run also rejects a wrong Lean version or commit, changed name spans,
 malformed Lean, and a body passed to header-only mode.
 
 The adapter uses the pinned native
