@@ -129,6 +129,23 @@ A computed key spelled `["constructor"]` remains a written method.
 The two pinned positive originals require an independently observed key in JavaScript
 and in TypeScript.
 
+### TypeScript Constructor Parameter Properties
+
+The native candidate emits a record for each written parameter property in an
+implemented constructor of a named class declaration, including a nested declaration.
+The record identifies the owning class and keeps the parameter identifier and its
+original UTF-8 byte range.
+It preserves the written accessibility and the presence of `readonly`, `override`, and
+the optional marker.
+A written type annotation or default expression carries its byte range.
+
+Oxc and TypeScript agree on all 37 properties across 400 original TypeScript and TSX
+files from the pinned tbd, VS Code, Radix, and TypeScript compiler cohorts.
+The same parser comparison exercises a labelled TSX fixture and refuses malformed
+property syntax before returning any rows.
+Constructor overload signatures and class expressions are outside this projection.
+Emit-time fields and resolved override targets require separate comparisons.
+
 ### Python Function Signatures
 
 The native candidate emits one record per written `def` or `async def`, including
