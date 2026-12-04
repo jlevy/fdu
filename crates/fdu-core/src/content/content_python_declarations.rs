@@ -237,6 +237,11 @@ impl PythonDeclarations {
         self.prepared.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn usage(&self) -> (usize, usize, usize) {
+        (self.files.len(), self.declarations, self.bytes)
+    }
+
     pub(super) fn commit(
         &mut self,
         path: PathBuf,
