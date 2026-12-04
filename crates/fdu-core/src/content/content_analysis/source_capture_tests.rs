@@ -10,6 +10,7 @@ use super::*;
 mod retained_python_corpus;
 #[cfg(any(unix, windows))]
 mod retained_python_module_cycles;
+#[cfg(any(unix, windows))]
 mod retained_python_modules;
 #[cfg(any(unix, windows))]
 mod retained_python_prerequisites;
