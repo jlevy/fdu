@@ -87,6 +87,13 @@ compare_javascript() {
         jq -e '.candidate.mode == "native" and (.summary == {
             files:391,exactFiles:391,filesWithMembers:143,members:2005,disagreements:0,
             byKind:{property:1943,method:60,call:0,construct:0,index:2}})' "$interface_members" || return
+        local enum_members="$reports/tbd-typescript-enum-members.json"
+        node "$scripts/compare_typescript_enum_members.mjs" "$references/typescript" "$oxc" \
+            "$root" "$source_inventory" "$enum_members" \
+            --native-probe "$binaries/javascript-probe" || return
+        jq -e '.candidate.mode == "native" and (.summary == {
+            files:391,exactFiles:391,filesWithMembers:0,members:0,withInitializers:0,disagreements:0,
+            byKeyKind:{identifier:0,string:0,computed_string:0,computed_template:0}})' "$enum_members" || return
         local targets="$reports/typescript-relative-targets.json"
         node "$scripts/compare_typescript_relative_targets.mjs" "$references/typescript" "$root" \
             "$source_inventory" "$imports" "$targets" || return

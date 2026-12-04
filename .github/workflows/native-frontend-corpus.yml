@@ -18,6 +18,7 @@ on:
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
       - explorations/code-structure/*compare_typescript_interface_members.mjs
+      - explorations/code-structure/*compare_typescript_enum_members.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
       - explorations/code-structure/*compare_typescript_direct_type_targets.mjs
@@ -144,6 +145,11 @@ jobs:
             JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
             FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS=1 \
             node --test explorations/code-structure/test_compare_typescript_interface_members.mjs
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            FDU_REQUIRE_NATIVE_ENUM_MEMBERS=1 \
+            node --test explorations/code-structure/test_compare_typescript_enum_members.mjs
       - name: Compare the original whole-file inputs
         id: original-corpora
         shell: bash

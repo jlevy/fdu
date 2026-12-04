@@ -30,6 +30,16 @@ const interfaceMemberExpectations = {
     byKind: { property: 1831, method: 1139, call: 4, construct: 0, index: 3 },
   },
 };
+const enumMemberExpectations = {
+  "radix-tsx": {
+    files: 6, exactFiles: 6, filesWithMembers: 0, members: 0, withInitializers: 0, disagreements: 0,
+    byKeyKind: { identifier: 0, string: 0, computed_string: 0, computed_template: 0 },
+  },
+  "typescript-enums": {
+    files: 2, exactFiles: 2, filesWithMembers: 2, members: 1483, withInitializers: 1012, disagreements: 0,
+    byKeyKind: { identifier: 1483, string: 0, computed_string: 0, computed_template: 0 },
+  },
+};
 const heritageExpectations = {
   "radix-tsx": {
     references: 22, withTypeArguments: 3, typeArguments: 6,
@@ -324,6 +334,16 @@ function compare(cohort, work) {
     const members = JSON.parse(readFileSync(receipt));
     assert.equal(members.candidate.mode, "native");
     assert.deepEqual(members.summary, interfaceMemberExpectations[cohort.name]);
+  }
+  if (enumMemberExpectations[cohort.name]) {
+    const receipt = resolve(reports, `${cohort.name}-enum-members.json`);
+    assert.ok(replayNode("compare_typescript_enum_members.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt,
+      "--native-probe", resolve(binaries, "javascript-probe"),
+    ], work), `${cohort.name}: native enum members differ`);
+    const members = JSON.parse(readFileSync(receipt));
+    assert.equal(members.candidate.mode, "native");
+    assert.deepEqual(members.summary, enumMemberExpectations[cohort.name]);
   }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,

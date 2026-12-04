@@ -129,6 +129,17 @@ The separately pinned TypeScript 5.9.3 ES5 declaration library contributes 827 r
 including 70 construct signatures.
 [Interface-member replay](scanner-qa-runbook.md#typescript-interface-members)
 
+### TypeScript Enum Members
+
+Written enum members carry the owning declaration identifier start, ordinal, original
+member and key ranges, key spelling, and an optional initializer range.
+Repeated names and members of distinct enum declarations remain separate records.
+The independent references agree on the 1,483 member records across 399 pinned
+originals, including the zero-member tbd and Radix cohorts.
+Constant values, declaration merging, resolved targets and retained graph entities each
+require their own comparison.
+[Enum member replay](scanner-qa-runbook.md#typescript-enum-members)
+
 ### TypeScript Constructor Parameter Properties
 
 The native candidate emits a record for each written parameter property in an
@@ -310,7 +321,7 @@ documentation or resolved relationships.
 | --- | --- |
 | Python | Module variables and type-alias entities; annotation-reference targets; decoded documentation; broader compound and imported-base resolution; Python 3.13 type-parameter defaults |
 | JavaScript | General arrow bindings, function-expression entities and members of class expressions; wider declaration/body envelopes and signature attributes; cross-scope and cross-file inheritance targets and broader package/re-export linking |
-| TypeScript | JavaScript gaps plus namespace, enum-variant and interface-member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
+| TypeScript | JavaScript gaps plus namespace extraction and retained enum and interface member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
 | Rust | Declaration kinds beyond functions, their attributes and type relationships; use targets and production retention |
 | Lean 4 | FDU body extraction beyond limited fixtures, declaration kinds beyond the native reference’s direct definitions/theorems, imported targets and source relationships |
 
