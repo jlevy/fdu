@@ -1964,6 +1964,17 @@ files. These projections can exercise the graph model before linking.
 Methods and fields, decoded docstrings, reference occurrences, and resolved targets
 still have separate gates.
 
+The standalone Python class-base comparison grades the root name’s lookup class, ordered
+dotted identifiers, and the authored subscription range.
+It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted
+bases across 377 pinned files.
+The compiler supplies the lexical lookup class, and the source receipt preserves the
+complete expression without evaluating its attributes or type arguments.
+Calls, operators, and receivers with an intermediate subscription stay unqualified.
+Resolved graph targets still require a source model that can prove the declaration or
+import behind the root and its members.
+[Python binding QA](../../guides/scanner-qa-runbook.md#python-class-base-binding-evidence)
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree

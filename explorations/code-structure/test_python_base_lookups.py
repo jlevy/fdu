@@ -3,11 +3,16 @@
 import argparse
 import codecs
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from collect_python_binding_oracle import class_base_loads
-from compare_python_base_lookups import compare_rows, compare_source
+from compare_python_base_lookups import (
+    compare_rows,
+    compare_source,
+    qualification_passed,
+)
 from test_python_binding_oracle import SCOPE_SOURCE
 
 EXTRA_SCOPES = b"""
@@ -94,6 +99,88 @@ EXTRA_EXPECTED = {
 }
 
 
+def check_compound_bases(candidate):
+    root = "Ke\u0301"
+    source = (
+        "def outer(package):\n"
+        "    class Inner(package.api.Base): pass\n"
+        "    class Holder:\n"
+        "        package = object\n"
+        "        class Generic[T](package.api.Base[tuple[T, ...]]): pass\n"
+        f"class Spelling(({root}.𝔅) # [ inside a comment\n"
+        "               [(str), tuple[int, ...]]): pass\n"
+        "class Unsupported(factory().Base, Base[T][U], Base[T].Part, Base | T, *bases): pass\n"
+        "if False:\n"
+        "    class NoEvidence(pkg.Base[int]): pass\n"
+        "raise RuntimeError('the evidence runners must never execute this fixture')\n"
+    )
+    for newline in ("\n", "\r\n", "\r"):
+        original = codecs.BOM_UTF8 + source.replace("\n", newline).encode()
+        oracle = class_base_loads(original, "compound.py")
+        rows = compare_source(candidate, original, oracle)
+        statuses = [row["status"] for row in rows]
+        if statuses != [
+            "exact_attribute",
+            "exact_subscript",
+            "exact_subscript",
+            *(["unsupported_expression"] * 5),
+            "no_load",
+        ]:
+            raise AssertionError(rows)
+        for row, segments, lookup, root_bytes, brackets in zip(
+            rows[:3],
+            [["package", "api", "Base"], ["package", "api", "Base"], ["Ké", "B"]],
+            ["local_slot", "namespace_or_global", "module_lookup"],
+            [b"package", b"package", root.encode()],
+            [None, b"[tuple[T, ...]]", b"[(str), tuple[int, ...]]"],
+            strict=True,
+        ):
+            observed = row["candidate"]
+            compound = observed["compound"]
+            if (
+                compound["segments"] != segments
+                or observed["lookup"] != lookup
+                or original[slice(*compound["root_span"])] != root_bytes
+                or (
+                    original[slice(*compound["type_arguments_span"])]
+                    if compound["type_arguments_span"] is not None
+                    else None
+                )
+                != brackets
+            ):
+                raise AssertionError(row)
+
+        changed = [dict(row["candidate"]) for row in rows]
+        changed[0].pop("compound")
+        changed[1]["compound"] = {**changed[1]["compound"], "segments": ["package"]}
+        changed[2]["compound"] = {
+            **changed[2]["compound"],
+            "type_arguments_span": changed[2]["compound"]["root_span"],
+        }
+        result = compare_rows(oracle, changed)
+        if [row["status"] for row in result[:3]] != ["mismatch"] * 3:
+            raise AssertionError(result)
+
+
+def check_qualification(candidate):
+    for source, accepted in (
+        (b"class Child(pkg.Base): pass\n", True),
+        (b"class Child(Base[int]): pass\n", True),
+        (b"class Child(factory()): pass\n", False),
+        (
+            (
+                b"class Exact(Base): pass\n"
+                b"if False:\n    class WithoutCompilerEvidence(Base[int]): pass\n"
+            ),
+            False,
+        ),
+    ):
+        oracle = class_base_loads(source, "qualification.py")
+        rows = compare_source(candidate, source, oracle)
+        if qualification_passed(Counter(row["status"] for row in rows)) != accepted:
+            raise AssertionError(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -103,7 +190,7 @@ def main():
         candidate, SCOPE_SOURCE, class_base_loads(SCOPE_SOURCE, "scope.py")
     )
     statuses = [row["status"] for row in first]
-    if statuses != ["exact"] * 8 + ["unsupported_expression", "no_load"]:
+    if statuses != ["exact"] * 8 + ["exact_attribute", "no_load"]:
         raise AssertionError(first)
 
     extra = compare_source(
@@ -141,8 +228,10 @@ def main():
     if row["status"] != "exact" or row["candidate"]["text"] != base:
         raise AssertionError(row)
 
+    check_compound_bases(candidate)
+    check_qualification(candidate)
     print(
-        "Python binding controls passed: lexical slots, class scopes and original bytes"
+        "Python binding controls passed: lexical slots, class scopes, dotted bases and brackets"
     )
 
 
