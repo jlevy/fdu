@@ -66,20 +66,33 @@ export function compareSource(ts, oxc, candidate, path, raw) {
   let native;
   if (candidate) {
     const run = spawnSync(candidate, ["--module-arrows", "--stdin", path], { input: raw, maxBuffer: 16 * 1024 * 1024 });
-    if (run.error) throw run.error;
-    if (run.status === 2 && !run.stdout.length) native = { status: "source_refused" };
-    else if (run.status === 0) {
-      try { native = { status: "projected", ...JSON.parse(run.stdout) }; }
-      catch { native = { status: "invalid_output", stderr: run.stderr.toString() }; }
-    } else native = { status: "candidate_failed", exitCode: run.status, stderr: run.stderr.toString() };
+    native = classifyNativeRun(run);
   }
   return compareProjections(reference, second, native);
+}
+
+/** The process status determines admission. An exit-zero payload carries facts only. */
+export function classifyNativeRun(run) {
+  if (run.error) throw run.error;
+  if (run.status === 2 && !run.stdout.length) return { status: "source_refused" };
+  if (run.status !== 0) {
+    return { status: "candidate_failed", exitCode: run.status, stderr: run.stderr.toString() };
+  }
+  try {
+    const payload = JSON.parse(run.stdout);
+    assert.ok(payload && typeof payload === "object" && !Array.isArray(payload) && !Object.hasOwn(payload, "status"));
+    return { status: "projected", ...payload };
+  } catch {
+    return { status: "invalid_output", stderr: run.stderr.toString() };
+  }
 }
 
 /** Keep a malformed, partial or differently ordered candidate from passing the gate. */
 export function compareProjections(reference, second, native) {
   if (reference.status === "source_refused" && second.status === "source_refused"
-    && (!native || native.status === "source_refused")) return { status: "source_refused", reference, second, native };
+    && (!native || isDeepStrictEqual(native, { status: "source_refused" }))) {
+    return { status: "source_refused", reference, second, native };
+  }
   if (reference.status !== "projected" || !isDeepStrictEqual(reference, second)
     || (native && !isDeepStrictEqual(reference, native))) return { status: "disagreement", reference, second, native };
   return { status: native ? "exact" : "reference_exact", arrows: reference.arrows, census: reference.census };

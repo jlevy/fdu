@@ -11,10 +11,10 @@ use oxc_ast::ast::{
     VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{GetSpan, Span};
+use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 
-use super::parse;
+use super::parse_as;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,11 +76,13 @@ impl<'source> Visit<'source> for Census {
 }
 
 pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
-    if !matches!(path.extension().and_then(OsStr::to_str), Some("js" | "jsx" | "mjs" | "cjs")) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source"));
-    }
+    let source_type = match path.extension().and_then(OsStr::to_str) {
+        Some("cjs") => SourceType::jsx().with_script(true),
+        Some("js" | "jsx" | "mjs") => SourceType::jsx().with_module(true),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source")),
+    };
     let allocator = Allocator::default();
-    let program = parse(&allocator, source, path)?;
+    let program = parse_as(&allocator, source, source_type)?;
     let mut census = Census::default();
     census.visit_program(&program);
     let mut arrows = Vec::new();

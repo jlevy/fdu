@@ -3,7 +3,7 @@ import test from "node:test";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { projectModuleArrows } from "./collect_javascript_module_arrow_oracle.mjs";
-import { compareProjections, compareSource, projectOxcModuleArrows } from "./compare_javascript_module_arrows.mjs";
+import { classifyNativeRun, compareProjections, compareSource, projectOxcModuleArrows } from "./compare_javascript_module_arrows.mjs";
 
 const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
 const oxc = await loadOxc(process.env.OXC_DIR);
@@ -85,6 +85,18 @@ test("refusal discards every fact and never accepts TypeScript or invalid bytes"
     assert.equal(reference.arrows, undefined);
     if (candidate) assert.equal(compareSource(ts, oxc, candidate, path, raw).status, "source_refused");
   }
+});
+
+test("refusal requires exit two and an empty native payload", () => {
+  const reference = { status: "source_refused" };
+  const run = (status, body) => classifyNativeRun({
+    status, stdout: Buffer.from(body), stderr: Buffer.alloc(0),
+  });
+  assert.equal(compareProjections(reference, reference, run(2, "")).status, "source_refused");
+  assert.equal(compareProjections(reference, reference, run(2, "{}")).status, "disagreement");
+  const forged = JSON.stringify({ status: "source_refused", arrows: [{ name: "fabricated" }] });
+  assert.equal(compareProjections(reference, reference, run(0, forged)).status, "disagreement");
+  assert.equal(compareProjections(reference, reference, JSON.parse(forged)).status, "disagreement");
 });
 
 test("comparison fails dropped, extra, reordered, wrong-span and wrong-census native facts", () => {
