@@ -247,4 +247,4 @@ impl<F: FnMut(Event)> ClassifierSink for EnvelopeSink<F> {
     }
 }
 
-mod tests;
+mod function_envelope_replay;
