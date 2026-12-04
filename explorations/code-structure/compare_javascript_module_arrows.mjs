@@ -21,6 +21,22 @@ export const cohorts = {
   node: { commit: "20da4aeadabc5b0a01e3fcf520f91df8285c68a2", pin: "bebfc2f2595cef0a410228d947b847726919d438fc8a9c35504fdc408fb60362", files: 3, arrows: 1, totalArrows: 51, directBindings: 4 },
 };
 
+const restrictedContext = { allowAwait: false, allowYield: false };
+const functionKinds = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+
+// ESTree represents method functions separately from their evaluated keys. Only
+// the body receives the function's async/generator permissions; defaults do not.
+function childContext(node, child, context) {
+  if (node.type === "StaticBlock" || (node.type === "PropertyDefinition" && child === node.value)) {
+    return restrictedContext;
+  }
+  if (functionKinds.has(node.type)) {
+    if (node.params.includes(child)) return restrictedContext;
+    if (child === node.body) return { allowAwait: node.async, allowYield: node.generator };
+  }
+  return context;
+}
+
 /** Keep parser options, whole-source admission and the accepted AST together. */
 export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
   if (!javascriptExtensions.has(extname(filename)) || !Buffer.isBuffer(raw) || !isUtf8(raw)) {
@@ -33,13 +49,21 @@ export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
   const kinds = new Set(["var", "let", "const"]);
   const moduleDeclarations = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration"]);
   const census = { arrows: 0, directIdentifierBindings: 0 };
-  const pending = [{ node: parsed.program, parent: null }];
+  const pending = [{ node: parsed.program, parent: null, context: { ...restrictedContext, allowAwait: !script } }];
   while (pending.length) {
-    const { node, parent } = pending.pop();
+    const { node, parent, context } = pending.pop();
     // Oxc 0.95 accepts some static imports in script grammar, even in nested blocks.
     // Check its ESTree placement independently; dynamic import is an expression.
     if (moduleDeclarations.has(node.type) && (script || parent?.type !== "Program")) {
       return { status: "source_refused", diagnostics: ["Module declaration outside module body"] };
+    }
+    const awaits = node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)
+      || (node.type === "VariableDeclaration" && node.kind === "await using");
+    if (awaits && !context.allowAwait) {
+      return { status: "source_refused", diagnostics: ["Await outside async context"] };
+    }
+    if (node.type === "YieldExpression" && !context.allowYield) {
+      return { status: "source_refused", diagnostics: ["Yield outside generator body"] };
     }
     if (node.type === "ArrowFunctionExpression") census.arrows++;
     if (node.type === "VariableDeclaration" && kinds.has(node.kind)) {
@@ -48,8 +72,12 @@ export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
     }
     for (const field of Object.values(node)) {
       if (Array.isArray(field)) {
-        for (const child of field) if (typeof child?.type === "string") pending.push({ node: child, parent: node });
-      } else if (typeof field?.type === "string") pending.push({ node: field, parent: node });
+        for (const child of field) if (typeof child?.type === "string") {
+          pending.push({ node: child, parent: node, context: childContext(node, child, context) });
+        }
+      } else if (typeof field?.type === "string") {
+        pending.push({ node: field, parent: node, context: childContext(node, field, context) });
+      }
     }
   }
   return { status: "admitted", source, parsed, arrowCensus: census };
