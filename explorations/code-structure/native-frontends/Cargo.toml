@@ -43,5 +43,10 @@ name = "rust-probe"
 path = "src/bin/rust.rs"
 required-features = ["rust"]
 
+[[bin]]
+name = "rust-use-probe"
+path = "src/bin/rust_use.rs"
+required-features = ["rust"]
+
 [profile.dev]
 debug = 0
