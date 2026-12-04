@@ -68,6 +68,31 @@ through EOF.
 - [Graph validation trials](code-structure-benchmark-pilots-2026-12-04/graph-validation-javascript-pilot.json)
 - [Installed FDU command trials](code-structure-benchmark-pilots-2026-12-04/fdu-0.7.0-ordinary-cli-pilot.json)
 
+## Paired Adapter Replays
+
+The checked-in drivers reran two alternating pairs on the same pinned file bytes after
+qualifying the preserved release-mode native probes from
+`186e846b4646e8840eeb4ae2503d3ce25e37bec9`. The holdout tests and every timed pass
+checked the complete ordered declaration or entity records.
+The arm64 Mac was uncontrolled.
+These samples exercise the repeatable adapters, with their stated timing boundaries.
+
+| Workload | Exact originals and records | Candidate median | Reference median |
+| --- | ---: | ---: | ---: |
+| [Python on FDU](code-structure-benchmark-pilots-2026-12-04/python-fdu-paired-preserved-328.json) | 181 files, 3,901 declarations | Ruff 82.5 ms | CPython 1,778.2 ms |
+| [Python on Metabrowser](code-structure-benchmark-pilots-2026-12-04/python-metabrowser-paired-preserved-328.json) | 269 files, 5,745 declarations | Ruff 111.3 ms | CPython 2,135.0 ms |
+| [JavaScript on Metabrowser](code-structure-benchmark-pilots-2026-12-04/preserved-328-javascript-entity-adapters.json) | 538 files, 14,916 entities | Oxc 274.7 ms | TypeScript 1,907.9 ms |
+| [TypeScript on tbd](code-structure-benchmark-pilots-2026-12-04/preserved-328-typescript-entity-adapters.json) | 391 files, 2,260 entities | Oxc 101.6 ms | TypeScript 388.1 ms |
+
+The Python pair includes worker startup and shutdown.
+The JavaScript and TypeScript pairs start with both adapters warm.
+Throughput comparisons across languages require matching those boundaries first.
+
+The exact hosted rerun of the Lean smoke after the manifest-write repair qualified all
+508 originals and 2,782 imports again.
+The two adapter medians were 96.0 ms and 758.6 ms for FDU and Lean.
+[Hosted Lean rerun](https://github.com/jlevy/fdu/actions/runs/47434138877)
+
 ## Installed FDU Command Baseline
 
 The installed FDU 0.7.0 command ran seven alternating pairs with the FDU cache off and

@@ -17,6 +17,11 @@ fdu_repo=$(git rev-parse --show-toplevel)
 cd "$fdu_repo"
 verified_test=${FDU_VERIFIED_SOURCE_TEST:-}
 qualification=${FDU_VERIFIED_QUALIFICATION_DIR:-}
+benchmark_rounds=${FDU_NATIVE_BENCHMARK_ROUNDS:-}
+if [[ -n "$benchmark_rounds" && ! "$benchmark_rounds" =~ ^[1-9][0-9]*$ ]]; then
+    echo "FDU_NATIVE_BENCHMARK_ROUNDS must be positive" >&2
+    exit 2
+fi
 if [[ -n "$verified_test" || -n "$qualification" ]]; then
     if [[ "$verified_test" != /* || ! -x "$verified_test" || "$qualification" != /* || ! -d "$qualification" ]]; then
         echo "Verified replay requires absolute FDU_VERIFIED_SOURCE_TEST and FDU_VERIFIED_QUALIFICATION_DIR paths" >&2
@@ -213,4 +218,36 @@ for projection in declarations imports attributes members signatures; do
     compare_python "$projection" metabrowser "$metabrowser_repo" "$metabrowser_commit" \
         "$metabrowser_python_inventory" src/metabrowser || status=$?
 done
+
+if [[ -n "$benchmark_rounds" && "$status" == 0 && -z "$verified_test" ]]; then
+    tools="$scripts/native-frontends"
+    benchmark_json() {
+        local destination=$1
+        shift
+        "$@" > "$destination.partial" && mv -- "$destination.partial" "$destination"
+    }
+    for language in javascript typescript; do
+        source="$work/$language"
+        receipt="$reports/$language.json"
+        benchmark_json "$reports/$language-parser-smoke.json" \
+            "$python312" -I -B "$tools/benchmark-corpus.py" \
+            --source "$source" --qualification "$receipt" \
+            --probe "$binaries/javascript-probe" --rounds "$benchmark_rounds"
+        benchmark_json "$reports/$language-entity-adapter-smoke.json" \
+            node "$tools/benchmark-js-ts-entity-adapters.mjs" --language "$language" \
+            --source "$source" --qualification "$receipt" \
+            --probe "$binaries/javascript-probe" \
+            --probe-sha256 "$(jq -er '.candidate.executableSha256' "$receipt")" \
+            --typescript "$references/typescript" --rounds "$benchmark_rounds"
+    done
+    benchmark_json "$reports/python-fdu-declaration-adapter-smoke.json" \
+        "$python312" -I -B "$tools/benchmark-python-declarations.py" \
+        --repo "$fdu_repo" --qualification "$reports/python-fdu-declarations.json" \
+        --candidate "$binaries/python-probe" --rounds "$benchmark_rounds"
+    benchmark_json "$reports/python-metabrowser-declaration-adapter-smoke.json" \
+        "$python312" -I -B "$tools/benchmark-python-declarations.py" \
+        --repo "$metabrowser_repo" --qualification "$reports/python-metabrowser-declarations.json" \
+        --candidate "$binaries/python-probe" --rounds "$benchmark_rounds"
+fi
+
 exit "$status"

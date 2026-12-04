@@ -134,6 +134,7 @@ jobs:
             node --experimental-vm-modules --experimental-import-meta-resolve \
               --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_python_declarations.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
@@ -160,6 +161,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
           UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+          FDU_NATIVE_BENCHMARK_ROUNDS: 2
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/fdu-native-frontend"
@@ -486,6 +488,12 @@ jobs:
             --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
             --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
             --output "$work/results/rust-use-candidate.json"
+          benchmark="$work/results/rust-function-adapter-smoke.json"
+          python3 -I -B explorations/code-structure/native-frontends/benchmark-rust-function-records.py \
+            --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \
+            --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
+            --eza-repo "$work/eza.git" --rounds 2 > "$benchmark.partial"
+          mv -- "$benchmark.partial" "$benchmark"
       - name: Compare pinned JSX, TSX, and authored enum sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -670,6 +678,23 @@ jobs:
               done
             fi
           done
+      - name: Record benchmark build provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/fdu-native-frontend/results"
+          measurements="$(sha256sum -- \
+            javascript-parser-smoke.json javascript-entity-adapter-smoke.json \
+            typescript-parser-smoke.json typescript-entity-adapter-smoke.json \
+            python-fdu-declaration-adapter-smoke.json python-metabrowser-declaration-adapter-smoke.json \
+            rust-function-adapter-smoke.json)"
+          jq -n --arg source "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
+            --arg rustc "$(rustc -Vv)" --arg measurements "$measurements" '
+              {schema:1, build_commit:$source, rustc:$rustc, profile:"release",
+               host_regime:"shared GitHub Actions runner; timing smoke only",
+               receipt_sha256:($measurements | split("\n") | map(split("  ") |
+                 {key:.[1], value:.[0]}) | from_entries)}
+            ' > native-benchmark-manifest.json
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

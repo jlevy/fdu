@@ -215,6 +215,8 @@ export async function benchmark(options) {
   assert.equal(sha256(readFileSync(probe)), options.probeSha256, "Native executable differs before replay");
   const qualificationBytes = readFileSync(options.qualification);
   const qualification = JSON.parse(qualificationBytes);
+  assert.equal(qualification.candidate?.executableSha256, options.probeSha256,
+    "Qualify the same native executable before benchmarking");
   const rows = inventory(root, qualification, options.language);
   const typescript = realpathSync(options.typescript);
   const packageBytes = readFileSync(join(typescript, "package.json"));
@@ -272,7 +274,7 @@ export async function benchmark(options) {
         typescriptPackageSha256: sha256(packageBytes), benchmarkSha256: sha256(readFileSync(fileURLToPath(import.meta.url))),
         oracleSha256: sha256(readFileSync(new URL("../collect_typescript_declaration_oracle.mjs", import.meta.url))) },
       qualificationSha256: sha256(qualificationBytes),
-      inventoryQualificationNativeSha256: qualification.candidate?.executableSha256 ?? null,
+      inventoryQualificationNativeSha256: qualification.candidate.executableSha256,
       orderedFactsSha256: warmupReference.sample.orderedFactsSha256,
       warmup: { typescript: warmupReference.sample, native: warmupNative.sample }, rounds,
       mediansWallNs: Object.fromEntries(["native", "typescript"].map((arm) => [arm, median(rounds.map(({ samples }) => samples[arm].wallNs))])),
