@@ -3,7 +3,8 @@
 // Emits one JSON report per file; exits 1 if any input fails the syntactic gate.
 // This freezes compare_js_ts_corpus.mjs's declaration denominator, not the wider
 // proposed graph: top-level named functions and directly initialized generic arrows.
-// The import projection is a separate API. Neither projection resolves symbols or modules.
+// The import and lexical entity projections are separate APIs. These projections
+// describe written syntax and lexical ownership, without resolving symbols or modules.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -155,6 +156,53 @@ export function projectImports(ts, filename, raw) {
     return { kind, start: byteStart, end: byteEnd, raw, specifier, statementTypeOnly };
   });
   return { status: "accepted", diagnostics: [], imports };
+}
+
+function namedEntityKind(ts, node) {
+  if (!node.name) return undefined;
+  if (ts.isFunctionDeclaration(node)) return "function";
+  if (ts.isClassDeclaration(node)) return "class";
+  if (ts.isInterfaceDeclaration(node)) return "interface";
+  if (ts.isTypeAliasDeclaration(node)) return "type_alias";
+  if (ts.isEnumDeclaration(node)) return "enum";
+  return undefined;
+}
+
+/** Project named lexical entities and the closest projected enclosing declaration. */
+export function projectEntities(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, entities: [] };
+
+  const occurrences = [];
+  const pending = [{ node: sourceFile, owner: null }];
+  while (pending.length) {
+    const { node, owner } = pending.pop();
+    const kind = namedEntityKind(ts, node);
+    let enclosing = owner;
+    if (kind) {
+      const { name } = node;
+      enclosing = { kind, name: name.text, start: name.getStart(sourceFile), end: name.end, owner };
+      occurrences.push(enclosing);
+    }
+    ts.forEachChild(node, (child) => { pending.push({ node: child, owner: enclosing }); });
+  }
+
+  occurrences.sort((left, right) => left.start - right.start);
+  let previousEnd = 0;
+  let previousByteEnd = 0;
+  for (const occurrence of occurrences) {
+    const { start, end } = occurrence;
+    assert.ok(start >= previousEnd, "Entity identifier ranges must be disjoint");
+    occurrence.byteStart = previousByteEnd + Buffer.byteLength(source.slice(previousEnd, start));
+    occurrence.byteEnd = occurrence.byteStart + Buffer.byteLength(source.slice(start, end));
+    previousEnd = end;
+    previousByteEnd = occurrence.byteEnd;
+  }
+  // A declaration in a decorator can precede its owner's identifier in source order.
+  const entities = occurrences.map(({ kind, name, byteStart, byteEnd, owner }) => ({
+    kind, name, start: byteStart, end: byteEnd, owner: owner?.byteStart ?? null,
+  }));
+  return { status: "accepted", diagnostics: [], entities };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

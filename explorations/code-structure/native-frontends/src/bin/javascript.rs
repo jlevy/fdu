@@ -11,8 +11,9 @@ use std::{
 };
 
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
-    BindingIdentifier, BindingPattern, Declaration, ExportAllDeclaration,
+    BindingIdentifier, BindingPattern, ClassType, Declaration, ExportAllDeclaration,
     ExportDefaultDeclarationKind, ExportFromDeclaration, Expression, Function, FunctionType,
     ImportDeclaration, ImportExpression, ImportOrExportKind, Program, Statement, StringLiteral,
     TemplateElement, VariableDeclaration,
@@ -92,6 +93,30 @@ struct Projection {
     declarations: Vec<DeclarationFact>,
     template_raw: Vec<TemplateRaw>,
     imports: Vec<ImportFact>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EntityKind {
+    Function,
+    Class,
+    Interface,
+    TypeAlias,
+    Enum,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct EntityFact {
+    kind: EntityKind,
+    name: String,
+    start: u32,
+    end: u32,
+    owner: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct EntityProjection {
+    entities: Vec<EntityFact>,
 }
 
 enum TopLevel<'ast, 'source> {
@@ -272,13 +297,67 @@ impl<'source> Visit<'source> for Occurrences {
     }
 }
 
-fn project(source: &str, path: &Path) -> io::Result<Projection> {
+fn named_entity<'source>(
+    kind: AstKind<'source>,
+) -> Option<(EntityKind, &'source BindingIdentifier<'source>)> {
+    match kind {
+        AstKind::Function(function)
+            if matches!(
+                function.r#type,
+                FunctionType::FunctionDeclaration | FunctionType::TSDeclareFunction
+            ) =>
+        {
+            Some((EntityKind::Function, function.id.as_ref()?))
+        }
+        AstKind::Class(class) if class.r#type == ClassType::ClassDeclaration => {
+            Some((EntityKind::Class, class.id.as_ref()?))
+        }
+        AstKind::TSInterfaceDeclaration(interface) => Some((EntityKind::Interface, &interface.id)),
+        AstKind::TSTypeAliasDeclaration(alias) => Some((EntityKind::TypeAlias, &alias.id)),
+        AstKind::TSEnumDeclaration(enumeration) => Some((EntityKind::Enum, &enumeration.id)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Entities {
+    owners: Vec<u32>,
+    facts: Vec<EntityFact>,
+}
+
+impl<'source> Visit<'source> for Entities {
+    fn enter_node(&mut self, node: AstKind<'source>) {
+        if let Some((kind, identifier)) = named_entity(node) {
+            let Span { start, end, .. } = identifier.span;
+            self.facts.push(EntityFact {
+                kind,
+                name: identifier.name.as_str().to_owned(),
+                start,
+                end,
+                owner: self.owners.last().copied(),
+            });
+            self.owners.push(start);
+        }
+    }
+
+    fn leave_node(&mut self, node: AstKind<'source>) {
+        if let Some((_, identifier)) = named_entity(node) {
+            let owner = self.owners.pop();
+            debug_assert_eq!(owner, Some(identifier.span.start));
+        }
+    }
+}
+
+fn parse<'source>(
+    allocator: &'source Allocator,
+    source: &'source str,
+    path: &Path,
+) -> io::Result<Program<'source>> {
     let source_type = SourceType::from_path(path)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let source_type =
         if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type };
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let parsed = Parser::new(allocator, source, source_type).parse();
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -286,9 +365,15 @@ fn project(source: &str, path: &Path) -> io::Result<Projection> {
         ));
     }
 
-    let declarations = declaration_facts(&parsed.program);
+    Ok(parsed.program)
+}
+
+fn project(source: &str, path: &Path) -> io::Result<Projection> {
+    let allocator = Allocator::default();
+    let program = parse(&allocator, source, path)?;
+    let declarations = declaration_facts(&program);
     let mut occurrences = Occurrences::default();
-    occurrences.visit_program(&parsed.program);
+    occurrences.visit_program(&program);
     occurrences.templates.sort_unstable_by_key(|fact| (fact.start, fact.end));
     let mut imports = occurrences
         .imports
@@ -299,28 +384,45 @@ fn project(source: &str, path: &Path) -> io::Result<Projection> {
     Ok(Projection { declarations, template_raw: occurrences.templates, imports })
 }
 
+fn project_entities(source: &str, path: &Path) -> io::Result<EntityProjection> {
+    let allocator = Allocator::default();
+    let program = parse(&allocator, source, path)?;
+    let mut visitor = Entities::default();
+    visitor.visit_program(&program);
+    visitor.facts.sort_unstable_by_key(|fact| fact.start);
+    Ok(EntityProjection { entities: visitor.facts })
+}
+
 fn run() -> io::Result<()> {
     let mut arguments = env::args_os().skip(1);
-    let (source_name, source) = match (arguments.next(), arguments.next(), arguments.next()) {
+    let first = arguments.next();
+    let entities = first.as_ref().is_some_and(|argument| argument == "--entities");
+    let first = if entities { arguments.next() } else { first };
+    let (source_name, source) = match (first, arguments.next(), arguments.next()) {
         (Some(mode), Some(source_name), None) if mode == "--stdin" => {
             let mut source = String::new();
             io::stdin().lock().read_to_string(&mut source)?;
             (source_name, source)
         }
-        (Some(path), None, None) if path != "--stdin" => {
+        (Some(path), None, None) if !entities && path != "--stdin" => {
             let source = fs::read_to_string(&path)?;
             (path, source)
         }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe --stdin SOURCE_NAME",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities] --stdin SOURCE_NAME",
             ));
         }
     };
-    let facts = project(&source, Path::new(&source_name))?;
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &facts).map_err(io::Error::other)?;
+    let path = Path::new(&source_name);
+    if entities {
+        serde_json::to_writer(&mut output, &project_entities(&source, path)?)
+    } else {
+        serde_json::to_writer(&mut output, &project(&source, path)?)
+    }
+    .map_err(io::Error::other)?;
     writeln!(output)
 }
 

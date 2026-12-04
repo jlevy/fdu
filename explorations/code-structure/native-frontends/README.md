@@ -8,13 +8,18 @@ FDU’s ordinary scan.
 | Probe | Candidate | Independent comparison |
 | --- | --- | --- |
 | Python declarations and written imports | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
+| Python written declaration attributes | Ruff parser 0.0.23 | CPython 3.12.13 AST and original bytes |
 | JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
+| JavaScript and TypeScript named lexical entities | Oxc 0.159.0 | TypeScript 5.9.3 |
 | JavaScript and TypeScript raw template spans | Oxc 0.159.0 | Oxc 0.95.0 corpus reference and hand-labelled Rust fixtures |
 
 The corpus drivers pass the same original bytes to the candidate and references.
 Each binary exits with status 2 without facts when it refuses a source input.
 Byte spans are half-open ranges in the original UTF-8 source.
 JavaScript accepts JSX for its registered extensions in this experiment.
+The `.cjs` profile parses a script, so Oxc rejects static module imports in `.cjs` even
+when TypeScript accepts their syntax.
+An admission difference fails strict replay.
 Python preserves source-spelled declarations and uses the CPython AST spelling for
 import aliases, while retaining the original byte ranges in both cases.
 
@@ -24,6 +29,24 @@ The JavaScript and TypeScript records include the raw quoted span, decoded speci
 statement-level type-only flag.
 Binding, target resolution and production graph composition have their own qualification
 work.
+
+The Python attribute projection associates each declaration with the written docstring
+slice, ordered decorator expression ranges, and ordered positional class base expression
+ranges. The raw docstring preserves escaping and adjacent literal spelling, so callers
+can recover authored text directly from the source bytes.
+
+The JavaScript and TypeScript entity projection covers named function and class
+declarations at any nesting depth, plus TypeScript interfaces, type aliases, and enums.
+Every occurrence carries the decoded name and its original identifier range.
+Its owner is the identifier start of the closest enclosing declaration in the syntax
+tree, or null.
+For example, a function inside a class decorator is contained by the class
+and may start before the class name.
+This relation describes syntax containment.
+Name lookup uses separate binding evidence.
+Each overload has a separate occurrence.
+Methods, anonymous declarations, and function and class expressions can enclose
+occurrences and do not introduce an owner.
 
 ## Replay the Pinned Corpora
 
@@ -49,7 +72,8 @@ PYTHON312=python3.12 bash "$tools/compare-corpora.sh" \
 
 Each driver checks the registered source inventory and writes a per-file receipt.
 An exact measured projection requires a complete match in every file.
-Scope and results remain separate for declarations, template spans and written imports.
+Scope and results remain separate for declarations, template spans, written imports,
+named lexical entities, and written declaration attributes.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

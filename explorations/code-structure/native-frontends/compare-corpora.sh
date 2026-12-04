@@ -38,7 +38,7 @@ compare_javascript() {
     local imports="$reports/$language-import-oracle.json"
     node "$scripts/collect_js_ts_import_oracle.mjs" "$oxc" "$root" "$language" "$imports" || return
     node "$scripts/compare_js_ts_corpus.mjs" "$oxc" "$binaries/javascript-probe" "$root" \
-        "$language" "$reports/$language.json" --native-probe --require-exact \
+        "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities \
         --typescript-oracle "$references/typescript" --imports-oracle "$imports" \
         --source-manifest-sha256 "$source_inventory"
 }
@@ -54,7 +54,7 @@ compare_python() {
 
 compare_javascript javascript "$js_inventory" || status=$?
 compare_javascript typescript "$ts_inventory" || status=$?
-for projection in declarations imports; do
+for projection in declarations imports attributes; do
     compare_python "$projection" fdu "$fdu_repo" "$fdu_commit" "$fdu_python_inventory" \
         crates/fdu-py/python/fdu explorations tests scripts || status=$?
     compare_python "$projection" metabrowser "$metabrowser_repo" "$metabrowser_commit" \

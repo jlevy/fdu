@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { loadTypeScript, projectDeclarations, projectImports } from "./collect_typescript_declaration_oracle.mjs";
+import {
+  loadTypeScript, projectDeclarations, projectEntities, projectImports,
+} from "./collect_typescript_declaration_oracle.mjs";
 
 const [packageDirectory, nativeProbe] = process.argv.slice(2);
 const ts = loadTypeScript(packageDirectory);
@@ -175,6 +177,52 @@ const expectedSurrogates = [
 assert.deepEqual(projectImports(ts, "imports.cjs", surrogateBytes), {
   status: "accepted", diagnostics: [], imports: expectedSurrogates,
 });
+
+const entityFixture = new URL("./native-frontends/fixtures/javascript-entities.ts", import.meta.url);
+const entitySource = readFileSync(entityFixture, "utf8").replace(/\r?\n/gu, "\r\n");
+const entityBytes = Buffer.from(entitySource);
+const entitySourceName = "held-out-entities.ts";
+const entities = [
+  ["function", "ambient"],
+  ["function", "overloaded"],
+  ["function", "overloaded", null, "overloaded", 1],
+  ["interface", "Shape"],
+  ["type_alias", "Alias"],
+  ["enum", "Choice"],
+  ["function", "outer"],
+  ["function", String.raw`\u0069nner`, "outer", "inner"],
+  ["class", "Local", "outer"],
+  ["function", "underMethod", "Local"],
+  ["function", "underFunctionExpression", "outer"],
+  ["function", "underClassExpression", "outer"],
+  ["function", "insideDecorator", "Decorated"],
+  ["class", "Decorated"],
+  ["function", "𐐀name", "Decorated"],
+  ["function", "underAnonymousDefault"],
+].map(([kind, spelling, owner = null, name = spelling, occurrence = 0]) => {
+  const { start, end } = fact(entitySource, spelling, { occurrence });
+  return { kind, name, start, end, owner: owner === null ? null : fact(entitySource, owner).start };
+});
+assert.deepEqual(projectEntities(ts, entitySourceName, entityBytes), {
+  status: "accepted", diagnostics: [], entities,
+});
+const namedDefault = "export default class Entry { run() { return <div>{() => { function child() {} }}</div>; } }";
+const defaultBytes = Buffer.from(namedDefault);
+const defaultEntities = [
+  { kind: "class", name: "Entry", start: 21, end: 26, owner: null },
+  { kind: "function", name: "child", start: 67, end: 72, owner: 21 },
+];
+assert.deepEqual(projectEntities(ts, "default.js", defaultBytes), {
+  status: "accepted", diagnostics: [], entities: defaultEntities,
+});
+
+const invalidEntityInputs = [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")];
+for (const invalid of invalidEntityInputs) {
+  const rejected = projectEntities(ts, entitySourceName, invalid);
+  assert.equal(rejected.status, "native_rejected");
+  assert.ok(rejected.diagnostics.length > 0);
+  assert.deepEqual(rejected.entities, []);
+}
 if (nativeProbe) {
   const native = spawnSync(nativeProbe, [fileURLToPath(surrogateFixture)], { encoding: "utf8" });
   assert.equal(native.error, undefined);
@@ -193,11 +241,31 @@ if (nativeProbe) {
   assert.equal(fromStdin.status, 0, fromStdin.stderr);
   assert.deepEqual(JSON.parse(fromStdin.stdout), projection);
 
-  for (const invalid of [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")]) {
-    const rejected = spawnSync(nativeProbe, stdinArgs, { input: invalid, encoding: "utf8" });
-    assert.equal(rejected.error, undefined);
-    assert.equal(rejected.status, 2, rejected.stderr);
-    assert.equal(rejected.stdout, "", "refusing a source must not emit a partial projection");
+  const entitiesArgs = ["--entities", "--stdin", entitySourceName];
+  const moduleInScript = Buffer.from('import value from "pkg"; function child() { return value; }');
+  assert.equal(projectEntities(ts, "script.cjs", moduleInScript).status, "accepted");
+  const refusedScript = spawnSync(nativeProbe, ["--entities", "--stdin", "script.cjs"], {
+    input: moduleInScript, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(refusedScript.error, undefined);
+  assert.equal(refusedScript.status, 2, refusedScript.stderr);
+  assert.equal(refusedScript.stdout, "");
+  for (const [filename, input, expectedEntities] of [
+    [entitySourceName, entityBytes, entities],
+    ["default.js", defaultBytes, defaultEntities],
+  ]) {
+    const native = spawnSync(nativeProbe, ["--entities", "--stdin", filename], { input, encoding: "utf8" });
+    assert.equal(native.error, undefined);
+    assert.equal(native.status, 0, native.stderr);
+    assert.deepEqual(JSON.parse(native.stdout), { entities: expectedEntities });
+  }
+  for (const args of [stdinArgs, entitiesArgs]) {
+    for (const invalid of invalidEntityInputs) {
+      const rejected = spawnSync(nativeProbe, args, { input: invalid, encoding: "utf8" });
+      assert.equal(rejected.error, undefined);
+      assert.equal(rejected.status, 2, rejected.stderr);
+      assert.equal(rejected.stdout, "", "refusing a source must not emit a partial projection");
+    }
   }
 }
 
@@ -214,4 +282,5 @@ assert.equal(report.projection, "js-ts-top-level-declarations-v1");
 assert.equal(report.bytes, Buffer.byteLength(source));
 assert.deepEqual(report.declarations, expected);
 assert.equal(Object.hasOwn(report, "imports"), false);
-console.log(`TypeScript 5.9.3 declaration oracle: ${checked} declaration controls, import controls, UTF-8/extension rejection, and CLI fixture passed.`);
+assert.equal(Object.hasOwn(report, "entities"), false);
+console.log(`TypeScript 5.9.3 oracle: ${checked} declaration controls, import and entity controls, UTF-8/extension rejection, and CLI fixture passed.`);

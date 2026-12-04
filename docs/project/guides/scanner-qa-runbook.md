@@ -87,6 +87,10 @@ The
 replays Python and JavaScript or TypeScript parser candidates on the same registered
 original files.
 Read those receipts separately from the streaming observer results below.
+Require complete per-file agreement for Python declaration attributes and nested
+JavaScript and TypeScript entities as well as declarations, imports and template spans.
+The probe fixtures cover syntax that the registered corpora may contain only sparsely,
+including JSX, escaped identifiers, and Python docstrings with concatenation and CRLF.
 
 Use the [extraction reference](scanner-extraction-reference.md) to identify the exact
 fields and relationships a check can grade.
