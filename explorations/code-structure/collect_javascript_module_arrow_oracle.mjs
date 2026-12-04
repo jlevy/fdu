@@ -31,8 +31,8 @@ function childContext(ts, node, child, context) {
   return context;
 }
 
-/** Refuse the whole source before projecting any record. Parentheses are not unwrapped. */
-export function projectModuleArrows(ts, filename, raw) {
+/** Validate once and retain the source, AST and traversal census for projections. */
+export function admitJavaScript(ts, filename, raw) {
   const refused = (diagnostics) => ({ status: "source_refused", diagnostics });
   if (!javascriptExtensions.has(extname(filename)) || !Buffer.isBuffer(raw) || !isUtf8(raw)) {
     return refused(["Expected original UTF-8 JavaScript bytes"]);
@@ -80,7 +80,14 @@ export function projectModuleArrows(ts, filename, raw) {
     ts.forEachChild(node, (child) => { pending.push({ node: child, context: childContext(ts, node, child, context) }); });
   }
   if (diagnostics.length) return refused(diagnostics);
+  return { status: "admitted", source, tree, arrowCensus: census };
+}
 
+/** Refuse the whole source before projecting any record. Parentheses are not unwrapped. */
+export function projectModuleArrows(ts, filename, raw) {
+  const admitted = admitJavaScript(ts, filename, raw);
+  if (admitted.status !== "admitted") return admitted;
+  const { source, tree, arrowCensus: census } = admitted;
   const offsets = new Map();
   const byte = (position) => {
     if (!offsets.has(position)) offsets.set(position, Buffer.byteLength(source.slice(0, position)));

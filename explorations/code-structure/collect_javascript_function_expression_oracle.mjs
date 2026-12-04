@@ -1,7 +1,7 @@
 // Written function expressions from TypeScript's AST; no binding resolution.
 import assert from "node:assert/strict";
 import { byteOffsets } from "./compare_javascript_commonjs_requires.mjs";
-import { projectModuleArrows } from "./collect_javascript_module_arrow_oracle.mjs";
+import { admitJavaScript } from "./collect_javascript_module_arrow_oracle.mjs";
 
 export function convertFunctionExpressionSpansToBytes(source, expressions) {
   const ranges = new Set();
@@ -14,14 +14,13 @@ export function convertFunctionExpressionSpansToBytes(source, expressions) {
 }
 
 export function projectFunctionExpressions(ts, filename, raw) {
-  const admitted = projectModuleArrows(ts, filename, raw);
-  if (admitted.status !== "projected") return admitted;
-  const source = raw.toString("utf8");
-  const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
+  const admitted = admitJavaScript(ts, filename, raw);
+  if (admitted.status !== "admitted") return admitted;
+  const { source, tree } = admitted;
   const span = (node) => [node.getStart(tree), node.end];
   const name = (node) => ({ name: node.text, span: span(node) });
   const expressions = [];
-  let excludedMethodFunctions = 0, arrows = 0;
+  let excludedMethodFunctions = 0;
   const pending = [{ node: tree, owner: null }];
   while (pending.length) {
     const { node, owner } = pending.pop();
@@ -29,7 +28,6 @@ export function projectFunctionExpressions(ts, filename, raw) {
     if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       enclosing = { kind: ts.isFunctionDeclaration(node) ? "function" : "class", ...name(node.name) };
     }
-    if (ts.isArrowFunction(node)) arrows++;
     if (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node)
       || ts.isSetAccessorDeclaration(node) || ts.isConstructorDeclaration(node)) excludedMethodFunctions++;
     if (ts.isFunctionExpression(node)) {
@@ -59,6 +57,6 @@ export function projectFunctionExpressions(ts, filename, raw) {
     asyncGenerator: expressions.filter((value) => value.async && value.generator).length,
     directIdentifierBindings: expressions.filter(({ binding }) => binding).length,
     withOwner: expressions.filter(({ owner }) => owner).length,
-    excludedMethodFunctions, arrows,
+    excludedMethodFunctions, arrows: admitted.arrowCensus.arrows,
   } };
 }
