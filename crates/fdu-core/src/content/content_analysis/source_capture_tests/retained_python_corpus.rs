@@ -230,7 +230,27 @@ fn write_import_modules(
             })?;
         let facts =
             retained.import_facts().ok_or_else(|| io::Error::other("import facts missing"))?;
-        let lookups = if request.projection != ModuleProjection::Bases {
+        let lookups = if request.projection == ModuleProjection::Bases {
+            let mut lookups = Vec::new();
+            for base in &facts.bases {
+                let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
+                    continue;
+                };
+                let requested_module = module.as_deref();
+                let choice =
+                    resolver.resolve(&candidate.relative_path, *level, requested_module)?;
+                lookups.push(ObservedImport {
+                    class_start: base.class_start,
+                    base_ordinal: base.base_ordinal,
+                    level: *level,
+                    requested_module,
+                    choice,
+                });
+            }
+            let count = lookups.len();
+            write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
+            count
+        } else {
             let dependencies = facts
                 .dependencies
                 .as_deref()
@@ -260,26 +280,6 @@ fn write_import_modules(
             } else {
                 write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
             }
-            count
-        } else {
-            let mut lookups = Vec::new();
-            for base in &facts.bases {
-                let ImportBaseBinding::Import { module, level, .. } = &base.binding else {
-                    continue;
-                };
-                let requested_module = module.as_deref();
-                let choice =
-                    resolver.resolve(&candidate.relative_path, *level, requested_module)?;
-                lookups.push(ObservedImport {
-                    class_start: base.class_start,
-                    base_ordinal: base.base_ordinal,
-                    level: *level,
-                    requested_module,
-                    choice,
-                });
-            }
-            let count = lookups.len();
-            write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
             count
         };
         lookup_count = lookup_count
