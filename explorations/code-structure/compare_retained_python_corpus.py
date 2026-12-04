@@ -10,11 +10,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from atomic_write import open_atomic
+from collect_python_module_class_links import class_links
 from compare_python_corpus import (
     entries,
     native,
@@ -22,6 +23,7 @@ from compare_python_corpus import (
     write_bytes_atomic,
     write_text_atomic,
 )
+from compare_python_imported_class_links import compiler_projection
 from compare_python_native_candidate import compare
 from qualify_retained_python_graph import qualify_graph
 from stage_verified_source_corpus import relative_path, validated_capture
@@ -47,6 +49,7 @@ COHORTS = {
 TEST = "content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus"
 PRODUCER = "ruff-python-parser-0.0.23/py312/declarations"
 GRAPH_PRODUCER = "ruff-python-parser-0.0.23/py312/class-graph"
+IMPORT_PRODUCER = "ruff-python-parser-0.0.23/py312/import-graph-facts"
 SUMMARY_FIELDS = frozenset(
     {
         "declarations",
@@ -117,24 +120,56 @@ def check_receipt(receipt, cohort):
         )
 
 
-def qualify_capture(capture, receipt, limits, binary):
+def qualify_import_facts(record, source, name, limit):
+    expected = compiler_projection(source, PurePosixPath(name))
+    classes = sorted(expected["classes"].items())
+    imported = record["import_facts"]
+    local = record["class_bases"]
+    if json.dumps(imported, sort_keys=True) != json.dumps(
+        {"classes": classes, "bases": expected["bases"]}, sort_keys=True
+    ):
+        raise ValueError(f"{name}: retained imported-base or direct class facts differ")
+    if json.dumps(local, sort_keys=True) != json.dumps(
+        class_links(source, name), sort_keys=True
+    ):
+        raise ValueError(f"{name}: retained same-file base facts differ")
+    totals = {
+        "class_base": len(local),
+        "import_base": len(expected["bases"]),
+        "class_export": len(classes),
+    }
+    if any(count > limit for count in totals.values()):
+        raise ValueError(f"{name}: retained relationship exceeds its fact limit")
+    imports = [base for base in expected["bases"] if base["outcome"] == "import"]
+    string_bytes = sum(
+        len(class_name.encode("utf-8")) for class_name, _ in classes
+    ) + sum(
+        len((base[field] or "").encode("utf-8"))
+        for base in imports
+        for field in ("binding", "member", "module")
+    )
+    return totals | {
+        "direct_imports": len(imports),
+        "normalized_utf8_bytes": string_bytes,
+    }
+
+
+def qualify_capture(capture, receipt, limits, binary, *, imports=False):
     prior = {row["path"]: row for row in receipt["files"]}
     rows = []
     path_bytes = 0
     previous = None
-    for record in validated_capture(capture, receipt, summary_fields=SUMMARY_FIELDS):
+    summary_fields = (
+        SUMMARY_FIELDS | {"relationship_row_bytes"} if imports else SUMMARY_FIELDS
+    )
+    fields = {"record", "file", "file_key", "status", "bytes", "source", "declarations"}
+    if imports:
+        fields |= {"class_bases", "import_facts"}
+    for record in validated_capture(capture, receipt, summary_fields=summary_fields):
         if record["record"] == "summary":
             summary = record
             break
-        if set(record) != {
-            "record",
-            "file",
-            "file_key",
-            "status",
-            "bytes",
-            "source",
-            "declarations",
-        }:
+        if set(record) != fields:
             raise ValueError("unexpected retained-source fields")
         name = record["file"]
         file_key = "f:r0:u:" + os.fsencode(Path(*relative_path(name).parts)).hex()
@@ -179,6 +214,10 @@ def qualify_capture(capture, receipt, limits, binary):
                 "status": "exact",
             }
         )
+        if imports:
+            rows[-1]["relationship_facts"] = qualify_import_facts(
+                record, source, name, limits["declarations"]
+            )
         path_bytes += 2 * len(name.encode("utf-8"))
     count = sum(row["retained_declarations"] for row in rows)
     # Charge the core's reported row size, source, and both stored path spellings.
@@ -196,11 +235,33 @@ def qualify_capture(capture, receipt, limits, binary):
         "row_bytes": summary["row_bytes"],
         "worker_starts": 1,
         "metrics_preserved": True,
-        "producer": PRODUCER,
+        "producer": IMPORT_PRODUCER if imports else PRODUCER,
         "version": 1,
         "options": 0,
         "limits": limits,
     }
+    if imports:
+        widths = summary["relationship_row_bytes"]
+        if (
+            not isinstance(widths, dict)
+            or set(widths)
+            != {
+                "class_base",
+                "class_export",
+                "import_base",
+            }
+            or any(type(width) is not int or width <= 0 for width in widths.values())
+        ):
+            raise ValueError("invalid retained relationship row sizes")
+        expected_summary["relationship_row_bytes"] = widths
+        expected_summary["retained_bytes"] += sum(
+            sum(
+                row["relationship_facts"][kind] * width
+                for kind, width in widths.items()
+            )
+            + row["relationship_facts"]["normalized_utf8_bytes"]
+            for row in rows
+        )
     if json.dumps(summary, sort_keys=True) != json.dumps(
         expected_summary, sort_keys=True
     ):
@@ -298,6 +359,7 @@ def main():
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--graph-output", type=Path)
+    parser.add_argument("--import-facts", action="store_true")
     args = parser.parse_args()
     if args.graph_output and args.graph_output.resolve() == args.output.resolve():
         parser.error("graph and receipt outputs must use different paths")
@@ -343,7 +405,34 @@ def main():
                 "retained class graph has no positively verified inheritance anchors"
             )
         result["class_graph"]["sha256"] = file_hash(graph)
-        for format_name in ("capture", "graph-jsonl"):
+        formats = ("capture", "graph-jsonl")
+        if args.import_facts:
+            formats += ("import-facts",)
+            imported = repeat_request(
+                args.reader, args.probe, root, work, limits, "import-facts"
+            )
+            with imported.open(encoding="utf-8", newline="") as stream:
+                qualified = qualify_capture(
+                    stream, receipt, limits, args.probe, imports=True
+                )
+            counts = {
+                kind: sum(row["relationship_facts"][kind] for row in qualified["files"])
+                for kind in (
+                    "class_base",
+                    "class_export",
+                    "import_base",
+                    "direct_imports",
+                )
+            }
+            if not counts["direct_imports"]:
+                raise ValueError("retained import comparison lacks positive witnesses")
+            result["import_facts"] = {
+                "deterministic": True,
+                "capture_sha256": file_hash(imported),
+                "counts": counts,
+                **qualified,
+            }
+        for format_name in formats:
             refused = work / f"refused-{format_name}.jsonl"
             failure = run_request(
                 args.reader,

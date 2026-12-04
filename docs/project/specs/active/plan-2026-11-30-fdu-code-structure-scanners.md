@@ -2056,6 +2056,30 @@ This work tracks same-file inheritance under `fdu-tagj`. Public export remains s
 to the graph acceptance gates.
 [Retained Python verification](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 
+#### Retained Python Imported Bases
+
+The import producer retains authored import witnesses and eligible direct class
+declarations from the same verified parse as declarations and bases.
+This allows the linker to reuse existing source facts.
+Tests compare normalized binding and module names, relative levels, original ranges and
+declared class anchors against CPython.
+Retained byte accounting covers the related rows and owned strings.
+This private handoff is tracked in `fdu-kd6y`.
+
+The cross-file link experiment takes one explicit relative import root in the same
+capture under `fdu-j2d2`. The lookup uses that root’s complete metadata so that a
+missing parser result for a package initializer cannot turn the sibling module into a
+target. Refused, capped, stale or unavailable source facts have their own outcome.
+A resolved edge requires an eligible class anchored by a report-joined file node under
+the same producer preparation.
+
+Keep re-exports and dynamic loaders outside the direct source claim.
+Before counting cross-file targets, qualify import cycles using bounded module
+dependencies, including imports in package initializers.
+An inheritance-only view cannot detect those cycles.
+The planned link describes an authored class identity.
+Runtime object identity and dynamic mutation have separate evidence requirements.
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree

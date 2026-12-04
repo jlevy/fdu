@@ -16,8 +16,8 @@ use serde_json::value::RawValue;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    PythonClassBase, PythonDeclaration, PythonDeclarationKind, PythonObservation,
-    PythonPreparation, PythonRefusal,
+    PythonClassBase, PythonClassFacts, PythonDeclaration, PythonDeclarationKind, PythonImportBase,
+    PythonImportFacts, PythonObservation, PythonPreparation, PythonRefusal,
 };
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentProvenance,
@@ -34,9 +34,26 @@ const MAX_ERROR_BYTES: usize = 1024;
 pub(super) const MAX_FACTS: usize = 32_768;
 const DEADLINE: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Copy)]
+pub(super) enum WorkerProjection {
+    Declarations,
+    ClassGraph,
+    ImportGraph,
+}
+
+impl WorkerProjection {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Declarations => "--worker",
+            Self::ClassGraph => "--class-graph-worker",
+            Self::ImportGraph => "--import-graph-worker",
+        }
+    }
+}
+
 pub(super) struct Worker {
     probe: PathBuf,
-    class_graph: bool,
+    projection: WorkerProjection,
     running: Option<Process>,
     next_id: u32,
     starts: usize,
@@ -50,9 +67,9 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(probe: &Path, class_graph: bool) -> io::Result<Self> {
+    fn spawn(probe: &Path, projection: WorkerProjection) -> io::Result<Self> {
         let child = Command::new(probe)
-            .arg(if class_graph { "--class-graph-worker" } else { "--worker" })
+            .arg(projection.argument())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -120,7 +137,13 @@ impl Worker {
                 "probe must be an executable file",
             ));
         }
-        Ok(Self { probe, class_graph: false, running: None, next_id: 1, starts: 0 })
+        Ok(Self {
+            probe,
+            projection: WorkerProjection::Declarations,
+            running: None,
+            next_id: 1,
+            starts: 0,
+        })
     }
 
     fn exchange(&mut self, frame: Vec<u8>, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -132,7 +155,7 @@ impl Worker {
         }
         let started = Instant::now();
         if self.running.is_none() {
-            self.running = Some(Process::spawn(&self.probe, self.class_graph)?);
+            self.running = Some(Process::spawn(&self.probe, self.projection)?);
             self.starts += 1;
         }
         let result = timeout
@@ -384,6 +407,30 @@ impl Projection for PythonGraphFacts {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PythonImportGraphFacts {
+    declarations: PythonFacts,
+    #[serde(deserialize_with = "bounded_rows")]
+    bases: Vec<PythonClassBase>,
+    imports: ImportProjection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportProjection {
+    #[serde(deserialize_with = "bounded_rows")]
+    classes: Vec<(Box<str>, u32)>,
+    #[serde(deserialize_with = "bounded_rows")]
+    bases: Vec<PythonImportBase>,
+}
+
+impl Projection for PythonImportGraphFacts {
+    fn validate(&self, source: &str) -> io::Result<()> {
+        self.declarations.validate(source)
+    }
+}
+
 impl Projection for PythonFacts {
     fn validate(&self, source: &str) -> io::Result<()> {
         let mut declarations = std::collections::BTreeMap::new();
@@ -564,9 +611,12 @@ pub(super) fn worker_from(variable: &str) -> io::Result<Worker> {
     Worker::new(Path::new(&probe))
 }
 
-pub(super) fn class_graph_worker_from(variable: &str) -> io::Result<Worker> {
+pub(super) fn retained_worker_from(
+    variable: &str,
+    projection: WorkerProjection,
+) -> io::Result<Worker> {
     let mut worker = worker_from(variable)?;
-    worker.class_graph = true;
+    worker.projection = projection;
     Ok(worker)
 }
 
@@ -588,23 +638,47 @@ pub(super) fn observe_retained_python(
             limit: REQUEST_BYTES,
             cancelled: None,
             parse: |bytes: &[u8]| {
-                let (facts, bases) = if worker.class_graph {
-                    let graph = worker
-                        .project::<PythonGraphFacts>("source.py", bytes)
-                        .map_err(|_| PythonRefusal::Producer)?;
-                    (graph.declarations, Some(graph.bases))
-                } else {
-                    let facts = worker
-                        .project::<PythonFacts>("source.py", bytes)
-                        .map_err(|_| PythonRefusal::Producer)?;
-                    (facts, None)
+                let (facts, class_facts) = match worker.projection {
+                    WorkerProjection::Declarations => {
+                        let facts = worker
+                            .project::<PythonFacts>("source.py", bytes)
+                            .map_err(|_| PythonRefusal::Producer)?;
+                        (facts, None)
+                    }
+                    WorkerProjection::ClassGraph => {
+                        let graph = worker
+                            .project::<PythonGraphFacts>("source.py", bytes)
+                            .map_err(|_| PythonRefusal::Producer)?;
+                        (
+                            graph.declarations,
+                            Some(PythonClassFacts {
+                                bases: graph.bases.into_boxed_slice(),
+                                imports: None,
+                            }),
+                        )
+                    }
+                    WorkerProjection::ImportGraph => {
+                        let graph = worker
+                            .project::<PythonImportGraphFacts>("source.py", bytes)
+                            .map_err(|_| PythonRefusal::Producer)?;
+                        (
+                            graph.declarations,
+                            Some(PythonClassFacts {
+                                bases: graph.bases.into_boxed_slice(),
+                                imports: Some(PythonImportFacts {
+                                    classes: graph.imports.classes.into_boxed_slice(),
+                                    bases: graph.imports.bases.into_boxed_slice(),
+                                }),
+                            }),
+                        )
+                    }
                 };
                 PythonObservation::capture_projection(
                     prepared.clone(),
                     candidate,
                     bytes,
                     facts.into_declarations(),
-                    bases,
+                    class_facts,
                 )
             },
             staged: &mut staged,
