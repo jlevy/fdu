@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys, projectMembers,
+  projectParameterProperties,
 } from "./collect_typescript_declaration_oracle.mjs";
 
 const [packageDirectory, nativeProbe] = process.argv.slice(2);
@@ -289,6 +290,57 @@ assert.equal(refusedKeys.status, "native_rejected");
 assert.ok(refusedKeys.diagnostics.length);
 assert.deepEqual(refusedKeys.computedMembers, []);
 
+const propertyFixture = new URL("./native-frontends/fixtures/typescript-parameter-properties.tsx", import.meta.url);
+const propertySource = readFileSync(propertyFixture, "utf8").replace(/\r?\n/gu, "\r\n");
+const propertyBytes = Buffer.from(propertySource);
+const propertySourceName = "held-out-parameter-properties.tsx";
+const originalSpan = (spelling, occurrence = 0) => {
+  if (spelling === null) return null;
+  const { start, end } = fact(propertySource, spelling, { occurrence });
+  return [start, end];
+};
+const parameterProperties = [
+  [String.raw`\u0069d`, "Holder", "public", true, true, false, "(string | number)", "(1 + 2)"],
+  ["tick", "Holder", null, false, true, false, null, "0x10", 1],
+  ["initialized", "Holder", "private", false, false, false, null, '{ emoji: "𐐀", render: <span /> }'],
+  ["inferred", "Holder", null, true, false, false, null, String.raw`/\[/u`],
+  ["view", "Holder", "protected", true, false, true, "JSX.Element", null],
+  ["nested", "Child", "private", true, false, false, "Map<string, string>", "new Map()"],
+  ["value", "WithOverloads", "public", false, false, false, "Promise<string>", null, 1, 1],
+].map(([name, owner, accessibility, readonly, override, optional, type, defaultValue, nameOccurrence = 0, typeOccurrence = 0]) => {
+  const [start, end] = originalSpan(name, nameOccurrence);
+  return {
+    kind: "parameter_property", name, start, end, owner: originalSpan(owner)[0],
+    accessibility, readonly, override, optional, typeSpan: originalSpan(type, typeOccurrence), defaultSpan: originalSpan(defaultValue),
+  };
+});
+assert.deepEqual(projectParameterProperties(ts, propertySourceName, propertyBytes), {
+  status: "accepted", diagnostics: [], parameterProperties,
+});
+
+const invalidProperties = [
+  [propertySourceName, Buffer.from([0xff])],
+  ["source.js", Buffer.from("class Plain { constructor(value) {} }")],
+  ...[
+    "constructor(public bad: string); constructor(bad: string) {}",
+    "static constructor(public notAProperty: string) {}",
+    "constructor(public { bad }: { bad: string }) {}",
+    "constructor(public ...bad: string[]) {}",
+    'constructor(public bad?: string = "bad") {}',
+    "constructor(public public duplicate: string) {}",
+    "constructor(readonly public misplacedAccess: string) {}",
+    "constructor(override protected misplacedOverride: string) {}",
+    "constructor(public readonly override misplacedReadonly: string) {}",
+    "constructor(readonly constructor: number) {}",
+  ].map((body) => [propertySourceName, Buffer.from(`class Valid { constructor(public first: number) {} } class Invalid { ${body} }`)]),
+];
+for (const [filename, input] of invalidProperties) {
+  const result = projectParameterProperties(ts, filename, input);
+  assert.equal(result.status, "native_rejected", input.toString());
+  assert.ok(result.diagnostics.length);
+  assert.deepEqual(result.parameterProperties, []);
+}
+
 const invalidEntityInputs = [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")];
 for (const invalid of invalidEntityInputs) {
   const rejected = projectEntities(ts, entitySourceName, invalid);
@@ -376,6 +428,20 @@ if (nativeProbe) {
   assert.equal(refusedExpressions.error, undefined);
   assert.equal(refusedExpressions.status, 2, refusedExpressions.stderr);
   assert.equal(refusedExpressions.stdout, "");
+  const parameters = spawnSync(nativeProbe, ["--parameter-properties", "--stdin", propertySourceName], {
+    input: propertyBytes, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(parameters.error, undefined);
+  assert.equal(parameters.status, 0, parameters.stderr);
+  assert.deepEqual(JSON.parse(parameters.stdout), { parameterProperties });
+  for (const [filename, input] of invalidProperties) {
+    const rejected = spawnSync(nativeProbe, ["--parameter-properties", "--stdin", filename], {
+      input, encoding: "utf8", timeout: 30_000,
+    });
+    assert.equal(rejected.error, undefined);
+    assert.equal(rejected.status, 2, `${input.toString()}\n${rejected.stderr}`);
+    assert.equal(rejected.stdout, "");
+  }
 }
 
 const cli = spawnSync(process.execPath, [
