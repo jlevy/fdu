@@ -216,6 +216,24 @@ Use the first full prototype template-raw run as its own baseline.
 The earlier whole-source template rows compare replacement delimiters and raw spans on
 the shared classifier and should keep their own comparison history.
 
+For a declaration cross-check, set `TYPESCRIPT_PACKAGE_DIR` to an existing TypeScript
+5.9.3 package installation.
+Run its fixture controls, then add `--typescript-oracle "$TYPESCRIPT_PACKAGE_DIR"` to
+both whole-corpus commands.
+
+```shell
+node explorations/code-structure/test_typescript_declaration_oracle.mjs "$TYPESCRIPT_PACKAGE_DIR"
+```
+
+The comparison preserves each frontend’s diagnostics and exits nonzero if either
+reference cannot supply the same top-level declaration facts on every original file.
+Both frontends report written names, ranges and overload grouping.
+Their language boundaries can differ, such as TypeScript accepting JSX in a `.js` file.
+Investigate those cases against the registered dialect and independent labels.
+The cross-check qualifies only the declared oracle projection.
+Scanner coverage, template spans, nested declarations and module targets still have
+separate checks.
+
 To establish the native module-occurrence denominator on the same archives, run the Oxc
 import oracle. It keeps the original quoted span and decoded specifier, and separates
 static imports, export-from statements, and string-literal dynamic imports.

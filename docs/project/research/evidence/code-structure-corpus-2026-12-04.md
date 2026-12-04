@@ -108,6 +108,25 @@ per file and facet. Its raw-template row is from the standalone prototype.
 The shared-classifier template comparison above also projects delimiter and replacement
 spans.
 
+### Independent JavaScript and TypeScript Declaration Check
+
+The TypeScript Compiler API 5.9.3 and Oxc 0.95.0 agreed on all 4,957 JavaScript and
+1,491 TypeScript declaration records across the same 929 original files.
+Both source manifests matched the earlier replays.
+There were no rejected files or differences in names, byte ranges, overload groups or
+roles. This projection covers top-level named functions and directly initialized generic
+arrows. The separate scanner comparison still found 3,723 missing JavaScript and 706
+missing TypeScript declarations.
+
+Fixture controls cover asynchronous and nested forms, escaped and non-BMP names,
+overload boundaries, and the JSX/TSX grammar decision.
+The two frontends can disagree on dialect admission.
+For example, TypeScript accepts JSX in a `.js` file where Oxc’s extension selection
+rejects it. The corpus result covers the frozen inputs and projection.
+Use independent labels and separate corpora to qualify more dialects, nested records,
+attributes and relationships.
+[Declaration cross-check procedure](../../guides/scanner-qa-runbook.md#javascript-and-typescript)
+
 ### Lean Import Headers
 
 Lean 4.36.0 parsed all 508 files under `Init/Data`, totaling 7,043,301 bytes, for import

@@ -1,5 +1,5 @@
 // Compare an extracted project tree with the standalone bounded fixture probe.
-// node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact]
+// node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact] [--typescript-oracle DIR]
 // The root must already contain only the intended scopes. Symlinks are skipped.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
@@ -8,17 +8,23 @@ import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
+import { loadTypeScript, projectDeclarations } from "./collect_typescript_declaration_oracle.mjs";
 
 const [packageDirectory, binary, corpusRoot, language, output, ...extraArguments] = process.argv.slice(2);
 const languages = new Map([
   ["javascript", new Set([".js", ".jsx", ".mjs", ".cjs"])],
   ["typescript", new Set([".ts", ".tsx", ".mts", ".cts"])],
 ]);
-const requireExact = extraArguments.length === 1 && extraArguments[0] === "--require-exact";
-assert.ok(packageDirectory && binary && corpusRoot && languages.has(language) && output &&
-  (extraArguments.length === 0 || requireExact),
-  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact]");
+assert.ok(packageDirectory && binary && corpusRoot && languages.has(language) && output,
+  "Usage: node compare_js_ts_corpus.mjs OXC_DIR PROBE CORPUS_ROOT javascript|typescript OUTPUT_JSON [--require-exact] [--typescript-oracle DIR]");
+const { values: options } = parseArgs({
+  args: extraArguments,
+  options: { "require-exact": { type: "boolean" }, "typescript-oracle": { type: "string" } },
+});
+const typescript = options["typescript-oracle"] === undefined
+  ? null : loadTypeScript(options["typescript-oracle"]);
 
 const pkg = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
 assert.equal(pkg.name, "oxc-parser");
@@ -183,6 +189,10 @@ const summary = {
   nativeAcceptedFiles: 0, nativeRejectedFiles: 0, projectionErrorFiles: 0,
   stopReasons: Object.create(null), declarations: factSummary(), templateRaw: factSummary(),
 };
+const crossCheck = typescript ? {
+  oracle: { name: "typescript", version: typescript.version, diagnostics: "syntactic" },
+  matchedFiles: 0, matchedDeclarations: 0, rejectedFiles: 0, differingFiles: 0,
+} : undefined;
 const cases = [];
 for (const path of files) {
   const source = relative(root, path).split(sep).join("/");
@@ -222,6 +232,22 @@ for (const path of files) {
     result.projectionError = String(error);
     continue;
   }
+  if (crossCheck) {
+    const second = projectDeclarations(typescript, source, raw);
+    if (second.status !== "accepted") {
+      crossCheck.rejectedFiles++;
+      result.declarationCrossCheck = second;
+    } else if (isDeepStrictEqual(wanted.declarations, second.declarations)) {
+      crossCheck.matchedFiles++;
+      crossCheck.matchedDeclarations += second.declarations.length;
+      result.declarationCrossCheck = { status: "matched", count: second.declarations.length };
+    } else {
+      crossCheck.differingFiles++;
+      result.declarationCrossCheck = {
+        status: "mismatch", oxc: wanted.declarations, typescript: second.declarations,
+      };
+    }
+  }
   for (const kind of ["declarations", "templateRaw"]) {
     result[kind] = difference(wanted[kind], observed[kind], observed.stop?.offset ?? bytes);
     accumulate(summary[kind], result[kind], observed.complete);
@@ -230,12 +256,19 @@ for (const path of files) {
 
 const report = {
   schema: 1, language, oracle: { name: pkg.name, version: pkg.version, astType: "ts" },
-  sourceManifestSha256: manifest.digest("hex"), summary, cases,
+  sourceManifestSha256: manifest.digest("hex"), summary, declarationCrossCheck: crossCheck, cases,
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(summary, null, 2));
+if (crossCheck) {
+  console.log(JSON.stringify({ declarationCrossCheck: crossCheck }, null, 2));
+  if (crossCheck.matchedFiles !== summary.files) {
+    console.error("Independent JavaScript or TypeScript declaration comparison differs or is incomplete");
+    process.exitCode = 1;
+  }
+}
 
-if (requireExact && [summary.declarations, summary.templateRaw].some(
+if (options["require-exact"] && [summary.declarations, summary.templateRaw].some(
   (facet) => facet.exactCompleteFiles !== summary.files,
 )) {
   console.error("JavaScript or TypeScript corpus projection differs or is incomplete");

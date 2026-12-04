@@ -169,6 +169,16 @@ All candidates face the same source-fact, throughput, portability and peak-memor
 Zed and Helix use tree-sitter queries to extract outlines per file, which illustrates
 how per-file caching can work with a parser backend too.
 
+The JavaScript and TypeScript prototype stops in common function forms, including
+top-level async functions, nested declarations, and function expressions.
+It can also lose the expression context needed to distinguish regular expressions from
+division. Evaluate an Oxc parser plus a thin projection in isolation before deciding
+whether to ship a parser.
+Check its declaration facts against the TypeScript Compiler API and hand-labelled
+dialect boundaries, then compare requested throughput and memory on the same files.
+The oracle comparison covers the existing top-level projection, so nested entities, JSX
+and TSX corpus coverage, and relationship facts have their own acceptance cells.
+
 The structure analyzer lives in `fdu-core`; the CLI and Python consume its records
 through the shared query and report APIs.
 Backend selection remains under `fdu-kako`.
