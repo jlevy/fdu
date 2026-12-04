@@ -176,6 +176,28 @@ test("decorators precede a declaration's own ambient context", () => {
   }
 });
 
+test("decorated declare classes follow the native export and enclosing scopes", () => {
+  const member = "interface I { good: Unknown }";
+  const body = "class C extends (() => { using resource = missing; return Base; })() {}";
+  for (const declaration of [
+    `@dec declare ${body}`, `@dec declare abstract ${body}`, `export @dec declare ${body}`,
+    `namespace N { @dec declare ${body} }`,
+  ]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+  for (const [filename, declaration] of [
+    ["ordinary.ts", `declare ${body}`], ["ordinary.ts", `@dec export declare ${body}`],
+    ["ordinary.ts", `declare namespace N { @dec class C extends (() => { using x = y; return Base; })() {} }`],
+    ["ambient.d.ts", `@dec declare ${body}`],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`${member} ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+  }
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",

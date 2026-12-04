@@ -244,7 +244,15 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const [node, enclosingAmbient] = pending.pop();
-    const ambient = enclosingAmbient || node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
+    const declared = node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
+    // Oxc's decorated-class path enters the declaration's ambient context only
+    // when the decorators come before `export`. Preserve its admission boundary.
+    const firstModifier = node.modifiers?.find(({ kind }) =>
+      kind === ts.SyntaxKind.Decorator || kind === ts.SyntaxKind.ExportKeyword);
+    const decoratedClass = ts.isClassDeclaration(node) && node.modifiers?.some(ts.isDecorator);
+    const entersAmbient = declared && (!decoratedClass || firstModifier.kind === ts.SyntaxKind.Decorator &&
+      node.modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword));
+    const ambient = enclosingAmbient || entersAmbient;
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient);
     if (grammarError) return reject(grammarError);
@@ -307,8 +315,12 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const [node, enclosingAmbient] = pending.pop();
-    const ambient = enclosingAmbient || node.declare === true;
+    const [node, enclosingAmbient, parent] = pending.pop();
+    const leadingDecorator = node.type === "ClassDeclaration" ? node.decorators?.[0] : undefined;
+    const decoratorsBeforeExport = parent?.type === "ExportNamedDeclaration" &&
+      leadingDecorator?.start < parent.start;
+    const entersAmbient = node.declare === true && (!leadingDecorator || decoratorsBeforeExport);
+    const ambient = enclosingAmbient || entersAmbient;
     const error = oxcNativeGrammar(node, source, ambient);
     if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
@@ -338,10 +350,10 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
       const value = node[key];
       if (Array.isArray(value)) {
         for (const child of value) if (child) {
-          pending.push([child, child.type === "Decorator" ? enclosingAmbient : ambient]);
+          pending.push([child, child.type === "Decorator" ? enclosingAmbient : ambient, node]);
         }
       } else if (value) {
-        pending.push([value, value.type === "Decorator" ? enclosingAmbient : ambient]);
+        pending.push([value, value.type === "Decorator" ? enclosingAmbient : ambient, node]);
       }
     }
   }
