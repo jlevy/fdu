@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 16
+version: 17
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,7 @@ parent_id: is-01m8x2g7xndnecanw9j1yazjq7
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-04T02:47:13.111Z
+updated_at: 2026-12-04T03:04:50.158Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -46,3 +46,5 @@ Final retry this session: four steady external preflight samples were 18.32%, 18
 Follow-up used the harness's own Mach CPU sampler rather than top. The first sets had samples above 25%, including 36.49% and 35.98%. The frozen timing cell did not start. This leaves the isolated timing protocol and its previously registered probes unchanged.
 
 The registry and scanner fixtures left enough room to try the unchanged held-out plan again after all local release builds finished. The harness admitted the cell initially. CPU occupancy exceeded 25% in two warmups and all four timed samples collected, so the run was stopped as invalid. Preserved the sample log and kept the original immutable probes. Interrupting the runner interrupted checkout restoration as well; both indices and worktrees matched their original destination trees exactly and were reattached cleanly without resets.
+
+After the parallel Python, Lean, Rust and JS/TS builds finished, a separate agent used the exact frozen harness sampler while only hosted CI and read-only reviews were active. Eight steady CPU busy readings were 37.26%, 26.68%, 22.80%, 25.15%, 20.38%, 20.93%, 25.90%, and 22.66%. Four exceeded the established 25% ceiling. No timed cell or checkout detachment was attempted. The registered binaries remain pinned.
