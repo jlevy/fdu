@@ -325,6 +325,14 @@ export function projectParameterProperties(ts, filename, raw) {
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
       const owner = ts.isClassDeclaration(node) ? node.name?.getStart(sourceFile) : undefined;
       for (const declaration of node.members) {
+        if (ts.isMethodDeclaration(declaration)) {
+          // The pinned checker reports TS2369 for these written modifiers on a method parameter.
+          const parameter = declaration.parameters.find((parameter) => ts.getModifiers(parameter)?.some(({ kind }) => (
+            accessKinds.has(kind) || kind === ts.SyntaxKind.ReadonlyKeyword || kind === ts.SyntaxKind.OverrideKeyword
+          )));
+          if (parameter) return rejected("Parameter property requires a constructor implementation", parameter);
+          continue;
+        }
         if (!ts.isConstructorDeclaration(declaration)) continue;
         // TypeScript's syntactic diagnostics defer this grammar to the checker.
         // Use only written syntax here and leave binder and type diagnostics separate.

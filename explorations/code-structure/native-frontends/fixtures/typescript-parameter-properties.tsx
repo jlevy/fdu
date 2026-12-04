@@ -19,6 +19,8 @@ class Holder extends Base {
     }
   }
   static ["constructor"](readonly = 0) {}
+  ["constructor"](@decorateParameter readonly: number) { return readonly; }
+  *read(override: number) { yield override; }
 }
 
 class WithOverloads {
