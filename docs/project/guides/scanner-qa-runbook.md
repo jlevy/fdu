@@ -290,6 +290,34 @@ These tests qualify module lookup in one registered source root.
 Imported member resolution, several source roots and compiled module precedence have
 separate acceptance.
 
+### Python Class-Base Binding Evidence
+
+Use the pinned CPython 3.12.13 compiler and disassembler to establish where it loads a
+written base name.
+A later local assignment produces a local load that checks whether the
+slot is initialized.
+An enclosing parameter uses a local slot, a nonlocal uses a closure cell, and a class
+body can consult its namespace.
+A PEP 695 declaration can load a type parameter in the compiler’s separate generic
+scope.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_binding_oracle.py
+```
+
+The corpus runner records original byte spans and the compiler’s code object, name and
+opcode for each simple base name.
+The three pinned packages contain 832 written bases across 377 files.
+The oracle finds 779 loads and keeps 53 compound expressions as a separate denominator.
+A compiler optimization may remove an unreachable load.
+Its absence is visible in the receipt and does not establish that a name is unbound.
+
+Use this evidence when checking that an extractor recognizes shadowing by local values
+before emitting graph targets.
+An opcode describes lookup behavior.
+The production resolver still needs to establish which modeled entity or import the name
+denotes.
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
