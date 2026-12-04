@@ -433,6 +433,28 @@ python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "
 
 The corpus runner also compares the original byte anchors of the admitted targets.
 
+#### Imported Class Links
+
+A simple base on a direct module class can link through one preceding, uniquely written
+`from` import to a direct class declaration in another pinned source file.
+The comparison preserves the base anchor, the imported item’s byte range and the target
+class keyword’s location.
+CPython’s `FileFinder` checks paths in a mirror of the verified source names.
+The candidate resolves paths from the admitted inventory and derives eligible
+declarations from Ruff’s parsed source.
+Neither side executes a module.
+
+The three pinned Python inventories compare 832 base outcomes and 1,460 eligible class
+declarations across 377 files.
+There are 36 cross-file links.
+Other outcomes cover absent modules and names, ambiguous writes, and bases outside the
+supported shape. A name supplied through a re-export, package loading, or a dynamically
+computed attribute needs its own qualification.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_imported_class_links.py "$python_probe"
+```
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
@@ -536,6 +558,8 @@ imported name token.
 
 TypeScript and Oxc independently project named top-level function, class, and variable
 identifiers, including same-file aliases in an export list.
+A binding with multiple authored module declarations has an explicit outcome, since
+there is no unique declaration range to link.
 A default expression and an anonymous default declaration receive their own outcomes.
 Namespace and empty imports, remote re-exports, star forwarding, and unavailable exports
 also have explicit outcomes.

@@ -2001,9 +2001,15 @@ Comparing the target keyword’s original byte offset catches links to the wrong
 declaration even when names match.
 The independent compiler symbol table accounts for explicit globals, including
 class-private names that refer to mangled module bindings.
-A dynamic write, imported member, or more involved base expression still needs a
-separate linking contract.
 [Same-file class-link QA](../../guides/scanner-qa-runbook.md#same-file-class-links)
+
+A preceding direct `from` import adds a separate source-only path from a simple base to
+another file’s unique direct class declaration.
+The comparison combines original import anchors, a bounded source inventory and matching
+class offsets. CPython’s file finder independently supplies the module path.
+A re-export, dynamic attribute, namespace loader, or more involved base expression needs
+further linking evidence.
+[Imported class-link QA](../../guides/scanner-qa-runbook.md#imported-class-links)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
 isolated compiler binding receipt on every authored alias RHS reference.

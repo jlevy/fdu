@@ -545,6 +545,46 @@ impl<'ast> Visitor<'ast> for ExplicitGlobals<'ast> {
     }
 }
 
+struct ModuleBindings<'ast> {
+    writes: BTreeMap<&'ast str, usize>,
+    globals: ExplicitGlobals<'ast>,
+    wildcard_import: bool,
+    classes: BTreeMap<&'ast str, u32>,
+    direct_owners: BTreeSet<u32>,
+}
+
+impl<'ast> ModuleBindings<'ast> {
+    fn collect(body: &'ast [Stmt], tokens: &Tokens) -> Result<Self, &'static str> {
+        let mut names = Names { module_writes: Some(BTreeMap::new()), ..Names::default() };
+        names.visit_body(body);
+        let writes = names.module_writes.expect("module write collection enabled");
+        let mut globals = ExplicitGlobals::default();
+        globals.visit_body(body);
+        let mut classes = BTreeMap::new();
+        let mut direct_owners = BTreeSet::new();
+        for statement in body {
+            let Stmt::ClassDef(class) = statement else { continue };
+            let start = class_keyword(tokens, &class.name)
+                .ok_or("no class keyword before the declaration name")?;
+            if class.type_params.is_none() {
+                direct_owners.insert(start);
+            }
+            if writes.get(class.name.as_str()) == Some(&1) {
+                classes.insert(class.name.as_str(), start);
+            }
+        }
+        Ok(Self { writes, globals, wildcard_import: names.wildcard_import, classes, direct_owners })
+    }
+
+    fn opaque(&self, name: &str) -> bool {
+        self.wildcard_import || self.globals.names.contains(name)
+    }
+
+    fn multiple_writes(&self, name: &str) -> bool {
+        self.writes.get(name).is_some_and(|&count| count > 1)
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum ModuleClassLink {
@@ -569,36 +609,20 @@ pub(super) fn module_class_links(
     body: &[Stmt],
     tokens: &Tokens,
 ) -> Result<Vec<ModuleBase>, &'static str> {
-    let mut bindings = Names { module_writes: Some(BTreeMap::new()), ..Names::default() };
-    bindings.visit_body(body);
-    let writes = bindings.module_writes.expect("module write collection enabled");
-    let mut globals = ExplicitGlobals::default();
-    globals.visit_body(body);
-    let mut targets = BTreeMap::new();
-    let mut direct_owners = BTreeSet::new();
-    for statement in body {
-        let Stmt::ClassDef(class) = statement else { continue };
-        let start = class_keyword(tokens, &class.name)
-            .ok_or("no class keyword before the declaration name")?;
-        if class.type_params.is_none() {
-            direct_owners.insert(start);
-        }
-        if writes.get(class.name.as_str()) == Some(&1) {
-            targets.insert(class.name.as_str(), start);
-        }
-    }
-
+    let bindings = ModuleBindings::collect(body, tokens)?;
     Ok(collect_base_lookups(source, body, tokens, true)?
         .into_iter()
         .map(|base| {
             let owner = base.class_start.expect("class anchors requested");
             let link = match base.reference.name.as_deref() {
-                Some(name) if direct_owners.contains(&owner) => {
-                    if bindings.wildcard_import || globals.names.contains(name) {
+                Some(name) if bindings.direct_owners.contains(&owner) => {
+                    if bindings.opaque(name) {
                         ModuleClassLink::OpaqueModuleBinding
-                    } else if writes.get(name).is_some_and(|&count| count > 1) {
+                    } else if bindings.multiple_writes(name) {
                         ModuleClassLink::MultipleWrites
-                    } else if let Some(&start) = targets.get(name).filter(|&&start| start < owner) {
+                    } else if let Some(&start) =
+                        bindings.classes.get(name).filter(|&&start| start < owner)
+                    {
                         ModuleClassLink::AuthoredClass { target_class_start: start }
                     } else {
                         ModuleClassLink::NoPriorClass
@@ -614,4 +638,102 @@ pub(super) fn module_class_links(
             }
         })
         .collect())
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum ModuleImportLink {
+    OutsideScope,
+    OpaqueModuleBinding,
+    MultipleWrites,
+    NoPriorImport,
+    Import {
+        binding: String,
+        member: String,
+        module: Option<String>,
+        level: u32,
+        import_span: (u32, u32),
+    },
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct ImportBase {
+    class_start: u32,
+    base_ordinal: usize,
+    span: (u32, u32),
+    #[serde(flatten)]
+    link: ModuleImportLink,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct ImportedClassEvidence {
+    classes: BTreeMap<String, u32>,
+    bases: Vec<ImportBase>,
+}
+
+pub(super) fn imported_class_links(
+    source: &str,
+    body: &[Stmt],
+    tokens: &Tokens,
+) -> Result<ImportedClassEvidence, &'static str> {
+    let bindings = ModuleBindings::collect(body, tokens)?;
+    let mut imports = BTreeMap::new();
+    for statement in body {
+        let Stmt::ImportFrom(declaration) = statement else { continue };
+        if declaration.level == 0
+            && declaration.module.as_ref().is_some_and(|name| name.as_str() == "__future__")
+        {
+            continue;
+        }
+        for alias in &declaration.names {
+            if alias.name.as_str() != "*" {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                imports.insert(name, (declaration, alias));
+            }
+        }
+    }
+    let bases = collect_base_lookups(source, body, tokens, true)?
+        .into_iter()
+        .map(|base| {
+            let owner = base.class_start.expect("class anchors requested");
+            let link = match base.reference.name.as_deref() {
+                Some(name) if bindings.direct_owners.contains(&owner) => {
+                    if bindings.opaque(name) {
+                        ModuleImportLink::OpaqueModuleBinding
+                    } else if bindings.multiple_writes(name) {
+                        ModuleImportLink::MultipleWrites
+                    } else if let Some((declaration, alias)) = imports.get(name)
+                        && alias.start().to_u32() < owner
+                    {
+                        ModuleImportLink::Import {
+                            binding: name.to_owned(),
+                            member: alias.name.as_str().to_owned(),
+                            module: declaration
+                                .module
+                                .as_ref()
+                                .map(|name| name.as_str().to_owned()),
+                            level: declaration.level,
+                            import_span: (alias.start().to_u32(), alias.end().to_u32()),
+                        }
+                    } else {
+                        ModuleImportLink::NoPriorImport
+                    }
+                }
+                _ => ModuleImportLink::OutsideScope,
+            };
+            ImportBase {
+                class_start: owner,
+                base_ordinal: base.base_ordinal,
+                span: base.span,
+                link,
+            }
+        })
+        .collect();
+    let classes = bindings
+        .classes
+        .iter()
+        .filter(|(name, _)| !bindings.opaque(name))
+        .map(|(&name, &start)| (name.to_owned(), start))
+        .collect();
+    Ok(ImportedClassEvidence { classes, bases })
 }

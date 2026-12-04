@@ -344,6 +344,27 @@ class InconclusiveCellRecordingTests(unittest.TestCase):
         self.assertIn("decision: accepted", text)
         self.assertIn("invalid_samples: 0", text)
 
+    def test_a_fully_invalid_cell_records_a_block_without_a_headline(self) -> None:
+        run = self._run_with_invalid(control=12, candidate=12)
+        statistics = run["statistics"]["cold-scan-index"]
+        for variant in statistics["variants"].values():
+            variant["metrics"]["wall_ns"] = None
+        statistics["comparisons"]["candidate_vs_control"]["metrics"]["wall_ns"] = None
+
+        code, stderr, written = self._record(run, "blocked")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(written), 1)
+        text = written[0].read_text(encoding="utf-8")
+        self.assertIn("change_pct: null", text)
+        self.assertIn("invalid_samples: 24", text)
+        self.assertIn("metrics: {}", text)
+
+        code, stderr, written = self._record(run, "accepted")
+        self.assertEqual(code, 2)
+        self.assertIn("--decision accepted refused", stderr)
+        self.assertIn("24 invalid timed samples", stderr)
+        self.assertEqual(written, [])
+
     def test_the_model_refuses_an_accept_whose_primary_job_had_invalid_samples(self) -> None:
         payload = experiment_model.from_run(
             self._run_with_invalid(candidate=3),

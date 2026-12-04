@@ -58,6 +58,7 @@ enum Projection {
     TypeParameters,
     BaseLookups,
     ModuleClassLinks,
+    ImportedClassLinks,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -71,6 +72,7 @@ enum Records<'source> {
     TypeParameters(Vec<TypeParameterRecord<'source>>),
     BaseLookups(Vec<class_base_scope::BaseLookup<'source>>),
     ModuleClassLinks(Vec<class_base_scope::ModuleBase>),
+    ImportedClassLinks(class_base_scope::ImportedClassEvidence),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -605,6 +607,15 @@ fn project<'source>(
                     .map(Records::ModuleClassLinks)
                     .map_err(str::to_owned);
             }
+            Projection::ImportedClassLinks => {
+                return class_base_scope::imported_class_links(
+                    source,
+                    &module.body,
+                    parsed.tokens(),
+                )
+                .map(Records::ImportedClassLinks)
+                .map_err(str::to_owned);
+            }
         },
         error: None,
     };
@@ -617,7 +628,7 @@ fn project<'source>(
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
-        Records::BaseLookups(_) | Records::ModuleClassLinks(_) => {
+        Records::BaseLookups(_) | Records::ModuleClassLinks(_) | Records::ImportedClassLinks(_) => {
             unreachable!("base scopes have their own collector")
         }
         Records::Signatures(records) => records.sort_unstable_by_key(|record| record.0),
@@ -778,6 +789,9 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--module-class-links" => {
             (Projection::ModuleClassLinks, path)
         }
+        (Some(flag), Some(path), None) if flag == "--imported-class-links" => {
+            (Projection::ImportedClassLinks, path)
+        }
         (Some(path), None, None)
             if path != "--imports"
                 && path != "--attributes"
@@ -785,13 +799,14 @@ fn main() -> ExitCode {
                 && path != "--signatures"
                 && path != "--type-parameters"
                 && path != "--base-lookups"
-                && path != "--module-class-links" =>
+                && path != "--module-class-links"
+                && path != "--imported-class-links" =>
         {
             (Projection::Declarations, path)
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups | --module-class-links] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!("       python-probe --worker");

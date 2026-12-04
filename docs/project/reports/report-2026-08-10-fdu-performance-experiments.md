@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 92 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 94 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -304,6 +304,8 @@ dead end.
 | 231 | [H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line](#exp-231--h201-239s-gate-at-2547851d-code-sloc-6-more-cpu-than-the-base-a-per-byte-stateclone-the-split-left-out-of-line) | H201 | `code-sloc` | +6.0% | ↩︎ superseded |
 | 232 | [H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2%](#exp-232--h202-matching-the-scan-state-in-place-instead-of-cloning-it-per-byte-cut-code-sloc-cpu-72) | H202 | `code-sloc` | -7.2% | ✅ accepted |
 | 233 | [H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive](#exp-233--h201-239s-gate-at-a36ccf9a-code-sloc-level-with-the-base-and-code-off-timing-inconclusive) | H201 | `code-sloc` | +0.4% | ❌ rejected |
+| 234 | [macOS empty token sink comparison invalidated by reference fingerprint drift](#exp-234--macos-empty-token-sink-comparison-invalidated-by-reference-fingerprint-drift) | — | `default-tree-first` | — | ⛔ blocked |
+| 235 | [macOS empty token sink timing inconclusive on the re-registered tree](#exp-235--macos-empty-token-sink-timing-inconclusive-on-the-re-registered-tree) | — | `default-tree-first` | -0.5% | ⛔ blocked |
 
 ## The experiments
 
@@ -7370,6 +7372,66 @@ on #239), and the rerun of the three code-off jobs on cpu and wall is open as fd
 Full record:
 [`exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md`](../experiments/exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md)
 
+### exp-234 — macOS empty token sink comparison invalidated by reference fingerprint drift
+
+⛔ blocked · 2026-12-04 · no hypothesis id
+
+Control: 6973c3e4 exact parent, release probe SHA-256
+27b8d9bbe0f1463d2414a03797725b5f22d9896ea35c02ec366c913d439f9221
+
+Candidate: 6de5a87e isolated empty token sink, release probe SHA-256
+a773297352de9d465affe62140c3a4f3edc4b25d26a62b33fc54e060ed25d789
+
+**280 samples rejected by the independent oracle.
+Those jobs prove nothing.**
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Blocked:** All 280 timed samples disagree with the registered metadata fingerprint.
+The source payload still matches the Git archive.
+Some observations also exceeded the predeclared quiet-host budget.
+
+Full record:
+[`exp-234-macos-empty-token-sink-comparison-invalidated-by-reference-f.md`](../experiments/exp-234-macos-empty-token-sink-comparison-invalidated-by-reference-f.md)
+
+### exp-235 — macOS empty token sink timing inconclusive on the re-registered tree
+
+⛔ blocked · 2026-12-04 · no hypothesis id
+
+Control: 6973c3e4 exact parent, release probe SHA-256
+27b8d9bbe0f1463d2414a03797725b5f22d9896ea35c02ec366c913d439f9221
+
+Candidate: 6de5a87e isolated empty token sink, release probe SHA-256
+a773297352de9d465affe62140c3a4f3edc4b25d26a62b33fc54e060ed25d789
+
+**`default-tree-first`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 10.2 | 10.2 | -0.49% (n.s.) | [-2.37%, +1.83%] |
+| component (ms) | 5.4 | 5.4 | -1.03% (n.s.) | [-4.22%, +4.10%] |
+| cpu (ms) | 32.0 | 31.8 | +0.05% (n.s.) | [-4.10%, +2.58%] |
+| user (ms) | 3.7 | 3.7 | +1.13% (n.s.) | [-1.18%, +2.08%] |
+| system (ms) | 28.2 | 28.0 | +0.12% (n.s.) | [-4.74%, +2.80%] |
+| peak rss (MiB) | 4.5 | 4.6 | +0.69% (regression) | [+0.34%, +0.87%] |
+
+Other jobs, wall time: `all-units-cache-hit` +1.3% (n.s.), `code-sloc` -2.0% (n.s.),
+`code-sloc-cache-hit` +1.5% (n.s.), `default-tree` +3.7% (n.s.), `markdown-prose` -0.4%
+(n.s.), `text-prose` -0.9% (n.s.).
+
+**81 samples rejected by the independent oracle.
+Those jobs prove nothing.**
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Blocked:** The newly registered metadata fingerprint stayed exact, while 81 of 280
+timed samples exceeded the 25% quiet-host CPU budget.
+Every job lost samples.
+Timing from the remaining results does not decide noninferiority.
+
+Full record:
+[`exp-235-macos-empty-token-sink-timing-inconclusive-on-the-re-registe.md`](../experiments/exp-235-macos-empty-token-sink-timing-inconclusive-on-the-re-registe.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7785,6 +7847,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 056 | Bound adaptive scan diagnostics overhead | `cold-scan-index` | 1,856.4 | 1,850.2 | -0.5% | ✅ accepted |
+
+### fdu-6973c3e4 (1,533 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 235 | macOS empty token sink timing inconclusive on the re-registered tree | `default-tree-first` | 10.2 | 10.2 | -0.5% | ⛔ blocked |
 
 ### fdu-content-selfhost-20260813 (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
