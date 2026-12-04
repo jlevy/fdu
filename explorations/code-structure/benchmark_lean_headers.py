@@ -112,7 +112,7 @@ def benchmark(lean, scanner, fdu_commit, work, rounds):
             if single_schedule:
                 options["FDU_LEAN_BENCHMARK_SINGLE_SCHEDULE"] = "1"
             result = subprocess.run(
-                [scanner, "--ignored", "--exact", SCANNER_TEST, "--nocapture"],
+                [scanner, "--ignored", "--exact", SCANNER_TEST, "--nocapture", "--test-threads=1"],
                 env=options,
                 check=True,
                 timeout=60,
