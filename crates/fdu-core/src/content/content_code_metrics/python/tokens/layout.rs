@@ -24,6 +24,13 @@ struct Columns {
     unexpanded: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Join {
+    None,
+    Ending,
+    NextLine,
+}
+
 pub(super) struct Layout {
     indents: Vec<Columns>,
     groups: Vec<u8>,
@@ -32,8 +39,7 @@ pub(super) struct Layout {
     line_start: usize,
     active: bool,
     comment: bool,
-    explicit_join: bool,
-    awaiting_joined_line: bool,
+    join: Join,
     mode: Option<NewlineMode>,
     // CRLF's LF can arrive in the next input chunk.
     pending_cr: Option<(LayoutKind, Range<usize>)>,
@@ -49,8 +55,7 @@ impl Layout {
             line_start: 0,
             active: false,
             comment: false,
-            explicit_join: false,
-            awaiting_joined_line: false,
+            join: Join::None,
             mode: None,
             pending_cr: None,
         }
@@ -86,7 +91,7 @@ impl Layout {
         offset: usize,
         output: &mut impl for<'a> FnMut(Token<'a>),
     ) -> Result<(), usize> {
-        self.awaiting_joined_line = false;
+        self.join = Join::None;
         if self.active {
             return Ok(());
         }
@@ -122,11 +127,11 @@ impl Layout {
         output: &mut impl for<'a> FnMut(Token<'a>),
     ) -> Result<(), usize> {
         if matches!(kind, Kind::Continuation) {
-            self.explicit_join = true;
+            self.join = Join::Ending;
             return Ok(());
         }
         if context == Context::Replacement {
-            self.awaiting_joined_line = false;
+            self.join = Join::None;
         } else {
             self.begin(offset, output)?;
         }
@@ -139,9 +144,7 @@ impl Layout {
                 b"[" => self.groups.push(b']'),
                 b"{" => self.groups.push(b'}'),
                 [close @ (b')' | b']' | b'}')] => {
-                    if self.groups.pop() != Some(*close) {
-                        return Err(offset);
-                    }
+                    self.groups.pop().filter(|expected| expected == close).ok_or(offset)?;
                 }
                 _ => {}
             }
@@ -181,8 +184,8 @@ impl Layout {
         };
         let columns = std::mem::take(&mut self.columns);
         self.comment = false;
-        self.awaiting_joined_line = std::mem::take(&mut self.explicit_join);
-        if self.awaiting_joined_line {
+        if self.join == Join::Ending {
+            self.join = Join::NextLine;
             // CPython uses the first nonzero column before a leading join
             // for both indentation comparisons, while the emitted span
             // still belongs to the physical line containing the first token.
@@ -191,6 +194,7 @@ impl Layout {
             }
             return;
         }
+        self.join = Join::None;
         self.joined_indent = None;
         let kind = match mode {
             NewlineMode::Code if self.groups.is_empty() && self.active => {
@@ -219,7 +223,7 @@ impl Layout {
         output: &mut impl for<'a> FnMut(Token<'a>),
     ) -> Result<(), usize> {
         self.flush_cr(output);
-        if !self.groups.is_empty() || (self.awaiting_joined_line && offset == self.line_start) {
+        if !self.groups.is_empty() || (self.join == Join::NextLine && offset == self.line_start) {
             return Err(offset);
         }
         if self.active {
