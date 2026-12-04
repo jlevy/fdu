@@ -15,7 +15,7 @@ use ruff_python_ast::statement_visitor::StatementVisitor;
 use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_ast::{
     Alias, Decorator, Expr, Identifier, Mod, Parameter, PySourceType, PythonVersion, Stmt,
-    StmtFunctionDef,
+    StmtFunctionDef, TypeParam, TypeParams,
 };
 use ruff_python_parser::{ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -33,6 +33,17 @@ type AttributeRecord<'source> =
 type MemberRecord<'source> = (&'static str, &'source str, u32, u32, u32, bool);
 type ParameterRecord<'source> = (&'static str, &'source str, Span, Option<Span>, Option<Span>);
 type SignatureRecord<'source> = (u32, Vec<ParameterRecord<'source>>, Option<Span>);
+type TypeParameterRecord<'source> = (
+    &'static str,
+    u32,
+    usize,
+    &'static str,
+    &'source str,
+    Span,
+    Option<Span>,
+    Option<Span>,
+    Vec<Span>,
+);
 
 #[derive(Clone, Copy)]
 enum Projection {
@@ -41,6 +52,7 @@ enum Projection {
     Attributes,
     Members,
     Signatures,
+    TypeParameters,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -51,6 +63,7 @@ enum Records<'source> {
     Attributes(Vec<AttributeRecord<'source>>),
     Members(Vec<MemberRecord<'source>>),
     Signatures(Vec<SignatureRecord<'source>>),
+    TypeParameters(Vec<TypeParameterRecord<'source>>),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -145,6 +158,54 @@ fn signature_record<'source>(
         record("variadic_keyword", parameter, None)?;
     }
     Ok((owner, records, function.returns.as_deref().map(span).transpose()?))
+}
+
+fn type_parameter_records<'source>(
+    source: &'source str,
+    owner_kind: &'static str,
+    owner: u32,
+    parameters: Option<&TypeParams>,
+    records: &mut Vec<TypeParameterRecord<'source>>,
+) -> Result<(), &'static str> {
+    for (index, parameter) in parameters.into_iter().flatten().enumerate() {
+        let (kind, name, bound, default) = match parameter {
+            TypeParam::TypeVar(node) => {
+                ("type_var", &node.name, node.bound.as_deref(), node.default.as_deref())
+            }
+            TypeParam::TypeVarTuple(node) => {
+                ("type_var_tuple", &node.name, None, node.default.as_deref())
+            }
+            TypeParam::ParamSpec(node) => ("param_spec", &node.name, None, node.default.as_deref()),
+        };
+        if default.is_some() {
+            return Err("type parameter defaults require Python 3.13");
+        }
+        let (bound_span, constraints_span, constraints) = match bound {
+            Some(bound @ Expr::Tuple(tuple)) => (
+                None,
+                Some(expression_span(source, bound)?),
+                tuple
+                    .elts
+                    .iter()
+                    .map(|element| expression_span(source, element))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(bound) => (Some(expression_span(source, bound)?), None, Vec::new()),
+            None => (None, None, Vec::new()),
+        };
+        records.push((
+            owner_kind,
+            owner,
+            index,
+            kind,
+            written(source, name.range)?,
+            (name.range.start().to_u32(), name.range.end().to_u32()),
+            bound_span,
+            constraints_span,
+            constraints,
+        ));
+    }
+    Ok(())
 }
 
 struct Collector<'source, 'parsed> {
@@ -367,6 +428,32 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
         if self.error.is_some() {
             return;
         }
+        if let (Stmt::TypeAlias(alias), Records::TypeParameters(records)) =
+            (stmt, &mut self.records)
+        {
+            // A type alias has no decorator prefix; its AST starts at the soft keyword.
+            let start = alias.range.start();
+            let index = self.tokens.partition_point(|token| token.start() < start);
+            // Indent/dedent tokens can share the keyword's original offset.
+            if !self.tokens[index..]
+                .iter()
+                .take_while(|token| token.start() == start)
+                .any(|token| token.kind() == TokenKind::Type)
+            {
+                self.error = Some("type alias has no defining keyword");
+                return;
+            }
+            if let Err(error) = type_parameter_records(
+                self.source,
+                "type_alias",
+                start.to_u32(),
+                alias.type_params.as_deref(),
+                records,
+            ) {
+                self.error = Some(error);
+            }
+            return;
+        }
         let (kind, identifier, body, decorators, bases): (_, _, _, _, &[Expr]) = match stmt {
             Stmt::ClassDef(node) => (
                 "class",
@@ -402,6 +489,19 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
                 return;
             }
         };
+        if let Records::TypeParameters(records) = &mut self.records {
+            let parameters = match stmt {
+                Stmt::ClassDef(node) => node.type_params.as_deref(),
+                Stmt::FunctionDef(node) => node.type_params.as_deref(),
+                _ => unreachable!("only declarations reach this branch"),
+            };
+            if let Err(error) =
+                type_parameter_records(self.source, kind, prefix.0.to_u32(), parameters, records)
+            {
+                self.error = Some(error);
+                return;
+            }
+        }
         if matches!(self.records, Records::Declarations(_)) {
             match self.declaration_record(kind, identifier.range, stmt.range(), body, prefix) {
                 Ok(record) => {
@@ -487,6 +587,7 @@ fn project<'source>(
             Projection::Attributes => Records::Attributes(Vec::new()),
             Projection::Members => Records::Members(Vec::new()),
             Projection::Signatures => Records::Signatures(Vec::new()),
+            Projection::TypeParameters => Records::TypeParameters(Vec::new()),
         },
         error: None,
     };
@@ -500,6 +601,9 @@ fn project<'source>(
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Signatures(records) => records.sort_unstable_by_key(|record| record.0),
+        Records::TypeParameters(records) => {
+            records.sort_unstable_by_key(|record| (record.1, record.2))
+        }
     }
     Ok(collector.records)
 }
@@ -645,17 +749,21 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
         (Some(flag), Some(path), None) if flag == "--members" => (Projection::Members, path),
         (Some(flag), Some(path), None) if flag == "--signatures" => (Projection::Signatures, path),
+        (Some(flag), Some(path), None) if flag == "--type-parameters" => {
+            (Projection::TypeParameters, path)
+        }
         (Some(path), None, None)
             if path != "--imports"
                 && path != "--attributes"
                 && path != "--members"
-                && path != "--signatures" =>
+                && path != "--signatures"
+                && path != "--type-parameters" =>
         {
             (Projection::Declarations, path)
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members | --signatures] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!("       python-probe --worker");
