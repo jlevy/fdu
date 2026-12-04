@@ -51,6 +51,22 @@ def annotation_bindings():
     class ParameterAnnotation(ParameterName): pass
     class ReturnAnnotation(ReturnName): pass
     def nested(value: (ParameterName := int)) -> (ReturnName := int): pass
+def class_explicitly_uses_global(Base):
+    class Holder:
+        global Base
+        class GenericUnderGlobal[T](Base): pass
+        class GenericHasOwn[Base](Base): pass
+def class_masks_closure(Base, Annotated):
+    class Holder:
+        Base = object
+        Annotated: object
+        class GenericUnderClassLocal[T](Base): pass
+        class GenericUnderAnnotation[T](Annotated): pass
+def class_explicitly_uses_nonlocal(Base):
+    class Holder:
+        nonlocal Base
+        Base = object
+        class GenericUnderNonlocal[T](Base): pass
 """
 
 EXTRA_EXPECTED = {
@@ -70,6 +86,11 @@ EXTRA_EXPECTED = {
     "ComprehensionTarget": "global_lookup",
     "ParameterAnnotation": "local_slot",
     "ReturnAnnotation": "local_slot",
+    "GenericUnderGlobal": "global_lookup",
+    "GenericHasOwn": "local_slot",
+    "GenericUnderClassLocal": "namespace_or_global",
+    "GenericUnderAnnotation": "namespace_or_global",
+    "GenericUnderNonlocal": "namespace_or_cell",
 }
 
 

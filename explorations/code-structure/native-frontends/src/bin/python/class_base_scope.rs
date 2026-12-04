@@ -240,7 +240,17 @@ fn lookup(scopes: &[Scope<'_>], name: &str) -> &'static str {
         if scope.contains(&scope.names.locals, &mangle(scope.private, name)) {
             return "local_slot";
         }
-        if outer.last().is_some_and(|parent| parent.kind == ScopeKind::Class) {
+        if let Some(parent) = outer.last().filter(|parent| parent.kind == ScopeKind::Class) {
+            if parent.contains(&parent.names.globals, name) {
+                return "global_lookup";
+            }
+            // A class-local binding masks an outer function's cell in a child
+            // annotation scope, while an explicit nonlocal follows that cell.
+            if parent.contains(&parent.names.locals, name)
+                && !parent.contains(&parent.names.nonlocals, name)
+            {
+                return "namespace_or_global";
+            }
             return if enclosed(outer, name) { "namespace_or_cell" } else { "namespace_or_global" };
         }
         return if enclosed(outer, name) { "enclosing_slot" } else { "global_lookup" };
