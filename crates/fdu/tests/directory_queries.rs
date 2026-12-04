@@ -1,12 +1,14 @@
 //! CLI projection, filtering, diagnostics, and compatibility on a real filesystem.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
 
 fn run(root: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fdu"))
-        .args(["--cache", "off", "--color", "never", "--size", "apparent"])
+        .args(["--cache", "off", "--color", "never", "--size", "apparent", "--time", "modified"])
         .args(arguments)
         .arg(root)
         .output()
@@ -26,10 +28,14 @@ fn body(output: Output) -> String {
 #[test]
 fn adaptive_tree_keeps_significant_leaves_while_flat_formats_remain_complete() {
     let root = tempfile::tempdir().expect("fixture");
+    // Keep the rendered age in a day bucket throughout the separate CLI calls.
+    let modified = SystemTime::now() + Duration::from_secs(10 * 86_400 + 43_200);
     for number in 0..16 {
         let directory = root.path().join(format!("build-{number:02}"));
         fs::create_dir(&directory).expect("directory");
-        fs::write(directory.join("payload"), vec![b'x'; number + 1]).expect("payload");
+        let mut file = fs::File::create(directory.join("payload")).expect("payload");
+        file.write_all(&vec![b'x'; number + 1]).expect("write payload");
+        file.set_modified(modified).expect("set payload modification time");
     }
     let default = body(run(root.path(), &[]));
     for arguments in [
