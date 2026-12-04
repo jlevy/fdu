@@ -271,6 +271,10 @@ function compare(cohort, work) {
     assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
       typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root, arrows,
     ], work), `${cohort.name}: module-arrow zero witness or excluded binding census differs`);
+    assert.ok(replayNode("compare_javascript_class_expressions.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-class-expressions.json`),
+    ], work), `${cohort.name}: authored class-expression occurrences differ`);
     const demo = {
       path: "demo/mobx.jsx", bytes: 1373,
       gitBlobSha1: "035717ebe7888eddc15e1f3ac6328811a053c3c0",
