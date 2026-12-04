@@ -12,6 +12,25 @@ function declarationKind(ts, list) {
   return "var";
 }
 
+const nonFunctionContext = { inFunction: false, allowAwait: false, allowYield: false };
+
+// TypeScript's syntactic diagnostics omit these contextual grammar restrictions.
+// A method's computed name is evaluated in the outer context; its parameters and
+// body are separate contexts. Class field initializers and static blocks reset it.
+function childContext(ts, node, child, context) {
+  if (ts.isClassStaticBlockDeclaration(node)
+    || (ts.isPropertyDeclaration(node) && child === node.initializer)) return nonFunctionContext;
+  if (ts.isFunctionLike(node)) {
+    if (ts.isParameter(child)) return nonFunctionContext;
+    if (child === node.body) return {
+      inFunction: true,
+      allowAwait: ts.getModifiers(node)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword) ?? false,
+      allowYield: !!node.asteriskToken,
+    };
+  }
+  return context;
+}
+
 /** Refuse the whole source before projecting any record. Parentheses are not unwrapped. */
 export function projectModuleArrows(ts, filename, raw) {
   const refused = (diagnostics) => ({ status: "source_refused", diagnostics });
@@ -35,14 +54,20 @@ export function projectModuleArrows(ts, filename, raw) {
   const diagnostics = program.getSyntacticDiagnostics(tree).map(({ code }) => code);
   const script = extname(filename) === ".cjs";
   const census = { arrows: 0, directIdentifierBindings: 0 };
-  const pending = [{ node: tree, inFunction: false }];
+  const pending = [{ node: tree, context: { ...nonFunctionContext, allowAwait: !script } }];
   while (pending.length) {
-    const { node, inFunction } = pending.pop();
-    if (ts.isReturnStatement(node) && !inFunction) diagnostics.push("return_outside_function");
-    if (script && (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isExportAssignment(node)
-      || ts.getModifiers(node)?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)
-      || (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword))) {
-      diagnostics.push("module_syntax_in_script");
+    const { node, context } = pending.pop();
+    if (ts.isReturnStatement(node) && !context.inFunction) diagnostics.push("return_outside_function");
+    const awaits = ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)
+      || (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing);
+    if (awaits && !context.allowAwait) diagnostics.push("await_outside_async_context");
+    if (ts.isYieldExpression(node) && !context.allowYield) diagnostics.push("yield_outside_generator");
+    const exported = ts.getModifiers(node)?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword) ?? false;
+    const moduleDeclaration = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isExportAssignment(node) || exported;
+    if (moduleDeclaration && (script || !ts.isSourceFile(node.parent))) diagnostics.push("module_declaration_outside_module_body");
+    if (script && ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) diagnostics.push("import_meta_in_script");
+    if (exported && ts.isVariableStatement(node) && (node.declarationList.flags & ts.NodeFlags.Using)) {
+      diagnostics.push("exported_using_declaration");
     }
     if (ts.isArrowFunction(node)) {
       census.arrows++;
@@ -52,8 +77,7 @@ export function projectModuleArrows(ts, filename, raw) {
         census.directIdentifierBindings++;
       }
     }
-    const nestedFunction = ts.isClassStaticBlockDeclaration(node) ? false : inFunction || ts.isFunctionLike(node);
-    ts.forEachChild(node, (child) => { pending.push({ node: child, inFunction: nestedFunction }); });
+    ts.forEachChild(node, (child) => { pending.push({ node: child, context: childContext(ts, node, child, context) }); });
   }
   if (diagnostics.length) return refused(diagnostics);
 

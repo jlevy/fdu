@@ -69,6 +69,64 @@ test("script dialect permits direct statements but not module syntax or wrappers
   }
 });
 
+test("context grammar refuses await, yield and module declarations before emitting facts", () => {
+  const cases = [
+    ["script.cjs", "await 1; const f = () => 1;"],
+    ["script.cjs", "for await (const a of xs) {} const f = () => 1;"],
+    ["script.cjs", 'import value from "pkg"; const f = () => 1;'],
+    ["script.cjs", '{ import value from "pkg"; } const f = () => 1;'],
+    ["scope.js", '{ import value from "pkg"; } const f = () => 1;'],
+    ["scope.js", "const f = () => await 1;"],
+    ["scope.jsx", "const f = () => <div>{await 1}</div>;"],
+    ["scope.js", "const f = () => { for await (const a of xs) {} };"],
+    ["scope.js", "async function outer() { const f = () => await 1; }"],
+    ["scope.js", "async function outer() { function inner() { await 1; } }"],
+    ["scope.js", "const f = () => yield 1;"],
+    ["scope.js", "function* outer() { const f = () => yield 1; }"],
+    ["scope.js", "class C { field = await 1; } const f = () => 1;"],
+    ["scope.js", "async function outer() { class C { field = await 1; } }"],
+    ["scope.js", "export using f = () => 1;"],
+    ["scope.js", "export await using f = () => 1;"],
+  ];
+  for (const [path, source] of cases) {
+    const raw = Buffer.from(source);
+    assert.equal(projectModuleArrows(ts, path, raw).status, "source_refused", `TS: ${source}`);
+    assert.equal(projectOxcModuleArrows(oxc, path, raw).status, "source_refused", `Oxc: ${source}`);
+    assert.equal(compareSource(ts, oxc, candidate, path, raw).status, "source_refused", source);
+  }
+});
+
+test("async and generator contexts reset at bodies without rejecting evaluated class keys", () => {
+  const cases = [
+    ["scope.js", "await 1; for await (const value of xs) {} const f = () => 1;"],
+    ["scope.js", "const f = async () => { await 1; for await (const value of xs) {} };"],
+    ["scope.jsx", "const f = async () => <div>{await value}</div>;"],
+    ["script.cjs", "const f = async () => { await 1; for await (const value of xs) {} };"],
+    ["script.cjs", 'const f = () => import("./lazy.js");'],
+    ["script.cjs", "const await = 1, yield = 2; const f = () => await + yield;"],
+    ["scope.js", "function* outer() { yield 1; const nested = function* () { yield 2; }; } const f = () => 1;"],
+    ["scope.js", "async function outer() { class C { [await key]() {} [await key] = 1; field = async () => await 2; } } const f = () => 1;"],
+    ["scope.js", "function* outer() { class C { [yield key]() {} [yield key] = 1; } } const f = () => 1;"],
+    ["scope.js", "class C { static { const nested = async () => await 1; } } const f = () => 1;"],
+  ];
+  for (const [path, source] of cases) assert.equal(check(path, Buffer.from(source)).arrows.length, 1, source);
+});
+
+test("adjacent early-error gaps stay visible as disagreements between the pinned references", () => {
+  // Oxc 0.95's fast parser omits these restrictions. Do not turn the TS rejection
+  // into a shared refusal or silently omit such a file from a corpus denominator.
+  for (const source of [
+    "async function outer() { class C { static { await 1; } } }",
+    "const f = async (value = await 1) => value;",
+    "function* generator(value = yield 1) {} const f = () => 1;",
+  ]) {
+    const raw = Buffer.from(source);
+    assert.equal(projectModuleArrows(ts, "gap.js", raw).status, "source_refused", source);
+    assert.equal(projectOxcModuleArrows(oxc, "gap.js", raw).status, "projected", source);
+    assert.equal(compareSource(ts, oxc, candidate, "gap.js", raw).status, "disagreement", source);
+  }
+});
+
 test("refusal discards every fact and never accepts TypeScript or invalid bytes", () => {
   for (const [path, raw] of [
     ["bad.js", Buffer.from("const good = () => 1; const = ;")],

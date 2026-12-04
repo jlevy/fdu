@@ -26,15 +26,22 @@ export function projectOxcModuleArrows(oxc, filename, raw) {
     return { status: "source_refused", diagnostics: ["Expected original UTF-8 JavaScript bytes"] };
   }
   const source = raw.toString("utf8");
-  const parsed = oxc.parseSync(filename, source, { lang: "jsx", sourceType: extname(filename) === ".cjs" ? "script" : "module" });
+  const script = extname(filename) === ".cjs";
+  const parsed = oxc.parseSync(filename, source, { lang: "jsx", sourceType: script ? "script" : "module" });
   if (parsed.errors.length) return { status: "source_refused", diagnostics: parsed.errors };
   const byte = (position) => Buffer.byteLength(source.slice(0, position));
   const span = (node) => [byte(node.start), byte(node.end)];
   const kinds = new Set(["var", "let", "const"]);
+  const moduleDeclarations = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration"]);
   const census = { arrows: 0, directIdentifierBindings: 0 };
-  const pending = [parsed.program];
+  const pending = [{ node: parsed.program, parent: null }];
   while (pending.length) {
-    const node = pending.pop();
+    const { node, parent } = pending.pop();
+    // Oxc 0.95 accepts some static imports in script grammar, even in nested blocks.
+    // Check its ESTree placement independently; dynamic import is an expression.
+    if (moduleDeclarations.has(node.type) && (script || parent?.type !== "Program")) {
+      return { status: "source_refused", diagnostics: ["Module declaration outside module body"] };
+    }
     if (node.type === "ArrowFunctionExpression") census.arrows++;
     if (node.type === "VariableDeclaration" && kinds.has(node.kind)) {
       census.directIdentifierBindings += node.declarations.filter(({ id, init }) =>
@@ -42,8 +49,8 @@ export function projectOxcModuleArrows(oxc, filename, raw) {
     }
     for (const field of Object.values(node)) {
       if (Array.isArray(field)) {
-        for (const child of field) if (typeof child?.type === "string") pending.push(child);
-      } else if (typeof field?.type === "string") pending.push(field);
+        for (const child of field) if (typeof child?.type === "string") pending.push({ node: child, parent: node });
+      } else if (typeof field?.type === "string") pending.push({ node: field, parent: node });
     }
   }
   const arrows = [];
@@ -131,6 +138,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
     nativeExecutableSha256: candidate ? createHash("sha256").update(readFileSync(candidate)).digest("hex") : null,
     scope: {
       grammar: ".js/.mjs/.jsx modules and .cjs scripts; JSX enabled; no CommonJS wrapper",
+      diagnostics: "parser diagnostics plus scoped await, yield, using and module-placement checks; general early-error equivalence is unqualified",
       admission: "immediate identifier and arrow initializer children of a direct source variable statement, optionally named-exported",
       parentheses: "initializer wrappers excluded; expression-body parentheses retained",
       jsx: "labelled positive controls; pinned Preact originals have zero module-binding witnesses",
