@@ -114,12 +114,17 @@ function typeScriptParameterOrder(node) {
 
 // The compiler can expose an empty declaration list or a missing initializer
 // only to its checker. Recognize these grammar errors without resolving names.
-function typeScriptVariableGrammar(ts, node) {
+function typeScriptVariableGrammar(ts, sourceFile, node) {
   const forEach = ts.isForInStatement(node) || ts.isForOfStatement(node);
   const list = ts.isVariableStatement(node) ? node.declarationList
     : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
   if (!list || !ts.isVariableDeclarationList(list)) return null;
-  if (!list.declarations.length) return "A variable declaration list cannot be empty";
+  if (!list.declarations.length) {
+    // A classic for initializer can use the contextual identifier `let`.
+    // The TypeScript tree represents that spelling as an empty declaration list.
+    if (ts.isForStatement(node) && list.getText(sourceFile) === "let") return null;
+    return "A variable declaration list cannot be empty";
+  }
   if (forEach || (list.flags & ts.NodeFlags.Ambient)) return null;
   const requiresInitializer = list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using);
   for (const declaration of list.declarations) {
@@ -215,7 +220,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   while (pending.length) {
     const node = pending.pop();
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
-      typeScriptVariableGrammar(ts, node);
+      typeScriptVariableGrammar(ts, sourceFile, node);
     if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");

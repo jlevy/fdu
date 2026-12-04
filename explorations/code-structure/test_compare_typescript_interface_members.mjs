@@ -101,6 +101,7 @@ test("malformed surrounding declarations refuse the complete interface projectio
     "async function f() { await using resource; }",
     "function nested() { const value; }", "for (const value; ; ) {}",
     "for (let [value]; ; ) {}", "namespace Local { const value; }",
+    "for (const; ; ) {}", "for (var; ; ) {}",
   ]) {
     const raw = Buffer.from(`interface I { good: T }
 ${declaration}`);
@@ -114,6 +115,9 @@ ${declaration}`);
 
 test("ambient declarations and for-in/of bindings keep their interface facts", () => {
   const declaration = "interface I { good: Unknown }";
+  for (const suffix of ["ts", "tsx", "mts", "cts"]) {
+    assert.equal(check(`for (let; ; ) {} ${declaration}`, `variables.${suffix}`).length, 1);
+  }
   assert.equal(check(`const value: Missing; ${declaration}`, "variables.d.ts").length, 1);
   assert.equal(check(`export declare const value: Missing; declare namespace Scope {
     const nested: Missing; ${declaration}
