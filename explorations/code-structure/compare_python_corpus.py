@@ -17,6 +17,9 @@ from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from atomic_write import write_bytes_atomic, write_text_atomic
+
 KINDS = {ast.ClassDef: "class", ast.FunctionDef: "function", ast.AsyncFunctionDef: "async_function"}
 TRIVIA = {
     tokenize.COMMENT,
@@ -281,7 +284,7 @@ def main():
     ) as process:
         for index, record in enumerate(records):
             source = read_blob(process, record["git_blob"])
-            (input_dir / f"{index:05}.py").write_bytes(source)
+            write_bytes_atomic(input_dir / f"{index:05}.py", source)
             record["bytes"] = len(source)
             record["sha256"] = hashlib.sha256(source).hexdigest()
             (
@@ -340,7 +343,12 @@ def main():
         "schedules": [{"chunk": 137, "window": 1}, {"chunk": 65536, "window": 65536}],
     }
     output = {"manifest": manifest, "summary": summary, "files": records}
-    (args.output_dir / "comparison.json").write_text(json.dumps(output, indent=2) + "\n")
+    write_text_atomic(
+        args.output_dir / "comparison.json",
+        json.dumps(output, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     print(json.dumps({"manifest": manifest, "summary": summary}, indent=2))
 
 
