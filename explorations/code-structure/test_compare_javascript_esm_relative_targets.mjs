@@ -1,7 +1,7 @@
 // node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
 import assert from "node:assert/strict";
-import { symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { renameSync, symlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { sourceInventory } from "./compare_typescript_relative_targets.mjs";
@@ -15,6 +15,7 @@ const inventory = sourceInventory([
   source, "index.js", "src/exact.js", "src/exact.mjs", "src/only.mjs", "src/dir/index.js",
   "src/lookalike.js/index.js", "src/space name.js", "src/hash#name.js", "src/query?name.js",
   "src/percent%2F.js", "src/Café.js", "src/Case.js", "src/module.cjs", "src/view.jsx",
+  "src/\ufffd.js", "src/\u{1f980}.js",
   "src/encoded%20folder/entry.mjs", "src/encoded%20folder/local.js",
 ]);
 const resolved = (path) => ({ status: "resolved", path });
@@ -44,6 +45,10 @@ test("exact files, percent-escaped names, directory refusals, and missing paths 
     ["./query%3fname.js", resolved("src/query?name.js")],
     ["./percent%252F.js", resolved("src/percent%2F.js")],
     ["./Caf%C3%A9.js", resolved("src/Café.js")],
+    ["./\ud800.js", resolved("src/\ufffd.js")],
+    ["./%EF%BF%BD.js", resolved("src/\ufffd.js")],
+    ["./\udfff-missing.js", missing("src/\ufffd-missing.js")],
+    ["./\ud83e\udd80.js", resolved("src/\u{1f980}.js")],
     ["./case.js", missing("src/case.js")],
     ["./not-a-file.js", missing("src/not-a-file.js")],
     ["./encoded%2fseparator.js", invalid],
@@ -51,6 +56,7 @@ test("exact files, percent-escaped names, directory refusals, and missing paths 
     ["./encoded%2Fdiscarded/../exact.js", resolved("src/exact.js")],
     ["./bad%ZZ.js", invalid],
     ["./bad%FF.js", invalid],
+    ["./%ED%A0%80.js", invalid],
     ["./bad%00.js", invalid],
     [".", directory("src")],
     ["..", directory(".")],
@@ -63,6 +69,25 @@ test("exact files, percent-escaped names, directory refusals, and missing paths 
       assert.deepEqual(resolveEsmInventoryTarget(inventory, from, specifier), expected, specifier);
       assert.deepEqual(resolveNodeEsmTarget(root, from, specifier), expected, specifier);
     }
+  });
+});
+
+test("leaving the inventory is excluded even when a later segment names the mirror", () => {
+  withNodeInventory(inventory, (root) => {
+    const renamed = join(dirname(root), "renamed # inventory");
+    function verify(mirror) {
+      const parent = pathToFileURL(join(mirror, source));
+      const name = encodeURIComponent(basename(mirror));
+      for (const specifier of [`../../${name}/index.js`, `../%2e./${name}/index.js`]) {
+        assert.equal(import.meta.resolve(specifier, parent), pathToFileURL(join(mirror, "index.js")).href);
+        assert.deepEqual(resolveEsmInventoryTarget(inventory, source, specifier), excluded("outside_inventory"));
+        assert.deepEqual(resolveNodeEsmTarget(mirror, source, specifier), excluded("outside_inventory"));
+      }
+      assert.deepEqual(resolveNodeEsmTarget(mirror, source, "../index.js"), resolved("index.js"));
+    }
+    verify(root);
+    renameSync(root, renamed);
+    verify(renamed);
   });
 });
 
