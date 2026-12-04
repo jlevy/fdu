@@ -27,82 +27,33 @@ These evidence types are useful for different questions.
 For example, a matched module specifier establishes a written import occurrence.
 Resolving where that import leads requires target evidence.
 
-## Current Extraction and Observations
+## Current Native and Retained Evidence
 
-| Language | Entity or occurrence kinds | Fields produced | Relationship evidence |
-| --- | --- | --- | --- |
-| Python | Class, function, asynchronous function | `kind`, source-spelled `name`, `parent`, declaration `span`, `name_span`, `header_end` | Lexical containment by parent declaration. The diagnostic graph joins entities to their files. |
-| JavaScript | Named top-level function, including supported generators. The shared probe also recognizes its bounded generic-arrow form when the selected source grammar permits it. | Function `kind`, `name`, identifier `start` and `end`, `group`, `role`. Arrow records contain `kind`, `name`, `start` and `end`. | The prototype emits top-level declarations. Oxc independently supplies native import expectations. |
-| TypeScript | Named top-level function signature, implementation or supported generator, and a bounded generic arrow assigned to a simple `const` or `let` name | Same as JavaScript. `role` distinguishes overload signatures from implementations. `group` is the source byte of the first name in the adjacent overload group. | Same as JavaScript. Type-only import and re-export statements can be tagged in the native expectation. |
-| Rust | Function-name occurrence. A separate fixture observer emits a bounded complete function item. | Name range and `raw` flag. Complete-item fixtures carry `item`, `name`, `parameters` and `body` ranges. | The corpus associates each function name with its source file. Methods and nested functions count as function names. |
-| Lean 4 | Import occurrence. Separate declaration fixtures cover definition, theorem and axiom names. | Import name and command ranges. Declaration kind and name range. | The header replay identifies the written module name. Its target remains unmeasured. |
+The native candidates compare original source bytes with independent frontends, with a
+separate denominator for each projection.
+Exactness applies to those registered records; it does not qualify every entity or
+relationship in the language.
+The private retained Python path additionally exercises FDU’s verified read, content
+commit and graph writer.
+None of these paths exposes a public structure request yet.
 
-### Python
+| Language | Current measured projection | Whole-file evidence |
+| --- | --- | --- |
+| Python | Declaration kind, written name, lexical owner, complete declaration and name ranges, header boundary; separate imports and raw attribute projections | 9,646 declarations and 5,166 imports in 450 FDU and Metabrowser files; attributes cover the same declarations |
+| JavaScript | Top-level declarations; nested named function and class identities; written imports and raw template spans | 4,957 top-level records and 14,916 named lexical entities in 538 Metabrowser files |
+| TypeScript | JavaScript projections plus named interfaces, type aliases and enums | 1,491 top-level records and 2,260 named lexical entities in 391 tbd files; separate compiler originals supply enum positives |
+| Rust | Complete function items, names, parameters, body or semicolon, and lexical owner; written use leaves | 5,195 function records and 2,713 use leaves in 149 FDU and eza files |
+| Lean 4 | Import names, command ranges and written `public`, `meta` and `all` flags | 2,782 imports in 508 Init/Data files; the separate body reference is described below |
 
-The declaration range starts at `class`, `def` or `async` and extends to the last
-verified body token.
-`header_end` is the byte immediately after the header colon.
-`parent` is the byte where the enclosing emitted declaration starts, or null at module
-scope. Control-flow suites can affect layout without replacing that parent.
-Methods and constructors still appear as function or asynchronous-function records.
-The observer keeps a declaration only after confirming its close.
+JSX and TSX have additional whole-file cohorts: 12 Preact files, six Radix files, and
+two TypeScript compiler files for enums.
+Their receipts stay separate from the main JS/TS counts.
+A positive witness in one dialect does not qualify another dialect.
+[Corpus replay and dialect pins](../../../explorations/code-structure/native-frontends/README.md)
 
-The bounded header grammar handles qualified and generic class bases, named parameters
-with bounded type annotations and unions, including argument lists in `Callable`, and
-simple qualified-name or empty-call defaults.
-It recognizes `/`, bare `*`, `*args`, and `**kwargs` in supported signatures.
-Other headers, including those with numeric and string defaults, can still stop the
-observer. Decorators, docstrings, fields, assignments, base-class edges, annotation
-edges, imports and calls are outside this replay’s output.
+### Native Entity and Attribute Fields
 
-The diagnostic JSON and JSON Lines graph encodes directory and file nodes and
-declaration nodes. A file node carries its key, root key, relative path, directory
-parent, source SHA-256 and producer coverage.
-An entity node carries its key, owning file key, parent key, kind, name, producer and
-declaration, name and header positions.
-This producer emits no edges, and identifies its revision using the input receipt
-digest. It exercises lexical containment and source ownership in both transports.
-Its source-completeness flag describes observer completion and read-schedule agreement.
-The native comparison reports missing or wrong records separately.
-[Python declaration observer](../../../crates/fdu-core/src/content/content_code_metrics/python/tokens/declarations.rs)
-·
-[Diagnostic graph replay](../../../explorations/code-structure/replay_python_graph_qa.py)
-
-### JavaScript and TypeScript
-
-The standalone prototype recognizes a restricted top-level grammar with optional named
-`export`. It emits each overload signature and implementation separately.
-The generic arrow subset uses a single bound name and an unambiguous `<Name,>` prefix.
-Async and default-exported functions, nested declarations, class members, ordinary arrow
-bindings, function expressions and general TSX remain outside that subset.
-Declaration positions cover the identifier.
-The header, parameters, body, parent, documentation and modifiers have no fields in
-these records.
-
-The prototype also emits `regex`, `division`, `jsx_text` and `template_raw` span
-records. Those are lexical facts.
-The large-file run measures declarations and `template_raw`. A separate experimental
-shared classifier measures template openers, closers, raw segments, and replacement
-delimiters against Oxc.
-That separate projection includes context stops at ambiguous root angles and slashes.
-[Standalone probe](../../../explorations/code-structure/typescript-scanner-prototype.rs)
-·
-[Whole-file Oxc comparison](../../../explorations/code-structure/compare_js_ts_corpus.mjs)
-
-The **Oxc native import oracle** reads static imports, re-exports with a source
-specifier, and dynamic imports whose argument is a quoted string literal.
-Its fields are `kind`, `start`, `end`, `raw` including the quotes, decoded `specifier`,
-and `statementTypeOnly`. It gives a baseline for a future FDU edge producer.
-Computed dynamic imports, type queries and `require` are excluded.
-Neither declaration probe grades type relationships, references or import resolution.
-[Native import oracle](../../../explorations/code-structure/collect_js_ts_import_oracle.mjs)
-
-### Parser Candidates
-
-The standalone parser candidates compare broader written facts on the same original
-files and report each facet independently.
-
-| Language | Additional fields | Scope |
+| Language | Fields | Scope |
 | --- | --- | --- |
 | Python | Import kind, module, level, lexical owner, statement and alias ranges. Raw docstring slice and range, decorator expression ranges, and positional class base expression ranges. | Docstrings are the first plain string expression in a declaration suite. Decorator ranges start after `@`. Base ranges include starred arguments. Keyword arguments and resolved types are separate facts. |
 | JavaScript | Named function and class declaration kind, decoded name, original identifier range, and enclosing projected declaration’s identifier start. | Includes nested declarations and named default exports. A method, expression, or anonymous declaration does not establish an owner. |
@@ -183,22 +134,82 @@ The ordinary declaration and function-signature projections keep their existing 
 This separate projection does not change the production reader or framed worker
 protocol.
 
+### Python Bindings and Private Retention
+
+Base lookup and target identity have separate proofs.
+Ruff and CPython agree on all 832 bases in 377 FDU, Metabrowser and Pydantic files: 779
+simple names, 26 dotted receivers and 27 subscriptions.
+The root lookup, ordered normalized segments and original subscription envelope do not
+imply a resolved compound target.
+The larger CPython Lib comparison grades 12,515 supported bases, keeps 72 dynamic
+receivers explicit, and pins 20 refused files within its 1,807-file inventory.
+
+The same-file comparison qualifies 268 links to an earlier direct class among the 832
+bases; CPython Lib adds 2,931 such links.
+A separate imported-class proof qualifies 36 links through a preceding unique `from`
+import.
+Re-exports, dynamic attributes, multiple source roots and broader loader behavior
+remain separate work.
+[Binding, same-file and imported-class evidence](scanner-qa-runbook.md#python-class-base-binding-evidence)
+
+The private retained producer keeps declarations and bases from verified original bytes
+under the same revision and producer lease.
+Its JSON Lines graph uses real report file keys from the same immutable Index.
+Across 450 FDU and Metabrowser files it emits 1,410 file-owned classes and all 712 base
+occurrences, including 149 resolved same-file `inherits` edges.
+Nested classes and functions remain in the declaration capture but are outside this
+graph’s node selection.
+Unresolved and ambiguous bases keep their original expression text, range, ordinal and
+binding outcome.
+
+The separate retained import-facts draft adds normalized binding, imported name, module,
+relative level and original import-item ranges, together with eligible direct class
+anchors. Its FDU capture contains 44 import witnesses and 479 eligible class
+declarations; Metabrowser contains 213 witnesses and 927 declarations.
+These 257 witnesses retain inputs for a later cross-file join.
+Resolving graph edges also requires qualifying import roots, the target inventory and
+target classes within the same capture.
+[Retained declaration, graph and import-fact checks](scanner-qa-runbook.md#retained-python-declaration-handoff)
+
+### JavaScript and TypeScript Relationship Proofs
+
+These standalone comparisons retain authored occurrences and exact byte anchors.
+They are independent of the private Python graph writer.
+
+| Projection | Measured evidence | Boundary |
+| --- | --- | --- |
+| JavaScript ESM declaration targets | 1,594 links in Metabrowser and one named-class target in yocto-queue | Finite relative paths and eligible named declarations; namespace imports, remote re-exports, star forwarding and runtime evaluation need other evidence |
+| CommonJS calls and paths | 819 written calls in 392 ESLint files; 664 relative source paths | Wrapper binding evidence and default-loader path discovery do not establish the runtime value of `require`; bare-package lookup is separate |
+| CommonJS exports | 394 assignments, 799 object members and 175 unique lexical anchors in those ESLint files | Authored assignments and local declarations; receiver mutation and final runtime exports are not inferred |
+| TypeScript relative module paths | 1,486 relative targets among 2,550 written occurrences in 391 tbd files; three Radix TSX targets | Pinned Bundler resolution over the admitted inventory; package lookup and project configuration need other evidence |
+| TypeScript heritage | 693 references in 400 originals: 106 class extensions, three implementations and 584 interface extensions | Written occurrence and type-argument ranges; target resolution is separate, and every original reference in this cohort is an identifier |
+| TypeScript alias RHS references | 1,618 occurrences across 403 originals, including a separate zero witness | Own parameter constraints/defaults and annotations outside alias bodies are separate projections |
+| TypeScript alias targets | 39 alias-parameter identities and a separate 1,057 direct same-source type targets | Direct targets comprise 888 interfaces, 167 aliases and two enums; class targets have fixtures but no corpus positives |
+
+The direct type-target comparison retains 561 explicit exclusions.
+Qualified names, imports, nested or type-local scopes, declaration merges and
+conflicting source bindings need further qualification.
+The compiler’s isolated one-file host supplies binding expectations; it does not resolve
+a project or prove semantic validity.
+[ESM and TypeScript checks](scanner-qa-runbook.md#javascript-esm-declaration-targets) ·
+[TypeScript path comparison](../../../explorations/code-structure/compare_typescript_relative_targets.mjs)
+· [CommonJS checks](scanner-qa-runbook.md#commonjs-written-calls)
+
 ### Rust
 
-The whole-source observer confirms an ASCII function name when `fn NAME` reaches `(` or
-`<`. A raw identifier sets `raw` and keeps the `r#` introducer outside the range.
-The comparison counts methods, nested items and conditionally compiled syntax.
-Macro token-tree contents and generated items are outside its scope.
+The standalone Syn candidate agrees with the pinned rust-analyzer reference on all 5,195
+complete function records across 149 original FDU and eza files.
+Records contain item, name and parameter ranges, either a body or semicolon range, and
+the nearest source-file, module, impl, trait or function owner.
+Methods, nested items and conditionally compiled syntax remain in the denominator.
+Macro token-tree contents and expansions are excluded.
 
-The complete-item fixture uses direct `fn` and `pub fn` with simple named parameters and
-a bounded header.
-It verifies complete item, parenthesized parameter list and braced body
-ranges after closure.
-This checks the envelope rather than the semantics of parameters, return types or body
-expressions. Whole-corpus qualification currently covers names and their ranges.
+The earlier bounded observer checks names and raw-identifier spelling; its small
+complete-item fixtures are not the evidence for these native corpus envelopes.
+Broader declaration kinds, signature type references, resolved use targets and
+production admission still need separate qualification.
 [Rust name observer](../../../crates/fdu-core/src/content/content_code_metrics/rust_tokens.rs)
-·
-[Complete-item fixture](../../../crates/fdu-core/src/content/content_code_metrics/rust_tokens/function_envelope.rs)
+· [Native function records](scanner-qa-runbook.md#rust-function-names-and-records)
 
 #### Written Use Leaves
 
@@ -218,31 +229,127 @@ require separate evidence.
 
 ### Lean 4
 
-Header mode recognizes optional `module` and `prelude`, then `import` with supported
-ASCII module names. With `module`, it accepts `public` then `meta` before `import`, and
-`all` after `import` when `public` is absent.
+The header observer and pinned Lean parser agree on all 2,782 import occurrences in 508
+original Init/Data files, including name and command ranges and written flags: 1,326
+`public`, ten `meta` and 190 `all` occurrences.
+These flag populations can overlap.
 The command range starts at the first modifier or `import` and ends at the module name.
-The trailing line-comment case can commit at LF or EOF. Inline block or documentation
-comments, raw CR and unsupported module names can still stop the observer.
-The records carry name and command ranges.
-Import flags and target resolution have no fields in this replay.
-
-A standalone declaration fixture reads limited `def`, `theorem` and `axiom` forms.
-It tracks simple namespace and section state to check the source context without
-emitting parent records.
-The fixed-Init module fixture additionally recognizes a single
-`public def NAME : Nat := DECIMAL` after the supported Init header.
-These fixtures carry name ranges.
-Corpus-wide declaration extraction, attributes, docs, namespace containment, generated
-entities, and resolved targets require separate evidence.
-[Lean observer](../../../crates/fdu-core/src/content/content_code_metrics/lean_declarations.rs)
-·
+The replay checks the complete header; it does not resolve imported modules or extract
+the declarations in their bodies.
 [Native header comparison](../../../explorations/code-structure/test_lean_native_oracle.py)
 
-## What the Whole-File Checks Cover
+A separate body reference compares Lean’s full syntax traversal with source-bound
+`.ilean` metadata for 90 direct `def` and `theorem` declarations across four pinned
+originals. It checks declaration identity and name selection ranges.
+This is an independent reference comparison, not FDU body extraction.
+Body and signature spans, other declaration kinds, command wrappers, generated entities
+and Mathlib remain outside that proof.
+[Body corpus](../../../explorations/code-structure/fixtures/lean-native/body-corpus.json)
+·
+[Native comparison and exclusions](../../../explorations/code-structure/test_lean_native_oracle.py)
+
+The bounded FDU declaration fixtures cover limited `def`, `theorem` and `axiom` forms,
+with simple namespace/section context and one fixed-Init public definition.
+They do not establish corpus-wide extraction of body declarations, attributes,
+documentation or resolved relationships.
+[Lean observer](../../../crates/fdu-core/src/content/content_code_metrics/lean_declarations.rs)
+
+### Remaining Language Coverage
+
+| Language | Categories still requiring qualification or implementation |
+| --- | --- |
+| Python | Module variables and type-alias entities; annotation-reference targets; decoded documentation; broader compound and imported-base resolution; Python 3.13 type-parameter defaults |
+| JavaScript | General arrow bindings, function-expression and class-expression entities; full declaration/body envelopes and signature attributes; inheritance targets and broader package/re-export linking |
+| TypeScript | JavaScript gaps plus namespace, enum-variant and interface-member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
+| Rust | Declaration kinds beyond functions, their attributes and type relationships; use targets and production retention |
+| Lean 4 | FDU body extraction beyond limited fixtures, declaration kinds beyond the native reference’s direct definitions/theorems, imported targets and source relationships |
+
+Across languages, public graph requests, persistence, report/export equivalence on all
+three surfaces, worker packaging and resource bounds, and production performance have
+separate gates.
+The measured records above do not imply those delivery gates have passed.
+[Exactness and delivery plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#exactness-delivery)
+
+## Historical Bounded Scanner Projections
+
+These observers remain useful for lexical and read-schedule controls.
+Their restricted grammars and historical recall figures do not describe the native
+candidates above.
+
+| Language | Entity or occurrence kinds | Fields produced | Relationship evidence |
+| --- | --- | --- | --- |
+| Python | Class, function, asynchronous function | `kind`, source-spelled `name`, `parent`, declaration `span`, `name_span`, `header_end` | Lexical containment by parent declaration. The diagnostic graph joins entities to their files. |
+| JavaScript | Named top-level function, including supported generators. The shared probe also recognizes its bounded generic-arrow form when the selected source grammar permits it. | Function `kind`, `name`, identifier `start` and `end`, `group`, `role`. Arrow records contain `kind`, `name`, `start` and `end`. | The prototype emits top-level declarations. Oxc independently supplies native import expectations. |
+| TypeScript | Named top-level function signature, implementation or supported generator, and a bounded generic arrow assigned to a simple `const` or `let` name | Same as JavaScript. `role` distinguishes overload signatures from implementations. `group` is the source byte of the first name in the adjacent overload group. | Same as JavaScript. Type-only import and re-export statements can be tagged in the native expectation. |
+| Rust | Function-name occurrence. A separate bounded fixture observer emits a complete function item. | Name range and `raw` flag. Complete-item fixtures carry `item`, `name`, `parameters` and `body` ranges. | The corpus associates each function name with its source file. Methods and nested functions count as function names. |
+| Lean 4 | Import occurrence. Separate declaration fixtures cover definition, theorem and axiom names. | Import name and command ranges. Declaration kind and name range. | The header replay identifies the written module name. Its target remains unmeasured. |
+
+### Python
+
+The declaration range starts at `class`, `def` or `async` and extends to the last
+verified body token.
+`header_end` is the byte immediately after the header colon.
+`parent` is the byte where the enclosing emitted declaration starts, or null at module
+scope. Control-flow suites can affect layout without replacing that parent.
+Methods and constructors still appear as function or asynchronous-function records.
+The observer keeps a declaration only after confirming its close.
+
+The bounded header grammar handles qualified and generic class bases, named parameters
+with bounded type annotations and unions, including argument lists in `Callable`, and
+simple qualified-name or empty-call defaults.
+It recognizes `/`, bare `*`, `*args`, and `**kwargs` in supported signatures.
+Other headers, including those with numeric and string defaults, can still stop the
+observer. Decorators, docstrings, fields, assignments, base-class edges, annotation
+edges, imports and calls are outside this replay’s output.
+
+The diagnostic JSON and JSON Lines graph encodes directory and file nodes and
+declaration nodes. A file node carries its key, root key, relative path, directory
+parent, source SHA-256 and producer coverage.
+An entity node carries its key, owning file key, parent key, kind, name, producer and
+declaration, name and header positions.
+This producer emits no edges, and identifies its revision using the input receipt
+digest. It exercises lexical containment and source ownership in both transports.
+Its source-completeness flag describes observer completion and read-schedule agreement.
+The native comparison reports missing or wrong records separately.
+[Python declaration observer](../../../crates/fdu-core/src/content/content_code_metrics/python/tokens/declarations.rs)
+·
+[Diagnostic graph replay](../../../explorations/code-structure/replay_python_graph_qa.py)
+
+### JavaScript and TypeScript
+
+The standalone prototype recognizes a restricted top-level grammar with optional named
+`export`. It emits each overload signature and implementation separately.
+The generic arrow subset uses a single bound name and an unambiguous `<Name,>` prefix.
+Async and default-exported functions, nested declarations, class members, ordinary arrow
+bindings, function expressions and general TSX remain outside that subset.
+Declaration positions cover the identifier.
+The header, parameters, body, parent, documentation and modifiers have no fields in
+these records.
+
+The prototype also emits `regex`, `division`, `jsx_text` and `template_raw` span
+records. Those are lexical facts.
+The large-file run measures declarations and `template_raw`. A separate experimental
+shared classifier measures template openers, closers, raw segments, and replacement
+delimiters against Oxc.
+That separate projection includes context stops at ambiguous root angles and slashes.
+[Standalone probe](../../../explorations/code-structure/typescript-scanner-prototype.rs)
+·
+[Whole-file Oxc comparison](../../../explorations/code-structure/compare_js_ts_corpus.mjs)
+
+The **Oxc native import oracle** reads static imports, re-exports with a source
+specifier, and dynamic imports whose argument is a quoted string literal.
+Its fields are `kind`, `start`, `end`, `raw` including the quotes, decoded `specifier`,
+and `statementTypeOnly`. It gives a baseline for a future FDU edge producer.
+Computed dynamic imports, type queries and `require` are excluded.
+Neither bounded declaration probe grades type relationships, references or import
+resolution.
+[Native import oracle](../../../explorations/code-structure/collect_js_ts_import_oracle.mjs)
+
+### Historical Whole-File Measurements
 
 - The Rust result covers 5,195 function names and name spans in 149 files.
-  Complete function-item ranges have separate fixture evidence.
+  This is the bounded name observer; the separate native candidate now qualifies
+  complete envelopes as recorded above.
 - The bounded Python scanner matched 5,335 of 9,646 declaration records in 450 files,
   including exact name, kind, parent and ranges.
   Coverage remains partial.
@@ -253,8 +360,9 @@ entities, and resolved targets require separate evidence.
   missing from the probe output.
   JSX and TSX have targeted fixtures, with no files of either extension in these two
   corpus measurements.
-- The Lean corpus comparison matched all 2,782 import names and command spans in 508
-  files. Declaration kinds and body grammar have narrower fixture evidence.
+- The Lean header comparison reached all 2,782 import names and command spans in 508
+  files. The current flag comparison and separate native body reference are recorded
+  above.
 
 [Per-corpus native denominators and stop reasons](../research/evidence/code-structure-corpus-2026-12-04.md)
 
