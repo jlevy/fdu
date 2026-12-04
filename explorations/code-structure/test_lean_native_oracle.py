@@ -159,10 +159,16 @@ def main() -> None:
         result = invoke(lean, flag)
         require(result.returncode == 0 and not result.stderr, f"Cannot query Lean {flag}")
         require(result.stdout.decode().strip() == expected, f"Lean pin mismatch: {flag}")
+    declaration_rows = []
     for case, source in zip(fixture["cases"], sources, strict=True):
         result = native(lean, case["mode"], case["file"], source)
         actual = projection(result, source)
         compare_names(actual, case["names"])
+        for kind, name, (start, end), _ in actual:
+            if kind in {"axiom", "definition", "theorem"}:
+                declaration_rows.append(
+                    f"{Path(case['file']).name}\t{kind}\t{name}\t{start}\t{end}"
+                )
         changed = [row.copy() for row in actual]
         changed[0] = [*changed[0][:2], [0, 1], changed[0][3]]
         try:
@@ -172,6 +178,11 @@ def main() -> None:
         else:
             raise ValueError("Changed native name span was accepted")
         print(f"{case['file']}: matched {len(actual)} native names and command spans")
+    expected_rows = FIXTURE.with_name("declaration-names.tsv").read_text(encoding="utf-8")
+    require(
+        declaration_rows == expected_rows.splitlines(), "Lean consumer native name spans changed"
+    )
+    print(f"Matched {len(declaration_rows)} native Lean declaration name spans for consumer replay")
     malformed = invoke(
         lean, "--run", str(ADAPTER), "module", "invalid.lean", source=b"def broken := (\n"
     )
