@@ -119,6 +119,41 @@ comparison.
 Lean module bodies can depend on syntax installed by imports.
 They have their own qualification scope.
 
+### Trailing Line Comments
+
+The next QA iteration used the classifier’s line-comment signal to keep a pending import
+until LF or EOF. A trailing line comment on an import no longer discards the command and
+the rest of its header.
+Inline block and documentation comments, unsupported commands and raw CR retain their
+existing refusal cases.
+
+Replaying the same 508 original files recovered 16 import occurrences.
+The match count rose from 1,875 to 1,891 of 2,782, with 891 missing and zero false
+spans. Three more files had exact headers, raising that count from 313 to 316. The 64
+header-only sources and all empty-sink and chunk controls were unchanged.
+The local replay reconstructed the native sets from the earlier hosted spans, including
+the missing spans. The hosted Lean job reruns the independent parser.
+
+## Python File Ownership and Containment
+
+The runbook translated the two original Python observer receipts into diagnostic graph
+JSON and JSON Lines.
+It used planned root-relative UTF-8 file keys and reconstructed source parents from the
+emitted graph before comparison with CPython.
+Both transports passed the structural and cross-record checks.
+
+| Python Corpus | File Nodes | Directory Nodes | Exact / Native Declarations | Missing | False or Wrong Parent |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU | 181 | 47 | 811 / 3,901 | 3,090 | 0 |
+| Metabrowser | 269 | 24 | 1,431 / 5,745 | 4,314 | 0 |
+
+Changing a nested declaration’s parent to its file left valid graph references.
+The independent native comparison caught the changed parent.
+Both original graphs have complete transports and partial source coverage.
+The diagnostic producer only exercises file ownership, declaration containment and
+source ranges. It does not supply production capture tokens, imports, calls or other
+edges.
+
 ## Native JavaScript and TypeScript Import Occurrences
 
 Oxc accepted every file in the two pinned snapshots.
@@ -154,9 +189,11 @@ No outside source is vendored for this pass.
 FDU and tbd use MIT, eza uses EUPL-1.2 with additional source attributions, Metabrowser
 uses AGPL-3.0 with per-asset notices, and Lean uses Apache-2.0. The reference frontends
 are CPython 3.12.13, Oxc 0.95.0, Rust-analyzer 0.3.3049 (`682a84e95b`) with rustfmt
-1.11.0 (`0ef1bc3860`), and Lean 4.36.0. All FDU observers use the FDU pin above except
-the shared JavaScript and TypeScript template candidate at local experimental commit
-`6862c7c73bca1182a3958ee58f19f80b4d72d177`.
+1.11.0 (`0ef1bc3860`), and Lean 4.36.0. The first results table uses the FDU pin above
+except for the shared JavaScript and TypeScript template candidate at local experimental
+commit `6862c7c73bca1182a3958ee58f19f80b4d72d177`. The later prototype regression table
+uses the generator fix at `c5e09d4194872ec5bbbc8cb1dd4b7071f9175819`, which includes the
+original-file diagnostics and corpus driver.
 
 Use the ignored Python library test and
 [corpus driver](../../../../explorations/code-structure/compare_python_corpus.py) to

@@ -1,5 +1,7 @@
 use super::{DeclarationSink, Event, Kind, LINE_TOKENS, NAME_BYTES, Stop};
-use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES};
+use crate::content::content_code_metrics::{
+    ClassifierSink, CodeMachine, EmptySink, LINE_WINDOW_BYTES, LexicalContext,
+};
 
 const HEADER: &[u8] = include_bytes!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/MathlibDefsHeader.lean"
@@ -199,6 +201,69 @@ fn prelude_and_eof_keep_exact_import_boundaries() {
 }
 
 #[test]
+fn trailing_line_comments_preserve_import_ranges_and_mask_their_contents() {
+    check_splits(
+        b"import Demo.Core -- import Fake /- \"\nimport Demo.Last-- EOF",
+        &[
+            Event::Import { name: 7..16, command: 0..16 },
+            Event::Import { name: 44..53, command: 37..53 },
+        ],
+        true,
+    );
+    check_splits(
+        "module\npublic import Init-- λ\n".as_bytes(),
+        &[Event::Import { name: 21..25, command: 7..25 }],
+        true,
+    );
+}
+
+#[test]
+fn comments_do_not_complete_malformed_imports_or_other_commands() {
+    for invalid in [
+        b"import -- missing name\n".as_slice(),
+        b"import Name. -- missing component\n",
+        b"import Name Other -- extra name\n",
+        b"import all Name -- unsupported import\n",
+        b"import Name /- -- block comment -/\n",
+        b"import Name /-- doc comment -/\n",
+        b"import Name /-! module docs -/\n",
+        b"module -- unsupported module suffix\n",
+        b"prelude -- unsupported prelude suffix\n",
+        b"import A --x\r\n",
+    ] {
+        let source = [invalid, b"import Later\n"].concat();
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let (events, complete) = replay(&[&source[..split], &source[split..]], window);
+                assert!(!complete, "{invalid:?}, split {split}, window {window}");
+                assert!(matches!(events.as_slice(), [Event::Stopped { .. }]), "{events:?}");
+            }
+        }
+    }
+
+    // A line-comment boundary cannot rescue an import after context is lost.
+    let mut events = Vec::new();
+    let mut sink = DeclarationSink::with_header(|event| events.push(event));
+    sink.fragment(LexicalContext::Code, b"import A");
+    sink.lean_header_boundary(super::HeaderBoundary::LineCommentStart);
+    sink.context_lost();
+    sink.fragment(LexicalContext::Comment, b"-- comment");
+    sink.fragment(LexicalContext::LineEnding, b"\n");
+    assert!(!sink.finish());
+    assert_eq!(events, [Event::Stopped { offset: 8, reason: Stop::ContextLost }]);
+
+    check_splits_with_mode(
+        b"module\nimport Init\npublic def hidden : Nat := 1 -- unsupported tail\n",
+        &[
+            Event::Import { name: 14..18, command: 7..18 },
+            Event::Stopped { offset: 19, reason: Stop::UnsupportedCommand },
+        ],
+        false,
+        true,
+    );
+}
+
+#[test]
 fn unsupported_and_malformed_headers_never_resume() {
     let prefix = b"import Demo.Core\n";
     let expected = Event::Import { name: 7..16, command: 0..16 };
@@ -213,7 +278,7 @@ fn unsupported_and_malformed_headers_never_resume() {
         b"meta import Later\n",
         b"prelude\n",
         b"module\n",
-        b"import Name -- trailing trivia\n",
+        b"import Name /- trailing trivia -/\n",
         b"/-! doc comment -/\n",
         b"/-- another doc comment -/\n",
         b"def body := 1\n",

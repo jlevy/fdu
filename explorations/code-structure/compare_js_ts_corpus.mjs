@@ -177,7 +177,7 @@ const files = sourceFiles(root, languages.get(language));
 assert.ok(files.length, `No ${language} source files under ${root}`);
 const manifest = createHash("sha256");
 const summary = {
-  files: files.length, bytes: 0, committedBytes: 0, completeFiles: 0, partialFiles: 0,
+  files: files.length, bytes: 0, consumedBytes: 0, completeFiles: 0, partialFiles: 0,
   nativeAcceptedFiles: 0, nativeRejectedFiles: 0, projectionErrorFiles: 0,
   stopReasons: Object.create(null), declarations: factSummary(), templateRaw: factSummary(),
 };
@@ -192,7 +192,7 @@ for (const path of files) {
   const result = { source, bytes, sha256, complete: observed.complete, stop: observed.stop };
   cases.push(result);
   summary.bytes += bytes;
-  summary.committedBytes += observed.stop?.offset ?? bytes;
+  summary.consumedBytes += observed.stop?.offset ?? bytes;
   if (observed.complete) summary.completeFiles++;
   else {
     summary.partialFiles++;

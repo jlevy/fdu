@@ -82,6 +82,9 @@ Keep that result separate from the whole-source comparison.
 
 ## 3. Run the Language Checks
 
+Use the [extraction reference](scanner-extraction-reference.md) to identify the exact
+fields and relationships a check can grade.
+
 Supply the existing native tools directly.
 The version checks in the drivers keep a tool upgrade from being mistaken for a scanner
 change. Run from the FDU checkout with the shell variables from step 1 still set.
@@ -136,12 +139,15 @@ If running Rust alone, run just that build block first.
 The executable must come from the tested scanner checkout.
 
 ```shell
+rust_status=0
 python3 -I -B explorations/code-structure/compare_rust_corpus.py \
   --repo "$fdu_repo" --source-commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
   --scanner-commit "$scanner_commit" --observer "$observer" \
   --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
   --eza-repo "$EZA_REPO" --eza-commit 0e544f764cfd8e774f5c602a690d677bc3f15315 \
-  --scratch "$qa" --output "$evidence/rust-corpus.json"
+  --scratch "$qa" --output "$evidence/rust-corpus.json" \
+  2>&1 | tee "$qa/results/rust-corpus.log" || rust_status=$?
+printf 'Rust replay exit status %s\n' "$rust_status"
 ```
 
 The driver writes its report before returning a nonzero status for partial or mismatched
@@ -374,9 +380,29 @@ writer. The plan’s qualification thresholds and separate native oracles apply 
 corresponding producer emits the facet.
 [Accuracy criteria](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#coverage-and-accuracy)
 
-When only the draft verifier and private replay are available, keep that evidence under
-their respective tool names.
-Mark production graph export and unsupported edge facets unmeasured.
+The current private Python replay can exercise ownership before a production writer is
+available. Take the receipts generated in step 3 and run this diagnostic graph
+translation.
+Point `GRAPH_JSON` and `GRAPH_JSONL` at one generated pair to run the schema
+and framing commands above.
+
+```shell
+graph_qa=explorations/code-structure/replay_python_graph_qa.py
+for corpus in fdu metabrowser; do
+  graph_status=0
+  python3 -I -B "$graph_qa" --receipt "$qa/results/python-$corpus.json" \
+    --output-dir "$qa/results/$corpus-python-graph" \
+    2>&1 | tee "$qa/results/$corpus-python-graph.log" || graph_status=$?
+  printf '%s diagnostic graph exit status %s\n' "$corpus" "$graph_status"
+done
+```
+
+The diagnostic output connects observed declarations to their file keys and parents and
+compares that ownership with the CPython receipt.
+It keeps missing native facts in the counts.
+Production capture, edge emission, resolution and report-join evidence require their
+corresponding producers.
+[First graph ownership evidence](../research/evidence/code-structure-corpus-2026-12-04.md#python-file-ownership-and-containment)
 
 ## 6. Check Ordinary Work and Speed Separately
 

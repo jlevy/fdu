@@ -121,14 +121,15 @@ def read_observer(path, sources):
 
 def summarize(rows):
     comparable = [row for row in rows if row["native_status"] == "accepted"]
+    statuses = Counter(row["native_status"] for row in rows)
     return {
         "files": len(rows),
         "bytes": sum(row["bytes"] for row in rows),
         "native_accepted": len(comparable),
         "unverified": len(rows) - len(comparable),
-        "native_rejections": dict(
-            Counter(row["native_status"] for row in rows if row not in comparable)
-        ),
+        "native_rejected": statuses["rustfmt_rejected"],
+        "projection_unavailable": statuses["projection_unavailable"],
+        "oracle_errors": statuses["oracle_error"],
         "complete_exact_files": sum(row["complete"] and row["ordered_exact"] for row in comparable),
         "partial_files": sum(not row["complete"] for row in rows),
         "stop_reasons": dict(Counter(row["stop"]["reason"] for row in rows if row["stop"])),
@@ -280,12 +281,13 @@ def main():
                 "skip_children=true",
                 source=source,
             )
-            oracle.require(
-                parsed.returncode == 0 and not parsed.stderr,
-                f"Rust syntax guard rejected input: {parsed.stderr.decode(errors='replace')}",
-            )
-        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-            row.update(native_status="rustfmt_rejected", native_error=str(error))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            row.update(native_status="oracle_error", native_error=str(error))
+            rows.append(row)
+            continue
+        if parsed.returncode or parsed.stderr:
+            status = "rustfmt_rejected" if parsed.returncode > 0 else "oracle_error"
+            row.update(native_status=status, native_error=parsed.stderr.decode(errors="replace"))
             rows.append(row)
             continue
         try:
@@ -295,8 +297,12 @@ def main():
                 if kind == "FN":
                     raw = name.startswith("r#")
                     native.append([name[2:] if raw else name, start + (2 if raw else 0), end, raw])
-        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
-            row.update(native_status="native_rejected", native_error=str(error))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            row.update(native_status="oracle_error", native_error=str(error))
+            rows.append(row)
+            continue
+        except (ValueError, KeyError, TypeError) as error:
+            row.update(native_status="projection_unavailable", native_error=str(error))
             rows.append(row)
             continue
         missing = difference(native, row["functions"])

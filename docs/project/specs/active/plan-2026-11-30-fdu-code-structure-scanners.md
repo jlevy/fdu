@@ -479,6 +479,10 @@ output comparisons remain in `fdu-7osi`.
 
 #### Language Scanners
 
+The [extraction reference](../../guides/scanner-extraction-reference.md) records the
+current observer output and its evidence.
+This section specifies the target scope.
+
 | Language | Declarations | Docs | Edges as written | Known hazards |
 | --- | --- | --- | --- | --- |
 | Python | `def`, `async def`, `class` at statement start; nesting by indentation; decorators attached; class-body and module-level assignments | Docstring: the first statement of a module, class, or function body when it is a string literal | `import`, `from … import` (with relative level) | f-string nesting (PEP 701), line continuations, `match` as a soft keyword, definitions under `if TYPE_CHECKING` |

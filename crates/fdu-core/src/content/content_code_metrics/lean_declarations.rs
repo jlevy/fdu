@@ -42,6 +42,7 @@ pub(super) enum Event {
 }
 
 pub(super) enum HeaderBoundary {
+    LineCommentStart,
     DocComment,
     UnfinishedComment,
 }
@@ -119,6 +120,7 @@ struct Header {
     phase: HeaderPhase,
     has_module: bool,
     tail: ModuleTail,
+    line_comment: bool,
 }
 
 impl Header {
@@ -296,6 +298,8 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
     }
 
     fn finish_line(&mut self, end: usize) {
+        let line_comment =
+            self.header.as_mut().is_some_and(|header| std::mem::take(&mut header.line_comment));
         self.finish_word();
         if self.lost || self.count == 0 {
             return;
@@ -309,8 +313,11 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
             let result = header.parse(&self.tokens[..self.count]);
             self.count = 0;
             match result {
-                Ok(Some(event)) => (self.output)(event),
-                Ok(None) => {}
+                Ok(Some(event)) if !line_comment || matches!(event, Event::Import { .. }) => {
+                    (self.output)(event);
+                }
+                Ok(None) if !line_comment => {}
+                Ok(_) => self.stop(start, Stop::UnsupportedCommand),
                 Err(reason) => self.stop(start, reason),
             }
             return;
@@ -371,13 +378,17 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
         if context != LexicalContext::LineEnding {
             self.previous_cr = false;
         }
-        if self.header.is_some() {
+        if let Some(header) = &self.header {
             // Raw CR is invalid with the native oracle's normalization disabled.
-            // Module commands with inline comments or literals are outside this replay.
+            // Only a classifier-confirmed line comment may trail an import.
             let rejected = match context {
                 LexicalContext::LineEnding => bytes.iter().position(|&byte| byte != b'\n'),
                 LexicalContext::Whitespace => bytes.iter().position(|&byte| byte != b' '),
-                LexicalContext::Comment if self.count != 0 || self.word.is_some() => Some(0),
+                LexicalContext::Comment
+                    if !header.line_comment && (self.count != 0 || self.word.is_some()) =>
+                {
+                    Some(0)
+                }
                 LexicalContext::String | LexicalContext::Bom => Some(0),
                 _ => None,
             };
@@ -442,8 +453,14 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
     }
 
     fn lean_header_boundary(&mut self, boundary: HeaderBoundary) {
-        if self.header.is_some() {
+        if let Some(header) = &mut self.header {
             let reason = match boundary {
+                HeaderBoundary::LineCommentStart => {
+                    // Keep the import pending until LF or EOF; raw CR or context
+                    // loss must still reject the line before it emits a fact.
+                    header.line_comment = true;
+                    return;
+                }
                 HeaderBoundary::DocComment => Stop::UnsupportedCommand,
                 HeaderBoundary::UnfinishedComment => Stop::Unfinished,
             };
