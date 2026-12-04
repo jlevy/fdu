@@ -42,16 +42,16 @@ jobs:
     needs: supply-chain
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      TMPDIR: ${{ runner.temp }}
-      CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-lean-native-target
-      UV_CACHE_DIR: ${{ runner.temp }}/fdu-lean-native-uv
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Verify the final release and run every native case
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-lean-native-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-lean-native-uv
         run: |
           set -euo pipefail
           lean_tmp="$(mktemp -d "$RUNNER_TEMP/fdu-lean-native.XXXXXX")"
