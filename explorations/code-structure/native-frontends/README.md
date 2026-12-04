@@ -9,8 +9,10 @@ FDU’s ordinary scan.
 | --- | --- | --- |
 | Python declarations and written imports | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
 | Python written declaration attributes | Ruff parser 0.0.23 | CPython 3.12.13 AST and original bytes |
+| Python direct class members | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
 | JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
 | JavaScript and TypeScript named lexical entities | Oxc 0.159.0 | TypeScript 5.9.3 |
+| JavaScript and TypeScript written class members | Oxc 0.159.0 | TypeScript 5.9.3 |
 | JavaScript and TypeScript raw template spans | Oxc 0.159.0 | Oxc 0.95.0 corpus reference and hand-labelled Rust fixtures |
 
 The corpus drivers pass the same original bytes to the candidate and references.
@@ -73,7 +75,8 @@ PYTHON312=python3.12 bash "$tools/compare-corpora.sh" \
 Each driver checks the registered source inventory and writes a per-file receipt.
 An exact measured projection requires a complete match in every file.
 Scope and results remain separate for declarations, template spans, written imports,
-named lexical entities, and written declaration attributes.
+named lexical entities, written class members, and written declaration attributes.
+[Class member fields and scope](../../../docs/project/guides/scanner-extraction-reference.md#written-class-members)
 
 ## Measure Parser and Projection Cost
 

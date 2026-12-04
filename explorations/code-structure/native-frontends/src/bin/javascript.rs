@@ -18,14 +18,15 @@ use fdu_native_frontend_probes::benchmark_checksum;
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
-    BindingIdentifier, BindingPattern, ClassType, Declaration, ExportAllDeclaration,
-    ExportDefaultDeclarationKind, ExportFromDeclaration, Expression, Function, FunctionType,
-    ImportDeclaration, ImportExpression, ImportOrExportKind, Program, Statement, StringLiteral,
-    TemplateElement, VariableDeclaration,
+    BindingIdentifier, BindingPattern, Class, ClassElement, ClassType, Declaration,
+    ExportAllDeclaration, ExportDefaultDeclarationKind, ExportFromDeclaration, Expression,
+    Function, FunctionType, ImportDeclaration, ImportExpression, ImportOrExportKind,
+    MethodDefinitionKind, Program, PropertyKey, Statement, StringLiteral, TemplateElement,
+    VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::{SourceType, Span};
+use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
@@ -122,6 +123,31 @@ struct EntityFact {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct EntityProjection {
     entities: Vec<EntityFact>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MemberKind {
+    Constructor,
+    Method,
+    Getter,
+    Setter,
+    Field,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct MemberFact<'source> {
+    kind: MemberKind,
+    name: &'source str,
+    start: u32,
+    end: u32,
+    owner: u32,
+    r#static: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct MemberProjection<'source> {
+    members: Vec<MemberFact<'source>>,
 }
 
 enum TopLevel<'ast, 'source> {
@@ -402,6 +428,99 @@ fn entity_facts(program: &Program<'_>) -> EntityProjection {
     EntityProjection { entities: visitor.facts }
 }
 
+struct MemberAnchor {
+    kind: MemberKind,
+    span: Span,
+    owner: u32,
+    r#static: bool,
+}
+
+impl MemberAnchor {
+    fn from_element(element: &ClassElement<'_>, owner: u32) -> Option<Self> {
+        let (kind, key, r#static) = match element {
+            ClassElement::MethodDefinition(method) if !method.computed => {
+                let kind = match method.kind {
+                    MethodDefinitionKind::Constructor => MemberKind::Constructor,
+                    MethodDefinitionKind::Method => MemberKind::Method,
+                    MethodDefinitionKind::Get => MemberKind::Getter,
+                    MethodDefinitionKind::Set => MemberKind::Setter,
+                };
+                (kind, &method.key, method.r#static)
+            }
+            ClassElement::PropertyDefinition(field) if !field.computed => {
+                (MemberKind::Field, &field.key, field.r#static)
+            }
+            ClassElement::AccessorProperty(accessor) if !accessor.computed => {
+                (MemberKind::Field, &accessor.key, accessor.r#static)
+            }
+            _ => return None,
+        };
+        if !matches!(
+            key,
+            PropertyKey::StaticIdentifier(_)
+                | PropertyKey::PrivateIdentifier(_)
+                | PropertyKey::StringLiteral(_)
+                | PropertyKey::NumericLiteral(_)
+                | PropertyKey::BigIntLiteral(_)
+        ) {
+            return None;
+        }
+        Some(Self { kind, span: key.span(), owner, r#static })
+    }
+
+    fn into_fact(self, source: &str) -> io::Result<MemberFact<'_>> {
+        let Span { start, end, .. } = self.span;
+        let name = source.get(start as usize..end as usize).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "member span is outside the original UTF-8")
+        })?;
+        Ok(MemberFact {
+            kind: self.kind,
+            name,
+            start,
+            end,
+            owner: self.owner,
+            r#static: self.r#static,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Members {
+    anchors: Vec<MemberAnchor>,
+}
+
+impl<'source> Visit<'source> for Members {
+    fn visit_class(&mut self, class: &Class<'source>) {
+        if class.r#type == ClassType::ClassDeclaration
+            && let Some(identifier) = &class.id
+        {
+            self.anchors.extend(
+                class.body.body.iter().filter_map(|element| {
+                    MemberAnchor::from_element(element, identifier.span.start)
+                }),
+            );
+        }
+        walk::walk_class(self, class);
+    }
+}
+
+fn project_members<'source>(
+    source: &'source str,
+    path: &Path,
+) -> io::Result<MemberProjection<'source>> {
+    let allocator = Allocator::default();
+    let program = parse(&allocator, source, path)?;
+    let mut visitor = Members::default();
+    visitor.visit_program(&program);
+    visitor.anchors.sort_unstable_by_key(|anchor| anchor.span.start);
+    let members = visitor
+        .anchors
+        .into_iter()
+        .map(|anchor| anchor.into_fact(source))
+        .collect::<io::Result<_>>()?;
+    Ok(MemberProjection { members })
+}
+
 struct BenchmarkInput {
     path: PathBuf,
     source: String,
@@ -582,37 +701,52 @@ fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()
     writeln!(io::stdout().lock(), "{json}")
 }
 
+enum ProbeProjection {
+    Original,
+    Entities,
+    Members,
+}
+
 fn run() -> io::Result<()> {
     let mut arguments = env::args_os().skip(1);
     let first = arguments.next();
     if first.as_ref().is_some_and(|argument| argument == "--benchmark") {
         return run_benchmark(arguments);
     }
-    let entities = first.as_ref().is_some_and(|argument| argument == "--entities");
-    let first = if entities { arguments.next() } else { first };
+    let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
+        Some("--entities") => (ProbeProjection::Entities, arguments.next()),
+        Some("--members") => (ProbeProjection::Members, arguments.next()),
+        _ => (ProbeProjection::Original, first),
+    };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
         (Some(mode), Some(source_name), None) if mode == "--stdin" => {
             let mut source = String::new();
             io::stdin().lock().read_to_string(&mut source)?;
             (source_name, source)
         }
-        (Some(path), None, None) if !entities && path != "--stdin" => {
+        (Some(path), None, None)
+            if matches!(projection, ProbeProjection::Original) && path != "--stdin" =>
+        {
             let source = fs::read_to_string(&path)?;
             (path, source)
         }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE...",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE...",
             ));
         }
     };
     let mut output = io::stdout().lock();
     let path = Path::new(&source_name);
-    if entities {
-        serde_json::to_writer(&mut output, &project_entities(&source, path)?)
-    } else {
-        serde_json::to_writer(&mut output, &project(&source, path)?)
+    match projection {
+        ProbeProjection::Entities => {
+            serde_json::to_writer(&mut output, &project_entities(&source, path)?)
+        }
+        ProbeProjection::Members => {
+            serde_json::to_writer(&mut output, &project_members(&source, path)?)
+        }
+        ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }
     .map_err(io::Error::other)?;
     writeln!(output)
