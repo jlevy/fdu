@@ -5,7 +5,7 @@ title: Qualify Rust structure and relationships beyond the exact name baseline
 kind: task
 status: in_progress
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,11 +17,11 @@ parent_id: is-01m9040fcwfyqxw307b68kye3y
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:01.293Z
-updated_at: 2026-12-04T09:20:41.368Z
+updated_at: 2026-12-04T09:42:37.134Z
 started_at: 2026-12-04T09:20:33.940Z
 ---
 Retain 5,195 function-name matches and add full kinds, signatures, parentage, attributes and edge occurrences and targets. Use pinned Rust, FDU and eza sources with appropriate independent comparisons.
 
 ## Notes
 
-The pinned native census covers 149 original files. All 5,195 Rust FN nodes expose parameter ranges. 5,098 have bodies and 97 are semicolon declarations. Nearest syntax owners classify 2,985 functions and 2,210 methods, with 31 nested functions owned by another function. The next replay compares full item, name, parameter, body-or-semicolon ranges and owner anchors. Existing FDU coverage proves names only.
+Draft #304 at 5d5e5e2d establishes the native denominator: 5,195 complete function items over 149 files, with named byte spans matching the retained original scanner receipt, 2,210 methods, 2,985 other functions, 5,098 bodies and 97 semicolon declarations. All 33 controls pass; compare FDU scanner records and qualify remaining kinds and edges before closing.
