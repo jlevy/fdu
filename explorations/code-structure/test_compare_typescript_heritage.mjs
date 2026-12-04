@@ -171,3 +171,46 @@ test("contextually invalid heritage and suppression comments cannot produce part
     }
   }
 });
+
+test("private heritage names use the enclosing class environment and preserve original spelling", () => {
+  const cases = [
+    ["class Outer { method() { class Leaf extends value.#Base {} } #Base; }", "value.#Base"],
+    ["class Outer { #Base; method() { class Leaf extends value.#Base { #Base; } } }", "value.#Base"],
+    ["class Outer { #Base; method() { class Middle { method() { class Leaf extends value.#Base {} } } } }", "value.#Base"],
+    ["class Outer { #Base; method() { class Leaf extends (#Base in value ? First : Second) {} } }", "(#Base in value ? First : Second)"],
+    [String.raw`class Outer { #Base; method() { class Leaf extends value.#\u0042ase {} } }`, String.raw`value.#\u0042ase`],
+    ["class Leaf extends wrap(class { #Base; read() { return this.#Base; } }) {}", "wrap(class { #Base; read() { return this.#Base; } })"],
+  ];
+  for (const [source, reference] of cases) {
+    assert.doesNotThrow(() => new Script(source), source);
+    const raw = Buffer.from(source);
+    const expected = projectHeritage(ts, filename, raw);
+    assert.equal(expected.status, "accepted", source);
+    assert.deepEqual(expected.heritage.map(({ reference }) => reference.text), [reference], source);
+    assert.deepEqual(projectOxcHeritage(oxc, filename, raw), expected, source);
+  }
+
+  const bad = [
+    "class Leaf extends this.#Base {}",
+    "class Leaf extends this.#Base { #Base; }",
+    "class Outer { #Other; method() { class Leaf extends value.#Base {} } }",
+    "class Outer extends First { #Base; method() { class Leaf extends super.#Base {} } }",
+    "class Leaf extends (#Base in value ? First : Second) {}",
+  ];
+  for (const suffix of bad) {
+    const source = `// @ts-nocheck\n// 🦀 ö UTF-8 offset control\nclass Accepted extends First {}\n${suffix}`;
+    assert.throws(() => new Script(source), SyntaxError, source);
+    const raw = Buffer.from(source);
+    for (const result of [projectHeritage(ts, filename, raw), projectOxcHeritage(oxc, filename, raw)]) {
+      assert.equal(result.status, "native_rejected", source);
+      assert.ok(result.diagnostics.length, source);
+      assert.deepEqual(result.heritage, [], source);
+    }
+  }
+
+  const outOfScope = Buffer.from("const ignored = value.#Missing; class Outer { #Base; f() { class Leaf extends value.#Base {} } }");
+  const accepted = projectHeritage(ts, filename, outOfScope);
+  assert.equal(accepted.status, "accepted");
+  assert.equal(accepted.heritage.length, 1);
+  assert.deepEqual(projectOxcHeritage(oxc, filename, outOfScope), accepted);
+});
