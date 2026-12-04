@@ -47,6 +47,7 @@ on:
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
       - explorations/code-structure/*qualify_captured_python_module_inventory.py
+      - explorations/code-structure/*qualify_captured_python_module_cycles.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
@@ -506,6 +507,7 @@ jobs:
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
           "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_inventory.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -614,7 +616,39 @@ jobs:
               .destination_identities == {canonical:({fdu:17,metabrowser:1577}[$cohort])} and
               .initializer_roles.already_introduced_ancestor == ({fdu:23,metabrowser:2480}[$cohort]) and
               (.initializer_roles.prerequisite // 0) == ({fdu:0,metabrowser:399}[$cohort])' "$prerequisites_result"
+            cycles_raw="$work/results/python-cycles-$cohort-capture.jsonl"
+            cycles_result="$work/results/python-cycles-$cohort-qualification.json"
+            export FDU_RETAINED_PYTHON_CYCLE_VERTICES=1024 FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES=20000
+            export FDU_RETAINED_PYTHON_CYCLE_EDGES=12000 FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES=262144
+            export FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS=50000
+            FDU_RETAINED_PYTHON_FORMAT=import-cycles FDU_VERIFIED_SOURCE_OUTPUT="$cycles_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_module_cycles.py \
+              --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$cycles_raw" --output "$cycles_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              (.graph.vertices | length) == ({fdu:4,metabrowser:269}[$cohort]) and
+              .graph.occurrences == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .graph.edge_witnesses == ({fdu:17,metabrowser:1976}[$cohort]) and
+              (.graph.primary.edges | length) == ({fdu:10,metabrowser:1435}[$cohort]) and
+              (.graph.possible.edges | length) == ({fdu:10,metabrowser:1504}[$cohort]) and
+              (.graph.primary.components | length) == ({fdu:2,metabrowser:227}[$cohort]) and
+              (.graph.possible.components | length) == ({fdu:2,metabrowser:219}[$cohort]) and
+              ([.graph.primary.components[] | select(.cyclic) | .members | length] | add) ==
+                ({fdu:3,metabrowser:48}[$cohort]) and
+              ([.graph.possible.components[] | select(.cyclic) | .members | length] | add) ==
+                ({fdu:3,metabrowser:56}[$cohort])' "$cycles_result"
             if [[ "$cohort" == fdu ]]; then
+              refused_cycle="$work/refused-python-cycle-vertices.jsonl"
+              if FDU_RETAINED_PYTHON_FORMAT=import-cycles FDU_RETAINED_PYTHON_CYCLE_VERTICES=1 \
+                FDU_VERIFIED_SOURCE_OUTPUT="$refused_cycle" \
+                "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-cycle.log" 2>&1; then
+                echo "import-cycles passed with an undersized vertex budget" >&2
+                exit 1
+              fi
+              test ! -e "$refused_cycle"
+              grep -Fq 'Python import cycle vertices exceeds limit 1' "$work/refused-python-cycle.log"
               for mode in import-modules import-prerequisites; do
                 refused="$work/refused-python-$mode.jsonl"
                 if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 \
@@ -638,5 +672,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-prerequisites-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-cycles-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
