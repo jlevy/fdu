@@ -2097,6 +2097,11 @@ that root. This preserves package precedence when parser facts for an initialize
 unavailable. Directories containing only data can still supply namespace paths.
 The private comparison under `fdu-gijs` checks the captured index inventory against a
 pinned Git manifest and compares each module choice with CPython’s source file finder.
+The lookup also retains the ordered source package initializers along its path,
+including initializers encountered before a later refusal.
+A cycle analysis needs those prefixes because importing a nested module can execute an
+ancestor initializer before reaching the named file.
+The source lookup leaves the importer’s activation state to the cycle pass.
 [Captured Python import-root QA](../../guides/scanner-qa-runbook.md#captured-python-import-roots)
 
 A resolved edge also requires an eligible class anchored by a report-joined file node

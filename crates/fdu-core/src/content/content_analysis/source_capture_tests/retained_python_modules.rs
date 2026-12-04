@@ -34,6 +34,8 @@ pub(super) struct ModuleChoice {
     pub module: Option<String>,
     pub target: Option<String>,
     pub outcome: ModuleOutcome,
+    /// Source package initializers encountered in root-to-leaf order.
+    pub initializers: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -140,13 +142,19 @@ impl<'a> CapturedModuleRoot<'a> {
                 module: None,
                 target: None,
                 outcome: ModuleOutcome::Unsupported,
+                initializers: Vec::new(),
             });
         };
-        let (outcome, target) = self.lookup(&module)?;
-        Ok(ModuleChoice { module: Some(module), target, outcome })
+        let mut initializers = Vec::new();
+        let (outcome, target) = self.lookup(&module, &mut initializers)?;
+        Ok(ModuleChoice { module: Some(module), target, outcome, initializers })
     }
 
-    fn lookup(&self, module: &str) -> io::Result<(ModuleOutcome, Option<String>)> {
+    fn lookup(
+        &self,
+        module: &str,
+        initializers: &mut Vec<String>,
+    ) -> io::Result<(ModuleOutcome, Option<String>)> {
         use ModuleOutcome::{External, MissingLocal, Namespace, NotPackage, Source, Unsupported};
 
         let mut path = self.root.to_owned();
@@ -160,10 +168,13 @@ impl<'a> CapturedModuleRoot<'a> {
                 Some(EntryKind::Dir) => {
                     let id = self.index.lookup(&directory).expect("captured package");
                     match self.source_kind(&directory, id, "__init__") {
-                        FileChoice::Source(initializer) if parts.peek().is_none() => {
-                            return Ok((Source, Some(self.target(&initializer)?)));
-                        }
-                        FileChoice::Source(_) => {
+                        FileChoice::Source(initializer) => {
+                            let initializer = self.target(&initializer)?;
+                            if parts.peek().is_none() {
+                                initializers.push(initializer.clone());
+                                return Ok((Source, Some(initializer)));
+                            }
+                            initializers.push(initializer);
                             path = directory;
                             top = false;
                             continue;
@@ -271,7 +282,11 @@ mod tests {
             "src/pkg.so",
             "src/pkg/__init__.py",
             "src/pkg/nested/caller.py",
+            "src/pkg/nested/deep/__init__.py",
             "src/pkg/local.py",
+            "src/pkg/regular/__init__.py",
+            "src/pkg/regular/child.py",
+            "src/pkg/regular/blocked.so",
             "src/data/notes.txt",
             "src/file_wins/notes.txt",
             "src/file_wins.py",
@@ -321,17 +336,57 @@ mod tests {
                     outcome,
                     module: Some(module.into()),
                     target: target.map(str::to_owned),
+                    initializers: if module == "pkg" || module.starts_with("pkg.") {
+                        vec!["pkg/__init__.py".into()]
+                    } else {
+                        Vec::new()
+                    },
                 }
             );
         }
         #[cfg(unix)]
         assert_eq!(
             resolver.resolve(Path::new("src/use.py"), 0, Some("symbolic")).expect("symlink result"),
-            ModuleChoice { outcome: Unsupported, module: Some("symbolic".into()), target: None }
+            ModuleChoice {
+                outcome: Unsupported,
+                module: Some("symbolic".into()),
+                target: None,
+                initializers: Vec::new(),
+            }
         );
         assert!(resolver.metadata().any(|row| {
             row.is_ok_and(|row| row.path == "data/notes.txt" && row.kind == "file")
         }));
+    }
+
+    #[test]
+    fn traces_package_initializers_before_the_terminal_outcome() {
+        use ModuleOutcome::{MissingLocal, Source, Unsupported};
+
+        let (_fixture, index) = fixture();
+        let resolver =
+            CapturedModuleRoot::new(&index, Path::new("src"), 128).expect("captured root");
+        for (module, outcome, target) in [
+            ("pkg.regular", Source, Some("pkg/regular/__init__.py")),
+            ("pkg.regular.child", Source, Some("pkg/regular/child.py")),
+            ("pkg.regular.missing", MissingLocal, None),
+            ("pkg.regular.blocked", Unsupported, None),
+        ] {
+            let choice =
+                resolver.resolve(Path::new("src/use.py"), 0, Some(module)).expect("lookup");
+            assert_eq!(choice.outcome, outcome);
+            assert_eq!(choice.target.as_deref(), target);
+            assert_eq!(choice.initializers, ["pkg/__init__.py", "pkg/regular/__init__.py"]);
+        }
+        let across_namespace = resolver
+            .resolve(Path::new("src/use.py"), 0, Some("pkg.nested.deep"))
+            .expect("nested regular package");
+        assert_eq!(across_namespace.outcome, Source);
+        assert_eq!(across_namespace.target.as_deref(), Some("pkg/nested/deep/__init__.py"));
+        assert_eq!(
+            across_namespace.initializers,
+            ["pkg/__init__.py", "pkg/nested/deep/__init__.py"],
+        );
     }
 
     #[test]
@@ -346,6 +401,7 @@ mod tests {
                 outcome: ModuleOutcome::Source,
                 module: Some("pkg.local".into()),
                 target: Some("pkg/local.py".into()),
+                initializers: vec!["pkg/__init__.py".into()],
             }
         );
         assert_eq!(
@@ -354,6 +410,7 @@ mod tests {
                 outcome: ModuleOutcome::Namespace,
                 module: Some("pkg.nested".into()),
                 target: Some("pkg/nested".into()),
+                initializers: vec!["pkg/__init__.py".into()],
             }
         );
         assert_eq!(absolute_module(Path::new("🦀/use.py"), 1, Some("target")), None);
@@ -363,7 +420,12 @@ mod tests {
             let found = resolver.resolve(importer, level, Some("local")).expect("explicit refusal");
             assert_eq!(
                 found,
-                ModuleChoice { outcome: ModuleOutcome::Unsupported, module: None, target: None }
+                ModuleChoice {
+                    outcome: ModuleOutcome::Unsupported,
+                    module: None,
+                    target: None,
+                    initializers: Vec::new(),
+                }
             );
         }
         assert!(resolver.resolve(Path::new("other.py"), 0, Some("pkg")).is_err());
