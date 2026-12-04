@@ -160,53 +160,75 @@ def declared_globals(scope):
     }
 
 
+class ModuleScope:
+    def __init__(self, source, filename):
+        self.filename = filename
+        self.tree = ast.parse(source, filename=filename)
+        self.starts = [0]
+        for line in source.splitlines(keepends=True):
+            self.starts.append(self.starts[-1] + len(line))
+        self.bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
+        self.writes = ModuleWrites()
+        self.writes.visit(self.tree)
+        globals_ = AuthoredGlobals()
+        globals_.visit(self.tree)
+        self.explicit_globals = globals_.compiler_names()
+        if self.explicit_globals and not self.explicit_globals <= declared_globals(
+            symtable.symtable(source, filename, "exec")
+        ):
+            raise ValueError(
+                f"{filename}: compiler omitted authored global declarations"
+            )
+        self.classes = {
+            node.name: self.span(node)[0]
+            for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and self.writes.counts[node.name] == 1
+        }
+        self.direct_owners = {
+            self.span(node)[0]
+            for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and not node.type_params
+        }
+
+    def span(self, node):
+        return source_span(node, self.starts, self.bom)
+
+    def opaque(self, name):
+        return name in self.explicit_globals or self.writes.wildcard_import
+
+    def rejection(self, base):
+        name = base.get("authored_name")
+        if base["class_start"] not in self.direct_owners or name is None:
+            return "outside_scope"
+        if expected_lookup(base) not in {None, "module_lookup"}:
+            raise ValueError(
+                f"{self.filename}: direct module class base has a non-module lookup"
+            )
+        if self.opaque(name):
+            return "opaque_module_binding"
+        if self.writes.counts[name] > 1:
+            return "multiple_writes"
+        return None
+
+
 def class_links(source, filename, *, bases=None):
     """Return one decision per authored class base, including unqualified cases."""
     if bases is None:
         bases = original_base_evidence(source, filename, None)["bases"]
-    tree = ast.parse(source, filename=filename)
-    starts = [0]
-    for line in source.splitlines(keepends=True):
-        starts.append(starts[-1] + len(line))
-    bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
-    writes = ModuleWrites()
-    writes.visit(tree)
-    globals_ = AuthoredGlobals()
-    globals_.visit(tree)
-    explicit_globals = globals_.compiler_names()
-    if explicit_globals and not explicit_globals <= declared_globals(
-        symtable.symtable(source, filename, "exec")
-    ):
-        raise ValueError(f"{filename}: compiler omitted authored global declarations")
-    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
-    direct_classes = {
-        source_span(node, starts, bom)[0] for node in classes if not node.type_params
-    }
-    earlier_class = {}
-    for node in classes:
-        if writes.counts[node.name] == 1:
-            earlier_class[node.name] = source_span(node, starts, bom)[0]
+    scope = ModuleScope(source, filename)
 
     rows = []
     for base in bases:
         owner = base["class_start"]
         name = base.get("authored_name")
         target = None
-        if owner not in direct_classes or name is None:
-            outcome = "outside_scope"
-        elif expected_lookup(base) not in {None, "module_lookup"}:
-            raise ValueError(
-                f"{filename}: direct module class base has a non-module lookup"
-            )
-        elif name in explicit_globals or writes.wildcard_import:
-            outcome = "opaque_module_binding"
-        elif writes.counts[name] > 1:
-            outcome = "multiple_writes"
-        elif name in earlier_class and earlier_class[name] < owner:
-            outcome = "authored_class"
-            target = earlier_class[name]
-        else:
-            outcome = "no_prior_class"
+        outcome = scope.rejection(base)
+        if outcome is None:
+            if name in scope.classes and scope.classes[name] < owner:
+                outcome = "authored_class"
+                target = scope.classes[name]
+            else:
+                outcome = "no_prior_class"
         rows.append(
             {
                 "class_start": owner,
