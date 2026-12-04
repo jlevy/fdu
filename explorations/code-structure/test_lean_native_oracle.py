@@ -1,4 +1,4 @@
-"""Prepared optional Lean syntax acceptance tier; native execution is still pending.
+"""Check pinned Lean syntax fixtures and whole files from the release source tree.
 
 An explicit existing Lean executable is required for native checks. --check-fixtures
 only checks source identities and handwritten name spans, and reports that limitation.
@@ -27,8 +27,7 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def source_for(case: dict) -> bytes:
-    source = (FIXTURE.parent / case["file"]).read_bytes()
+def verify_source(case: dict, source: bytes) -> None:
     source.decode("utf-8")
     require(len(source) == case["bytes"], f"Source length changed: {case['file']}")
     require(hashlib.sha256(source).hexdigest() == case["sha256"], "Source SHA-256 changed")
@@ -37,6 +36,11 @@ def source_for(case: dict) -> bytes:
         hashlib.sha1(blob, usedforsecurity=False).hexdigest() == case["blob"],
         "Source Git blob changed",
     )
+
+
+def source_for(case: dict) -> bytes:
+    source = (FIXTURE.parent / case["file"]).read_bytes()
+    verify_source(case, source)
     for kind, name, name_span, syntax_span in case["names"]:
         start, end = name_span
         require(source[start:end].decode("utf-8") == name, f"Handwritten name span: {kind} {name}")
@@ -138,6 +142,36 @@ def compare_names(actual: list, expected: list) -> None:
     require(actual == expected, f"Native name or command spans changed: {actual}")
 
 
+def verify_release_sources(lean: Path, cases: list) -> None:
+    result = invoke(lean, "--print-prefix")
+    require(result.returncode == 0 and not result.stderr, "Cannot query Lean release prefix")
+    prefix = Path(result.stdout.decode().strip())
+    require(prefix.is_absolute(), "Lean release prefix must be absolute")
+    release_sources = prefix / "src" / "lean"
+
+    for case in cases:
+        filename = case["file"]
+        source = (release_sources / filename).read_bytes()
+        verify_source(case, source)
+        changed = bytes([source[0] ^ 1]) + source[1:]
+        try:
+            verify_source(case, changed)
+        except ValueError as error:
+            require(str(error) == "Source SHA-256 changed", "Wrong one-bit mutation failure")
+        else:
+            raise ValueError("Changed Lean release source was accepted")
+
+        result = native(lean, "module", filename, source)
+        actual = projection(result, source)
+        require(
+            [row[:3] for row in actual] == case["names"],
+            f"Native release names or byte spans changed in {filename}: {actual}",
+        )
+        print(
+            f"{filename}: matched {len(actual)} native name spans on {len(source)} complete bytes"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -219,9 +253,10 @@ def main() -> None:
         lean, "--run", str(ADAPTER), "header", "body.lean", source=b"module\n\ndef body := 1\n"
     )
     require(suffix.returncode != 0, "Header mode accepted a body")
-    print(
-        "Native scope: two built-in-syntax fixtures and four Mathlib import names; no elaboration or FDU parity"
-    )
+    release_cases = fixture["release_cases"]
+    require(len(release_cases) == 2, "Expected two full Lean release sources")
+    verify_release_sources(lean, release_cases)
+    print("Native scope: two FDU fixtures, one Mathlib header and two complete Lean release files")
 
 
 if __name__ == "__main__":
