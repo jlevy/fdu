@@ -123,44 +123,54 @@ test("the CLI binds both original inventories and complete occurrence receipts",
   t.after(() => rmSync(scratch, { recursive: true }));
   const root = join(scratch, "sources");
   mkdirSync(root);
-  const input = 'require("./asset");\n';
+  const input = 'require("./asset");\nfunction local(require) { require("./other"); }\n';
   const hash = (value) => createHash("sha256").update(value).digest("hex");
   const source = { path: "entry.js", bytes: Buffer.byteLength(input), sha256: hash(input) };
   writeFileAtomicSync(join(root, source.path), input);
   writeFileAtomicSync(join(root, "asset.json"), "{}\n");
+  writeFileAtomicSync(join(root, "other.json"), "{}\n");
   const sourceLine = `${JSON.stringify(source.path)}\t${source.sha256}\n`;
   const sourcePin = hash(sourceLine);
-  const targetPin = hash(`"asset.json"\t${hash("{}\n")}\n${sourceLine}`);
+  const jsonHash = hash("{}\n");
+  const targetPin = hash(`"asset.json"\t${jsonHash}\n${sourceLine}"other.json"\t${jsonHash}\n`);
   const call = {
     call: [0, 18], callee: [0, 7], optional: false, arguments: 1,
     request: { kind: "quoted", span: [8, 17], raw: '"./asset"', specifier: "./asset" },
   };
+  const localStart = input.indexOf('require("./other")');
+  const localCall = {
+    call: [localStart, localStart + 18], callee: [localStart, localStart + 7], optional: false, arguments: 1,
+    request: { kind: "quoted", span: [localStart + 8, localStart + 17], raw: '"./other"', specifier: "./other" },
+  };
   const common = { oracle: { typescript: "5.9.3", node: process.version }, sourceManifestSha256: sourcePin };
   const written = {
     ...common, projection: "javascript-commonjs-written-requires", candidateSha256: hash("candidate"),
-    summary: { files: 1, exactFiles: 1, calls: 1 }, files: [{ ...source, status: "exact", calls: [call] }],
+    summary: { files: 1, exactFiles: 1, calls: 2 }, files: [{ ...source, status: "exact", calls: [call, localCall] }],
   };
   const bindings = {
     ...common, projection: "javascript-commonjs-compiler-bindings",
-    summary: { files: 1, observedFiles: 1, calls: 1 },
-    files: [{ ...source, status: "observed", calls: [{ ...call, binding: "wrapper_parameter" }] }],
+    summary: { files: 1, observedFiles: 1, calls: 2 },
+    files: [{ ...source, status: "observed", calls: [
+      { ...call, binding: "wrapper_parameter" }, { ...localCall, binding: "local_binding" },
+    ] }],
   };
   const writtenPath = join(scratch, "written.json");
   const bindingsPath = join(scratch, "bindings.json");
   const output = join(scratch, "lookup.json");
   const bindingPayload = JSON.stringify(bindings);
-  writeFileAtomicSync(writtenPath, JSON.stringify(written));
+  const writtenPayload = JSON.stringify(written);
+  writeFileAtomicSync(writtenPath, writtenPayload);
   writeFileAtomicSync(bindingsPath, bindingPayload);
   const script = fileURLToPath(new URL("compare_javascript_commonjs_relative_targets.mjs", import.meta.url));
   const run = (sourceDigest = sourcePin, targetDigest = targetPin) => spawnSync(process.execPath, [
-    script, root, sourceDigest, targetDigest, writtenPath, bindingsPath, output,
+    script, process.env.TYPESCRIPT_DIR, root, sourceDigest, targetDigest, writtenPath, bindingsPath, output,
   ], { encoding: "utf8" });
   const good = run();
   assert.equal(good.status, 0, good.stderr);
   const report = JSON.parse(readFileSync(output));
   assert.equal(report.bindingReceiptSha256, hash(bindingPayload));
   assert.equal(report.summary.compared, 1);
-  assert.equal(report.summary.targetFiles, 2);
+  assert.equal(report.summary.targetFiles, 3);
   assert.deepEqual(report.files[0].calls[0].reference, { status: "resolved", path: "asset.json", via: "implicit_extension" });
   rmSync(output);
   for (const [result, reason] of [
@@ -176,6 +186,23 @@ test("the CLI binds both original inventories and complete occurrence receipts",
   const disagreed = run();
   assert.equal(disagreed.status, 1, disagreed.stderr);
   assert.match(disagreed.stderr, /Written calls disagree/u);
+  const forged = { ...call, request: { ...call.request, raw: '"./other"', specifier: "./other" } };
+  written.files[0].calls[0] = forged;
+  bindings.files[0].calls[0] = { ...forged, binding: "wrapper_parameter" };
+  writeFileAtomicSync(writtenPath, JSON.stringify(written));
+  writeFileAtomicSync(bindingsPath, JSON.stringify(bindings));
+  const forgedRequest = run();
+  assert.equal(forgedRequest.status, 1, forgedRequest.stderr);
+  assert.match(forgedRequest.stderr, /disagree with the original source/u);
+  assert.throws(() => readFileSync(output), { code: "ENOENT" });
+  writeFileAtomicSync(writtenPath, writtenPayload);
+  bindings.files[0].calls[0] = { ...call, binding: "wrapper_parameter" };
+  bindings.files[0].calls[1] = { ...localCall, binding: "wrapper_parameter" };
+  writeFileAtomicSync(bindingsPath, JSON.stringify(bindings));
+  const forgedBinding = run();
+  assert.equal(forgedBinding.status, 1, forgedBinding.stderr);
+  assert.match(forgedBinding.stderr, /disagree with the original source/u);
+  assert.throws(() => readFileSync(output), { code: "ENOENT" });
   writeFileAtomicSync(bindingsPath, bindingPayload);
   symlinkSync("asset.json", join(root, "alias.json"));
   const linked = run();

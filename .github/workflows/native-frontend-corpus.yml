@@ -285,7 +285,7 @@ jobs:
           node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
           targets="$work/results/javascript-eslint-commonjs-relative-targets.json"
           node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
-            "$work/eslint-originals/lib" "$source_pin" "$target_pin" "$receipt" "$bindings" "$targets"
+            "$TYPESCRIPT_DIR" "$work/eslint-originals/lib" "$source_pin" "$target_pin" "$receipt" "$bindings" "$targets"
           jq -e '.summary == {
             files:392, targetFiles:398, stagedTargets:398,
             written:819, compared:664, resolved:664, missing:0, disagreements:0,

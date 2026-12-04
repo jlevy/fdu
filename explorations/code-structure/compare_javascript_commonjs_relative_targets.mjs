@@ -8,6 +8,8 @@ import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } fro
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
+import { projectBindings } from "./collect_javascript_commonjs_binding_oracle.mjs";
+import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 
 const nodeVersion = "v24.18.0";
 const defaultExtensions = [".js", ".json", ".node"];
@@ -185,7 +187,7 @@ function pinnedInputs(root, sourcePin, targetPin) {
   return { targets, sources };
 }
 
-function verifiedCalls(sources, sourcePin, written, bindings) {
+function verifiedCalls(ts, root, sources, sourcePin, written, bindings) {
   assert.equal(written.projection, "javascript-commonjs-written-requires");
   assert.equal(bindings.projection, "javascript-commonjs-compiler-bindings");
   assert.match(written.candidateSha256, /^[a-f0-9]{64}$/u);
@@ -205,6 +207,10 @@ function verifiedCalls(sources, sourcePin, written, bindings) {
     assert.equal(writtenStatus, "exact", source.path);
     assert.equal(bindingStatus, "observed", source.path);
     assert.deepEqual(calls.map(({ binding, ...call }) => call), occurrences, `Written calls disagree: ${source.path}`);
+    const raw = readFileSync(join(root, source.path));
+    assert.equal(createHash("sha256").update(raw).digest("hex"), source.sha256, `Original source changed: ${source.path}`);
+    assert.deepEqual(projectBindings(ts, source.path, raw), { status: "observed", calls },
+      `CommonJS bindings disagree with the original source: ${source.path}`);
     return { ...source, calls };
   });
   const total = files.reduce((count, { calls }) => count + calls.length, 0);
@@ -227,9 +233,9 @@ export function callLookupExclusion(call) {
 
 const tally = (counts, key) => { counts[key] = (counts[key] ?? 0) + 1; };
 
-function compareCorpus(root, sourcePin, targetPin, written, bindings) {
+function compareCorpus(ts, root, sourcePin, targetPin, written, bindings) {
   const { sources, targets } = pinnedInputs(root, sourcePin, targetPin);
-  const files = verifiedCalls(sources, sourcePin, written, bindings);
+  const files = verifiedCalls(ts, root, sources, sourcePin, written, bindings);
   const inventory = commonJsInventory(targets.map(({ path }) => path));
   const summary = {
     files: files.length, targetFiles: targets.length, stagedTargets: inventory.files.size,
@@ -262,11 +268,12 @@ function compareCorpus(root, sourcePin, targetPin, written, bindings) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [root, sourcePin, targetPin, writtenPath, bindingsPath, output, ...extra] = process.argv.slice(2);
+  const [typescript, root, sourcePin, targetPin, writtenPath, bindingsPath, output, ...extra] = process.argv.slice(2);
   const validPin = (value) => /^[a-f0-9]{64}$/u.test(value);
-  assert.ok(root && validPin(sourcePin) && validPin(targetPin) && writtenPath && bindingsPath && output && !extra.length,
-    "Usage: node compare_javascript_commonjs_relative_targets.mjs SOURCE_ROOT OCCURRENCE_SHA256 TARGET_SHA256 WRITTEN_JSON BINDINGS_JSON OUTPUT_JSON");
+  assert.ok(typescript && root && validPin(sourcePin) && validPin(targetPin) && writtenPath && bindingsPath && output && !extra.length,
+    "Usage: node compare_javascript_commonjs_relative_targets.mjs TYPESCRIPT_DIR SOURCE_ROOT OCCURRENCE_SHA256 TARGET_SHA256 WRITTEN_JSON BINDINGS_JSON OUTPUT_JSON");
   assertPinnedCommonJsNode();
+  const ts = loadTypeScript(typescript);
   const written = readFileSync(writtenPath);
   const bindings = readFileSync(bindingsPath);
   const report = {
@@ -282,7 +289,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       mirror: "empty regular files for the pinned inventory; no project contents, symlinks or package configuration staged",
       exclusions: "bare, built-in, absolute, package and node_modules requests; root escapes, case variants and nonportable path spellings",
     },
-    ...compareCorpus(root, sourcePin, targetPin, JSON.parse(written), JSON.parse(bindings)),
+    ...compareCorpus(ts, root, sourcePin, targetPin, JSON.parse(written), JSON.parse(bindings)),
   };
   writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report.summary, null, 2));
