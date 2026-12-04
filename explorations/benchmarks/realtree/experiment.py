@@ -460,6 +460,7 @@ class Experiment(Strict):
             # missing metrics and accepted verdicts still require measurements.
             if (
                 verdict.change_pct is None
+                and verdict.primary_metric in LEDGER_METRICS
                 and not job.metrics
                 and job.invalid_samples
                 and verdict.decision != "accepted"

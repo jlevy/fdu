@@ -138,6 +138,12 @@ class VerdictConsistencyTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validate_payload(document)
 
+    def test_an_invalid_empty_job_still_refuses_an_unknown_metric(self) -> None:
+        document = payload(decision="blocked", change_pct=None, primary_metric="wall_typo")
+        document["results"][0].update(metrics={}, invalid_samples=24)
+        with self.assertRaisesRegex(ValidationError, "wall_typo"):
+            validate_payload(document)
+
 
 class KeptArmTests(unittest.TestCase):
     """The arm on the product's axis is a property of the record, not of a list."""
