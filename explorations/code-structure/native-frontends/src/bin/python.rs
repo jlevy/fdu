@@ -3,13 +3,18 @@
 use std::borrow::Cow;
 use std::env;
 use std::fs;
+use std::hint::black_box;
 use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
+use fdu_native_frontend_probes::benchmark_checksum;
 use ruff_python_ast::statement_visitor::StatementVisitor;
 use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_ast::{Alias, Decorator, Expr, Identifier, Mod, PySourceType, PythonVersion, Stmt};
-use ruff_python_parser::{ParseOptions, parse_unchecked};
+use ruff_python_parser::{ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use serde::Serialize;
 
@@ -30,7 +35,7 @@ enum Projection {
     Attributes,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 #[serde(untagged)]
 enum Records<'source> {
     Declarations(Vec<Record<'source>>),
@@ -335,7 +340,7 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
     }
 }
 
-fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> {
+fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
     validate_encoding(source)?;
     if source.as_bytes().contains(&0) {
         return Err("Python source cannot contain a null byte".into());
@@ -352,6 +357,14 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
     if let Some(error) = parsed.unsupported_syntax_errors().first() {
         return Err(error.to_string());
     }
+    Ok(parsed)
+}
+
+fn project<'source>(
+    source: &'source str,
+    parsed: &Parsed<Mod>,
+    projection: Projection,
+) -> Result<Records<'source>, String> {
     let Mod::Module(module) = parsed.syntax() else {
         return Err("expected a Python module".into());
     };
@@ -378,8 +391,118 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
     Ok(collector.records)
 }
 
+fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> {
+    project(source, &parse_source(source)?, projection)
+}
+
+fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let rounds = args
+        .next()
+        .and_then(|rounds| rounds.to_str()?.parse::<NonZeroUsize>().ok())
+        .ok_or("benchmark requires a positive round count")?;
+    let mut paths = args.peekable();
+    paths.next_if(|path| path == "--");
+    let files = paths
+        .map(|path| {
+            let path = PathBuf::from(path);
+            let source = fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok((path, source))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if files.is_empty() {
+        return Err("benchmark requires at least one source file".into());
+    }
+
+    let warm = files
+        .iter()
+        .map(|(path, source)| {
+            let parsed =
+                parse_source(source).map_err(|error| format!("{}: {error}", path.display()))?;
+            drop(black_box(parsed));
+            collect(source, Projection::Declarations)
+                .map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut pairs = Vec::with_capacity(rounds.get());
+    for round in 0..rounds.get() {
+        let arm = |with_declarations| {
+            let mut elapsed = 0;
+            for ((path, source), expected) in files.iter().zip(&warm) {
+                let start = Instant::now();
+                let parsed = parse_source(black_box(source))
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                let records = if with_declarations {
+                    Some(
+                        project(source, &parsed, Projection::Declarations)
+                            .map_err(|error| format!("{}: {error}", path.display()))?,
+                    )
+                } else {
+                    None
+                };
+                black_box(&parsed);
+                black_box(&records);
+                elapsed += start.elapsed().as_nanos();
+                if records.as_ref().is_some_and(|records| records != expected) {
+                    return Err(format!("{}: ordered declarations changed", path.display()));
+                }
+            }
+            Ok(elapsed)
+        };
+        let parse_first = round % 2 == 1;
+        let (parse_only, parse_and_declarations) = if parse_first {
+            (arm(false)?, arm(true)?)
+        } else {
+            let with_declarations = arm(true)?;
+            (arm(false)?, with_declarations)
+        };
+        pairs.push(serde_json::json!({
+            "order": if parse_first { ["parse", "project"] } else { ["project", "parse"] },
+            "parseNs": parse_only,
+            "projectNs": parse_and_declarations,
+        }));
+    }
+
+    let files = files
+        .iter()
+        .zip(&warm)
+        .map(|((path, source), records)| {
+            let Records::Declarations(records) = records else {
+                unreachable!("benchmark uses declaration records")
+            };
+            serde_json::json!({
+                "path": path.to_string_lossy(),
+                "bytes": source.len(),
+                "sourceChecksum": benchmark_checksum(source.as_bytes()),
+                "declarations": records.len(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let receipt = serde_json::json!({
+        "schema": 1,
+        "backend": "ruff-python-parser/0.0.23",
+        "projection": "python-source-declarations-v1",
+        "checksum": "fnv1a64",
+        "warmupPairs": 1,
+        "files": files,
+        "pairs": pairs,
+    });
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &receipt).map_err(|error| error.to_string())?;
+    writeln!(stdout).map_err(|error| error.to_string())
+}
+
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--benchmark").is_some() {
+        return match benchmark(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Python benchmark: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (projection, path) = match (args.next(), args.next(), args.next()) {
         (Some(flag), Some(path), None) if flag == "--imports" => (Projection::Imports, path),
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
@@ -388,6 +511,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: python-probe [--imports | --attributes] (SOURCE_PATH | --stdin)");
+            eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             return ExitCode::FAILURE;
         }
     };
