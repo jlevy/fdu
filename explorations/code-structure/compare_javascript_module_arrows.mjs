@@ -21,17 +21,15 @@ export const cohorts = {
   node: { commit: "20da4aeadabc5b0a01e3fcf520f91df8285c68a2", pin: "bebfc2f2595cef0a410228d947b847726919d438fc8a9c35504fdc408fb60362", files: 3, arrows: 1, totalArrows: 51, directBindings: 4 },
 };
 
-/** Oxc 0.95's ESTree reference is independent of TypeScript's tree and traversal. */
-export function projectOxcModuleArrows(oxc, filename, raw) {
+/** Keep parser options, whole-source admission and the accepted AST together. */
+export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
   if (!javascriptExtensions.has(extname(filename)) || !Buffer.isBuffer(raw) || !isUtf8(raw)) {
     return { status: "source_refused", diagnostics: ["Expected original UTF-8 JavaScript bytes"] };
   }
   const source = raw.toString("utf8");
   const script = extname(filename) === ".cjs";
-  const parsed = oxc.parseSync(filename, source, { lang: "jsx", sourceType: script ? "script" : "module" });
+  const parsed = oxc.parseSync(filename, source, { ...options, lang: "jsx", sourceType: script ? "script" : "module" });
   if (parsed.errors.length) return { status: "source_refused", diagnostics: parsed.errors };
-  const byte = (position) => Buffer.byteLength(source.slice(0, position));
-  const span = (node) => [byte(node.start), byte(node.end)];
   const kinds = new Set(["var", "let", "const"]);
   const moduleDeclarations = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration"]);
   const census = { arrows: 0, directIdentifierBindings: 0 };
@@ -54,6 +52,17 @@ export function projectOxcModuleArrows(oxc, filename, raw) {
       } else if (typeof field?.type === "string") pending.push({ node: field, parent: node });
     }
   }
+  return { status: "admitted", source, parsed, arrowCensus: census };
+}
+
+/** Oxc 0.95's ESTree reference is independent of TypeScript's tree and traversal. */
+export function projectOxcModuleArrows(oxc, filename, raw) {
+  const admitted = admitOxcJavaScript(oxc, filename, raw);
+  if (admitted.status !== "admitted") return admitted;
+  const { source, parsed, arrowCensus: census } = admitted;
+  const byte = (position) => Buffer.byteLength(source.slice(0, position));
+  const span = (node) => [byte(node.start), byte(node.end)];
+  const kinds = new Set(["var", "let", "const"]);
   const arrows = [];
   for (const statement of parsed.program.body) {
     const exported = statement.type === "ExportNamedDeclaration";
