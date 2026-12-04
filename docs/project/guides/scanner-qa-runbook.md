@@ -289,6 +289,26 @@ refuse the whole result.
 These comparisons establish module choices.
 Joining them to retained class declarations and qualifying cycles remain separate.
 
+### Written Python Import Loads
+
+Use the same staged import roots and retained runner with
+`FDU_RETAINED_PYTHON_FORMAT=import-loads`. Add `--written-imports` to the qualifier.
+Check one module choice per name in an `import` statement and one base module choice per
+`from` statement. Each written from-import alias also gets a record.
+
+| Original import root | Plain import names | From bases | From aliases | Exact records | Initializer occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 6 | 39 | 215 | 260 | 23 |
+| Metabrowser source | 798 | 2,698 | 5,772 | 9,268 | 2,879 |
+
+A regular or namespace package supports a possible child lookup for a single name.
+Python may use an existing package attribute first.
+Keep the child choice conditional, including when the file exists.
+A star import or an unqualified package records the specific exclusion.
+Each record preserves its original statement range and owner, with the written alias and
+range where applicable.
+The qualifier matches the complete ordered records against CPython.
+
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
 File and total declaration limits equal each pinned cohort’s counts.

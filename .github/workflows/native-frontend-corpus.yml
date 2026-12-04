@@ -561,6 +561,24 @@ jobs:
               .outcomes.source == ({fdu:1,metabrowser:24}[$cohort]) and
               .outcomes.external == ({fdu:38,metabrowser:189}[$cohort]) and
               ([.initializers[]] | add) == ({fdu:1,metabrowser:42}[$cohort])' "$result"
+            written_raw="$work/results/python-written-$cohort-capture.jsonl"
+            written_result="$work/results/python-written-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=import-loads FDU_VERIFIED_SOURCE_OUTPUT="$written_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --written-imports --cohort "$cohort" \
+              --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$written_raw" --output "$written_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .roles.import_alias == ({fdu:6,metabrowser:798}[$cohort]) and
+              .roles.from_module == ({fdu:39,metabrowser:2698}[$cohort]) and
+              .roles.possible_from_member == ({fdu:215,metabrowser:5772}[$cohort]) and
+              .exclusions.unqualified_package == ({fdu:208,metabrowser:5665}[$cohort]) and
+              .outcomes.source == ({fdu:17,metabrowser:1577}[$cohort]) and
+              ([.initializers[]] | add) == ({fdu:23,metabrowser:2879}[$cohort])' "$written_result"
             if [[ "$cohort" == fdu ]]; then
               refused="$work/refused-python-module-capture.jsonl"
               if FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 FDU_VERIFIED_SOURCE_OUTPUT="$refused" \
@@ -580,5 +598,6 @@ jobs:
           path: |
             ${{ runner.temp }}/fdu-native-frontend/results/*.json
             ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore

@@ -308,6 +308,66 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                 source.index(b"class Yes"),
             )
 
+    def test_written_import_lookups_distinguish_possible_members_and_exclusions(self):
+        source = (
+            b"import pkg.ns.child as bound, external\n"
+            b"from pkg import member, alias\n"
+            b"from pkg.__init__ import member\n"
+            b"from plain import item\n"
+            b"from pkg import *\n"
+            b"def nested():\n    from pkg.ns import child\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            manifest = fixture(
+                root,
+                {
+                    "reader.py": source,
+                    "pkg/__init__.py": b"",
+                    "pkg/member.py": b"",
+                    "pkg/ns/child.py": b"",
+                    "plain.py": b"",
+                },
+            )
+            sources = expected_sources(root, manifest, written_imports=True)
+            lookups = sources["src/reader.py"]["lookups"]
+            self.assertEqual(len(lookups), 13)
+            self.assertEqual(lookups[0]["alias"][:2], ["pkg.ns.child", "bound"])
+            self.assertEqual(lookups[0]["choice"]["target"], "pkg/ns/child.py")
+            self.assertEqual(lookups[1]["choice"]["outcome"], "external")
+            self.assertEqual(lookups[3]["choice"]["target"], "pkg/member.py")
+            self.assertEqual(lookups[4]["choice"]["outcome"], "missing_local")
+            self.assertEqual(lookups[5]["choice"]["target"], "pkg/__init__.py")
+            self.assertEqual(lookups[6]["exclusion"], "unqualified_package")
+            self.assertEqual(lookups[8]["exclusion"], "unqualified_package")
+            self.assertEqual(lookups[10]["exclusion"], "star")
+            self.assertEqual(lookups[11]["choice"]["outcome"], "namespace")
+            self.assertEqual(lookups[12]["choice"]["target"], "pkg/ns/child.py")
+            self.assertEqual(lookups[12]["owner"], source.index(b"def nested"))
+            self.assertEqual(
+                lookups[12]["statement_span"],
+                [source.index(b"from pkg.ns import child"), len(source) - 1],
+            )
+            records = runner_rows(manifest, sources)
+            qualified = qualify_stream(
+                stream(records), manifest, sources, written_imports=True
+            )
+            self.assertEqual(
+                qualified["roles"],
+                {"from_module": 5, "import_alias": 2, "possible_from_member": 6},
+            )
+            self.assertEqual(
+                qualified["exclusions"], {"star": 1, "unqualified_package": 2}
+            )
+            for key in ("role", "alias", "owner", "choice"):
+                corrupt = copy.deepcopy(records)
+                reader = next(row for row in corrupt if row.get("file") == "src/reader.py")
+                reader["lookups"][12][key] = None
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    qualify_stream(
+                        stream(corrupt), manifest, sources, written_imports=True
+                    )
+
     def test_stream_rejects_forgery_omissions_duplicates_and_partial_terminal(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "capture"
