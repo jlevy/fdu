@@ -232,7 +232,13 @@ fn absolute_module(importer: &Path, level: u32, requested: Option<&str>) -> Opti
             return None;
         }
         for part in package.by_ref().take(keep) {
-            components.push(part.to_str()?);
+            let part = part.to_str()?;
+            // Synthesized package components come from directory names, which have
+            // not passed a Python parser. This slice qualifies ASCII packages.
+            if !part.is_ascii() || !python_name_component(part) {
+                return None;
+            }
+            components.push(part);
         }
     }
     if let Some(module) = requested {
@@ -350,6 +356,9 @@ mod tests {
                 target: Some("pkg/nested".into()),
             }
         );
+        assert_eq!(absolute_module(Path::new("🦀/use.py"), 1, Some("target")), None);
+        assert_eq!(absolute_module(Path::new("café/use.py"), 1, Some("target")), None);
+        assert_eq!(absolute_module(Path::new("use.py"), 0, Some("café")), Some("café".into()));
         for (importer, level) in [(caller, 3), (Path::new("src/use.py"), 1)] {
             let found = resolver.resolve(importer, level, Some("local")).expect("explicit refusal");
             assert_eq!(

@@ -18,7 +18,6 @@ import os
 import stat
 import subprocess
 import sys
-import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
@@ -325,20 +324,9 @@ def native_target(name, root):
 
 
 def package_component(part):
-    # Directory names can contain punctuation that cannot represent a single
-    # source module component. Unicode spelling remains native to the capture.
-    return (
-        bool(part)
-        and (part[0] == "_" or part[0].isalpha() or not part[0].isascii())
-        and all(
-            character == "_" or character.isalnum() or not character.isascii()
-            for character in part
-        )
-        and not any(
-            character.isspace() or unicodedata.category(character) == "Cc"
-            for character in part
-        )
-    )
+    # Scope for synthesized directory components. Written module components
+    # already come from the native parser and the independent CPython projection.
+    return part.isascii() and part.isidentifier()
 
 
 def expected_sources(capture_root, manifest):
