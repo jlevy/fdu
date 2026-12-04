@@ -5,7 +5,7 @@ title: Register whole-file oracle coverage and held-out fixture cases
 kind: task
 status: in_progress
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,11 +17,11 @@ parent_id: is-01m9040fcwfyqxw307b68kye3y
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:51:59.569Z
-updated_at: 2026-12-04T09:09:22.742Z
+updated_at: 2026-12-04T11:18:00.203Z
 started_at: 2026-12-04T09:07:38.900Z
 ---
 Pin original file inventories, dialects, independent tools, and canonical entity/attribute/edge records. Add absent corpus strata, count native rejections separately, and prove the comparer detects missing, duplicate, shifted, wrong-parent, wrong-target and inconsistent counts.
 
 ## Notes
 
-Lean Init/Data and both baseline Python corpus manifests are frozen, with source-byte parity and fail-closed acceptance. Alternate JS/TS frontend is under evaluation for independent facts; add missing JSX/TSX source strata and all advertised per-dialect graph cells before closing.
+Frozen Lean Init/Data and baseline Python, JavaScript and TypeScript manifests remain fixed. #309 adds 12 Preact JSX files, six Radix TSX files and two TypeScript 5.9.3 compiler files. The local early pin compares 1,297 exact entities including 75 enums with all old facets still exact. Astra verified required profile/positive JSX, TSX and enum witnesses cannot be omitted. Full declared graph facets plus unmeasured dialect strata remain open.
