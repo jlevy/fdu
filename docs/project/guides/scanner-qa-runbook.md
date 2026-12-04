@@ -500,6 +500,15 @@ Node validates strict mode before the comparison accepts legacy literal syntax.
 The TypeScript oracle refuses some Node-admitted sources with Annex B HTML comments.
 Those refusals fail a corpus comparison and supply no partial records.
 
+The compiler binding oracle uses a virtual CommonJS wrapper and equates the symbol at
+each original callee anchor with the wrapper parameter when they share an identity.
+All 819 calls in the pinned ESLint inventory refer to that parameter in the compiler’s
+binding table. Held-out cases exercise local shadowing and unavailable compiler evidence
+inside `with`. Reassigning the parameter changes the possible value while its symbol
+identity stays the same.
+These records supply independent expectations for a binding-aware extractor.
+Resolving module targets still requires separate evidence.
+
 ```shell
 mkdir -p "$qa/eslint" "$qa/results"
 git -C "$ESLINT_REPO" archive e2772811a8595d161870835ff04822b25a2cdf45 \
@@ -511,6 +520,12 @@ node explorations/code-structure/compare_javascript_commonjs_requires.mjs \
   "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$qa/eslint/lib" \
   83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
   "$qa/results/eslint-commonjs-requires.json"
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_commonjs_binding_oracle.mjs
+node explorations/code-structure/collect_javascript_commonjs_binding_oracle.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-bindings.json"
 ```
 
 ### Lean Import Headers
