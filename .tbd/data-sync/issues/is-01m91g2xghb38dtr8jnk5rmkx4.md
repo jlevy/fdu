@@ -3,14 +3,18 @@ type: is
 id: is-01m91g2xghb38dtr8jnk5rmkx4
 title: Align ambient TypeScript using declaration admission
 kind: task
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies: []
+hold: null
+hold_until: null
 created_at: 2026-12-04T21:41:38.951Z
-updated_at: 2026-12-04T21:41:38.951Z
+updated_at: 2026-12-04T21:59:46.118Z
+started_at: 2026-12-04T21:59:46.117Z
 ---
 Two base-inherited disagreements surfaced in the independent review of PR #375. TypeScript syntactic diagnostics admit declare using x = foo in a .ts source while both Oxc versions refuse. In a .d.ts source, TypeScript and Oxc 0.95 admit using x = foo while native Oxc 0.159 refuses an ambient using declaration. Preserve valid non-ambient using and for-of cases, cover explicit and inherited ambient scopes, and keep the interface and enum original denominators. Track separately from the corrected initializer and contextual identifier cases in fdu-g3fy.
