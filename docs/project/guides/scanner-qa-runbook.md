@@ -138,6 +138,11 @@ After changes to private producer admission or retained access, run the same ori
 Python cohorts through one real Index per request.
 The test uses the verified content callback and its existing metrics commit, retains
 every admitted file, then exports declarations from the completed store.
+Each file’s declaration record carries the file key joined to the real report from the
+same immutable Index.
+Compare the report keys with a graph inventory walk and consume each report row once.
+The comparator independently derives the expected key from the original native path and
+refuses a record attached to another file’s key.
 CPython checks all eight declaration fields, including the owner anchor and original
 byte ranges.
 The driver also compares the current full-source worker output and the prior
@@ -428,6 +433,28 @@ python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "
 
 The corpus runner also compares the original byte anchors of the admitted targets.
 
+#### Imported Class Links
+
+A simple base on a direct module class can link through one preceding, uniquely written
+`from` import to a direct class declaration in another pinned source file.
+The comparison preserves the base anchor, the imported item’s byte range and the target
+class keyword’s location.
+CPython’s `FileFinder` checks paths in a mirror of the verified source names.
+The candidate resolves paths from the admitted inventory and derives eligible
+declarations from Ruff’s parsed source.
+Neither side executes a module.
+
+The three pinned Python inventories compare 832 base outcomes and 1,460 eligible class
+declarations across 377 files.
+There are 36 cross-file links.
+Other outcomes cover absent modules and names, ambiguous writes, and bases outside the
+supported shape. A name supplied through a re-export, package loading, or a dynamically
+computed attribute needs its own qualification.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_imported_class_links.py "$python_probe"
+```
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
@@ -517,6 +544,58 @@ node "$oracle" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" typescript \
 Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
+
+#### JavaScript ESM Declaration Targets
+
+A relative import path identifies a file.
+A declaration link also identifies the exact name that file exports and the byte range
+of the declaration behind it.
+This comparison joins the qualified path by the original module-literal span, then
+compares the imported name, local name, and target declaration using half-open UTF-8
+byte ranges.
+Default import syntax supplies the exported name `default` without a written
+imported name token.
+
+TypeScript and Oxc independently project named top-level function, class, and variable
+identifiers, including same-file aliases in an export list.
+A binding with multiple authored module declarations has an explicit outcome, since
+there is no unique declaration range to link.
+A default expression and an anonymous default declaration receive their own outcomes.
+Namespace and empty imports, remote re-exports, star forwarding, and unavailable exports
+also have explicit outcomes.
+The check accounts for literal dynamic import occurrences separately.
+
+The comparator regenerates both complete upstream receipts from the pinned source and
+checks the original file hashes again before joining a declaration.
+Node checks ESM syntax without linking or evaluating the source.
+The hosted job reuses all 538 Metabrowser files and both yocto-queue files from the
+relative-path check.
+The yocto-queue default import supplies an original named class declaration witness.
+[Node module syntax check](https://nodejs.org/download/release/v24.18.0/docs/api/vm.html#class-vmsourcetextmodule)
+
+Metabrowser contributes 1,594 named links, with 557 function and 1,037 variable
+declarations.
+The original files also exercise 461 imports without bindings, 140 bindings
+with absolute or URL paths, and one same-file export of an imported binding.
+The held-out controls cover namespace and star cases, anchor spelling, and refusal of
+forged inputs for both upstream receipts.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --experimental-vm-modules --experimental-import-meta-resolve \
+    --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
+node --experimental-import-meta-resolve \
+  explorations/code-structure/compare_javascript_esm_relative_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/metabrowser-js" \
+  8f17fc6ca1b6897258b773af1e62f93307732e3f84f9d7500a6b7f8bd3aa4f41 \
+  "$qa/results/metabrowser-js-import-oracle.json" "$qa/results/metabrowser-js-esm-paths.json"
+node --experimental-vm-modules --experimental-import-meta-resolve \
+  explorations/code-structure/compare_javascript_esm_declaration_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/metabrowser-js" \
+  8f17fc6ca1b6897258b773af1e62f93307732e3f84f9d7500a6b7f8bd3aa4f41 \
+  "$qa/results/metabrowser-js-import-oracle.json" "$qa/results/metabrowser-js-esm-paths.json" \
+  "$qa/results/metabrowser-js-esm-declaration-targets.json"
+```
 
 #### TypeScript Heritage References
 

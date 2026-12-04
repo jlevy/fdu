@@ -6,6 +6,7 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
+#[cfg(any(unix, windows))]
 mod retained_python_corpus;
 mod retained_python_tests;
 mod verified_parser_client;
