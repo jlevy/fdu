@@ -79,6 +79,9 @@ test("local aliases, qualified names and type-local scopes stay explicit exclusi
   check("interface I {} type A = { [K in keyof I]: I };", Array(2).fill("type_local_scope"));
   check("interface I {} type A = <I>() => I;", ["type_local_scope"]);
   check("interface I {} type A = { f<I>(): I; new(): I; (): I; [key: string]: I };", Array(4).fill("type_local_scope"));
+  check("interface I {} type A = { get value(): I; set value(arg: I); };", Array(2).fill("type_local_scope"));
+  check("interface I {} type A = { [(() => { interface Local { get value(): I; } return value; })()]: I };", ["type_local_scope", "interface:I"]);
+  check("interface I {} type A = { [(class { get value(): I { return value; } }).name]: I };", ["expression_scope", "interface:I"]);
   check("interface I {} type A = { [((): I => value)()]: I };", ["expression_scope", "interface:I"]);
   check('interface I {} type A = import("absent").Member<I> | typeof value<I>;', ["interface:I", "interface:I"]);
 });

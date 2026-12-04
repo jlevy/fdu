@@ -206,7 +206,9 @@ export function projectTypeScriptDirectTypeTargets(ts, filename, raw) {
     let typeScope = false;
     let expressionScope = false;
     while (owner && !ts.isTypeAliasDeclaration(owner)) {
-      typeScope ||= typeScopes.has(owner.kind);
+      typeScope ||= typeScopes.has(owner.kind)
+        || ((ts.isGetAccessorDeclaration(owner) || ts.isSetAccessorDeclaration(owner))
+          && (ts.isTypeLiteralNode(owner.parent) || ts.isInterfaceDeclaration(owner.parent)));
       expressionScope ||= ts.isFunctionLike(owner) || ts.isClassLike(owner) || ts.isBlock(owner)
         || ts.isModuleDeclaration(owner) || ts.isInterfaceDeclaration(owner);
       owner = owner.parent;
