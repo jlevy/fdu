@@ -231,10 +231,13 @@ Use the remaining facts to qualify the next scanner projection.
 
 Run the fixture through Cargo’s compiler and metadata projection before testing the FDU
 linker. The fixture uses an explicit library name and source path, a package name with a
-hyphen, a local dependency alias, and a workspace alias.
+hyphen, local and workspace aliases, and an explicit `package` entry matching the
+dependency’s own name.
 A decoy package shares the provider’s package name.
 The oracle compares the dependency names and original library paths that Cargo makes
 available to the importing crate.
+It also checks that static and C-compatible library outputs alone cannot provide a Rust
+import.
 
 ```shell
 python3 -I -B explorations/code-structure/test_rust_crate_link_oracle.py

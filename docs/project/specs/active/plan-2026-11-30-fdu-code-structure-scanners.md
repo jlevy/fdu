@@ -657,12 +657,12 @@ Resolution, per language:
 - **Lean:** module names to files under the source directories, `.lean` by default.
 
 **Rust dependency names.** A Cargo package name identifies a package.
-Rust source names the library target, unless the importing manifest renames that
-dependency. An ordinary dependency uses `[lib] name` when present, or the package name
-with hyphens converted to underscores.
-A renamed dependency uses its manifest key with the same normalization.
-Open the library target at `[lib] path` or the admitted `src/lib.rs`. A binary entry
-point establishes its own local `crate::` tree.
+An ordinary dependency uses `[lib] name` when present, or the package name with hyphens
+converted to underscores.
+A dependency specified with `package = "…"` uses its manifest key with the same
+normalization, even if the key and package name have the same spelling.
+Check for an admitted Rust-linkable library target at `[lib] path` or `src/lib.rs`. A
+binary entry point establishes its own local `crate::` tree.
 
 The first supported map covers unconditional `[dependencies]` entries with a local
 `path`, including an explicit `package` rename.
@@ -675,9 +675,12 @@ For example, `ui-kit = { package = "design-system", path = "../design" }` makes
 of the same name in the scan cannot satisfy that lookup.
 
 Retain the keys needed to establish these facts.
-They include `[package] name`, `workspace` and `autolib`, `[lib] name` and `path`, the
-supported `[[bin]]` paths, workspace membership and dependency keys, and each
-dependency’s `package`, `path`, `workspace` and `optional` fields.
+They include `[package] name`, `workspace` and `autolib`, `[lib] name`, `path`,
+`crate-type` and `proc-macro`, the supported `[[bin]]` paths, workspace membership and
+dependency keys, and each dependency’s `package`, `path`, `workspace` and `optional`
+fields. A library with only foreign-linkable outputs such as `cdylib` or `staticlib`
+cannot supply a Rust import.
+Procedural macro dependency semantics require their own qualification.
 Scope the map to the importing target.
 If inherited settings, conditional dependencies, source overrides, or lexical bindings
 can change the target and the available evidence cannot settle them, report

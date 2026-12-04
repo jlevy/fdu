@@ -40,17 +40,16 @@ exclude = ["decoy"]
 [workspace.dependencies]
 workspace-alias = { package = "provider-package", path = "provider" }
 """
-            fixture_file(
-                root,
-                "provider/Cargo.toml",
+            provider = (
                 package("provider-package")
                 + """\
 
 [lib]
 name = "custom_provider"
 path = "src/library.rs"
-""",
+"""
             )
+            fixture_file(root, "provider/Cargo.toml", provider)
             fixture_file(root, "provider/src/library.rs", "pub fn provided() {}\n")
             fixture_file(root, "default-provider/Cargo.toml", package("default-provider"))
             fixture_file(root, "default-provider/src/lib.rs", "pub fn defaulted() {}\n")
@@ -69,6 +68,7 @@ path = "src/library.rs"
             cases = {
                 "custom_provider": 'provider-package = { path = "../provider" }',
                 "local_alias": 'local-alias = { package = "provider-package", path = "../provider" }',
+                "provider_package": 'provider-package = { package = "provider-package", path = "../provider" }',
                 "workspace_alias": "workspace-alias = { workspace = true }",
             }
             for alias_name, dependency in cases.items():
@@ -128,6 +128,40 @@ pub fn call() {{
                             "default_provider": "default-provider/src/lib.rs",
                             alias_name: "provider/src/library.rs",
                         },
+                    )
+
+            # The same source exists and appears in metadata, but these library
+            # targets cannot supply the previously valid Rust import.
+            for library_kind in ("cdylib", "staticlib"):
+                with self.subTest(library_kind=library_kind):
+                    fixture_file(
+                        root, "provider/Cargo.toml", provider + f'crate-type = ["{library_kind}"]\n'
+                    )
+                    check = subprocess.run(
+                        [
+                            cargo,
+                            "check",
+                            *manifest,
+                            "--offline",
+                            "-p",
+                            "consumer",
+                            "--message-format=json",
+                        ],
+                        check=False,
+                        capture_output=True,
+                        cwd=REPOSITORY,
+                        env=env,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(check.returncode, 0, library_kind)
+                    messages = [json.loads(line) for line in check.stdout.splitlines()]
+                    codes = [
+                        message["message"].get("code")
+                        for message in messages
+                        if message["reason"] == "compiler-message"
+                    ]
+                    self.assertTrue(
+                        any(code and code["code"] == "E0432" for code in codes), check.stderr
                     )
 
     def library_roots(self, metadata: dict, root: Path) -> dict[str, str]:
