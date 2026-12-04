@@ -5,7 +5,7 @@ title: "PR #229 E5: Resolve Rust imports using library names and dependency alia
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,11 @@ parent_id: is-01m8qbdg4t3baejwn1a0g76sem
 hold: null
 hold_until: null
 created_at: 2026-12-02T23:54:02.458Z
-updated_at: 2026-12-04T12:02:49.922Z
+updated_at: 2026-12-04T12:24:35.383Z
 started_at: 2026-12-04T12:02:49.919Z
 ---
 Track independent Astra finding E5. Evidence and proposed fix: https://github.com/jlevy/fdu/pull/229#issuecomment-7362479480.
+
+## Notes
+
+Draft #317 at 90aae4e1 revises the source-visible Rust dependency map and adds the native Cargo oracle. Astra approved the final pin after both issues were repaired: target and build directories are both isolated, and Rust-importability is established independently of a library's source path. Four positive dependency cases and cdylib/staticlib E0432 controls pass. An independent probe also confirmed Cargo normalize-name collisions and verified the ambient paths stay untouched. This closes the design evidence after hosted checks; the production resolver and partial-input comparisons remain in fdu-qkpq.
