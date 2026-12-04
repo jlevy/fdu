@@ -55,6 +55,54 @@ function authoredRelations(node, source, comments) {
   return [{ kind: "class_extends", expression, typeArguments, start: expression.start, end }, ...implementsTypes];
 }
 
+function oxcHeritageUsage({ node, parent }) {
+  if (node.type === "MetaProperty" && node.meta.name === "new" && node.property.name === "target") return "new.target";
+  if (node.type !== "Super") return null;
+  const access = parent.node;
+  if (access.type === "MemberExpression" && access.object === node && !access.optional) return "super property";
+  if (access.type === "CallExpression" && access.callee === node && !access.optional) return "super call";
+  return "bare super";
+}
+
+function oxcHeritageContext(occurrence, usage) {
+  let arrow = false;
+  let decorator = false;
+  for (let child = occurrence, frame = occurrence.parent; frame; child = frame, frame = frame.parent) {
+    const { node } = frame;
+    const entered = child.node;
+    if (node.type === "Decorator") decorator = true;
+    if (node.type === "ArrowFunctionExpression") {
+      arrow = true;
+      continue;
+    }
+    if (node.type === "FunctionDeclaration") return usage === "new.target";
+    if (node.type === "FunctionExpression") {
+      const member = frame.parent.node;
+      const inParameters = node.params.includes(entered);
+      if (inParameters && decorator) {
+        decorator = false;
+        continue;
+      }
+      if (member.type === "MethodDefinition" && member.value === node) {
+        const constructor = member.kind === "constructor";
+        if (usage === "new.target") return constructor;
+        const owner = frame.parent.parent?.parent?.node;
+        if (!owner?.superClass || (constructor && inParameters)) return false;
+        return usage === "super property" || (constructor && !arrow);
+      }
+      if (member.type === "Property" && member.value === node && (member.method || member.kind !== "init")) {
+        return usage === "super property";
+      }
+      return usage === "new.target";
+    }
+    if (node.type === "StaticBlock" || ((node.type === "PropertyDefinition" || node.type === "AccessorProperty") && entered === node.value)) {
+      const owner = frame.parent.parent?.node;
+      return usage === "super property" && !!owner?.superClass;
+    }
+  }
+  return false;
+}
+
 /** Reuse the installed Oxc frontend. This projection uses its ESTree nodes independently. */
 export function projectOxcHeritage(oxc, filename, raw) {
   const refused = (diagnostics) => ({ status: "native_rejected", diagnostics, heritage: [], excluded: {} });
@@ -70,7 +118,12 @@ export function projectOxcHeritage(oxc, filename, raw) {
   const occurrences = [];
   const range = ({ start, end }) => ({ start, end });
   while (pending.length) {
-    const { node, insideHeritage } = pending.pop();
+    const frame = pending.pop();
+    const { node, insideHeritage } = frame;
+    const usage = insideHeritage && oxcHeritageUsage(frame);
+    if (usage && (usage === "bare super" || !oxcHeritageContext(frame, usage))) {
+      return reject(`Invalid ${usage} context in heritage`);
+    }
     if (insideHeritage && node.type === "TSTypeParameterInstantiation" && (!node.params.length ||
       between(source, comments, node.params.at(-1).end, node.end) !== ">")) {
       return reject("Malformed heritage type argument list");
@@ -104,9 +157,9 @@ export function projectOxcHeritage(oxc, filename, raw) {
         (isClass && (key === "superClass" || key === "superTypeArguments" || key === "implements"));
       if (Array.isArray(value)) {
         for (const child of value) {
-          if (typeof child?.type === "string") pending.push({ node: child, insideHeritage: childIsInHeritage });
+          if (typeof child?.type === "string") pending.push({ node: child, parent: frame, insideHeritage: childIsInHeritage });
         }
-      } else if (typeof value?.type === "string") pending.push({ node: value, insideHeritage: childIsInHeritage });
+      } else if (typeof value?.type === "string") pending.push({ node: value, parent: frame, insideHeritage: childIsInHeritage });
     }
   }
   return { status: "accepted", diagnostics: [], heritage: materializeHeritage(source, occurrences), excluded };
@@ -179,6 +232,7 @@ function compareCorpus(ts, oxc, root, pin) {
       references: "class extends, class implements and interface extends",
       typeArguments: "top-level authored arguments with their original text and byte ranges",
       expressions: "opaque written class extends expressions, with no target resolution",
+      context: "syntax and lexical super/new.target checks in heritage, including nested expressions and excluded class carriers",
       ranges: "half-open original UTF-8 byte offsets. Owner is the named declaration identifier's start",
     },
     summary, files,

@@ -437,6 +437,54 @@ function heritageReferenceShape(ts, expression) {
   return "expression";
 }
 
+// The parse diagnostics omit context checks made by getSuperContainer and
+// getNewTargetContainer in TypeScript 5.9.3. Inspect the lexical syntax directly
+// so diagnostic-suppression comments cannot admit an invalid reference.
+function typescriptHeritageContext(ts, occurrence, usage) {
+  let arrow = false;
+  let parameterDecorator = false;
+  for (let child = occurrence, frame = occurrence.parent; frame; child = frame, frame = frame.parent) {
+    const { node } = frame;
+    const entered = child.node;
+    if (ts.isParameter(node) && ts.isDecorator(entered)) parameterDecorator = true;
+    if (ts.isArrowFunction(node)) {
+      arrow = true;
+      continue;
+    }
+    if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return usage === "new.target";
+    const constructor = ts.isConstructorDeclaration(node);
+    const method = constructor || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+    const initializer = ts.isClassStaticBlockDeclaration(node) || (ts.isPropertyDeclaration(node) && entered === node.initializer);
+    if (method && entered !== node.body && !node.parameters.includes(entered)) continue;
+    if (method && parameterDecorator && entered !== node.body) {
+      parameterDecorator = false;
+      continue;
+    }
+    if (!method && !initializer) continue;
+    if (usage === "new.target") return constructor;
+    const owner = frame.parent.node;
+    if (ts.isObjectLiteralExpression(owner)) return usage === "super property";
+    const derived = owner.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
+    if (!derived || (constructor && entered !== node.body)) return false;
+    return usage === "super property" || (constructor && !arrow);
+  }
+  return false;
+}
+
+function typescriptHeritageUsage(ts, frame) {
+  const { node, parent } = frame;
+  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword && node.name.text === "target") {
+    return "new.target";
+  }
+  if (node.kind !== ts.SyntaxKind.SuperKeyword) return null;
+  const access = parent.node;
+  if (access.expression === node && !access.questionDotToken) {
+    if (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) return "super property";
+    if (ts.isCallExpression(access)) return "super call";
+  }
+  return "bare super";
+}
+
 /** Inspect written TypeScript heritage without resolving names or checking types. */
 export function projectHeritage(ts, filename, raw) {
   const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
@@ -451,7 +499,12 @@ export function projectHeritage(ts, filename, raw) {
   const pending = [{ node: sourceFile, insideHeritage: false }];
   const occurrences = [];
   while (pending.length) {
-    const { node, insideHeritage } = pending.pop();
+    const frame = pending.pop();
+    const { node, insideHeritage } = frame;
+    const usage = insideHeritage && typescriptHeritageUsage(ts, frame);
+    if (usage && (usage === "bare super" || !typescriptHeritageContext(ts, frame, usage))) {
+      return reject(`Invalid ${usage} context in heritage`);
+    }
     if (insideHeritage && node.typeArguments && (!node.typeArguments.length || node.typeArguments.hasTrailingComma)) {
       return reject("Malformed heritage type argument list");
     }
@@ -488,7 +541,7 @@ export function projectHeritage(ts, filename, raw) {
       }
     }
     const childIsInHeritage = insideHeritage || ts.isHeritageClause(node);
-    ts.forEachChild(node, (child) => { pending.push({ node: child, insideHeritage: childIsInHeritage }); });
+    ts.forEachChild(node, (child) => { pending.push({ node: child, parent: frame, insideHeritage: childIsInHeritage }); });
   }
   return { status: "accepted", diagnostics: [], heritage: materializeHeritage(source, occurrences), excluded };
 }

@@ -1,6 +1,7 @@
 // TYPESCRIPT_DIR=... OXC_DIR=... node --test explorations/code-structure/test_compare_typescript_heritage.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Script } from "node:vm";
 import { loadTypeScript, projectHeritage } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc, projectOxcHeritage } from "./compare_typescript_heritage.mjs";
 
@@ -91,6 +92,73 @@ test("invalid heritage refuses a valid prefix instead of projecting partial refe
       assert.equal(projected.status, "native_rejected", raw.toString());
       assert.ok(projected.diagnostics.length);
       assert.deepEqual(projected.heritage, []);
+    }
+  }
+});
+
+test("written heritage preserves contextual references inside their lexical environments", () => {
+  const cases = [
+    ["class Host extends Parent { method() { class Leaf extends super.Base {} } }", ["Parent", "super.Base"]],
+    ["class Host extends Parent { method() { () => { class Leaf extends super[Key] {} }; } }", ["Parent", "super[Key]"]],
+    ["class Host extends Parent { constructor() { super(); class Leaf extends super.Base {} } }", ["Parent", "super.Base"]],
+    ["class Host extends Parent { constructor() { class Leaf extends new.target {} } }", ["Parent", "new.target"]],
+    ["class Host extends Parent { constructor() { class Leaf extends super() {} } }", ["Parent", "super()"]],
+    ["const obj = { method() { class Leaf extends super.Base {} } };", ["super.Base"]],
+    ["const obj = { get value() { class Leaf extends super.Base {} } };", ["super.Base"]],
+    ["class Host extends Parent { static { class Leaf extends super.Base {} } }", ["Parent", "super.Base"]],
+    ["class Host extends Parent { field = (() => { class Leaf extends super.Base {} })(); }", ["Parent", "super.Base"]],
+    ["function host() { class Leaf extends new.target {} }", ["new.target"]],
+    ["const host = function () { const f = () => { class Leaf extends new.target {} }; };", ["new.target"]],
+    ["function host() { class Outer { [(() => { class Leaf extends new.target {} })()]() {} } }", ["new.target"]],
+    ["function* host() { class Leaf extends (yield Parent) {} }", ["(yield Parent)"]],
+    ["async function host() { class Leaf extends (await Parent) {} }", ["(await Parent)"]],
+    ['class Leaf extends wrap("super.Base", /new.target/) {}', ['wrap("super.Base", /new.target/)']],
+  ];
+  for (const [source, references] of cases) {
+    // Parse these independent JavaScript controls without executing their source.
+    assert.doesNotThrow(() => new Script(source), source);
+    const raw = Buffer.from(source);
+    const expected = projectHeritage(ts, filename, raw);
+    assert.equal(expected.status, "accepted", source);
+    assert.deepEqual(expected.heritage.map(({ reference }) => reference.text), references, source);
+    assert.deepEqual(projectOxcHeritage(oxc, filename, raw), expected, source);
+  }
+});
+
+test("contextually invalid heritage and suppression comments cannot produce partial facts", () => {
+  const standard = [
+    "class Invalid extends super.Base {}",
+    "class Invalid extends new.target {}",
+    "const f = () => { class Invalid extends new.target {} };",
+    "const f = () => { class Invalid extends super.Base {} };",
+    "class Host extends Parent { method() { function f() { class Invalid extends super.Base {} } } }",
+    "const obj = { method: function () { class Invalid extends super.Base {} } };",
+    "class Host extends Parent { [(() => { class Invalid extends super.Base {} })()]() {} }",
+    "class Host extends Parent { method() { class Invalid extends super() {} } }",
+  ];
+  for (const suffix of standard) assert.throws(() => new Script(suffix), SyntaxError, suffix);
+  const typescriptOnly = [
+    "class Host { method() { class Invalid extends super.Base {} } }",
+    "function f() { class Host { method() { class Invalid extends new.target {} } } }",
+    "function f() { class Host { field = class extends new.target {}; } }",
+    "function f() { class Host { static { class Invalid extends new.target {} } } }",
+    "class Host extends Parent { constructor(value = class extends super.Base {}) { super(); } }",
+    "class Host extends Parent { constructor() { () => { class Invalid extends super() {} }; } }",
+    "class Host extends Parent { method(@dec(class extends super.Base {}) value: T) {} }",
+    "class Host extends Parent { @dec(class extends super.Base {}) method() {} }",
+    "const ignored = class extends super.Base {};",
+    "export default class extends new.target {}",
+    "class Invalid extends wrap(() => { class Nested extends new.target {} }) {}",
+  ];
+  const sources = [...standard, ...typescriptOnly].map((suffix) => `class Valid extends First {}\n${suffix}`);
+  sources.push("// @ts-nocheck\nclass Valid extends First {}\n// @ts-ignore\nclass Invalid extends super.Base {}");
+  for (const source of sources) {
+    const raw = Buffer.from(source);
+    for (const result of [projectHeritage(ts, filename, raw), projectOxcHeritage(oxc, filename, raw)]) {
+      assert.equal(result.status, "native_rejected", source);
+      assert.ok(result.diagnostics.length, source);
+      assert.deepEqual(result.heritage, [], source);
+      assert.deepEqual(result.excluded, {}, source);
     }
   }
 });
