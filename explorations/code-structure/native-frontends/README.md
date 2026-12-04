@@ -75,6 +75,38 @@ An exact measured projection requires a complete match in every file.
 Scope and results remain separate for declarations, template spans, written imports,
 named lexical entities, and written declaration attributes.
 
+## Measure Parser and Projection Cost
+
+Use the optimized executables from the exact corpus replay.
+The benchmark driver verifies the executable digest and the pinned source bytes before
+measuring, and checks the bytes actually loaded and the per-file fact counts afterward.
+
+```shell
+python3.12 -I -B "$tools/benchmark-corpus.py" \
+  --probe "$qa/native-target/release/javascript-probe" \
+  --source "$metabrowser_javascript_archive" \
+  --qualification "$evidence/javascript.json" --rounds 15 \
+  > "$evidence/javascript-parser-baseline.json"
+```
+
+The source directory must contain the archived paths from the receipt.
+For Python, use the matching `python-probe`, pinned project archive and
+`*-declarations.json` receipt.
+The paired arms compare parse-only with parse plus the named declaration or authored
+entity projection. Both use preloaded source and alternate order after one warmup pair.
+Each round checks the ordered facts against warmup outside the parser timer.
+Both timers stop before the syntax tree is destroyed.
+The outer receipt records peak RSS and CPU time for the process, including the
+preloaded input and warmup facts.
+Oxc additionally reports the maximum sampled arena capacity and used bytes across
+files in each arm.
+
+The parser denominator helps estimate the marginal cost of projection before wiring it
+into the engine. The measurements exclude filesystem reading and report generation from
+the per-arm timer. Run on a quiet host and keep production request timings and
+bounded-worker memory measurements alongside this baseline.
+[Performance loop](../../../docs/project/guides/performance-loop.md)
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->

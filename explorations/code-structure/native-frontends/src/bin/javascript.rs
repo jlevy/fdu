@@ -3,13 +3,18 @@
 
 use std::{
     env,
+    ffi::OsString,
     fmt::Write as _,
     fs,
+    hint::black_box,
     io::{self, Read, Write},
-    path::Path,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
     process::ExitCode,
+    time::Instant,
 };
 
+use fdu_native_frontend_probes::benchmark_checksum;
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
@@ -114,7 +119,7 @@ struct EntityFact {
     owner: Option<u32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct EntityProjection {
     entities: Vec<EntityFact>,
 }
@@ -387,15 +392,202 @@ fn project(source: &str, path: &Path) -> io::Result<Projection> {
 fn project_entities(source: &str, path: &Path) -> io::Result<EntityProjection> {
     let allocator = Allocator::default();
     let program = parse(&allocator, source, path)?;
+    Ok(entity_facts(&program))
+}
+
+fn entity_facts(program: &Program<'_>) -> EntityProjection {
     let mut visitor = Entities::default();
-    visitor.visit_program(&program);
+    visitor.visit_program(program);
     visitor.facts.sort_unstable_by_key(|fact| fact.start);
-    Ok(EntityProjection { entities: visitor.facts })
+    EntityProjection { entities: visitor.facts }
+}
+
+struct BenchmarkInput {
+    path: PathBuf,
+    source: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BenchmarkArm {
+    ParseOnly,
+    ParseAndEntities,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkSample {
+    elapsed_ns: u128,
+    max_arena_capacity_bytes: usize,
+    max_arena_used_bytes: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkPair {
+    first: BenchmarkArm,
+    parse_only: BenchmarkSample,
+    parse_and_entities: BenchmarkSample,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkFile<'input> {
+    path: &'input Path,
+    bytes: usize,
+    source_checksum: String,
+    entity_count: usize,
+    entity_checksum: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkReport<'input> {
+    schema: u32,
+    backend: &'static str,
+    projection: &'static str,
+    checksum: &'static str,
+    warmup_pairs: usize,
+    files: Vec<BenchmarkFile<'input>>,
+    pairs: Vec<BenchmarkPair>,
+}
+
+fn benchmark_arm(
+    inputs: &[BenchmarkInput],
+    arm: BenchmarkArm,
+    mut check: impl FnMut(usize, EntityProjection) -> io::Result<()>,
+) -> io::Result<BenchmarkSample> {
+    let mut sample = BenchmarkSample::default();
+    for (index, input) in inputs.iter().enumerate() {
+        let started = Instant::now();
+        let allocator = Allocator::default();
+        let program = parse(&allocator, black_box(input.source.as_str()), &input.path)
+            .map_err(|error| benchmark_source_error(&input.path, error))?;
+        black_box(&program);
+        let facts = match arm {
+            BenchmarkArm::ParseOnly => None,
+            BenchmarkArm::ParseAndEntities => Some(entity_facts(&program)),
+        };
+        black_box(&facts);
+        sample.elapsed_ns += started.elapsed().as_nanos();
+
+        // Sample the live arena after each file. These figures exclude allocations
+        // outside the arena, concurrent workers, and parser temporaries already freed.
+        sample.max_arena_capacity_bytes = sample.max_arena_capacity_bytes.max(allocator.capacity());
+        sample.max_arena_used_bytes = sample.max_arena_used_bytes.max(allocator.used_bytes());
+        if let Some(facts) = facts {
+            check(index, facts)?;
+        }
+    }
+    Ok(sample)
+}
+
+fn benchmark_pair(
+    inputs: &[BenchmarkInput],
+    first: BenchmarkArm,
+    check: impl FnMut(usize, EntityProjection) -> io::Result<()>,
+) -> io::Result<BenchmarkPair> {
+    let parse_only = || benchmark_arm(inputs, BenchmarkArm::ParseOnly, |_, _| Ok(()));
+    let parse_and_entities = || benchmark_arm(inputs, BenchmarkArm::ParseAndEntities, check);
+    let (parse_only, parse_and_entities) = match first {
+        BenchmarkArm::ParseOnly => (parse_only()?, parse_and_entities()?),
+        BenchmarkArm::ParseAndEntities => {
+            let projected = parse_and_entities()?;
+            (parse_only()?, projected)
+        }
+    };
+    Ok(BenchmarkPair { first, parse_only, parse_and_entities })
+}
+
+fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<BenchmarkReport<'_>> {
+    let mut expected = Vec::with_capacity(inputs.len());
+    benchmark_pair(inputs, BenchmarkArm::ParseAndEntities, |_, facts| {
+        expected.push(facts);
+        Ok(())
+    })?;
+
+    let mut pairs = Vec::new();
+    pairs.try_reserve_exact(rounds.get()).map_err(io::Error::other)?;
+    for round in 0..rounds.get() {
+        let first =
+            if round % 2 == 0 { BenchmarkArm::ParseOnly } else { BenchmarkArm::ParseAndEntities };
+        pairs.push(benchmark_pair(inputs, first, |index, facts| {
+            if facts != expected[index] {
+                return Err(io::Error::other(format!(
+                    "{}: entity projection changed after warmup",
+                    inputs[index].path.display()
+                )));
+            }
+            Ok(())
+        })?);
+    }
+
+    let files = inputs
+        .iter()
+        .zip(expected)
+        .map(|(input, facts)| {
+            let encoded = serde_json::to_vec(&facts).map_err(io::Error::other)?;
+            Ok(BenchmarkFile {
+                path: &input.path,
+                bytes: input.source.len(),
+                source_checksum: benchmark_checksum(input.source.as_bytes()),
+                entity_count: facts.entities.len(),
+                entity_checksum: benchmark_checksum(&encoded),
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(BenchmarkReport {
+        schema: 1,
+        backend: "oxc-0.159.0",
+        projection: "js-ts-authored-entities-v1",
+        checksum: "fnv1a64",
+        warmup_pairs: 1,
+        files,
+        pairs,
+    })
+}
+
+fn benchmark_source_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: javascript-probe --benchmark ROUNDS [--] FILE...",
+        )
+    };
+    let rounds = arguments
+        .next()
+        .and_then(|argument| argument.to_str().and_then(|value| value.parse().ok()))
+        .ok_or_else(usage)?;
+    let mut paths = arguments.peekable();
+    if paths.peek().is_some_and(|argument| argument == "--") {
+        paths.next();
+    }
+    let inputs = paths
+        .map(|path| {
+            let path = PathBuf::from(path);
+            let source =
+                fs::read_to_string(&path).map_err(|error| benchmark_source_error(&path, error))?;
+            Ok(BenchmarkInput { path, source })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    if inputs.is_empty() {
+        return Err(usage());
+    }
+    let report = benchmark(&inputs, rounds)?;
+    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{json}")
 }
 
 fn run() -> io::Result<()> {
     let mut arguments = env::args_os().skip(1);
     let first = arguments.next();
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark") {
+        return run_benchmark(arguments);
+    }
     let entities = first.as_ref().is_some_and(|argument| argument == "--entities");
     let first = if entities { arguments.next() } else { first };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -411,7 +603,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities] --stdin SOURCE_NAME",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE...",
             ));
         }
     };
@@ -446,6 +638,52 @@ mod tests {
 
     fn slice(source: &str, start: u32, end: u32) -> &str {
         &source[start as usize..end as usize]
+    }
+
+    #[test]
+    fn benchmark_receipt_identifies_the_original_bytes_and_paired_projection() {
+        let inputs = [
+            BenchmarkInput {
+                path: "program.ts".into(),
+                source: "// café 🦀\r\nclass Outer { method() { function inner() {} } }".into(),
+            },
+            BenchmarkInput { path: "empty.js".into(), source: "// no named declarations".into() },
+        ];
+        let receipt = benchmark(&inputs, NonZeroUsize::new(3).unwrap()).unwrap();
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(json["warmupPairs"], 1);
+        assert_eq!(json["pairs"][0]["first"], "parseOnly");
+        assert_eq!(json["pairs"][1]["first"], "parseAndEntities");
+        assert_eq!(json["pairs"][2]["first"], "parseOnly");
+        assert_eq!(json["files"][0]["entityCount"], 2);
+        assert_eq!(json["files"][1]["entityCount"], 0);
+        assert_eq!(benchmark_checksum(b"hello"), "a430d84680aabd0b");
+        for (file, input) in receipt.files.iter().zip(&inputs) {
+            let normal = project_entities(&input.source, &input.path).unwrap();
+            assert_eq!(
+                file.entity_checksum,
+                benchmark_checksum(&serde_json::to_vec(&normal).unwrap())
+            );
+            assert_eq!(file.source_checksum, benchmark_checksum(input.source.as_bytes()));
+            assert_eq!(file.bytes, input.source.len());
+        }
+        for pair in receipt.pairs {
+            for arm in [pair.parse_only, pair.parse_and_entities] {
+                assert!(arm.max_arena_capacity_bytes >= arm.max_arena_used_bytes);
+                assert!(arm.max_arena_used_bytes > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn benchmark_rejects_the_cohort_if_any_file_fails_the_syntactic_gate() {
+        let inputs = [
+            BenchmarkInput { path: "valid.ts".into(), source: "function before() {}".into() },
+            BenchmarkInput { path: "invalid.ts".into(), source: "function after(".into() },
+        ];
+        let result = benchmark(&inputs, NonZeroUsize::MIN);
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData
+            && error.to_string().starts_with("invalid.ts: ")));
     }
 
     #[test]
