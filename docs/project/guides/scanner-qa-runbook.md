@@ -952,6 +952,71 @@ This establishes identities within the isolated compiler host; project resolutio
 semantic validity, excluded binding forms and production graph admission need further
 qualification.
 
+#### TypeScript Imported Type Declaration Targets
+
+An import path identifies a source file, but a graph link also needs the declaration
+exported under the requested name.
+This comparison joins a simple reference in a direct alias body to its unique named
+import and then to a unique, directly exported class, interface, type alias or enum.
+It uses the already-qualified inventory-only Bundler lookup: case-sensitive relative
+paths, extension substitution and directory indexes, without package or project
+configuration. The result is evidence for that profile, not a claim about an arbitrary
+project’s configured imports.
+
+The Oxc candidate uses only original syntax, the captured path inventory and the
+independent inventory resolver.
+A separate TypeScript AST walk checks eligibility and asks the compiler’s path resolver
+for the source file.
+Finally, a public `Program` and `TypeChecker` resolve the reference through its import
+alias and compare the actual declaration’s file, kind and original byte anchors.
+The compiler host receives the complete pinned inventory, never files selected by the
+candidate. It cannot read configuration, packages or source outside that inventory.
+
+Every original reference remains in the receipt with its isolated `compilerBindings`.
+The new `importedTarget` records:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome` | `linked` or `excluded` from this import-target projection |
+| `reason` | The exclusion boundary, present for excluded rows |
+| `binding` | The authored named-import declaration, local name, imported name, module literal and type-only flag, using the [binding receipt fields](#typescript-alias-binding-evidence) |
+| `target.source` | The declaration’s path within the pinned inventory |
+| `target.kind` | `class`, `interface`, `type_alias` or `enum` |
+| `target.start`, `target.end`, `target.name` | Complete declaration and written name ranges in original UTF-8 bytes, plus the written name text |
+| `compilerTarget` on a linked reference | The independently resolved compiler declaration, required to match the candidate exactly |
+
+The source scope exclusions from the direct type-target proof still apply.
+Default, namespace and import-equals bindings, qualified uses, package requests, missing
+files and indirect exports do not become declaration links.
+Merged declarations and duplicate export names are excluded.
+A captured string-named module declaration that resolves to the target file excludes
+that file from this proof, because augmentation can add declaration sites elsewhere.
+An explicit direct export takes precedence over star exports.
+The lookup stops at a declaration; it does not expand its type, follow re-exports or
+assert that recursive aliases are semantically valid.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_imported_type_targets.mjs
+node explorations/code-structure/compare_typescript_imported_type_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-imported-type-targets.json"
+```
+
+The five original cohorts retain all 1,618 references across 403 files, including the
+separate zero witness, with zero disagreements.
+There are 12 source-import uses within the qualified direct-alias scope.
+Five tbd uses resolve to three interface and two type-alias declarations in other
+captured files. Six package imports and one module absent from the compiler slice remain
+excluded. The other references retain their existing scope boundaries; same-file targets
+and alias parameters have their own proofs above.
+Seven control groups cover all four target kinds, original anchors, import forms,
+resolution precedence, source and target scopes, augmentations, cycles, deliberate
+missing links, wrong compiler identities and corrupted receipts.
+Production graph admission and real project configuration remain separate work.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
