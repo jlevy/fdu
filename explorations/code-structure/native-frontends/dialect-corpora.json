@@ -150,6 +150,38 @@
           "sha256": "d5b7a803867e9c7878607bf2baddd46bb62df6b3aa2ca72fe473bf8683f0903b"
         }
       ]
+    },
+    {
+      "name": "yocto-queue-computed-members",
+      "repository": "sindresorhus/yocto-queue",
+      "commit": "8aead279a9f96e02d35e27be266ba0d56490307f",
+      "language": "javascript",
+      "witness": "computed_members",
+      "sourceManifestSha256": "b631db87f265cc3207d40b7e736078c4cffb9b53a9aebe6fc8ecb12b859a5591",
+      "files": [
+        {
+          "path": "index.js",
+          "gitBlobSha1": "627ed535f3163b37f2e3b208a23788fd0a715eba",
+          "bytes": 1587,
+          "sha256": "2eabf3096793c43934ef127fb50238dcba93074fb54f943fc62aeab616769dfc"
+        }
+      ]
+    },
+    {
+      "name": "vscode-computed-members",
+      "repository": "microsoft/vscode",
+      "commit": "08b8ea2f3807ca8772294f5d7e871530f2187d57",
+      "language": "typescript",
+      "witness": "computed_members",
+      "sourceManifestSha256": "2812e29fdac2a4dbcb55df1f9dae0b005a4c8d57cc8a12180960e6fcbfd99a9d",
+      "files": [
+        {
+          "path": "src/vs/base/common/history.ts",
+          "gitBlobSha1": "d75120336f6725abf9e650717afff6679655b48b",
+          "bytes": 6554,
+          "sha256": "59161efa435b0c3eb5bbf9aa61a60db0fb23ed1b5b1fd427c593c6c2b729ce92"
+        }
+      ]
     }
   ]
 }

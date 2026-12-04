@@ -148,6 +148,8 @@ struct MemberFact<'source> {
 #[derive(Debug, Serialize)]
 struct MemberProjection<'source> {
     members: Vec<MemberFact<'source>>,
+    #[serde(rename = "computedMembers", skip_serializing_if = "Option::is_none")]
+    computed_members: Option<Vec<MemberFact<'source>>>,
 }
 
 enum TopLevel<'ast, 'source> {
@@ -433,39 +435,42 @@ struct MemberAnchor {
     span: Span,
     owner: u32,
     r#static: bool,
+    computed: bool,
 }
 
 impl MemberAnchor {
     fn from_element(element: &ClassElement<'_>, owner: u32) -> Option<Self> {
-        let (kind, key, r#static) = match element {
-            ClassElement::MethodDefinition(method) if !method.computed => {
+        let (kind, key, r#static, computed) = match element {
+            ClassElement::MethodDefinition(method) => {
                 let kind = match method.kind {
                     MethodDefinitionKind::Constructor => MemberKind::Constructor,
                     MethodDefinitionKind::Method => MemberKind::Method,
                     MethodDefinitionKind::Get => MemberKind::Getter,
                     MethodDefinitionKind::Set => MemberKind::Setter,
                 };
-                (kind, &method.key, method.r#static)
+                (kind, &method.key, method.r#static, method.computed)
             }
-            ClassElement::PropertyDefinition(field) if !field.computed => {
-                (MemberKind::Field, &field.key, field.r#static)
+            ClassElement::PropertyDefinition(field) => {
+                (MemberKind::Field, &field.key, field.r#static, field.computed)
             }
-            ClassElement::AccessorProperty(accessor) if !accessor.computed => {
-                (MemberKind::Field, &accessor.key, accessor.r#static)
+            ClassElement::AccessorProperty(accessor) => {
+                (MemberKind::Field, &accessor.key, accessor.r#static, accessor.computed)
             }
             _ => return None,
         };
-        if !matches!(
-            key,
-            PropertyKey::StaticIdentifier(_)
-                | PropertyKey::PrivateIdentifier(_)
-                | PropertyKey::StringLiteral(_)
-                | PropertyKey::NumericLiteral(_)
-                | PropertyKey::BigIntLiteral(_)
-        ) {
+        if !computed
+            && !matches!(
+                key,
+                PropertyKey::StaticIdentifier(_)
+                    | PropertyKey::PrivateIdentifier(_)
+                    | PropertyKey::StringLiteral(_)
+                    | PropertyKey::NumericLiteral(_)
+                    | PropertyKey::BigIntLiteral(_)
+            )
+        {
             return None;
         }
-        Some(Self { kind, span: key.span(), owner, r#static })
+        Some(Self { kind, span: key.span(), owner, r#static, computed })
     }
 
     fn into_fact(self, source: &str) -> io::Result<MemberFact<'_>> {
@@ -507,18 +512,25 @@ impl<'source> Visit<'source> for Members {
 fn project_members<'source>(
     source: &'source str,
     path: &Path,
+    include_computed: bool,
 ) -> io::Result<MemberProjection<'source>> {
     let allocator = Allocator::default();
     let program = parse(&allocator, source, path)?;
     let mut visitor = Members::default();
     visitor.visit_program(&program);
     visitor.anchors.sort_unstable_by_key(|anchor| anchor.span.start);
-    let members = visitor
-        .anchors
-        .into_iter()
-        .map(|anchor| anchor.into_fact(source))
-        .collect::<io::Result<_>>()?;
-    Ok(MemberProjection { members })
+    let mut members = Vec::new();
+    let mut computed_members = include_computed.then(Vec::new);
+    for anchor in visitor.anchors {
+        if anchor.computed {
+            if let Some(computed_members) = &mut computed_members {
+                computed_members.push(anchor.into_fact(source)?);
+            }
+        } else {
+            members.push(anchor.into_fact(source)?);
+        }
+    }
+    Ok(MemberProjection { members, computed_members })
 }
 
 struct BenchmarkInput {
@@ -704,7 +716,7 @@ fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()
 enum ProbeProjection {
     Original,
     Entities,
-    Members,
+    Members { include_computed: bool },
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -737,7 +749,12 @@ fn run() -> io::Result<()> {
     }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),
-        Some("--members") => (ProbeProjection::Members, arguments.next()),
+        Some("--members") => {
+            (ProbeProjection::Members { include_computed: false }, arguments.next())
+        }
+        Some("--member-keys") => {
+            (ProbeProjection::Members { include_computed: true }, arguments.next())
+        }
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -755,7 +772,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -765,8 +782,8 @@ fn run() -> io::Result<()> {
         ProbeProjection::Entities => {
             serde_json::to_writer(&mut output, &project_entities(&source, path)?)
         }
-        ProbeProjection::Members => {
-            serde_json::to_writer(&mut output, &project_members(&source, path)?)
+        ProbeProjection::Members { include_computed } => {
+            serde_json::to_writer(&mut output, &project_members(&source, path, include_computed)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }

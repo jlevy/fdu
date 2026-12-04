@@ -10,9 +10,11 @@ FDU’s ordinary scan.
 | Python declarations and written imports | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
 | Python written declaration attributes | Ruff parser 0.0.23 | CPython 3.12.13 AST and original bytes |
 | Python direct class members | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
+| Python authored function signatures | Ruff parser 0.0.23 | CPython 3.12.13 AST and original identifier bytes |
 | JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
 | JavaScript and TypeScript named lexical entities | Oxc 0.159.0 | TypeScript 5.9.3 |
 | JavaScript and TypeScript written class members | Oxc 0.159.0 | TypeScript 5.9.3 |
+| JavaScript and TypeScript computed class keys | Oxc 0.159.0 | TypeScript 5.9.3 original expression spans |
 | JavaScript and TypeScript raw template spans | Oxc 0.159.0 | Oxc 0.95.0 corpus reference and hand-labelled Rust fixtures |
 
 The corpus drivers pass the same original bytes to the candidate and references.
@@ -75,7 +77,14 @@ PYTHON312=python3.12 bash "$tools/compare-corpora.sh" \
 Each driver checks the registered source inventory and writes a per-file receipt.
 An exact measured projection requires a complete match in every file.
 Scope and results remain separate for declarations, template spans, written imports,
-named lexical entities, written class members, and written declaration attributes.
+named lexical entities, written class members, written declaration attributes, and
+Python function signatures.
+[Function signature fields and scope](../../../docs/project/guides/scanner-extraction-reference.md#python-function-signatures)
+
+The hosted signature comparison also reads the original `asyncio`, `importlib`, `json`
+and `unittest` files from CPython 3.12.13 and the Pydantic 2.11.7 package sources.
+These cohorts exercise standard-library and typed-library signatures.
+The workflow pins the source revisions and inventory digests.
 [Class member fields and scope](../../../docs/project/guides/scanner-extraction-reference.md#written-class-members)
 
 ## Measure Parser and Projection Cost

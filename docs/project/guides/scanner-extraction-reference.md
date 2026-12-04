@@ -119,10 +119,28 @@ bindings.
 | Language | Kinds and source evidence | Scope |
 | --- | --- | --- |
 | Python | `method`, `constructor`, `field`, source-spelled identifier, original identifier range, class declaration start and an async flag. `__init__` uses CPython’s normalized identifier for constructor classification. | Immediate class suite. Direct assignments and annotations to individual names count, including chained assignment targets. Instance mutation, unpacking, augmented assignment and nested control-flow suites do not contribute fields. |
-| JavaScript and TypeScript | `method`, `constructor`, `getter`, `setter`, `field`, written property key range and text, owning class identifier start and `static` flag. An auto-accessor contributes a written field. | Immediate members of named class declarations, including nested declarations. Property keys can be identifiers, private names or literals. Computed keys, static blocks, class expressions, interface signatures and parameter properties require other projections. |
+| JavaScript and TypeScript | `method`, `constructor`, `getter`, `setter`, `field`, written property key range and text, owning class identifier start and `static` flag. An auto-accessor contributes a written field. | Immediate members of named class declarations, including nested declarations. Property keys can be identifiers, private names, literals or computed expressions. Static blocks, class expressions, interface signatures and parameter properties require other projections. |
 
 The JavaScript and TypeScript record identifies the special constructor declaration.
 A static method spelled `constructor` remains a method.
+Computed keys keep the original expression text and range inside the brackets.
+Leading and trailing trivia are outside that range.
+A computed key spelled `["constructor"]` remains a written method.
+The two pinned positive originals require an independently observed key in JavaScript
+and in TypeScript.
+
+### Python Function Signatures
+
+The native candidate emits one record per written `def` or `async def`, including
+methods, nested functions and empty signatures.
+The defining keyword anchors the record in the original file.
+Each parameter keeps its written name, byte range and one of the five Python parameter
+roles. Annotations, defaults and the return annotation carry the expression range
+reported by the parser.
+The comparison matches these facts against CPython 3.12.13 on 12,016 signatures across
+629 original files.
+Type parameter lists, lambdas, inferred types and resolved references
+have separate qualification work.
 
 ### Rust
 
@@ -184,7 +202,7 @@ entities, and resolved targets require separate evidence.
 
 - The Rust result covers 5,195 function names and name spans in 149 files.
   Complete function-item ranges have separate fixture evidence.
-- The latest Python run matched 5,335 of 9,646 declaration records in 450 files,
+- The bounded Python scanner matched 5,335 of 9,646 declaration records in 450 files,
   including exact name, kind, parent and ranges.
   Coverage remains partial.
 - The JavaScript project comparison used 373 `.js` and 165 `.mjs` files.
