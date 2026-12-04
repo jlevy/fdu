@@ -231,6 +231,18 @@ function memberOccurrence(ts, member, sourceFile, owner) {
   return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic, computed };
 }
 
+function utf8OffsetMap(source, offsets) {
+  const byteOffsets = new Map();
+  let previousOffset = 0;
+  let previousByte = 0;
+  for (const offset of [...offsets].sort((left, right) => left - right)) {
+    previousByte += Buffer.byteLength(source.slice(previousOffset, offset));
+    byteOffsets.set(offset, previousByte);
+    previousOffset = offset;
+  }
+  return byteOffsets;
+}
+
 /** Project supported immediate members of named class declarations at any depth. */
 export function projectMembers(ts, filename, raw) {
   const { status, diagnostics, members } = projectMemberKeys(ts, filename, raw);
@@ -265,14 +277,7 @@ export function projectMemberKeys(ts, filename, raw) {
     offsets.add(end);
     offsets.add(owner);
   }
-  const byteOffsets = new Map();
-  let previousOffset = 0;
-  let previousByte = 0;
-  for (const offset of [...offsets].sort((left, right) => left - right)) {
-    previousByte += Buffer.byteLength(source.slice(previousOffset, offset));
-    byteOffsets.set(offset, previousByte);
-    previousOffset = offset;
-  }
+  const byteOffsets = utf8OffsetMap(source, offsets);
   const members = [];
   const computedMembers = [];
   for (const { kind, start, end, owner, static: isStatic, computed } of occurrences) {
@@ -283,6 +288,112 @@ export function projectMemberKeys(ts, filename, raw) {
     });
   }
   return { status: "accepted", diagnostics: [], members, computedMembers };
+}
+
+/** Project explicitly modified parameters of immediate constructors in named class declarations. */
+export function projectParameterProperties(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, parameterProperties: [] };
+  const rejected = (message, node) => ({
+    status: "native_rejected", parameterProperties: [],
+    diagnostics: [{
+      code: "unsupported_parameter_property", message,
+      start: node ? Buffer.byteLength(source.slice(0, node.getStart(sourceFile))) : null,
+      end: node ? Buffer.byteLength(source.slice(0, node.end)) : null,
+    }],
+  });
+  if (sourceFile.scriptKind !== ts.ScriptKind.TS && sourceFile.scriptKind !== ts.ScriptKind.TSX) {
+    return rejected("Parameter property projection requires TypeScript");
+  }
+
+  const accessKinds = new Map([
+    [ts.SyntaxKind.PublicKeyword, "public"], [ts.SyntaxKind.ProtectedKeyword, "protected"],
+    [ts.SyntaxKind.PrivateKeyword, "private"],
+  ]);
+  const positions = new Set();
+  const range = (node) => {
+    if (!node) return null;
+    const start = node.getStart(sourceFile);
+    positions.add(start);
+    positions.add(node.end);
+    return [start, node.end];
+  };
+  const pending = [sourceFile];
+  const occurrences = [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      const owner = ts.isClassDeclaration(node) ? node.name?.getStart(sourceFile) : undefined;
+      for (const declaration of node.members) {
+        if (!ts.isConstructorDeclaration(declaration)) continue;
+        // TypeScript's syntactic diagnostics defer this grammar to the checker.
+        // Use only written syntax here and leave binder and type diagnostics separate.
+        const modifiers = ts.getModifiers(declaration) ?? [];
+        if (modifiers.length > 1 || modifiers.some(({ kind }) => !accessKinds.has(kind))) {
+          return rejected("Only one accessibility modifier is allowed on a constructor declaration", declaration);
+        }
+        if (ts.getDecorators(declaration)?.length || declaration.typeParameters?.length || declaration.type) {
+          return rejected("A constructor declaration cannot have decorators, type parameters, or a return type", declaration);
+        }
+        if (declaration.body && (declaration.flags & ts.NodeFlags.Ambient)) {
+          return rejected("An ambient constructor cannot have an implementation", declaration);
+        }
+        let seenOptional = false;
+        for (const [index, parameter] of declaration.parameters.entries()) {
+          if (ts.isIdentifier(parameter.name) && parameter.name.text === "this") {
+            return rejected("A constructor cannot have a this parameter", parameter);
+          }
+          if (parameter.dotDotDotToken) {
+            if (index !== declaration.parameters.length - 1 || parameter.questionToken || parameter.initializer) {
+              return rejected("A rest parameter must be last and cannot have an optional marker or a default", parameter);
+            }
+          } else if (parameter.questionToken) {
+            if (parameter.initializer) return rejected("An optional parameter cannot have an initializer", parameter);
+            seenOptional = true;
+          } else if (seenOptional && !parameter.initializer) {
+            return rejected("A required parameter cannot follow an optional parameter", parameter);
+          }
+          if (!ts.isParameterPropertyDeclaration(parameter, declaration)) continue;
+          if (!declaration.body) {
+            return rejected("Parameter property requires a constructor implementation", parameter);
+          }
+          if (parameter.dotDotDotToken || !ts.isIdentifier(parameter.name) || parameter.name.text === "constructor") {
+            return rejected("Parameter property requires a non-rest binding identifier", parameter);
+          }
+          const propertyModifiers = (ts.getModifiers(parameter) ?? []).map(({ kind }) => kind);
+          const access = propertyModifiers.filter((kind) => accessKinds.has(kind));
+          const readonly = propertyModifiers.includes(ts.SyntaxKind.ReadonlyKeyword);
+          const override = propertyModifiers.includes(ts.SyntaxKind.OverrideKeyword);
+          const ordered = [
+            access[0], override ? ts.SyntaxKind.OverrideKeyword : undefined,
+            readonly ? ts.SyntaxKind.ReadonlyKeyword : undefined,
+          ].filter((kind) => kind !== undefined);
+          if (propertyModifiers.length !== ordered.length || propertyModifiers.some((kind, index) => kind !== ordered[index])) {
+            return rejected("Unsupported, repeated or out-of-order parameter property modifier", parameter);
+          }
+          if (owner === undefined) continue;
+          const [start, end] = range(parameter.name);
+          positions.add(owner);
+          occurrences.push({
+            kind: "parameter_property", name: source.slice(start, end), start, end, owner,
+            accessibility: accessKinds.get(access[0]) ?? null, readonly, override,
+            optional: !!parameter.questionToken, typeSpan: range(parameter.type),
+            defaultSpan: range(parameter.initializer),
+          });
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+  const offsets = utf8OffsetMap(source, positions);
+  const byteSpan = (span) => span?.map((position) => offsets.get(position)) ?? null;
+  occurrences.sort((left, right) => left.start - right.start);
+  const parameterProperties = occurrences.map((occurrence) => ({
+    ...occurrence, start: offsets.get(occurrence.start), end: offsets.get(occurrence.end),
+    owner: offsets.get(occurrence.owner), typeSpan: byteSpan(occurrence.typeSpan),
+    defaultSpan: byteSpan(occurrence.defaultSpan),
+  }));
+  return { status: "accepted", diagnostics: [], parameterProperties };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

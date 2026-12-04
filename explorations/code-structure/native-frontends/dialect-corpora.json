@@ -173,6 +173,7 @@
       "commit": "08b8ea2f3807ca8772294f5d7e871530f2187d57",
       "language": "typescript",
       "witness": "computed_members",
+      "additionalWitnesses": {"parameter_properties": 3},
       "sourceManifestSha256": "2812e29fdac2a4dbcb55df1f9dae0b005a4c8d57cc8a12180960e6fcbfd99a9d",
       "files": [
         {

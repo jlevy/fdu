@@ -11,7 +11,7 @@ import { extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
-import { loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys, projectParameterProperties } from "./collect_typescript_declaration_oracle.mjs";
 import { difference } from "./native-frontends/record-comparison.mjs";
 
 const [packageDirectory, binary, corpusRoot, language, output, ...extraArguments] = process.argv.slice(2);
@@ -185,12 +185,17 @@ function nativeProbe(source, raw, mode = []) {
       stop: { offset: 0, reason: "native probe refused source" },
       diagnostic: result.stderr.trim(),
       declarations: [], templateRaw: [], imports: [], entities: [], members: [], computedMembers: [],
+      parameterProperties: [],
     };
   }
   assert.equal(result.status, 0, `${source}: ${result.stderr || result.signal}`);
   const payload = JSON.parse(result.stdout);
   if (mode.length) {
-    const fields = mode[0] === "--member-keys" ? ["members", "computedMembers"] : [mode[0].slice(2)];
+    const fields = {
+      "--entities": ["entities"],
+      "--member-keys": ["members", "computedMembers"],
+      "--parameter-properties": ["parameterProperties"],
+    }[mode[0]];
     const projected = { complete: true, stop: null };
     for (const field of fields) {
       assert.ok(Array.isArray(payload[field]), `${source}: missing native ${field} facts`);
@@ -245,6 +250,7 @@ const memberTotals = options["class-members"] ? factSummary() : undefined;
 const memberKinds = options["class-members"] ? Object.create(null) : undefined;
 const computedMemberTotals = options["class-members"] ? factSummary() : undefined;
 const computedMemberKinds = options["class-members"] ? Object.create(null) : undefined;
+const parameterPropertyTotals = options["class-members"] && language === "typescript" ? factSummary() : undefined;
 const crossCheck = typescript ? {
   oracle: { name: "typescript", version: typescript.version, diagnostics: "syntactic" },
   matchedFiles: 0, matchedDeclarations: 0, rejectedFiles: 0, differingFiles: 0,
@@ -311,6 +317,17 @@ for (const path of files) {
       result.classMemberOracleDiagnostics = expected.diagnostics;
     }
     if (actual.diagnostic) result.classMemberProbeDiagnostic = actual.diagnostic;
+  }
+  if (parameterPropertyTotals) {
+    const expected = projectParameterProperties(typescript, source, raw);
+    const actual = nativeProbe(source, raw, ["--parameter-properties"]);
+    if (expected.status === "accepted") {
+      result.parameterProperties = difference(expected.parameterProperties, actual.parameterProperties, bytes, true);
+      accumulate(parameterPropertyTotals, result.parameterProperties, actual.complete);
+    } else {
+      result.parameterPropertyOracleDiagnostics = expected.diagnostics;
+    }
+    if (actual.diagnostic) result.parameterPropertyProbeDiagnostic = actual.diagnostic;
   }
   cases.push(result);
   summary.bytes += bytes;
@@ -388,6 +405,10 @@ const report = {
     summary: computedMemberTotals,
     nativeKinds: computedMemberKinds,
   } : undefined,
+  parameterPropertyComparison: parameterPropertyTotals ? {
+    oracle: { name: "typescript", version: typescript.version },
+    summary: parameterPropertyTotals,
+  } : undefined,
   sourceManifestSha256, summary, declarationCrossCheck: crossCheck, cases,
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
@@ -405,6 +426,7 @@ if (importOracle) {
 }
 if (entityTotals) console.log(JSON.stringify({ authoredEntities: entityTotals }, null, 2));
 if (memberTotals) console.log(JSON.stringify({ classMemberTotals: memberTotals, computedMemberTotals }, null, 2));
+if (parameterPropertyTotals) console.log(JSON.stringify({ parameterProperties: parameterPropertyTotals }, null, 2));
 if (crossCheck) {
   console.log(JSON.stringify({ declarationCrossCheck: crossCheck }, null, 2));
   if (crossCheck.matchedFiles !== summary.files) {
@@ -417,6 +439,7 @@ const requiredFacets = [summary.declarations, summary.templateRaw];
 if (importTotals) requiredFacets.push(importTotals);
 if (entityTotals) requiredFacets.push(entityTotals);
 if (memberTotals) requiredFacets.push(memberTotals, computedMemberTotals);
+if (parameterPropertyTotals) requiredFacets.push(parameterPropertyTotals);
 if (options["require-exact"] && requiredFacets.some(
   (facet) => facet.exactCompleteFiles !== summary.files,
 )) {
