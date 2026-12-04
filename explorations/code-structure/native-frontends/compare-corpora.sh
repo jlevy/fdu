@@ -15,6 +15,14 @@ tbd_repo=$6
 python312=$(command -v "$PYTHON312")
 fdu_repo=$(git rev-parse --show-toplevel)
 cd "$fdu_repo"
+verified_test=${FDU_VERIFIED_SOURCE_TEST:-}
+qualification=${FDU_VERIFIED_QUALIFICATION_DIR:-}
+if [[ -n "$verified_test" || -n "$qualification" ]]; then
+    if [[ "$verified_test" != /* || ! -x "$verified_test" || "$qualification" != /* || ! -d "$qualification" ]]; then
+        echo "Verified replay requires absolute FDU_VERIFIED_SOURCE_TEST and FDU_VERIFIED_QUALIFICATION_DIR paths" >&2
+        exit 2
+    fi
+fi
 
 fdu_commit=f400fc843e329301ba5c3e252a4afa2762ec5427
 metabrowser_commit=0047ed0abd7037421d2295b3165a7b24de5b912f
@@ -32,10 +40,26 @@ git -C "$tbd_repo" archive "$tbd_commit" packages/tbd | tar -xf - -C "$work/type
 
 status=0
 scripts=explorations/code-structure
+capture_sources() {
+    local root=$1 language=$2 cohort=$3
+    FDU_VERIFIED_SOURCE_ROOT="$root" FDU_VERIFIED_SOURCE_LANGUAGE="$language" \
+        FDU_VERIFIED_SOURCE_OUTPUT="$work/$cohort.jsonl" \
+        "$verified_test" --ignored --exact \
+        content::content_analysis::source_capture_tests::verified_source_replay::verified_source_corpus || return
+    "$python312" -I -B "$scripts/stage_verified_source_corpus.py" \
+        --capture "$work/$cohort.jsonl" --qualification "$qualification/$cohort.json" \
+        --reader "$verified_test" --report "$reports/$cohort-source-handoff.json" \
+        --output-dir "$work/verified-$cohort"
+}
+
 compare_javascript() {
     local language=$1 source_inventory=$2
     local root="$work/$language" oxc="$references/oxc-parser"
     local imports="$reports/$language-import-oracle.json"
+    if [[ -n "$verified_test" ]]; then
+        capture_sources "$root" "$language" "$language" || return
+        root="$work/verified-$language"
+    fi
     node "$scripts/collect_js_ts_import_oracle.mjs" "$oxc" "$root" "$language" "$imports" || return
     node "$scripts/compare_js_ts_corpus.mjs" "$oxc" "$binaries/javascript-probe" "$root" \
         "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities \
@@ -46,14 +70,34 @@ compare_javascript() {
 compare_python() {
     local projection=$1 name=$2 repo=$3 commit=$4 source_inventory=$5
     shift 5
+    local -a arguments=(
+        --candidate "$binaries/python-probe" --projection "$projection" --repo "$repo"
+        --commit "$commit" --source-manifest-sha256 "$source_inventory"
+        --output "$reports/python-$name-$projection.json"
+    )
+    if [[ -n "$verified_test" ]]; then
+        arguments+=(--verified-source-dir "$work/verified-python-$name-declarations")
+    fi
     "$python312" -I -B "$scripts/compare_python_native_candidate.py" \
-        --candidate "$binaries/python-probe" --projection "$projection" --repo "$repo" \
-        --commit "$commit" --source-manifest-sha256 "$source_inventory" \
-        --output "$reports/python-$name-$projection.json" "$@"
+        "${arguments[@]}" "$@"
+}
+
+prepare_python_capture() {
+    local name=$1 repo=$2 commit=$3
+    shift 3
+    local root="$work/python-$name"
+    mkdir "$root"
+    git -C "$repo" archive "$commit" "$@" | tar -xf - -C "$root"
+    capture_sources "$root" python "python-$name-declarations"
 }
 
 compare_javascript javascript "$js_inventory" || status=$?
 compare_javascript typescript "$ts_inventory" || status=$?
+if [[ -n "$verified_test" ]]; then
+    prepare_python_capture fdu "$fdu_repo" "$fdu_commit" \
+        crates/fdu-py/python/fdu explorations tests scripts
+    prepare_python_capture metabrowser "$metabrowser_repo" "$metabrowser_commit" src/metabrowser
+fi
 for projection in declarations imports attributes; do
     compare_python "$projection" fdu "$fdu_repo" "$fdu_commit" "$fdu_python_inventory" \
         crates/fdu-py/python/fdu explorations tests scripts || status=$?
