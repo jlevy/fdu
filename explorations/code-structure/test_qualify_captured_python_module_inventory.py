@@ -187,6 +187,34 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                     native_target("pkg.child", form), ("missing_local", None)
                 )
 
+    def test_initializer_trace_crosses_namespace_and_survives_terminal_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            fixture(
+                root,
+                {
+                    "top/__init__.py": b"raise AssertionError('never execute')\n",
+                    "top/ns/sub/__init__.py": b"",
+                    "top/ns/sub/child.py": b"",
+                    "top/ns/sub/blocked.so": b"",
+                },
+            )
+            for suffix, outcome, target in [
+                ("", "source", "top/ns/sub/__init__.py"),
+                (".child", "source", "top/ns/sub/child.py"),
+                (".missing", "missing_local", None),
+                (".blocked", "unsupported", None),
+            ]:
+                with self.subTest(suffix=suffix):
+                    trace = []
+                    self.assertEqual(
+                        native_target(
+                            "top.ns.sub" + suffix, root / "src", initializers=trace
+                        ),
+                        (outcome, target),
+                    )
+                    self.assertEqual(trace, ["top/__init__.py", "top/ns/sub/__init__.py"])
+
     def test_original_queries_relative_imports_unicode_and_zero_files(self):
         source = (
             "# café\r\nfrom .base import B\r\nfrom .. import C\r\n"
@@ -286,8 +314,9 @@ class CapturedModuleInventoryTests(unittest.TestCase):
             manifest = fixture(
                 root,
                 {
-                    "current.py": b"from target import Base\nclass C(Base): pass\n",
-                    "target.py": b"class Base: pass\n",
+                    "current.py": b"from pkg.target import Base\nclass C(Base): pass\n",
+                    "pkg/__init__.py": b"",
+                    "pkg/target/__init__.py": b"class Base: pass\n",
                     "zero.py": b"",
                 },
             )
@@ -304,7 +333,12 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                 [*good[:1], good[0], *good[1:]],
                 [*good[:-2], good[-1]],
             ]
+            trace = ["pkg/__init__.py", "pkg/target/__init__.py"]
+            self.assertEqual(good[source_index]["lookups"][0]["initializers"], trace)
             for field, value in [
+                ("initializers", []),
+                ("initializers", trace[::-1]),
+                ("initializers", [*trace, trace[0]]),
                 ("module", "other"),
                 ("requested_module", "other"),
                 ("target", "other.py"),

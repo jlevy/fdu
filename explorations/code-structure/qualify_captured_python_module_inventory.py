@@ -283,7 +283,7 @@ def compiled_shadow(directory, stem):
     )
 
 
-def native_target(name, root):
+def native_target(name, root, *, initializers=None):
     """Apply explicit refusal bounds, then let CPython choose each source target."""
     root = Path(os.path.abspath(root))
     directory = root
@@ -323,6 +323,8 @@ def native_target(name, root):
                 initializer if spec.submodule_search_locations is not None else module
             )
             if expected_file is not None and Path(spec.origin) == expected_file:
+                if source_package and initializers is not None:
+                    initializers.append(expected_file.relative_to(root).as_posix())
                 if final:
                     return "source", expected_file.relative_to(root).as_posix()
                 if spec.submodule_search_locations is None:
@@ -383,11 +385,12 @@ def expected_sources(capture_root, manifest):
                 )
             ):
                 module = None
+            initializers = []
             if not module:
                 module = None
                 outcome, target = "unsupported", None
             else:
-                outcome, target = native_target(module, root)
+                outcome, target = native_target(module, root, initializers=initializers)
             lookups.append(
                 {
                     "class_start": base["class_start"],
@@ -397,6 +400,7 @@ def expected_sources(capture_root, manifest):
                     "module": module,
                     "target": target,
                     "outcome": outcome,
+                    "initializers": initializers,
                 }
             )
         result[original.as_posix()] = {
@@ -469,9 +473,16 @@ def qualify_stream(raw, manifest, sources):
     outcomes = Counter(
         lookup["outcome"] for row in sources.values() for lookup in row["lookups"]
     )
+    initializers = Counter(
+        initializer
+        for row in sources.values()
+        for lookup in row["lookups"]
+        for initializer in lookup["initializers"]
+    )
     return {
         "summary": expected_summary,
         "outcomes": dict(sorted(outcomes.items())),
+        "initializers": dict(sorted(initializers.items())),
         "exact": True,
     }
 

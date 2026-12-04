@@ -263,10 +263,19 @@ requests with CPython.
 It uses the pinned interpreter’s source file finder to check each choice without
 executing imports.
 
-| Original import root | Metadata entries | Python files | Lookups | Source here | External |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| FDU package | 8 | 4 | 39 | 1 | 38 |
-| Metabrowser source | 654 | 269 | 213 | 24 | 189 |
+| Original import root | Metadata entries | Python files | Lookups | Source here | External | Initializer occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 8 | 4 | 39 | 1 | 38 | 1 |
+| Metabrowser source | 654 | 269 | 213 | 24 | 189 | 42 |
+
+Each lookup’s `initializers` contains the captured source paths in root-to-leaf order.
+A regular package contributes its initializer, even if a later component is unavailable.
+A namespace contributes no initializer.
+The qualifier requires the complete ordered list for every lookup, including empty
+lists, before totaling the occurrences.
+These paths describe source discovery.
+The cycle analysis separately determines which initializers may already be active for an
+importer.
 
 Relative imports in this slice require ASCII Python identifier spellings for the package
 directory components inferred from the capture.
