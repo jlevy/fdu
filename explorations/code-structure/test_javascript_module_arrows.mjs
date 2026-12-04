@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { projectModuleArrows } from "./collect_javascript_module_arrow_oracle.mjs";
 import { classifyNativeRun, compareProjections, compareSource, projectOxcModuleArrows } from "./compare_javascript_module_arrows.mjs";
+import { compareSource as compareClassExpressions } from "./compare_javascript_class_expressions.mjs";
+import { compareSource as compareFunctionExpressions } from "./compare_javascript_function_expressions.mjs";
 
 const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
 const oxc = await loadOxc(process.env.OXC_DIR);
@@ -112,18 +115,69 @@ test("async and generator contexts reset at bodies without rejecting evaluated c
   for (const [path, source] of cases) assert.equal(check(path, Buffer.from(source)).arrows.length, 1, source);
 });
 
-test("adjacent early-error gaps stay visible as disagreements between the pinned references", () => {
-  // Oxc 0.95's fast parser omits these restrictions. Do not turn the TS rejection
-  // into a shared refusal or silently omit such a file from a corpus denominator.
+test("restricted regions refuse the entire source across all three opt-in projections", () => {
+  const prefix = "const goodArrow = () => 1, GoodClass = class {}, goodFunction = function() {}; ";
   for (const source of [
     "async function outer() { class C { static { await 1; } } }",
+    "class C { static { await 1; } }",
+    "async function outer() { class C { static { for await (const x of xs) {} } } }",
+    "async function outer() { class C { static { await using x = resource; } } }",
+    "function* outer() { class C { static { yield 1; } } }",
     "const f = async (value = await 1) => value;",
+    "async function f(value = await 1) {}",
+    "const f = async function(value = await 1) {};",
+    "const object = { async method(value = await 1) {} };",
+    "class C { async method(value = await 1) {} }",
     "function* generator(value = yield 1) {} const f = () => 1;",
+    "const f = function*(value = yield 1) {};",
+    "const object = { *method(value = yield 1) {} };",
+    "class C { *method(value = yield 1) {} }",
+    "const f = async (value = class { [await key]() {} }) => value;",
+    "function* generator(value = class { [yield key]() {} }) {}",
+    "async function outer() { class C { static { class Inner { [await key]() {} } } } }",
+  ]) {
+    const raw = Buffer.from(prefix + source);
+    const syntax = spawnSync(process.execPath, ["--check", "--input-type=module"], { input: raw });
+    assert.ifError(syntax.error);
+    assert.equal(syntax.status, 1, `Node syntax: ${source}`);
+    for (const extension of ["js", "jsx", "mjs", "cjs"]) {
+      for (const compare of [compareSource, compareClassExpressions, compareFunctionExpressions]) {
+        const result = compare(ts, oxc, candidate, `restricted.${extension}`, raw);
+        assert.equal(result.status, "source_refused", `${extension}: ${source}: ${JSON.stringify(result)}`);
+        for (const projection of [result.reference, result.second, result.native].filter(Boolean)) {
+          assert.equal(projection.arrows, undefined);
+          assert.equal(projection.expressions, undefined);
+          assert.equal(projection.census, undefined);
+        }
+      }
+    }
+  }
+});
+
+test("restricted regions preserve nested function bodies and evaluated outer class keys", () => {
+  for (const source of [
+    "const f = async (value = async () => await 1) => value;",
+    "async function f(value = async function() { await 1; }) {}",
+    "function* f(value = function*() { yield 1; }) {}",
+    "const object = { async method(value = async () => await 1) {} };",
+    "class C { *method(value = function*() { yield 1; }) {} }",
+    "const f = async (value = class { field = async () => await 1; }) => value;",
+    "function* f(value = class { field = function*() { yield 1; }; }) {}",
+    "class C { static { using x = resource; const f = async () => { await using y = resource; for await (const z of xs) {} }; } }",
+    "async function outer() { class C { [await key]() {} [await key] = async () => await 1; } }",
+    "function* outer() { class C { [yield key]() {} [yield key] = function*() { yield 1; }; } }",
+    "const f = async (value = class { static { const nested = async () => await 1; } }) => value;",
   ]) {
     const raw = Buffer.from(source);
-    assert.equal(projectModuleArrows(ts, "gap.js", raw).status, "source_refused", source);
-    assert.equal(projectOxcModuleArrows(oxc, "gap.js", raw).status, "projected", source);
-    assert.equal(compareSource(ts, oxc, candidate, "gap.js", raw).status, "disagreement", source);
+    const syntax = spawnSync(process.execPath, ["--check", "--input-type=module"], { input: raw });
+    assert.ifError(syntax.error);
+    assert.equal(syntax.status, 0, `Node syntax: ${source}: ${syntax.stderr}`);
+    for (const extension of ["js", "jsx", "mjs", "cjs"]) {
+      for (const compare of [compareSource, compareClassExpressions, compareFunctionExpressions]) {
+        const result = compare(ts, oxc, candidate, `nested.${extension}`, raw);
+        assert.equal(result.status, candidate ? "exact" : "reference_exact", `${extension}: ${source}: ${JSON.stringify(result)}`);
+      }
+    }
   }
 });
 

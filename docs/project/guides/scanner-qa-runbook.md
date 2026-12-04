@@ -760,6 +760,13 @@ facets.
 
 #### JavaScript Module Arrow Bindings
 
+The private arrow, class-expression and function-expression comparisons share whole-file
+admission checks. The syntax controls use Node’s check mode for await and yield within
+formal parameters and class static blocks.
+A nested function body gets its own context, and computed class keys are evaluated in
+the enclosing context.
+A refused file emits no occurrence rows.
+
 Compare the full arrow census as well as the admitted records.
 An admitted arrow immediately initializes one identifier in a variable statement in the
 source file’s statement list.
