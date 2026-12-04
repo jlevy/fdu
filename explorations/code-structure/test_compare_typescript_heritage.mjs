@@ -108,15 +108,20 @@ test("written heritage preserves contextual references inside their lexical envi
     ["class Host extends Parent { static { class Leaf extends super.Base {} } }", ["Parent", "super.Base"]],
     ["class Host extends Parent { field = (() => { class Leaf extends super.Base {} })(); }", ["Parent", "super.Base"]],
     ["function host() { class Leaf extends new.target {} }", ["new.target"]],
+    ["function host() { class Leaf extends new./* trivia */target {} }", ["new./* trivia */target"]],
     ["const host = function () { const f = () => { class Leaf extends new.target {} }; };", ["new.target"]],
     ["function host() { class Outer { [(() => { class Leaf extends new.target {} })()]() {} } }", ["new.target"]],
     ["function* host() { class Leaf extends (yield Parent) {} }", ["(yield Parent)"]],
     ["async function host() { class Leaf extends (await Parent) {} }", ["(await Parent)"]],
     ['class Leaf extends wrap("super.Base", /new.target/) {}', ['wrap("super.Base", /new.target/)']],
   ];
-  for (const [source, references] of cases) {
-    // Parse these independent JavaScript controls without executing their source.
-    assert.doesNotThrow(() => new Script(source), source);
+  // Parse these independent JavaScript controls without executing their source.
+  for (const [source] of cases) assert.doesNotThrow(() => new Script(source), source);
+  const typescriptOnly = [
+    ["enum Values { A = (function () { class Leaf extends new.target {} return 1; })() }", ["new.target"]],
+    ["namespace Library { function host() { class Leaf extends new.target {} } }", ["new.target"]],
+  ];
+  for (const [source, references] of [...cases, ...typescriptOnly]) {
     const raw = Buffer.from(source);
     const expected = projectHeritage(ts, filename, raw);
     assert.equal(expected.status, "accepted", source);
@@ -129,6 +134,8 @@ test("contextually invalid heritage and suppression comments cannot produce part
   const standard = [
     "class Invalid extends super.Base {}",
     "class Invalid extends new.target {}",
+    String.raw`function f() { class Invalid extends new.\u0074arget {} }`,
+    "function f() { class Invalid extends new.other {} }",
     "const f = () => { class Invalid extends new.target {} };",
     "const f = () => { class Invalid extends super.Base {} };",
     "class Host extends Parent { method() { function f() { class Invalid extends super.Base {} } } }",
@@ -142,6 +149,8 @@ test("contextually invalid heritage and suppression comments cannot produce part
     "function f() { class Host { method() { class Invalid extends new.target {} } } }",
     "function f() { class Host { field = class extends new.target {}; } }",
     "function f() { class Host { static { class Invalid extends new.target {} } } }",
+    "function f() { enum Values { A = (() => { class Invalid extends new.target {} return 1; })() } }",
+    "function f() { namespace Library { class Invalid extends new.target {} } }",
     "class Host extends Parent { constructor(value = class extends super.Base {}) { super(); } }",
     "class Host extends Parent { constructor() { () => { class Invalid extends super() {} }; } }",
     "class Host extends Parent { method(@dec(class extends super.Base {}) value: T) {} }",
@@ -161,4 +170,47 @@ test("contextually invalid heritage and suppression comments cannot produce part
       assert.deepEqual(result.excluded, {}, source);
     }
   }
+});
+
+test("private heritage names use the enclosing class environment and preserve original spelling", () => {
+  const cases = [
+    ["class Outer { method() { class Leaf extends value.#Base {} } #Base; }", "value.#Base"],
+    ["class Outer { #Base; method() { class Leaf extends value.#Base { #Base; } } }", "value.#Base"],
+    ["class Outer { #Base; method() { class Middle { method() { class Leaf extends value.#Base {} } } } }", "value.#Base"],
+    ["class Outer { #Base; method() { class Leaf extends (#Base in value ? First : Second) {} } }", "(#Base in value ? First : Second)"],
+    [String.raw`class Outer { #Base; method() { class Leaf extends value.#\u0042ase {} } }`, String.raw`value.#\u0042ase`],
+    ["class Leaf extends wrap(class { #Base; read() { return this.#Base; } }) {}", "wrap(class { #Base; read() { return this.#Base; } })"],
+  ];
+  for (const [source, reference] of cases) {
+    assert.doesNotThrow(() => new Script(source), source);
+    const raw = Buffer.from(source);
+    const expected = projectHeritage(ts, filename, raw);
+    assert.equal(expected.status, "accepted", source);
+    assert.deepEqual(expected.heritage.map(({ reference }) => reference.text), [reference], source);
+    assert.deepEqual(projectOxcHeritage(oxc, filename, raw), expected, source);
+  }
+
+  const bad = [
+    "class Leaf extends this.#Base {}",
+    "class Leaf extends this.#Base { #Base; }",
+    "class Outer { #Other; method() { class Leaf extends value.#Base {} } }",
+    "class Outer extends First { #Base; method() { class Leaf extends super.#Base {} } }",
+    "class Leaf extends (#Base in value ? First : Second) {}",
+  ];
+  for (const suffix of bad) {
+    const source = `// @ts-nocheck\n// 🦀 ö UTF-8 offset control\nclass Accepted extends First {}\n${suffix}`;
+    assert.throws(() => new Script(source), SyntaxError, source);
+    const raw = Buffer.from(source);
+    for (const result of [projectHeritage(ts, filename, raw), projectOxcHeritage(oxc, filename, raw)]) {
+      assert.equal(result.status, "native_rejected", source);
+      assert.ok(result.diagnostics.length, source);
+      assert.deepEqual(result.heritage, [], source);
+    }
+  }
+
+  const outOfScope = Buffer.from("const ignored = value.#Missing; class Outer { #Base; f() { class Leaf extends value.#Base {} } }");
+  const accepted = projectHeritage(ts, filename, outOfScope);
+  assert.equal(accepted.status, "accepted");
+  assert.equal(accepted.heritage.length, 1);
+  assert.deepEqual(projectOxcHeritage(oxc, filename, outOfScope), accepted);
 });

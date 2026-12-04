@@ -1403,9 +1403,9 @@ evidence.
 | Foundations | Research, Lean line counts, per-analyzer caching, differential validation, and report rows are implemented in open PRs #229, #239, #241, #244, and #247. Rust API extensibility is in draft #254. Finish the measurements and corpus checks below before making release claims. | `fdu-e1nf`, `fdu-l3eo`, `fdu-mla0`, `fdu-54v2`, `fdu-ew7q`, `fdu-m4ox` |
 | Draft graph acceptance | Draft #255 checks that an export can be joined and reconciled internally. The writer has its own delivery item. | `fdu-m0td`, `fdu-ijee` |
 | Scanner feasibility evidence | The TypeScript probe has an oxc comparison in #258. Candidate fixture expectations are in #259, #262, #263 and #265. Carry the same expectations into production replay, byte-split and cross-surface tests. | `fdu-s5dg`, `fdu-plbz`, `fdu-7osi` |
-| Empty sink and shared lexer events | Draft #269 isolates the private counting machine. Verify the [Python input boundaries](#python-scanner-input) with the production event stream and finish the preregistered paired timing matrix before freezing the framework. The refactor, event acceptance and timing have separate beads. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
-| Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. Complete the empty-sink checks before the small design approval PR. The Rust content API transition is implemented and checked in #254. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
-| Scanner implementation and measurement | Build the Python scanner and retained structure records after design approval. Define qualification by kind and facet before building the accuracy harness, then use it to qualify Python, JavaScript and TypeScript, Rust, and Lean. Recheck no-analysis and code-only costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
+| Empty sink and shared lexer events | Draft #269 isolates the private counting machine. Verify the [Python input boundaries](#python-scanner-input) for a producer using those events. Complete the preregistered timing matrix before landing or shipping the shared-lexer refactor. | `fdu-xwit`, `fdu-av9g`, `fdu-og5l`, `fdu-7oxa` |
+| Scanner design disposition | Review #267 for deterministic ownership, #268 for lexical shadowing and incomplete target knowledge, and #266 and #270 for accuracy identity and rollups. #254 implements and checks the Rust content API transition. Require the relevant event tests for a producer using the shared lexer, and ordinary-request performance evidence for every backend. | `fdu-zhcm`, `fdu-79bb`, `fdu-88sx`, `fdu-sx04`, `fdu-jx8n`, `fdu-m4ox`, `fdu-xwit` |
+| Scanner implementation and measurement | Test private producer retention before freezing the public scanner contract. Define qualification by kind and facet, then qualify the production implementation for Python, JavaScript and TypeScript, Rust, and Lean. Recheck ordinary-request costs as each language lands. | Layers 4–8, `fdu-7osi`, `fdu-anxf`, `fdu-mxr2`, `fdu-g7ua`, `fdu-2bdl`, `fdu-tloq`, `fdu-labw` |
 | Native reference and speed evidence | Compare FDU with a pinned frontend on identical source and metrics, first on fixtures and then on corpora. Put each language through the paired performance loop with a code-only control and a comparable frontend baseline. | `fdu-i1ac`, `fdu-fsan`, `fdu-mxr2` |
 | Metrics preset acceptance | Keep the released `--analyze=all` preset fixed to lines, code and words. Add `--analyze=metrics` as an equivalent alias and verify ordinary requests before and after explicit graph work. | `fdu-25n3` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-1a5s`, `fdu-rfl4`, `fdu-qkpq` |
@@ -1453,10 +1453,12 @@ and an end to re-reading the tree when the requested analysis changes.
   overloads before committing the shared scanner contract.
   Keep the prototype outside engine dependencies (`fdu-s5dg`).
 
-- [ ] Land the empty token sink (`fdu-xwit`) as its own refactor with paired evidence on
-  the existing matrix.
-  Layer 4 adds the scanner framework and Python implementation, structure records and
+- [ ] Qualify the empty token sink (`fdu-xwit`) separately before landing the
+  shared-lexer refactor.
+  A verified whole-source parser does not consume that sink.
+  Layer 4 adds the producer framework and Python implementation, structure records and
   tallies, and the cross-surface fixture contract.
+  Verify ordinary-request noninferiority for the selected backend.
   Write the four languages’ tier 1 expectations (`fdu-plbz`) before freezing the
   contract, and keep expectations pending for scanners that have yet to land.
   Measure CPython `Lib/` retained bytes and one-file write cost before selecting
@@ -2101,7 +2103,7 @@ when each choice affects users.
 | --- | --- | --- |
 | Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
 | Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
-| Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare a scanner prototype against oxc, write the tier 1 fixture expectations, and verify that the empty token sink preserves code-only performance. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
+| Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare an extraction prototype against independent native evidence, write the tier 1 fixture expectations, and qualify ordinary-request performance. If the delivery exposes shared-lexer events, verify code-only performance with the empty token sink. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
 | Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |
 | Set shared graph admission, stable keys, ranking and returned text and edge budgets. | Settle shared admission under [Q16](plan-2026-11-30-fdu-query-semantics-paging-observation.md), then verify stable keys and truncation with the layer 9 graph fixtures. | `fdu-g27f`, `fdu-1a5s` |

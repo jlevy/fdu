@@ -75,6 +75,7 @@ function oxcHeritageContext(occurrence, usage) {
       arrow = true;
       continue;
     }
+    if (usage === "new.target" && (node.type === "TSEnumDeclaration" || node.type === "TSModuleDeclaration")) return false;
     if (node.type === "FunctionDeclaration") return usage === "new.target";
     if (node.type === "FunctionExpression") {
       const member = frame.parent.node;
@@ -103,6 +104,15 @@ function oxcHeritageContext(occurrence, usage) {
   return false;
 }
 
+function oxcPrivateHeritageErrors(oxc, filename, source, uses) {
+  // Oxc's opt-in scope pass also flags unrelated bindings. Restrict admission to
+  // its pinned private-name early errors overlapping a projected heritage use.
+  const { errors } = oxc.parseSync(filename, source, { astType: "ts", showSemanticErrors: true });
+  const privateError = /^Private (?:identifier .+ is not allowed outside class bodies|field .+ must be declared in an enclosing class|fields cannot be accessed on super)$/u;
+  return errors.filter(({ message, labels }) => privateError.test(message) && labels.some(({ start, end }) =>
+    uses.some((use) => start < use.end && end > use.start)));
+}
+
 /** Reuse the installed Oxc frontend. This projection uses its ESTree nodes independently. */
 export function projectOxcHeritage(oxc, filename, raw) {
   const refused = (diagnostics) => ({ status: "native_rejected", diagnostics, heritage: [], excluded: {} });
@@ -116,6 +126,7 @@ export function projectOxcHeritage(oxc, filename, raw) {
   const excluded = { classExpression: 0, anonymousClass: 0 };
   const pending = [{ node: parsed.program, insideHeritage: false }];
   const occurrences = [];
+  const privateUses = [];
   const range = ({ start, end }) => ({ start, end });
   while (pending.length) {
     const frame = pending.pop();
@@ -123,6 +134,11 @@ export function projectOxcHeritage(oxc, filename, raw) {
     const usage = insideHeritage && oxcHeritageUsage(frame);
     if (usage && (usage === "bare super" || !oxcHeritageContext(frame, usage))) {
       return reject(`Invalid ${usage} context in heritage`);
+    }
+    if (insideHeritage && node.type === "PrivateIdentifier") {
+      const use = frame.parent.node;
+      if ((use.type === "MemberExpression" && use.property === node) ||
+        (use.type === "BinaryExpression" && use.operator === "in" && use.left === node)) privateUses.push(node);
     }
     if (insideHeritage && node.type === "TSTypeParameterInstantiation" && (!node.params.length ||
       between(source, comments, node.params.at(-1).end, node.end) !== ">")) {
@@ -161,6 +177,10 @@ export function projectOxcHeritage(oxc, filename, raw) {
         }
       } else if (typeof value?.type === "string") pending.push({ node: value, parent: frame, insideHeritage: childIsInHeritage });
     }
+  }
+  if (privateUses.length) {
+    const diagnostics = oxcPrivateHeritageErrors(oxc, filename, source, privateUses);
+    if (diagnostics.length) return refused(diagnostics);
   }
   return { status: "accepted", diagnostics: [], heritage: materializeHeritage(source, occurrences), excluded };
 }
@@ -232,7 +252,7 @@ function compareCorpus(ts, oxc, root, pin) {
       references: "class extends, class implements and interface extends",
       typeArguments: "top-level authored arguments with their original text and byte ranges",
       expressions: "opaque written class extends expressions, with no target resolution",
-      context: "syntax and lexical super/new.target checks in heritage, including nested expressions and excluded class carriers",
+      context: "parser diagnostics and scoped super, new.target and private-name syntax checks in heritage, including nested expressions and excluded class carriers",
       ranges: "half-open original UTF-8 byte offsets. Owner is the named declaration identifier's start",
     },
     summary, files,

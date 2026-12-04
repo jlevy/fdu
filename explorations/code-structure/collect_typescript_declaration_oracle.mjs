@@ -451,6 +451,7 @@ function typescriptHeritageContext(ts, occurrence, usage) {
       arrow = true;
       continue;
     }
+    if (usage === "new.target" && (ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node))) return false;
     if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return usage === "new.target";
     const constructor = ts.isConstructorDeclaration(node);
     const method = constructor || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
@@ -471,10 +472,10 @@ function typescriptHeritageContext(ts, occurrence, usage) {
   return false;
 }
 
-function typescriptHeritageUsage(ts, frame) {
+function typescriptHeritageUsage(ts, sourceFile, frame) {
   const { node, parent } = frame;
-  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword && node.name.text === "target") {
-    return "new.target";
+  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword) {
+    return node.name.getText(sourceFile) === "target" ? "new.target" : "invalid new meta-property";
   }
   if (node.kind !== ts.SyntaxKind.SuperKeyword) return null;
   const access = parent.node;
@@ -483,6 +484,23 @@ function typescriptHeritageUsage(ts, frame) {
     if (ts.isCallExpression(access)) return "super call";
   }
   return "bare super";
+}
+
+function validHeritagePrivateName(ts, occurrence, classPrivateNames) {
+  const { node, parent } = occurrence;
+  const use = parent.node;
+  const access = ts.isPropertyAccessExpression(use) && use.name === node;
+  const brandCheck = ts.isBinaryExpression(use) && use.left === node && use.operatorToken.kind === ts.SyntaxKind.InKeyword;
+  if (!access && !brandCheck) return true;
+  if (access && use.expression.kind === ts.SyntaxKind.SuperKeyword) return false;
+
+  // A class's members can see its private names. The class's own heritage and
+  // decorators inherit only the surrounding private-name environments.
+  for (let child = occurrence, frame = parent; frame; child = frame, frame = frame.parent) {
+    const names = classPrivateNames.get(frame.node);
+    if (names?.has(node.text) && frame.node.members.includes(child.node)) return true;
+  }
+  return false;
 }
 
 /** Inspect written TypeScript heritage without resolving names or checking types. */
@@ -498,18 +516,27 @@ export function projectHeritage(ts, filename, raw) {
   const range = (node) => ({ start: node.getStart(sourceFile), end: node.end });
   const pending = [{ node: sourceFile, insideHeritage: false }];
   const occurrences = [];
+  const classPrivateNames = new WeakMap();
   while (pending.length) {
     const frame = pending.pop();
     const { node, insideHeritage } = frame;
-    const usage = insideHeritage && typescriptHeritageUsage(ts, frame);
-    if (usage && (usage === "bare super" || !typescriptHeritageContext(ts, frame, usage))) {
+    const usage = insideHeritage && typescriptHeritageUsage(ts, sourceFile, frame);
+    if (usage && (usage === "bare super" || usage === "invalid new meta-property" || !typescriptHeritageContext(ts, frame, usage))) {
       return reject(`Invalid ${usage} context in heritage`);
+    }
+    if (insideHeritage && ts.isPrivateIdentifier(node) && !validHeritagePrivateName(ts, frame, classPrivateNames)) {
+      return reject("Invalid private-name context in heritage");
     }
     if (insideHeritage && node.typeArguments && (!node.typeArguments.length || node.typeArguments.hasTrailingComma)) {
       return reject("Malformed heritage type argument list");
     }
     const isInterface = ts.isInterfaceDeclaration(node);
-    if (isInterface || ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    const isClass = ts.isClassDeclaration(node) || ts.isClassExpression(node);
+    if (isClass) {
+      const names = node.members.filter((member) => member.name && ts.isPrivateIdentifier(member.name));
+      if (names.length) classPrivateNames.set(node, new Set(names.map(({ name }) => name.text)));
+    }
+    if (isInterface || isClass) {
       const unprojected = ts.isClassExpression(node) ? "classExpression" : node.name ? null : "anonymousClass";
       let sawExtends = false;
       let sawImplements = false;
