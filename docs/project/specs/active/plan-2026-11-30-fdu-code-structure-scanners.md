@@ -2336,6 +2336,19 @@ Exercise a large tree through a line-by-line consumer, check the same inventory 
 JSON and JSON Lines, and measure exporter memory and throughput.
 The writer emits records from the retained graph without building another full copy.
 
+The [sink proof](../../../../crates/fdu-core/src/report_format/graph_sink_probe.rs)
+(`fdu-eeht`) streams metadata records from a detached real index.
+A blocked header write permits a concurrent observation commit, while the completed
+stream retains its earlier inventory.
+The checks cover early write failure, a failed final write after valid summary bytes,
+flush failure, short writes and interruptions.
+The detached snapshot is a measured copying baseline.
+The [allocation controls](../../../../crates/fdu-core/tests/graph_stream_allocations.rs)
+measure preparation and flat retained-name traversal separately from materializing file
+names. Those counters measure cumulative allocation requests.
+The production capture still needs peak live memory, content graph coverage, and scale
+qualification.
+
 ##### Verifier Prototype
 
 The [graph verifier](../../../../explorations/code-structure/graph_verify.py) checks the
