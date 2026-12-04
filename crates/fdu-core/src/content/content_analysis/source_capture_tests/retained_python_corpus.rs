@@ -315,7 +315,7 @@ fn write_import_modules(
                         )?;
                         Ok(PrerequisiteLookup { lookup, prerequisites })
                     })
-                    .collect::<io::Result<_>>()?;
+                    .collect::<io::Result<Vec<_>>>()?;
                 if let Some(cycles) = &mut cycles {
                     let from = importer.cycle_key();
                     if let Some(key) = from {
