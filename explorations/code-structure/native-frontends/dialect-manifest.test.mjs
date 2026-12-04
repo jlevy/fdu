@@ -5,8 +5,17 @@ import { requireDialectWitness, validateDialectManifest } from "./dialect-manife
 
 const manifest = JSON.parse(readFileSync(new URL("dialect-corpora.json", import.meta.url), "utf8"));
 
-test("the pinned manifest admits all three required dialect cohorts", () => {
+test("the pinned manifest admits the required dialect and computed-member cohorts", () => {
   validateDialectManifest(manifest);
+});
+
+test("computed member cohorts require the two pinned whole-file paths", () => {
+  for (const [index, cohort] of manifest.cohorts.entries()) {
+    if (cohort.witness !== "computed_members") continue;
+    const substitutedFile = structuredClone(manifest);
+    substitutedFile.cohorts[index].files[0].path = `other.${cohort.language === "javascript" ? "js" : "ts"}`;
+    assert.throws(() => validateDialectManifest(substitutedFile), /wrong required whole file/u);
+  }
 });
 
 test("an empty manifest or missing required cohort cannot pass", () => {
