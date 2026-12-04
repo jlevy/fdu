@@ -8,6 +8,9 @@ use crate::content::content_code_metrics::{ClassifierSink, LexicalContext};
 mod layout;
 mod number;
 
+#[cfg(test)]
+mod declarations;
+
 use layout::{Layout, LayoutKind};
 use number::Number;
 

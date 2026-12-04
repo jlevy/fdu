@@ -1,0 +1,408 @@
+//! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
+//!
+//! Only plain named classes and functions with distinct simple-name parameters are
+//! recognized. Decorator attachment, bases, annotations, defaults and type parameters
+//! are outside this proof. Unsupported headers stop it; this is not a public scanner,
+//! a grammar validator, an analyzer registration, or an accuracy qualification.
+
+use std::ops::Range;
+
+use super::{Context, Kind, Token, layout::LayoutKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeclarationKind {
+    Class,
+    Function,
+    AsyncFunction,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Declaration {
+    kind: DeclarationKind,
+    name: String,
+    parent: Option<usize>,
+    span: Range<usize>,
+    name_span: Range<usize>,
+    header_end: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    ContextLost,
+    UnverifiedInput,
+    UnsupportedHeader,
+    IncompleteName,
+    HeaderCap,
+    ScopeCap,
+    GroupingCap,
+    DeclarationCap,
+}
+
+/// Test bounds, not proposed shipping limits. Record capacity is protective here:
+/// exhausting it stops the proof, rather than claiming exact production tallies.
+#[derive(Clone, Copy)]
+struct Limits {
+    header_bytes: usize,
+    scopes: usize,
+    declarations: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { header_bytes: 512, scopes: 32, declarations: 128 }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Name,
+    Open,
+    Parameter,
+    Separator,
+    Colon,
+}
+
+struct Header {
+    kind: DeclarationKind,
+    start: usize,
+    name: Option<(String, Range<usize>)>,
+    parameters: Vec<String>,
+    phase: Phase,
+}
+
+impl Header {
+    fn accept(&mut self, token: &Token<'_>) -> Result<bool, Stop> {
+        match (&self.phase, &token.kind) {
+            (Phase::Name, Kind::Name(Some(name))) if !keyword(name) => {
+                self.name = Some(((*name).to_owned(), token.span.clone()));
+                self.phase =
+                    if self.kind == DeclarationKind::Class { Phase::Colon } else { Phase::Open };
+            }
+            (Phase::Open, Kind::Operator(operator)) if operator.as_bytes() == b"(" => {
+                self.phase = Phase::Parameter;
+            }
+            (Phase::Parameter, Kind::Name(Some(name)))
+                if !keyword(name)
+                    && !self.parameters.iter().any(|prior| prior.as_str() == *name) =>
+            {
+                self.parameters.push((*name).to_owned());
+                self.phase = Phase::Separator;
+            }
+            (Phase::Parameter | Phase::Separator, Kind::Operator(operator))
+                if operator.as_bytes() == b")" =>
+            {
+                self.phase = Phase::Colon;
+            }
+            (Phase::Separator, Kind::Operator(operator)) if operator.as_bytes() == b"," => {
+                self.phase = Phase::Parameter;
+            }
+            (Phase::Colon, Kind::Operator(operator)) if operator.as_bytes() == b":" => {
+                return Ok(true);
+            }
+            _ => return Err(Stop::UnsupportedHeader),
+        }
+        Ok(false)
+    }
+}
+
+fn keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "False"
+            | "None"
+            | "True"
+            | "and"
+            | "as"
+            | "assert"
+            | "async"
+            | "await"
+            | "break"
+            | "class"
+            | "continue"
+            | "def"
+            | "del"
+            | "elif"
+            | "else"
+            | "except"
+            | "finally"
+            | "for"
+            | "from"
+            | "global"
+            | "if"
+            | "import"
+            | "in"
+            | "is"
+            | "lambda"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
+            | "return"
+            | "try"
+            | "while"
+            | "with"
+            | "yield"
+    )
+}
+
+struct Stored {
+    declaration: Declaration,
+    closed: bool,
+}
+
+/// Keeps no source or literal text. Scope entries include non-entity suites, so an
+/// `if` or `match` does not replace the immediate enclosing class/function owner.
+struct Proof {
+    limits: Limits,
+    records: Vec<Stored>,
+    scopes: Vec<Option<usize>>,
+    header: Option<Header>,
+    async_start: Option<usize>,
+    pending_body: Option<(usize, bool)>,
+    expected_indent: Option<Option<usize>>,
+    at_start: bool,
+    compound: bool,
+    soft_compound: bool,
+    groups: usize,
+    colon: bool,
+    after_colon: bool,
+    last_end: usize,
+    stop: Option<Stop>,
+    ended: bool,
+}
+
+impl Proof {
+    fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            records: Vec::new(),
+            scopes: Vec::new(),
+            header: None,
+            async_start: None,
+            pending_body: None,
+            expected_indent: None,
+            at_start: true,
+            compound: false,
+            soft_compound: false,
+            groups: 0,
+            colon: false,
+            after_colon: false,
+            last_end: 0,
+            stop: None,
+            ended: false,
+        }
+    }
+
+    fn observe(&mut self, token: Token<'_>) {
+        if self.stop.is_some() {
+            return;
+        }
+        if self.ended {
+            self.stop = Some(Stop::UnverifiedInput);
+            return;
+        }
+        if let Err(stop) = self.accept(token) {
+            self.stop = Some(stop);
+        }
+    }
+
+    fn accept(&mut self, token: Token<'_>) -> Result<(), Stop> {
+        if matches!(token.kind, Kind::ContextLost) {
+            return Err(Stop::ContextLost);
+        }
+        if let Some(header) = &self.header
+            && token.span.end.saturating_sub(header.start) > self.limits.header_bytes
+        {
+            return Err(Stop::HeaderCap);
+        }
+        if let Kind::Layout(kind) = token.kind {
+            return self.layout(kind);
+        }
+        if matches!(token.kind, Kind::Continuation) {
+            return Ok(());
+        }
+        if self.expected_indent.is_some() {
+            return Err(Stop::UnverifiedInput);
+        }
+        self.last_end = token.span.end;
+        if token.context == Context::Replacement || matches!(token.kind, Kind::FormattedEnd) {
+            return Ok(());
+        }
+        if matches!(token.kind, Kind::Name(None)) {
+            return Err(Stop::IncompleteName);
+        }
+        if let Some(mut header) = self.header.take() {
+            if header.accept(&token)? {
+                if self.records.len() == self.limits.declarations {
+                    return Err(Stop::DeclarationCap);
+                }
+                let (name, name_span) = header.name.expect("header requires a complete name");
+                let parent = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find_map(|owner| *owner)
+                    .map(|index| self.records[index].declaration.span.start);
+                let index = self.records.len();
+                self.records.push(Stored {
+                    declaration: Declaration {
+                        kind: header.kind,
+                        name,
+                        parent,
+                        span: header.start..token.span.end,
+                        name_span,
+                        header_end: token.span.end,
+                    },
+                    closed: false,
+                });
+                self.pending_body = Some((index, false));
+            } else {
+                self.header = Some(header);
+            }
+            return Ok(());
+        }
+        if let Some((_, inline)) = &mut self.pending_body {
+            *inline = true;
+        }
+        let name = if let Kind::Name(Some(name)) = token.kind { Some(name) } else { None };
+        let async_start = self.async_start.take();
+        if let Some(start) = async_start {
+            if name == Some("def") {
+                self.begin_header(DeclarationKind::AsyncFunction, start);
+                return Ok(());
+            }
+            self.compound = matches!(name, Some("for" | "with"));
+        }
+        if self.at_start {
+            self.at_start = false;
+            match name {
+                Some("class") => self.begin_header(DeclarationKind::Class, token.span.start),
+                Some("def") => self.begin_header(DeclarationKind::Function, token.span.start),
+                Some("async") => self.async_start = Some(token.span.start),
+                Some(
+                    "if" | "elif" | "else" | "while" | "for" | "try" | "except" | "finally"
+                    | "with",
+                ) => self.compound = true,
+                Some("match" | "case") => {
+                    self.compound = true;
+                    self.soft_compound = true;
+                }
+                _ => {}
+            }
+        } else if matches!(name, Some("class" | "def")) {
+            // Compound declarations cannot start after `;`, inside an expression,
+            // or in a single-line suite. Never reset solely on a keyword spelling.
+            return Err(Stop::UnverifiedInput);
+        }
+        if self.colon {
+            self.after_colon = true;
+        }
+        if let Kind::Operator(operator) = &token.kind {
+            match operator.as_bytes() {
+                b"(" | b"[" | b"{" => {
+                    if self.groups == self.limits.scopes {
+                        return Err(Stop::GroupingCap);
+                    }
+                    self.groups += 1;
+                }
+                b")" | b"]" | b"}" => {
+                    self.groups = self.groups.checked_sub(1).ok_or(Stop::UnverifiedInput)?;
+                }
+                b":" if self.compound && self.groups == 0 => {
+                    self.colon = true;
+                    self.after_colon = false;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_header(&mut self, kind: DeclarationKind, start: usize) {
+        self.header =
+            Some(Header { kind, start, name: None, parameters: Vec::new(), phase: Phase::Name });
+    }
+
+    fn close(&mut self, index: usize) {
+        self.records[index].declaration.span.end = self.last_end;
+        self.records[index].closed = true;
+    }
+
+    fn layout(&mut self, kind: LayoutKind) -> Result<(), Stop> {
+        match kind {
+            LayoutKind::NonLogicalNewline => {}
+            LayoutKind::Newline => {
+                if self.header.is_some() || self.async_start.is_some() || self.groups != 0 {
+                    return Err(Stop::UnsupportedHeader);
+                }
+                if let Some((index, inline)) = self.pending_body.take() {
+                    if inline {
+                        self.close(index);
+                    } else {
+                        self.expected_indent = Some(Some(index));
+                    }
+                } else if self.compound {
+                    if !self.colon && !self.soft_compound {
+                        return Err(Stop::UnverifiedInput);
+                    }
+                    if self.colon && !self.after_colon {
+                        self.expected_indent = Some(None);
+                    }
+                }
+                self.at_start = true;
+                self.compound = false;
+                self.soft_compound = false;
+                self.colon = false;
+                self.after_colon = false;
+            }
+            LayoutKind::Indent => {
+                let owner = self.expected_indent.take().ok_or(Stop::UnverifiedInput)?;
+                if self.scopes.len() == self.limits.scopes {
+                    return Err(Stop::ScopeCap);
+                }
+                self.scopes.push(owner);
+            }
+            LayoutKind::Dedent => {
+                if self.expected_indent.is_some() {
+                    return Err(Stop::UnverifiedInput);
+                }
+                if let Some(index) = self.scopes.pop().ok_or(Stop::UnverifiedInput)? {
+                    self.close(index);
+                }
+            }
+            LayoutKind::End => {
+                if self.expected_indent.is_some()
+                    || !self.scopes.is_empty()
+                    || self.header.is_some()
+                {
+                    return Err(Stop::UnverifiedInput);
+                }
+                self.ended = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> (Vec<Declaration>, Option<Stop>) {
+        if !self.ended && self.stop.is_none() {
+            self.stop = Some(Stop::UnverifiedInput);
+        }
+        let mut retained = Vec::new();
+        for stored in self.records {
+            // An unfinished parent cannot support a completed child's containment.
+            // Source admission order guarantees every parent is considered first.
+            if stored.closed
+                && stored.declaration.parent.is_none_or(|parent| {
+                    retained.iter().any(|record: &Declaration| record.span.start == parent)
+                })
+            {
+                retained.push(stored.declaration);
+            }
+        }
+        (retained, self.stop)
+    }
+}
+
+#[cfg(test)]
+mod tests;
