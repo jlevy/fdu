@@ -5,7 +5,7 @@ title: Qualify authored Python base targets independently of runtime import avai
 kind: task
 status: in_progress
 priority: 1
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -15,7 +15,11 @@ parent_id: is-01m9175v31y4931a3apfs975m5
 hold: null
 hold_until: null
 created_at: 2026-12-04T22:30:46.569Z
-updated_at: 2026-12-04T22:43:43.520Z
+updated_at: 2026-12-04T22:59:50.913Z
 started_at: 2026-12-04T22:43:43.518Z
 ---
 Reconcile all 22 original imported-base candidates against the qualified retained module graph and separately prove the authored source declaration. Require a matching qualified module and captured source key, a unique direct written class anchor, and independently checked local binding without competing writes, deletion, wildcard imports or opaque reexports. Keep known SCC membership and incomplete coverage on their existing validity boundary. Use explicit link, missing, ambiguous and incomplete outcomes. Run same-source CPython entry-order and decorator-substitution controls without claiming runtime import availability. Review the relation semantics and wire identity before public exposure.
+
+## Notes
+
+Draft #382 (6982d5e9) emits private authored target identities from the same immutable capture, including original alias match, target module and file key, direct class byte start, and primary graph vertex indices. CPython 3.12.13 independently attributed all 502 bases across 273 files, with 22 exact preflight targets. Nine held-out groups check alias, file and graph identity and complete receipts. Runtime availability remains unassessed. Exact native and senior review gates are pending.
