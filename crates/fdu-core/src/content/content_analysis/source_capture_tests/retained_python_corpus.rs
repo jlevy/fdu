@@ -6,10 +6,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::content::{AnalysisApplyOutcome, ContentIndex};
 use crate::content::content_python_declarations::{
     PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
 };
+use crate::content::{AnalysisApplyOutcome, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_tests::PRODUCER;
