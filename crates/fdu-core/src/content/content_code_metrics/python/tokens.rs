@@ -2,10 +2,13 @@
 
 use std::ops::Range;
 
-use super::{Boundary, Probe, StringKind, string_open, unicode_xid};
+use super::{Boundary, NewlineMode, Probe, StringKind, string_open, unicode_xid};
 use crate::content::content_code_metrics::{ClassifierSink, LexicalContext};
 
+mod layout;
 mod number;
+
+use layout::{Layout, LayoutKind};
 use number::Number;
 
 // A consumer can never use the retained prefix of an overlong spelling as an identity.
@@ -62,6 +65,7 @@ pub(super) enum Kind<'a> {
     String(StringKind),
     FormattedStart(StringKind),
     FormattedEnd,
+    Layout(LayoutKind),
     ContextLost,
 }
 
@@ -89,6 +93,7 @@ struct Ordinary {
 /// across any fragment boundary and never scans the contents of a committed literal.
 pub(super) struct TokenSink<F> {
     output: F,
+    layout: Option<Layout>,
     offset: usize,
     pending: Pending,
     name: [u8; NAME_BYTES],
@@ -105,6 +110,7 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
     pub(super) fn new(output: F) -> Self {
         Self {
             output,
+            layout: None,
             offset: 0,
             pending: Pending::Empty,
             name: [0; NAME_BYTES],
@@ -117,10 +123,34 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
         }
     }
 
+    pub(super) fn with_layout(output: F) -> Self {
+        let mut sink = Self::new(output);
+        sink.layout = Some(Layout::new());
+        sink
+    }
+
     pub(super) fn finish(&mut self) {
+        self.flush_layout_cr();
         self.finish_pending(self.offset);
         if self.ordinary.is_some() || self.formatted != 0 {
             self.lose(self.offset);
+        }
+        let offset = self.offset;
+        self.layout_step(|layout, output| layout.finish(offset, output));
+    }
+
+    fn layout_step(&mut self, step: impl FnOnce(&mut Layout, &mut F) -> Result<(), usize>) {
+        if !self.lost
+            && let Some(layout) = &mut self.layout
+            && let Err(offset) = step(layout, &mut self.output)
+        {
+            self.lose(offset);
+        }
+    }
+
+    fn flush_layout_cr(&mut self) {
+        if let Some(layout) = &mut self.layout {
+            layout.flush_cr(&mut self.output);
         }
     }
 
@@ -130,12 +160,17 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
 
     fn emit(&mut self, kind: Kind<'_>, span: Range<usize>) {
         let context = self.context();
-        (self.output)(Token { context, span, kind });
+        self.layout_step(|layout, output| layout.token(&kind, context, span.start, output));
+        if !self.lost {
+            (self.output)(Token { context, span, kind });
+        }
     }
 
     fn lose(&mut self, offset: usize) {
         if !self.lost {
-            self.emit(Kind::ContextLost, offset..offset);
+            self.flush_layout_cr();
+            let context = self.context();
+            (self.output)(Token { context, span: offset..offset, kind: Kind::ContextLost });
             self.pending = Pending::Empty;
             self.lost = true;
         }
@@ -232,6 +267,12 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
     }
 
     fn emit_name(&mut self, span: Range<usize>, complete: bool) {
+        if self.context() == Context::Code {
+            self.layout_step(|layout, output| layout.begin(span.start, output));
+        }
+        if self.lost {
+            return;
+        }
         let text = complete.then(|| {
             std::str::from_utf8(&self.name[..span.len()]).expect("a name stores complete scalars")
         });
@@ -306,6 +347,9 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
         if bytes.is_empty() || self.lost {
             return;
         }
+        if context != LexicalContext::LineEnding {
+            self.flush_layout_cr();
+        }
         match context {
             LexicalContext::Code => {
                 for (index, &byte) in bytes.iter().enumerate() {
@@ -321,6 +365,11 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                     self.emit(Kind::Continuation, slash..start);
                 }
                 self.finish_pending(start);
+                let end = self.offset;
+                self.layout_step(|layout, output| {
+                    layout.ending(start, end, bytes, output);
+                    Ok(())
+                });
             }
             LexicalContext::Opaque => self.lose(start),
             LexicalContext::Whitespace => {
@@ -329,6 +378,21 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                     // The count convention accepts more whitespace than Python source.
                     self.lose(start + index);
                 }
+                self.layout_step(|layout, _| layout.whitespace(start, bytes));
+            }
+            LexicalContext::Comment => {
+                self.finish_pending(start);
+                self.layout_step(|layout, _| {
+                    layout.comment();
+                    Ok(())
+                });
+            }
+            LexicalContext::Bom => {
+                let end = self.offset;
+                self.layout_step(|layout, _| {
+                    layout.bom(end);
+                    Ok(())
+                });
             }
             _ => self.finish_pending(start),
         }
@@ -338,8 +402,11 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
         if self.lost {
             return;
         }
+        self.flush_layout_cr();
         if boundary == Boundary::QuoteStart {
-            self.ordinary = Some(self.ordinary_start());
+            let ordinary = self.ordinary_start();
+            self.layout_step(|layout, output| layout.begin(ordinary.start, output));
+            self.ordinary = Some(ordinary);
             return;
         }
         if boundary == Boundary::QuoteContextLost {
@@ -378,9 +445,19 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                 self.emit(Kind::Operator(Operator::new(byte)), span);
                 self.skip = width;
             }
-            Boundary::FormatResume => {}
+            Boundary::FormatResume => self.layout_step(|layout, _| {
+                layout.resume_format();
+                Ok(())
+            }),
             Boundary::QuoteStart | Boundary::QuoteContextLost => unreachable!("handled above"),
         }
+    }
+
+    fn python_newline(&mut self, mode: NewlineMode) {
+        self.layout_step(|layout, output| {
+            layout.announce(mode, output);
+            Ok(())
+        });
     }
 
     fn context_lost(&mut self) {
