@@ -362,7 +362,9 @@ denotes.
 The pinned FDU, Metabrowser, and Pydantic cohorts contain 377 original Python files and
 832 authored bases. The Python compiler oracle and the Ruff probe agree on every row,
 including 268 links to an earlier class declaration and four cases with multiple
-authored writes. The three receipts pin their outcome totals separately.
+authored writes. The pinned CPython library adds 1,807 originals, 12,587 authored bases,
+and 2,931 links, with 20 explicitly refused files.
+Each receipt pins its outcome totals.
 
 The standalone same-file comparison links a simple base name on a direct module-level
 class to an earlier, direct class declaration in the same file.
@@ -373,9 +375,11 @@ Nested owners, generic lookup scopes, and dotted or subscripted bases keep expli
 outside-scope outcomes in this comparison.
 
 Rebindings and deletes make a name ineligible, including syntactic writes in conditional
-code. An explicit global declaration for that name or a wildcard import leaves the
-binding opaque. These rules define an authored source link.
-Decorator execution, dynamic writes, and imported members require separate evidence.
+code. An explicit global declaration for that binding or a wildcard import leaves the
+binding opaque. Inside classes and their methods, the compiler symbol table accounts for
+private names such as `__Base` binding to `_Owner__Base`. These rules define an authored
+source link. Decorator execution, dynamic writes, and imported members require separate
+evidence.
 
 ```shell
 python3.12 -I -B explorations/code-structure/test_python_module_class_links.py "$python_probe"

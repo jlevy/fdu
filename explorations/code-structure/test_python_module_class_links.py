@@ -46,6 +46,33 @@ class Deleted(Removed): pass
 raise RuntimeError("the test must never execute the source")
 """
 
+PRIVATE_GLOBALS = """
+class _Holder__Base: pass
+class __Base: pass
+class _Holder__Method: pass
+class _Inner__Nested: pass
+class _Holder__Nested: pass
+class __Unchanged: pass
+class __dunder__: pass
+class _K__Normalized: pass
+class Holder:
+    global __Base, __dunder__
+    __Base = object
+    def method[__T](self):
+        def nested():
+            global __Method
+            del __Method
+    class _Inner:
+        if False:
+            global __Nested
+class ___:
+    global __Unchanged
+class K:
+    global __Normalized
+class Child(_Holder__Base, __Base, _Holder__Method, _Inner__Nested,
+            _Holder__Nested, __Unchanged, __dunder__, _K__Normalized): pass
+""".encode()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -89,6 +116,18 @@ def main():
     expected = class_links(unreachable, "unreachable.py")
     assert candidate_links(candidate, unreachable, "unreachable.py") == expected
     assert [row["outcome"] for row in expected] == ["authored_class"]
+    private = class_links(PRIVATE_GLOBALS, "private-globals.py")
+    assert [row["outcome"] for row in private] == [
+        "opaque_module_binding",
+        "authored_class",
+        "opaque_module_binding",
+        "opaque_module_binding",
+        "authored_class",
+        "opaque_module_binding",
+        "opaque_module_binding",
+        "opaque_module_binding",
+    ]
+    assert candidate_links(candidate, PRIVATE_GLOBALS, "private-globals.py") == private
     print("Python module class-link controls passed")
 
 
