@@ -236,6 +236,8 @@ test("native class modifier order and decorator statement boundaries refuse ever
     "declare abstract class C {}", "@dec declare abstract class C {}",
     "declare abstract class {}", "@dec declare /* class name is optional */ abstract class {}",
     "declare abstract class<T> {}", "declare abstract class extends Base {}",
+    'declare abstract class implements Base<"abstract declare"> {}',
+    'export declare abstract class implements Base<{ label: "abstract declare" }> {}',
     "@dec('abstract declare') declare /* abstract declare */ abstract class C {}",
     "export @dec declare abstract class C {}", "export default @dec abstract class C {}",
     "@dec export default abstract class C {}", "declare; @dec class C {}",

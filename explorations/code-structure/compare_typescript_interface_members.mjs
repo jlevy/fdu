@@ -212,7 +212,8 @@ function oxcNativeGrammar(node, source, comments, ambient, awaitAllowed) {
     // parsed header after all decorators, excluding frontend-owned comments.
     const start = node.decorators.at(-1)?.end ?? node.start;
     // Declaration syntax can omit its name, including on an ambient class.
-    const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ?? node.body.start;
+    const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ??
+      node.implements?.[0]?.start ?? node.body.start;
     let header = "", cursor = start;
     for (const comment of comments) {
       if (comment.end <= start) continue;
@@ -221,7 +222,8 @@ function oxcNativeGrammar(node, source, comments, ambient, awaitAllowed) {
       cursor = comment.end;
     }
     header += source.slice(cursor, end);
-    if (/\babstract\s+declare\b/u.test(header)) return "The declare modifier must precede the abstract modifier";
+    const modifierHeader = /^\s*(?:(?:export|default|abstract|declare)\s+)*class\b/u.exec(header)?.[0] ?? "";
+    if (/\babstract\s+declare\b/u.test(modifierHeader)) return "The declare modifier must precede the abstract modifier";
   }
   if (node.type === "ForStatement" && oxcUsingDeclaration(node.init) &&
     node.init.declarations.some((declaration) => !declaration.init)) {
