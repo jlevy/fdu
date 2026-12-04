@@ -5,6 +5,8 @@ use std::path::Path;
 use super::MetricValues;
 
 mod javascript;
+#[cfg(test)]
+mod lean_declarations;
 mod python;
 #[cfg(test)]
 mod rust_tokens;
