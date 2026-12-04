@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "cohorts": [
+    {
+      "name": "preact-jsx",
+      "repository": "preactjs/preact",
+      "commit": "05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295",
+      "language": "javascript",
+      "witness": "jsx",
+      "sourceManifestSha256": "3bde28d86894d1623e66cefb309df4d76ea844bc6efad0c5f4b01b80df2e694b",
+      "files": [
+        {
+          "path": "test/browser/lifecycles/componentDidCatch.test.jsx",
+          "gitBlobSha1": "5ffe52b66f286123a829c3a4553c75982f33a31b",
+          "bytes": 29433,
+          "sha256": "de534db7cc7c4191e9a58f8612e5591dfb2eb0039f58778578afd1bd6eac0624"
+        },
+        {
+          "path": "test/browser/lifecycles/componentDidMount.test.jsx",
+          "gitBlobSha1": "72717ccf59d2dc0e429a7871d5725bb25802b2fb",
+          "bytes": 1418,
+          "sha256": "47ab74ce00368b6c9d6cbaa62830d6f3562b683a9b09b84de6a0ffbdf8ae9eba"
+        },
+        {
+          "path": "test/browser/lifecycles/componentDidUpdate.test.jsx",
+          "gitBlobSha1": "b733d4cb95df5554c1fc3910384033cf5849a3bf",
+          "bytes": 10091,
+          "sha256": "3ed7bae4c38d0ad0bee7da8a3cd5d2d4b0914c17dffb6ab110e6638dbb40ef7b"
+        },
+        {
+          "path": "test/browser/lifecycles/componentWillMount.test.jsx",
+          "gitBlobSha1": "a17bb5c429b60bc430c00ed660656aa7ae01ffcb",
+          "bytes": 1749,
+          "sha256": "c40f0882d566e0836d468bbf49c64116ab8e4d3c608bd252ab2ab5017d43d1f7"
+        },
+        {
+          "path": "test/browser/lifecycles/componentWillReceiveProps.test.jsx",
+          "gitBlobSha1": "d65b408d8a67a1c650cb4b1ac50cb313f289c021",
+          "bytes": 7527,
+          "sha256": "14c34689002b0d6ac870ce39e3d084f07f1e186e5bfa118d8138c87371f9ebf5"
+        },
+        {
+          "path": "test/browser/lifecycles/componentWillUnmount.test.jsx",
+          "gitBlobSha1": "ebd6f44ec1d323c96ce921defd1faf661c603b83",
+          "bytes": 1720,
+          "sha256": "cc0eac112424efe4768ac1010862e55c289047d69e66e36e9cd0f51f2294c9df"
+        },
+        {
+          "path": "test/browser/lifecycles/componentWillUpdate.test.jsx",
+          "gitBlobSha1": "2e328a2ada473ab94287225719afdd50479b43e7",
+          "bytes": 2511,
+          "sha256": "9c5c5b696abc5bfe97c13cbf3bbd5fc777d3d3af98482f8d81f274cb0ab2886c"
+        },
+        {
+          "path": "test/browser/lifecycles/getDerivedStateFromError.test.jsx",
+          "gitBlobSha1": "8c8a267e691ac24c975e338a44311e00847b3099",
+          "bytes": 14134,
+          "sha256": "a2ff17e330ea20690332413cd237feeeb8a961116f03afc70f763eb1bdb7e91a"
+        },
+        {
+          "path": "test/browser/lifecycles/getDerivedStateFromProps.test.jsx",
+          "gitBlobSha1": "1507fa5773aa16a5645404a0c81314d597f97dd2",
+          "bytes": 10942,
+          "sha256": "8c4604614a3f47f8a38cf1dabb57abfa0953cb902ab40b61e549792a37dae4d9"
+        },
+        {
+          "path": "test/browser/lifecycles/getSnapshotBeforeUpdate.test.jsx",
+          "gitBlobSha1": "7504e3600d2c0640d81dea275f81ba7d7b601fcf",
+          "bytes": 5450,
+          "sha256": "b30da4f26b26b7b1024fa6c93746f3eb6c97184beb06f0c5548cda45dc28b5dc"
+        },
+        {
+          "path": "test/browser/lifecycles/lifecycle.test.jsx",
+          "gitBlobSha1": "165a8a369945e3163e171b031925d0a1c316d779",
+          "bytes": 15076,
+          "sha256": "dce4d22dbdb01756496417bfed266069ed4762daf37ba86abeb52d4cb4490513"
+        },
+        {
+          "path": "test/browser/lifecycles/shouldComponentUpdate.test.jsx",
+          "gitBlobSha1": "ac483ef4af51fcb71ba6bd2df7a65a34a37b9f54",
+          "bytes": 23838,
+          "sha256": "c5c1598186ed9614a0f61f3125132d613d94a50917ede9a5747cd1bd221fd3d8"
+        }
+      ]
+    },
+    {
+      "name": "radix-tsx",
+      "repository": "radix-ui/primitives",
+      "commit": "eb3a2b7091293e27df8f9ba906632d8daa3d81a3",
+      "language": "typescript",
+      "witness": "tsx",
+      "sourceManifestSha256": "891d88a437b3a294866092b8453da5897e45ce19512a8791e2b3250afef336d2",
+      "files": [
+        {
+          "path": "packages/react/accordion/src/accordion.test.tsx",
+          "gitBlobSha1": "2945b2eadc6db398a5ae1c61570e59d072762c6c",
+          "bytes": 46677,
+          "sha256": "9a2b6aa0be183cda64bb022f0ac2111b7dc2a344adf5f0649daa2eab05848649"
+        },
+        {
+          "path": "packages/react/accordion/src/accordion.tsx",
+          "gitBlobSha1": "67517d7c1767cddba98586924873e03ab73613cb",
+          "bytes": 19475,
+          "sha256": "38013149ee6d5bf54f5f1b1685b31eed36779c2105c9bb5b24f5bbbcfe65c48e"
+        },
+        {
+          "path": "packages/react/dialog/src/dialog.test.tsx",
+          "gitBlobSha1": "bd160e93629bc48321a3216ed28786fd47cbdc96",
+          "bytes": 40705,
+          "sha256": "2f7cdf9460029eee7bced3f5bfc1f01a6a6b902f94d898ed7441f2b9ceb9399b"
+        },
+        {
+          "path": "packages/react/dialog/src/dialog.tsx",
+          "gitBlobSha1": "bd8ac8ddf5465e1cb32e0c4bde6930d3c151b745",
+          "bytes": 25262,
+          "sha256": "f12123db9af35afdc341d71f2759027ae172762cc6693d5c08e3bb059e7ee1d1"
+        },
+        {
+          "path": "packages/react/tabs/src/tabs.test.tsx",
+          "gitBlobSha1": "4c520bee17a4a655dadc3c7ab2277f2574b59697",
+          "bytes": 12521,
+          "sha256": "bb6b71c0e146ebe9b43c99356b05ce0f89738a7442835d21f5e0782b8c62597a"
+        },
+        {
+          "path": "packages/react/tabs/src/tabs.tsx",
+          "gitBlobSha1": "63018b9f4253f62e5c20028c0c6702b0773d7f6d",
+          "bytes": 11192,
+          "sha256": "16398e474abfd040ed77ede5e0630c199da2082bf57207e2feae4234d165c617"
+        }
+      ]
+    },
+    {
+      "name": "typescript-enums",
+      "repository": "microsoft/TypeScript",
+      "commit": "c63de15a992d37f0d6cec03ac7631872838602cb",
+      "language": "typescript",
+      "witness": "enum",
+      "sourceManifestSha256": "af6c4bdc8c570db42b851b0fa3d92e7f6a62912a920d1777038de2c383c47728",
+      "files": [
+        {
+          "path": "src/compiler/scanner.ts",
+          "gitBlobSha1": "343df39ad9cbceed326bd56c0758c80474197e66",
+          "bytes": 219162,
+          "sha256": "02f9e8f02e234b0e917e753a7b74f975c9b9b95f7f01ee4bc151081ed43dea49"
+        },
+        {
+          "path": "src/compiler/types.ts",
+          "gitBlobSha1": "ee7f4338a3a107f6e43602403d524c66d9c01f3f",
+          "bytes": 486748,
+          "sha256": "d5b7a803867e9c7878607bf2baddd46bb62df6b3aa2ca72fe473bf8683f0903b"
+        }
+      ]
+    }
+  ]
+}

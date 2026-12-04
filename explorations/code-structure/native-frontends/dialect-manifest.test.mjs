@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { requireDialectWitness, validateDialectManifest } from "./dialect-manifest.mjs";
+
+const manifest = JSON.parse(readFileSync(new URL("dialect-corpora.json", import.meta.url), "utf8"));
+
+test("the pinned manifest admits all three required dialect cohorts", () => {
+  validateDialectManifest(manifest);
+});
+
+test("an empty manifest or missing required cohort cannot pass", () => {
+  assert.throws(() => validateDialectManifest({ schema: 1, cohorts: [] }), /Missing required dialect cohort/u);
+  for (const cohort of manifest.cohorts) {
+    const reduced = { schema: 1, cohorts: manifest.cohorts.filter(({ name }) => name !== cohort.name) };
+    assert.throws(() => validateDialectManifest(reduced), { message: `Missing required dialect cohort: ${cohort.name}` });
+  }
+});
+
+test("each cohort requires its own marker, dialect files, and positive syntax witness", () => {
+  for (const [index, cohort] of manifest.cohorts.entries()) {
+    const missingMarker = structuredClone(manifest);
+    delete missingMarker.cohorts[index].witness;
+    assert.throws(() => validateDialectManifest(missingMarker), /required \w+ coverage marker/u);
+
+    const missingFiles = structuredClone(manifest);
+    missingFiles.cohorts[index].files = [];
+    assert.throws(() => validateDialectManifest(missingFiles), /required nonempty source inventory/u);
+
+    const wrongDialect = structuredClone(manifest);
+    wrongDialect.cohorts[index].files[0].path = "untagged.txt";
+    assert.throws(() => validateDialectManifest(wrongDialect), /outside the \..+ dialect/u);
+
+    assert.throws(() => requireDialectWitness(cohort, 0), { message: `${cohort.name}: missing ${cohort.witness} syntax witness` });
+    requireDialectWitness(cohort, 1);
+  }
+});
+
+test("duplicate cohort names and duplicate source paths fail validation", () => {
+  const duplicateCohort = structuredClone(manifest);
+  duplicateCohort.cohorts.push(duplicateCohort.cohorts[0]);
+  assert.throws(() => validateDialectManifest(duplicateCohort), /Duplicate dialect cohort: preact-jsx/u);
+
+  const duplicateFile = structuredClone(manifest);
+  duplicateFile.cohorts[0].files.push(duplicateFile.cohorts[0].files[0]);
+  assert.throws(() => validateDialectManifest(duplicateFile), /duplicate source path/u);
+});
