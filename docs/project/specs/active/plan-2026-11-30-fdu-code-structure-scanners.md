@@ -2011,6 +2011,18 @@ A re-export, dynamic attribute, namespace loader, or more involved base expressi
 further linking evidence.
 [Imported class-link QA](../../guides/scanner-qa-runbook.md#imported-class-links)
 
+The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
+isolated compiler binding receipt on every authored alias RHS reference.
+The five cohorts contain 1,618 root anchors and 39 alias-parameter uses across 403
+originals, including the separate zero witness.
+Generic signatures, mapped keys and conditional inference have explicit shadowing rules;
+qualified names use a separate namespace lookup.
+The candidate preserves other compiler bindings without claiming their targets and
+refuses expression scopes inside alias bodies that require broader lexical resolution.
+Project resolution, non-parameter targets and public graph admission remain separate
+work under `fdu-cmer`; this candidate is tracked in `fdu-68tl`.
+[Alias parameter QA](../../guides/scanner-qa-runbook.md#typescript-alias-parameter-identities)
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree

@@ -78,6 +78,12 @@ const aliasBindingExpectations = {
     unavailableReasons: {},
   },
 };
+const aliasParameterExpectations = {
+  "radix-tsx": { aliasParameters: 3, otherRootOutcomes: { source_import_binding: 33, in_file_declaration: 12 } },
+  "typescript-enums": { aliasParameters: 31, otherRootOutcomes: { source_import_binding: 2, in_file_declaration: 1445, unavailable: 10 } },
+  "vscode-computed-members": { aliasParameters: 0, otherRootOutcomes: {} },
+  "typescript-alias-import-types": { aliasParameters: 1, otherRootOutcomes: {} },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -161,6 +167,16 @@ function compareAliasReferences(cohort, root, work) {
   assert.deepEqual(bindings.summary, {
     files: cohort.files.length, observedFiles: cohort.files.length, aliases, references, qualified,
     ...aliasBindingExpectations[cohort.name],
+  });
+  const parametersReceipt = resolve(reports, `${cohort.name}-alias-parameters.json`);
+  assert.ok(replayNode("compare_typescript_alias_parameters.mjs",
+    [oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, parametersReceipt], work), `${cohort.name}: alias parameter identities differ`);
+  const parameters = JSON.parse(readFileSync(parametersReceipt));
+  const { aliasParameters, otherRootOutcomes } = aliasParameterExpectations[cohort.name];
+  assert.equal(parameters.expectation, expectation);
+  assert.deepEqual(parameters.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, roots: references,
+    aliasParameters, otherBindings: references - aliasParameters, disagreements: 0, otherRootOutcomes,
   });
 }
 

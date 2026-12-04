@@ -721,6 +721,63 @@ The receipt preserves the compiler’s declared sites without asserting a unique
 graph endpoint. Semantic validity, public graph edges, and project or runtime target
 resolution still need their own evidence.
 
+#### TypeScript Alias Parameter Identities
+
+The Oxc candidate resolves one part of the binding receipt independently: whether a
+reference’s first written name segment names an alias’s own generic parameter.
+It receives only Oxc and the original source bytes.
+The comparator reads the compiler receipt afterward and checks every written occurrence
+and root anchor, including the negative cases.
+This prevents a matcher from reporting success by retaining only the known parameter
+uses or copying the compiler’s declaration identities.
+
+Each reference retains its written record and adds `rootBinding`:
+
+| Field | Meaning |
+| --- | --- |
+| `start`, `end`, `text` | The first written name segment in original UTF-8 bytes |
+| `outcome: alias_type_parameter` | This standalone name resolves to an alias-owned parameter under the qualified lexical rules |
+| `declarations` | Every matching parameter declaration’s kind, complete range, name range and text, and `aliasOwner` name anchor |
+| `outcome: other_binding` | The root is not an alias-owned parameter; this does not identify its actual target |
+| `compilerBindings` on the reference | The full original compiler observations, kept separately from the candidate result |
+
+Standalone type names look through the alias’s parameter scope.
+Function, constructor, method and call-signature generics shadow that scope throughout
+their constraints, defaults and uses.
+A mapped key shadows throughout its mapped type, including its constraint.
+An `infer` parameter shadows in its own constraint.
+It also shadows the true branch of the nearest conditional whose `extends` operand
+contains that declaration.
+Inside an outer `extends`, nested conditional check, true and false operands remain part
+of the outer inference scope; the nested `extends` operand has its own scope.
+The name does not enter its owner’s false branch.
+Qualified roots such as `T` in `T.Member` use namespace lookup, so they do not resolve
+to the alias’s parameter `T`. Imports and mixed import/namespace symbols remain separate
+compiler observations.
+Expression scopes inside an alias RHS, such as a function body in a computed key, fail
+with `unsupported_scope` rather than guessing across local declarations.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_alias_parameters.mjs
+node explorations/code-structure/compare_typescript_alias_parameters.mjs \
+  "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-alias-parameters.json"
+```
+
+The gate requires all 1,618 roots across 403 original files, including the separate
+zero-reference witness, with zero disagreements.
+It qualifies 39 parameter uses: four in tbd, three in Radix, 31 in the compiler
+originals, and one in the import-type witnesses.
+The other 1,579 roots retain their compiler observations: 1,471 in-file declarations, 83
+source import bindings and 25 unavailable roots.
+Seven held-out control groups cover scope, constraints, nested inference, qualified
+names, mixed imports, escaped names, duplicate parameters, byte anchors and tampering.
+This is a parameter-identity proof; other binding targets and public graph edges still
+need separate qualification.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
