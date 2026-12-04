@@ -250,6 +250,32 @@ test("native class modifier order and decorator statement boundaries refuse ever
   }
 });
 
+test("modifier checks skip earlier comments in files with many declarations", () => {
+  const classes = Array.from({ length: 128 }, (_, index) =>
+    `/** documented */ declare /* modifier trivia */ abstract class C${index} {}`
+  );
+  const raw = Buffer.from(["interface I { good: Unknown }", ...classes].join("\n"));
+  let commentReads = 0;
+  const countedOxc = {
+    visitorKeys: oxc.visitorKeys,
+    parseSync(filename, source, options) {
+      const parsed = oxc.parseSync(filename, source, options);
+      const comments = new Proxy(parsed.comments, {
+        get(array, key) {
+          if (typeof key === "string" && /^[0-9]+$/u.test(key)) commentReads++;
+          return Reflect.get(array, key);
+        },
+      });
+      return { program: parsed.program, errors: parsed.errors, comments };
+    },
+  };
+  const result = projectOxcInterfaceMembers(countedOxc, "ordinary.ts", raw);
+  assert.equal(result.status, "accepted");
+  assert.equal(result.interfaceMembers.length, 1);
+  const maxPerHeader = Math.ceil(Math.log2(classes.length * 2)) + 4;
+  assert.ok(commentReads <= classes.length * maxPerHeader, `Comment reads: ${commentReads}`);
+});
+
 test("quoted modules require a native ambient scope, including empty modules", () => {
   const member = "interface I { good: Unknown }";
   for (const declaration of ['module "external" {}', 'module "external";',
