@@ -159,7 +159,7 @@ for cohort in fdu metabrowser; do
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
     --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
     --graph-output "$evidence/retained-python-$cohort-graph.jsonl" \
-    --import-facts
+    --import-facts --import-dependencies
 done
 ```
 
@@ -219,6 +219,22 @@ its full source population.
 | --- | ---: | ---: | ---: |
 | FDU | 266 | 479 | 44 |
 | Metabrowser | 450 | 927 | 213 |
+
+Pass `--import-dependencies` to check every written import statement and alias in the
+same retained capture, including imports inside functions, classes, and conditional
+suites.
+The CPython comparison checks the import form, module and relative level, lexical
+owner, normalized names, and original byte ranges.
+In fresh requests, require identical capture bytes and atomic refusal under the one-byte
+limit.
+
+| Original cohort | Import statements | Import aliases |
+| --- | ---: | ---: |
+| FDU | 1,670 | 2,373 |
+| Metabrowser | 3,496 | 6,570 |
+
+These records provide the source occurrences for a bounded module-dependency map.
+Module resolution and cycle detection take the captured inventory as additional input.
 
 Cross-file target resolution must also qualify the import root, metadata inventory and
 target class in the same capture.

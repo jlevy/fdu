@@ -50,7 +50,8 @@ pub(super) fn dependency_bytes(dependencies: &[PythonDependency]) -> Option<usiz
     let rows = dependencies.len().checked_mul(std::mem::size_of::<PythonDependency>())?;
     dependencies.iter().try_fold(rows, |sum, row| {
         let alias_rows = row.6.len().checked_mul(std::mem::size_of::<DependencyAlias>())?;
-        let total = sum.checked_add(alias_rows)?.checked_add(row.1.as_deref().map_or(0, str::len))?;
+        let total =
+            sum.checked_add(alias_rows)?.checked_add(row.1.as_deref().map_or(0, str::len))?;
         row.6.iter().try_fold(total, |sum, (name, alias, _, _)| {
             sum.checked_add(name.len())?.checked_add(alias.as_deref().map_or(0, str::len))
         })
@@ -78,13 +79,12 @@ impl PythonDependency {
             });
         starts_with_keyword
             && parent.is_none_or(|anchor| {
-                declarations
-                    .binary_search_by_key(&anchor, |row| row.start)
-                    .ok()
-                    .is_some_and(|index| {
+                declarations.binary_search_by_key(&anchor, |row| row.start).ok().is_some_and(
+                    |index| {
                         let owner = &declarations[index];
                         owner.header_end <= *start && *end <= owner.end
-                    })
+                    },
+                )
             })
             && !aliases.is_empty()
             && aliases.windows(2).all(|pair| pair[0].3 <= pair[1].2)
@@ -134,7 +134,11 @@ mod tests {
         );
         assert_eq!(
             dependency_bytes(&[row(16, 22)]),
-            Some(std::mem::size_of::<PythonDependency>() + std::mem::size_of::<DependencyAlias>() + 5)
+            Some(
+                std::mem::size_of::<PythonDependency>()
+                    + std::mem::size_of::<DependencyAlias>()
+                    + 5
+            )
         );
     }
 }

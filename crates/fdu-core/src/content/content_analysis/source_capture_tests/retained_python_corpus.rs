@@ -8,8 +8,9 @@ use serde::Serialize;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    DependencyAlias, ImportBaseBinding, PythonDependency, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
-    PythonDeclarationKind, PythonImportBase, PythonImportFacts, PythonPreparation, PythonProducer,
+    DependencyAlias, ImportBaseBinding, PythonAdmissionLimits, PythonClassBase, PythonDeclaration,
+    PythonDeclarationKind, PythonDependency, PythonImportBase, PythonImportFacts,
+    PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;

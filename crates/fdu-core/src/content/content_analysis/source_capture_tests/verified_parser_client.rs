@@ -16,8 +16,9 @@ use serde_json::value::RawValue;
 
 use crate::Index;
 use crate::content::content_python_declarations::{
-    DependencyAlias, DependencyKind, PythonDependency, PythonClassBase, PythonClassFacts, PythonDeclaration, PythonDeclarationKind, PythonImportBase,
-    PythonImportFacts, PythonObservation, PythonPreparation, PythonRefusal,
+    DependencyAlias, DependencyKind, PythonClassBase, PythonClassFacts, PythonDeclaration,
+    PythonDeclarationKind, PythonDependency, PythonImportBase, PythonImportFacts,
+    PythonObservation, PythonPreparation, PythonRefusal,
 };
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, ContentProvenance,
@@ -438,7 +439,9 @@ fn optional_dependencies<'de, D: Deserializer<'de>>(
 }
 
 impl From<WireDependency> for PythonDependency {
-    fn from(WireDependency(kind, module, level, parent, start, end, aliases): WireDependency) -> Self {
+    fn from(
+        WireDependency(kind, module, level, parent, start, end, aliases): WireDependency,
+    ) -> Self {
         Self(kind, module, level, parent, start, end, aliases.into_boxed_slice())
     }
 }

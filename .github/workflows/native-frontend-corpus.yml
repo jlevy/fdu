@@ -501,7 +501,8 @@ jobs:
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
               --scratch "$work" --output "$work/results/retained-python-$cohort.json" \
-              --graph-output "$work/results/retained-python-$cohort-graph.jsonl" --import-facts
+              --graph-output "$work/results/retained-python-$cohort-graph.jsonl" \
+              --import-facts --import-dependencies
             jq -e --arg cohort "$cohort" '
               .deterministic_graph_bytes and
               .class_graph.files == .summary.files and
@@ -514,7 +515,13 @@ jobs:
               .import_facts.counts.class_base == ({fdu:266,metabrowser:450}[$cohort]) and
               .import_facts.counts.import_base == .import_facts.counts.class_base and
               .import_facts.counts.class_export == ({fdu:479,metabrowser:927}[$cohort]) and
-              .import_facts.counts.direct_imports == ({fdu:44,metabrowser:213}[$cohort])' \
+              .import_facts.counts.direct_imports == ({fdu:44,metabrowser:213}[$cohort]) and
+              .import_dependencies.deterministic and
+              .import_dependencies.summary.files == .summary.files and
+              .import_dependencies.summary.metrics_preserved and
+              .import_dependencies.summary.worker_starts == 1 and
+              .import_dependencies.counts.statement == ({fdu:1670,metabrowser:3496}[$cohort]) and
+              .import_dependencies.counts.alias == ({fdu:2373,metabrowser:6570}[$cohort])' \
               "$work/results/retained-python-$cohort.json"
           done
           module_qa=explorations/code-structure/qualify_captured_python_module_inventory.py
