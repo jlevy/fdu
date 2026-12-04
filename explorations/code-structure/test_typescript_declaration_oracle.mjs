@@ -321,6 +321,9 @@ assert.deepEqual(projectParameterProperties(ts, propertySourceName, propertyByte
 });
 
 const validPropertyPrefix = "class Valid { constructor(public first: number) {} } ";
+const invalidMethodProperties = ["*constructor", '["constructor"]'].flatMap((name) =>
+  ["public", "private", "protected", "readonly", "override"].map((modifier) =>
+    `${name}(${modifier} invalid: number) {}`));
 const invalidProperties = [
   [propertySourceName, Buffer.from([0xff])],
   ["source.js", Buffer.from("class Plain { constructor(value) {} }")],
@@ -349,6 +352,7 @@ const invalidProperties = [
     "constructor(override protected misplacedOverride: string) {}",
     "constructor(public readonly override misplacedReadonly: string) {}",
     "constructor(readonly constructor: number) {}",
+    ...invalidMethodProperties,
   ].map((body) => [propertySourceName, Buffer.from(`${validPropertyPrefix}class Invalid { ${body} }`)]),
   [propertySourceName, Buffer.from(`${validPropertyPrefix}declare class Invalid { constructor(public invalid: number) {} }`)],
   [propertySourceName, Buffer.from(`${validPropertyPrefix}declare namespace Ambient { class Invalid { constructor(public invalid: number) {} } }`)],
