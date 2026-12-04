@@ -225,7 +225,30 @@ The receipt includes complete item, name, and parameter ranges, plus either a bo
 semicolon range. Its lexical owner is the nearest source file, module, impl, trait, or
 enclosing function syntax node.
 The comparison to the previous FDU receipt covers names.
-Use the remaining facts to qualify the next scanner projection.
+Compare every envelope field with the independent Syn candidate.
+The candidate keeps original byte coordinates and uses token boundaries when attaching
+ordinary comments to an item.
+This matters when a Rust function or its enclosing item has leading comments that
+rust-analyzer includes in its span.
+
+```shell
+tools=explorations/code-structure/native-frontends
+CARGO_TARGET_DIR="$qa/rust-native-target" CARGO_BUILD_BUILD_DIR="$qa/rust-native-build" \
+  cargo build --manifest-path "$tools/Cargo.toml" --locked --release \
+  --no-default-features --features rust --bin rust-probe
+rust_probe="$qa/rust-native-target/release/rust-probe"
+python3 -I -B explorations/code-structure/test_compare_rust_native_candidate.py \
+  --candidate "$rust_probe" --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
+  --output "$evidence/rust-function-controls.json"
+python3 -I -B explorations/code-structure/compare_rust_native_candidate.py \
+  --candidate "$rust_probe" --native-receipt "$evidence/rust-function-records.json" \
+  --repo "$fdu_repo" --eza-repo "$EZA_REPO" --output "$evidence/rust-function-candidate.json"
+```
+
+The pinned corpus has 149 original files and 5,195 complete function records.
+The candidate is separate from the FDU engine.
+The comparison grades lexical owner and function envelope fields.
+Project target resolution and run-time performance have their own checks.
 
 ### Rust Dependency Targets
 

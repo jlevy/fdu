@@ -9,8 +9,10 @@ on:
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
+      - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
+      - explorations/code-structure/test_rust_native_oracle.py
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
