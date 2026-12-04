@@ -68,3 +68,27 @@ test("CommonJS syntax admission uses the wrapper and refuses a valid prefix of b
   assert.equal(projectRequireCalls(ts, "invalid.cjs", Buffer.from([0xff])).status, "source_refused");
   assert.equal(projectRequireCalls(ts, "bad.mjs", Buffer.from("require('x')")).status, "source_refused");
 });
+
+test("legacy literals follow the Node wrapper's strictness", () => {
+  const statements = String.raw`require("\01"); require("\08"); require("\8"); require("\9");
+require(010); require(08); require(09);`;
+  const raw = Buffer.from(statements);
+  const report = compareSource(ts, candidate, "sloppy.cjs", raw);
+  assert.equal(report.status, "exact", JSON.stringify(report));
+  assert.deepEqual(report.calls.slice(0, 4).map(({ request }) => request.specifier), [
+    "\u0001", "\u00008", "8", "9",
+  ]);
+  assert.deepEqual(report.calls.slice(4).map(({ request }) => [
+    request.kind, raw.subarray(...request.span).toString("utf8"),
+  ]), [["expression", "010"], ["expression", "08"], ["expression", "09"]]);
+  for (const source of ['"use strict"; ' + statements, 'function f() { "use strict"; ' + statements + '}']) {
+    assert.equal(compareSource(ts, candidate, "strict.cjs", Buffer.from(source)).status, "source_refused");
+  }
+});
+
+test("a TypeScript refusal of valid Node syntax yields no partial comparison", () => {
+  for (const marker of ["<!--", "-->"]) {
+    const raw = Buffer.from(`${marker} require("comment")\nrequire("original");\n`);
+    assert.equal(compareSource(ts, candidate, "legacy-comment.cjs", raw).status, "oracle_refused");
+  }
+});

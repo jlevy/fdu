@@ -14,6 +14,7 @@ import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 const extensions = new Set([".js", ".cjs"]);
 const wrapperParameters = ["exports", "require", "module", "__filename", "__dirname"];
 const nodeVersion = "v24.18.0";
+const legacyLiteralDiagnostics = new Set([1121, 1487, 1488, 1489]);
 
 function convertSpansToBytes(source, calls) {
   const ranges = [];
@@ -50,7 +51,9 @@ export function projectRequireCalls(ts, path, raw) {
     return { status: "source_refused", reason: error.message };
   }
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
-  if (tree.parseDiagnostics.length) {
+  // TypeScript diagnoses legacy escapes and numeric literals even when their
+  // grammar is valid in the sloppy CommonJS body Node just admitted.
+  if (tree.parseDiagnostics.some(({ code }) => !legacyLiteralDiagnostics.has(code))) {
     return { status: "oracle_refused", reason: "TypeScript did not parse Node-admitted source" };
   }
 
