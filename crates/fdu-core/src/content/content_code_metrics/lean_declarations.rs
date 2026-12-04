@@ -37,8 +37,16 @@ pub(super) enum Stop {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     Declaration { kind: Kind, name: Range<usize> },
-    Import { name: Range<usize>, command: Range<usize> },
+    Import { name: Range<usize>, command: Range<usize>, flags: ImportFlags },
     Stopped { offset: usize, reason: Stop },
+}
+
+/// The modifiers written on this import command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ImportFlags {
+    pub(super) public: bool,
+    pub(super) meta: bool,
+    pub(super) all: bool,
 }
 
 pub(super) enum HeaderBoundary {
@@ -171,7 +179,7 @@ impl Header {
         };
         self.phase = HeaderPhase::Imports;
         let command = tokens[0].start..name.end;
-        Ok(Some(Event::Import { name, command }))
+        Ok(Some(Event::Import { name, command, flags: ImportFlags { public, meta, all } }))
     }
 }
 
