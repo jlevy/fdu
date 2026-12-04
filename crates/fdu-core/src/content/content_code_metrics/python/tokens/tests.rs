@@ -336,3 +336,27 @@ fn scanner_layout_matches_the_pinned_fdu_rollup_adapter() {
         }
     }
 }
+
+#[test]
+fn scanner_layout_preserves_verified_module_boundaries_after_grammar_errors() {
+    let missing = include_bytes!(
+        "../../../../../../../explorations/code-structure/fixtures/bounds/missing-closer.py.in"
+    );
+    let complete = include_bytes!(
+        "../../../../../../../explorations/code-structure/fixtures/bounds/verified-dedent.py.in"
+    );
+    for (source, verified) in [(missing.as_slice(), false), (complete.as_slice(), true)] {
+        let after =
+            source.windows(b"def after".len()).position(|part| part == b"def after").unwrap();
+        for split in 0..=source.len() {
+            let actual = replay(source, split, 1, true);
+            let module_boundary =
+                actual.iter().any(|event| event.label == "DEDENT" && event.span == (after..after));
+            assert_eq!(module_boundary, verified, "split {split}");
+            assert_eq!(
+                actual.last().expect("terminal event").label,
+                if verified { "ENDMARKER" } else { "context_lost" }
+            );
+        }
+    }
+}

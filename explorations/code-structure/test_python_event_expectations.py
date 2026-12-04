@@ -232,8 +232,7 @@ class PythonEventExpectations(unittest.TestCase):
         expected = [
             (kind, int(start), int(end))
             for kind, start, end in (
-                line.split()
-                for line in fixture.with_suffix(".layout.tsv").read_text().splitlines()
+                line.split() for line in fixture.with_suffix(".layout.tsv").read_text().splitlines()
             )
         ]
         self.assertEqual(native_layout(source), expected)
