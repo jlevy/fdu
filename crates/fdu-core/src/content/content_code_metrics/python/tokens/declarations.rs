@@ -147,7 +147,7 @@ impl TypeExpression {
                 Start | AfterComma | Member | CallableFirstArgument | CallableParametersStart,
                 Kind::Name(Some(name)),
                 _,
-            ) if !keyword(name) => Path { callable: name == "Callable" },
+            ) if !keyword(name) => Path { callable: *name == "Callable" },
             (Path { .. }, _, b".") => Member,
             (Path { callable }, _, b"[") => {
                 self.open(TypeBracket::Subscript)?;
