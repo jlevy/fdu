@@ -2119,8 +2119,14 @@ This qualifies the original occurrences.
 The same captured finder records each plain import name and each from-import base.
 A from-import name can request a package attribute or a child module.
 Preserve the possible child choice separately and keep star and unsupported package
-cases explicit. The linker still needs to classify active initializers and qualify a
-bounded cycle analysis before emitting imported class identities.
+cases explicit. The prerequisite projection joins each selected source to the captured
+report and preserves the qualified module name alongside its file key.
+Two names can load the same file as distinct logical modules.
+The source projection labels implicit initializer occurrences for a qualified importer’s
+package ancestors and keeps explicit targets and failed-terminal prefixes.
+The linker needs to qualify bounded cycle outcomes and coverage before emitting imported
+class identities.
+[Module identity qualification](../../guides/scanner-qa-runbook.md#python-module-identity-and-prerequisites)
 [Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 The planned link describes an authored class identity.
 Runtime object identity and dynamic mutation have separate evidence requirements.

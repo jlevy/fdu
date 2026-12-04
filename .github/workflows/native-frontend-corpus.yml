@@ -591,15 +591,34 @@ jobs:
               .exclusions.unqualified_package == ({fdu:208,metabrowser:5665}[$cohort]) and
               .outcomes.source == ({fdu:17,metabrowser:1577}[$cohort]) and
               ([.initializers[]] | add) == ({fdu:23,metabrowser:2879}[$cohort])' "$written_result"
+            prerequisites_raw="$work/results/python-prerequisites-$cohort-capture.jsonl"
+            prerequisites_result="$work/results/python-prerequisites-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=import-prerequisites FDU_VERIFIED_SOURCE_OUTPUT="$prerequisites_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --module-prerequisites --cohort "$cohort" \
+              --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$prerequisites_raw" --output "$prerequisites_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .importer_coverage == {qualified:({fdu:4,metabrowser:269}[$cohort])} and
+              .destination_identities == {canonical:({fdu:17,metabrowser:1577}[$cohort])} and
+              .initializer_roles.already_introduced_ancestor == ({fdu:23,metabrowser:2480}[$cohort]) and
+              (.initializer_roles.prerequisite // 0) == ({fdu:0,metabrowser:399}[$cohort])' "$prerequisites_result"
             if [[ "$cohort" == fdu ]]; then
-              refused="$work/refused-python-module-capture.jsonl"
-              if FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 FDU_VERIFIED_SOURCE_OUTPUT="$refused" \
-                "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-module.log" 2>&1; then
-                echo "the undersized Python metadata budget unexpectedly passed" >&2
-                exit 1
-              fi
-              test ! -e "$refused"
-              grep -Fq 'Python import root exceeds metadata entry limit' "$work/refused-python-module.log"
+              for mode in import-modules import-prerequisites; do
+                refused="$work/refused-python-$mode.jsonl"
+                if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 \
+                  FDU_VERIFIED_SOURCE_OUTPUT="$refused" \
+                  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-$mode.log" 2>&1; then
+                  echo "$mode unexpectedly passed the undersized Python metadata budget" >&2
+                  exit 1
+                fi
+                test ! -e "$refused"
+                grep -Fq 'Python import root exceeds metadata entry limit' "$work/refused-python-$mode.log"
+              done
             fi
           done
       - name: Preserve original-file comparison reports
@@ -611,5 +630,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/*.json
             ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-prerequisites-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
