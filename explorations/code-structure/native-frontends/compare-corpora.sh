@@ -93,12 +93,13 @@ prepare_python_capture() {
 
 compare_javascript javascript "$js_inventory" || status=$?
 compare_javascript typescript "$ts_inventory" || status=$?
+"$python312" -I -B "$scripts/test_python_native_signatures.py" "$binaries/python-probe" || status=$?
 if [[ -n "$verified_test" ]]; then
     prepare_python_capture fdu "$fdu_repo" "$fdu_commit" \
         crates/fdu-py/python/fdu explorations tests scripts
     prepare_python_capture metabrowser "$metabrowser_repo" "$metabrowser_commit" src/metabrowser
 fi
-for projection in declarations imports attributes members; do
+for projection in declarations imports attributes members signatures; do
     compare_python "$projection" fdu "$fdu_repo" "$fdu_commit" "$fdu_python_inventory" \
         crates/fdu-py/python/fdu explorations tests scripts || status=$?
     compare_python "$projection" metabrowser "$metabrowser_repo" "$metabrowser_commit" \

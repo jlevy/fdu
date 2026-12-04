@@ -9,6 +9,7 @@ on:
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
+      - explorations/code-structure/test_python_native_signatures.py
       - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
@@ -114,6 +115,23 @@ jobs:
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
             "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
+          git init --bare "$work/cpython.git"
+          git -C "$work/cpython.git" fetch --no-tags --depth=1 \
+            https://github.com/python/cpython 3bb231a6a5dc02b95658877318bf61501a7209e9
+          git init --bare "$work/pydantic.git"
+          git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
+            https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 270d79435b76d7b2d5159d37f645e831a3f74b076f33964c0b259be26c684992 \
+            --output "$work/results/python-cpython-signatures.json" \
+            Lib/asyncio Lib/importlib Lib/json Lib/unittest
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --repo "$work/pydantic.git" --commit 5f033e46c54fea1b59b6894d6527daf49475e690 \
+            --source-manifest-sha256 7df3017e8fadb8e737ea766658e2859a7bb06e541915a494306b22ce13bcbcdf \
+            --output "$work/results/python-pydantic-signatures.json" pydantic
       - name: Compare complete Rust function records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
