@@ -83,7 +83,7 @@ test("overloads, merging and nested interface owners stay distinct; type literal
 });
 
 test("written unresolved types and parser-admitted signatures do not invoke semantic checking", () => {
-  const rows = check("interface I { method(a: Missing = 1): Unknown; method(a?: T, b: U): V; [symbol]: Unknown; }" +
+  const rows = check("interface I { method(a: Missing = 1): Unknown; method(a?: T, b?: U): V; [symbol]: Unknown; }" +
     "interface I { method(): Different; }");
   assert.equal(rows.length, 4);
 });
@@ -96,6 +96,13 @@ test("malformed member grammar and broken file tails refuse every row", () => {
     "[x?: string]: T;", "[...x: string[]]: T;", "[readonly x: string]: T;", "[x: string];",
     "f(...x: T[], y: U): V;", "f(...x?: T[]): V;", "f(...x: T[] = []): V;", "set value(x: T): U;",
     "@dec x: T;", "f<T,,>(): T;",
+    "[x: string,]: T;", "new(this: I): I;", "[x: 'literal']: T;", "[x: boolean]: T;",
+    "[x: bigint]: T;", "[x: unknown]: T;", "[x: never]: T;", "[x: void]: T;", "[x: object]: T;",
+    "[x: undefined]: T;", "[x: null]: T;", "[x: this]: T;",
+    "get value(x: T): U;", "set value();", "set value(x: T, y: U);", "set value(x?: T);",
+    "set value(...x: T[]);", "set value(this: T);",
+    "method(x?: T, y: U): V;", "method(x?: T = 1): V;",
+    "(x?: T, y: U): V;", "new(x?: T, y: U): V;", "p: (x?: T, y: U) => V;",
   ];
   const sources = members.flatMap((member) => [
     `interface I { good: T; ${member} }`,
@@ -116,6 +123,23 @@ test("malformed member grammar and broken file tails refuse every row", () => {
       assert.deepEqual(project(name, raw).interfaceMembers, []);
     }
   }
+});
+
+test("the older Oxc rehearsal labels explicit native grammar restrictions after parsing", () => {
+  for (const member of ["[key: boolean]: T;", "[key: 'literal']: T;", "get value(x: T): U;", "set value();",
+    "method(x?: T, y: U): V;"]) {
+    const source = `interface I { good: T; ${member} }`;
+    assert.deepEqual(oxc.parseSync("native.ts", source, { astType: "ts" }).errors, [], member);
+    const result = projectOxcInterfaceMembers(oxc, "native.ts", Buffer.from(source));
+    assert.equal(result.status, "native_rejected");
+    assert.equal(result.diagnostics[0].code, "native_0159_projection_grammar");
+    assert.deepEqual(result.interfaceMembers, []);
+  }
+  for (const type of ["string", "number", "symbol", "any", "Key", "intrinsic", "string | number", "('literal')", "`prefix${string}`"]) {
+    assert.equal(check(`interface I { [key: ${type}]: T; }`).length, 1, type);
+  }
+  assert.equal(check("interface I { x: T } class C { static [key: string]: T }").length, 1);
+  assert.equal(check("interface I { f(this: I, x?: T, y: U = 1, ...rest: V[]): T; }").length, 1);
 });
 
 test("valid direct interface accessors are explicit unsupported outcomes with no partial rows", () => {

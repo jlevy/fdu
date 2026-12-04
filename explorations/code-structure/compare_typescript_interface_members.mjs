@@ -49,10 +49,19 @@ function typeMemberGrammar(ts, member) {
   if (ts.getDecorators(member)?.length || member.initializer || member.body) {
     return "A type member cannot have decorators, an initializer or an implementation";
   }
-  if (ts.isSetAccessorDeclaration(member) && member.type) return "A setter cannot have a return annotation";
+  const parameters = member.parameters ?? [];
+  const hasThis = parameters.some(({ name }) => ts.isIdentifier(name) && name.text === "this");
+  if (ts.isConstructSignatureDeclaration(member) && hasThis) return "A construct signature cannot have a this parameter";
+  if (ts.isGetAccessorDeclaration(member) && parameters.length) return "A getter cannot have parameters";
+  if (ts.isSetAccessorDeclaration(member)) {
+    if (member.type) return "A setter cannot have a return annotation";
+    if (hasThis || parameters.length !== 1 || parameters[0].questionToken || parameters[0].dotDotDotToken) {
+      return "A setter requires one non-optional, non-rest parameter other than this";
+    }
+  }
   if (index) {
-    const parameters = member.parameters;
     if (parameters.length !== 1 || !member.type) return "An index signature requires one parameter and a type annotation";
+    if (parameters.hasTrailingComma) return "An index signature cannot have a trailing parameter comma";
     const parameter = parameters[0];
     if (!ts.isIdentifier(parameter.name) || !parameter.type || parameter.questionToken || parameter.dotDotDotToken ||
       parameter.initializer || parameter.modifiers?.length) return "Unsupported index signature parameter syntax";
@@ -60,6 +69,59 @@ function typeMemberGrammar(ts, member) {
   for (const [index, parameter] of (member.parameters ?? []).entries()) {
     if (parameter.dotDotDotToken && (index !== member.parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
       return "A rest parameter must be last and cannot be optional or initialized";
+    }
+  }
+  return null;
+}
+
+function invalidIndexParameterType(ts, type) {
+  if (!type) return false;
+  // Oxc 0.159.0 checks only the outer type, including on class index signatures;
+  // aliases, unions, templates and parentheses are not resolved or unwrapped.
+  return ts.isLiteralTypeNode(type) || [
+    ts.SyntaxKind.BigIntKeyword, ts.SyntaxKind.BooleanKeyword, ts.SyntaxKind.NeverKeyword,
+    ts.SyntaxKind.ObjectKeyword, ts.SyntaxKind.VoidKeyword, ts.SyntaxKind.IntrinsicKeyword,
+    ts.SyntaxKind.ThisType, ts.SyntaxKind.UndefinedKeyword, ts.SyntaxKind.UnknownKeyword,
+  ].includes(type.kind);
+}
+
+function typeScriptParameterOrder(node) {
+  let optional = false;
+  for (const parameter of node.parameters ?? []) {
+    if (parameter.dotDotDotToken) continue;
+    if (parameter.questionToken) {
+      if (parameter.initializer) return "An optional parameter cannot have an initializer";
+      optional = true;
+    } else if (optional && !parameter.initializer) return "A required parameter cannot follow an optional parameter";
+  }
+  return null;
+}
+
+// Oxc 0.95.0 admits these forms, while native 0.159.0 diagnoses them. Keep that
+// difference explicit as a projection gate after parsing, not a parser claim.
+function oxcNativeGrammar(node) {
+  let optional = false;
+  for (const parameter of node.params ?? []) {
+    const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
+    if (binding.type === "RestElement") continue;
+    const initialized = binding.type === "AssignmentPattern";
+    const isOptional = initialized ? binding.left.optional : binding.optional;
+    if (isOptional) {
+      if (initialized) return "An optional parameter cannot have an initializer";
+      optional = true;
+    } else if (optional && !initialized) return "A required parameter cannot follow an optional parameter";
+  }
+  if (node.type === "TSIndexSignature") {
+    const type = node.parameters[0]?.typeAnnotation?.typeAnnotation?.type;
+    if (["TSLiteralType", "TSBigIntKeyword", "TSBooleanKeyword", "TSNeverKeyword", "TSNullKeyword",
+      "TSObjectKeyword", "TSVoidKeyword", "TSIntrinsicKeyword", "TSThisType", "TSUndefinedKeyword",
+      "TSUnknownKeyword"].includes(type)) return "Unsupported literal or keyword index parameter type";
+  }
+  if (node.type === "TSMethodSignature" && node.kind !== "method") {
+    if (node.kind === "get" && node.params.length) return "A getter cannot have parameters";
+    if (node.kind === "set" && (node.params.length !== 1 || node.params[0].optional ||
+      node.params[0].type === "RestElement" || node.params[0].name === "this")) {
+      return "A setter requires one non-optional, non-rest parameter other than this";
     }
   }
   return null;
@@ -90,6 +152,11 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
+    const parameterError = typeScriptParameterOrder(node);
+    if (parameterError) return reject(parameterError);
+    if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
+      return reject("Unsupported literal or keyword index parameter type");
+    }
     const isInterface = ts.isInterfaceDeclaration(node);
     if (isInterface || ts.isTypeLiteralNode(node)) {
       for (const [index, member] of node.members.entries()) {
@@ -143,6 +210,8 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
+    const error = oxcNativeGrammar(node);
+    if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
       for (const [index, member] of node.body.body.entries()) {
         const kind = kinds.get(member.type);
