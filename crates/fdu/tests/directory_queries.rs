@@ -29,7 +29,7 @@ fn body(output: Output) -> String {
 fn adaptive_tree_keeps_significant_leaves_while_flat_formats_remain_complete() {
     let root = tempfile::tempdir().expect("fixture");
     // Keep the rendered age in a day bucket throughout the separate CLI calls.
-    let modified = SystemTime::now() + Duration::from_secs(10 * 86_400 + 43_200);
+    let modified = SystemTime::now() + Duration::from_hours(252);
     for number in 0..16 {
         let directory = root.path().join(format!("build-{number:02}"));
         fs::create_dir(&directory).expect("directory");
