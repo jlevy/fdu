@@ -745,8 +745,12 @@ Standalone type names look through the alias’s parameter scope.
 Function, constructor, method and call-signature generics shadow that scope throughout
 their constraints, defaults and uses.
 A mapped key shadows throughout its mapped type, including its constraint.
-An `infer` parameter shadows in its own constraint and the containing conditional’s true
-branch; it does not escape into the false branch or an outer conditional.
+An `infer` parameter shadows in its own constraint.
+It also shadows the true branch of the nearest conditional whose `extends` operand
+contains that declaration.
+Inside an outer `extends`, nested conditional check, true and false operands remain part
+of the outer inference scope; the nested `extends` operand has its own scope.
+The name does not enter its owner’s false branch.
 Qualified roots such as `T` in `T.Member` use namespace lookup, so they do not resolve
 to the alias’s parameter `T`. Imports and mixed import/namespace symbols remain separate
 compiler observations.
