@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 import tokenize
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -51,7 +52,54 @@ def native_syntax_records(source, filename, projection):
     def span(node):
         return [start(node), end(node)]
 
+    def optional_span(node):
+        return None if node is None else span(node)
+
     records = []
+
+    def signature(node, owner):
+        arguments = node.args
+
+        def parameter(kind, argument, default=None):
+            begin = start(argument)
+            # CPython places ast.arg at the identifier. Its name is NFKC normalized,
+            # so use Python's identifier grammar to recover the raw token's end.
+            source_text = source[begin : end(argument)].decode("utf-8")
+            length = 0
+            for character in source_text:
+                if not ("a" + character).isidentifier():
+                    break
+                length += 1
+            name = source_text[:length]
+            if not name.isidentifier() or unicodedata.normalize("NFKC", name) != argument.arg:
+                raise ValueError("CPython parameter identifier disagrees with the source")
+            finish = begin + len(name.encode("utf-8"))
+            return [
+                kind,
+                name,
+                [begin, finish],
+                optional_span(argument.annotation),
+                optional_span(default),
+            ]
+
+        positional = [
+            *(("positional_only", argument) for argument in arguments.posonlyargs),
+            *(("positional_or_keyword", argument) for argument in arguments.args),
+        ]
+        defaults = [None] * (len(positional) - len(arguments.defaults)) + arguments.defaults
+        parameters = [
+            parameter(kind, argument, default)
+            for (kind, argument), default in zip(positional, defaults, strict=True)
+        ]
+        if arguments.vararg is not None:
+            parameters.append(parameter("variadic_positional", arguments.vararg))
+        parameters.extend(
+            parameter("keyword_only", argument, default)
+            for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True)
+        )
+        if arguments.kwarg is not None:
+            parameters.append(parameter("variadic_keyword", arguments.kwarg))
+        records.append([owner, parameters, optional_span(node.returns)])
 
     def class_members(node, owner):
         for member in node.body:
@@ -97,6 +145,10 @@ def native_syntax_records(source, filename, projection):
                 records.append([kind, name, parent, docstring, decorators, bases])
             if projection == "members" and isinstance(node, ast.ClassDef):
                 class_members(node, parent)
+            if projection == "signatures" and isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ):
+                signature(node, parent)
         if projection == "imports" and isinstance(node, (ast.Import, ast.ImportFrom)):
             is_from = isinstance(node, ast.ImportFrom)
             aliases = [[name.name, name.asname, start(name), end(name)] for name in node.names]
@@ -115,7 +167,8 @@ def native_syntax_records(source, filename, projection):
             walk(child, parent)
 
     walk(tree)
-    records.sort(key=lambda row: row[4] if projection == "imports" else row[2])
+    anchor = {"imports": 4, "attributes": 2, "members": 2, "signatures": 0}[projection]
+    records.sort(key=lambda row: row[anchor])
     return records, None, len(records)
 
 
@@ -135,7 +188,9 @@ def compare(binary, source, expected, error, projection):
         }
     result.check_returncode()
     observed = json.loads(result.stdout)
-    width = {"attributes": 6, "members": 6, "imports": 7, "declarations": 8}[projection]
+    width = {"attributes": 6, "members": 6, "imports": 7, "declarations": 8, "signatures": 3}[
+        projection
+    ]
     if not isinstance(observed, list) or any(
         not isinstance(row, list) or len(row) != width for row in observed
     ):
@@ -150,6 +205,8 @@ def compare(binary, source, expected, error, projection):
             return row[0], row[4], row[5]
         if projection in {"attributes", "members"}:
             return row[0], row[1], row[2]
+        if projection == "signatures":
+            return row[0]
         return identity(row)
 
     wanted = {key(row): row for row in expected_rows}
@@ -193,7 +250,7 @@ def main():
     )
     parser.add_argument(
         "--projection",
-        choices=["declarations", "imports", "attributes", "members"],
+        choices=["declarations", "imports", "attributes", "members", "signatures"],
         default="declarations",
     )
     parser.add_argument("directories", nargs="+")
@@ -218,6 +275,7 @@ def main():
     totals = Counter()
     attribute_counts = Counter()
     member_kinds = Counter()
+    parameter_roles = Counter()
     with subprocess.Popen(
         ["git", "-C", str(args.repo), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -256,6 +314,12 @@ def main():
                 counts = Counter(row[0] for row in expected)
                 record["native_member_kinds"] = counts
                 member_kinds.update(counts)
+            if args.projection == "signatures" and expected is not None:
+                roles = Counter(
+                    parameter[0] for _, parameters, _ in expected for parameter in parameters
+                )
+                record["native_parameter_roles"] = roles
+                parameter_roles.update(roles)
         git.stdin.close()
         if git.wait() != 0:
             raise RuntimeError("Git source read failed")
@@ -275,6 +339,8 @@ def main():
         receipt["native_attribute_counts"] = attribute_counts
     if args.projection == "members":
         receipt["native_member_kinds"] = member_kinds
+    if args.projection == "signatures":
+        receipt["native_parameter_roles"] = parameter_roles
     write_text_atomic(
         args.output, json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
     )

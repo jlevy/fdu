@@ -124,6 +124,19 @@ bindings.
 The JavaScript and TypeScript record identifies the special constructor declaration.
 A static method spelled `constructor` remains a method.
 
+### Python Function Signatures
+
+The native candidate emits one record per written `def` or `async def`, including
+methods, nested functions and empty signatures.
+The defining keyword anchors the record in the original file.
+Each parameter keeps its written name, byte range and one of the five Python parameter
+roles. Annotations, defaults and the return annotation carry the expression range
+reported by the parser.
+The comparison matches these facts against CPython 3.12.13 on 12,016 signatures across
+629 original files.
+Type parameter lists, lambdas, inferred types and resolved references
+have separate qualification work.
+
 ### Rust
 
 The whole-source observer confirms an ASCII function name when `fn NAME` reaches `(` or
@@ -168,7 +181,7 @@ entities, and resolved targets require separate evidence.
 
 - The Rust result covers 5,195 function names and name spans in 149 files.
   Complete function-item ranges have separate fixture evidence.
-- The latest Python run matched 5,335 of 9,646 declaration records in 450 files,
+- The bounded Python scanner matched 5,335 of 9,646 declaration records in 450 files,
   including exact name, kind, parent and ranges.
   Coverage remains partial.
 - The JavaScript project comparison used 373 `.js` and 165 `.mjs` files.

@@ -13,7 +13,10 @@ use std::time::Instant;
 use fdu_native_frontend_probes::{benchmark_checksum, worker_protocol};
 use ruff_python_ast::statement_visitor::StatementVisitor;
 use ruff_python_ast::token::{Token, TokenKind};
-use ruff_python_ast::{Alias, Decorator, Expr, Identifier, Mod, PySourceType, PythonVersion, Stmt};
+use ruff_python_ast::{
+    Alias, Decorator, Expr, Identifier, Mod, Parameter, PySourceType, PythonVersion, Stmt,
+    StmtFunctionDef,
+};
 use ruff_python_parser::{ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use serde::Serialize;
@@ -28,6 +31,8 @@ type Docstring<'source> = (u32, u32, &'source str);
 type AttributeRecord<'source> =
     (&'static str, &'source str, u32, Option<Docstring<'source>>, Vec<Span>, Vec<Span>);
 type MemberRecord<'source> = (&'static str, &'source str, u32, u32, u32, bool);
+type ParameterRecord<'source> = (&'static str, &'source str, Span, Option<Span>, Option<Span>);
+type SignatureRecord<'source> = (u32, Vec<ParameterRecord<'source>>, Option<Span>);
 
 #[derive(Clone, Copy)]
 enum Projection {
@@ -35,6 +40,7 @@ enum Projection {
     Imports,
     Attributes,
     Members,
+    Signatures,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -44,6 +50,7 @@ enum Records<'source> {
     Imports(Vec<ImportRecord>),
     Attributes(Vec<AttributeRecord<'source>>),
     Members(Vec<MemberRecord<'source>>),
+    Signatures(Vec<SignatureRecord<'source>>),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -93,6 +100,51 @@ fn written(source: &str, range: TextRange) -> Result<&str, &'static str> {
     source
         .get(range.start().to_usize()..range.end().to_usize())
         .ok_or("AST range is outside the source")
+}
+
+fn expression_span(source: &str, expression: &Expr) -> Result<Span, &'static str> {
+    let range = expression.range();
+    written(source, range)?;
+    Ok((range.start().to_u32(), range.end().to_u32()))
+}
+
+fn signature_record<'source>(
+    source: &'source str,
+    function: &StmtFunctionDef,
+    owner: u32,
+) -> Result<SignatureRecord<'source>, &'static str> {
+    let span = |expression: &Expr| expression_span(source, expression);
+    let mut records = Vec::new();
+    let mut record =
+        |kind, parameter: &Parameter, default: Option<&Expr>| -> Result<(), &'static str> {
+            let name = parameter.name.range;
+            records.push((
+                kind,
+                written(source, name)?,
+                (name.start().to_u32(), name.end().to_u32()),
+                parameter.annotation().map(span).transpose()?,
+                default.map(span).transpose()?,
+            ));
+            Ok(())
+        };
+
+    let parameters = &function.parameters;
+    for parameter in &parameters.posonlyargs {
+        record("positional_only", &parameter.parameter, parameter.default())?;
+    }
+    for parameter in &parameters.args {
+        record("positional_or_keyword", &parameter.parameter, parameter.default())?;
+    }
+    if let Some(parameter) = &parameters.vararg {
+        record("variadic_positional", parameter, None)?;
+    }
+    for parameter in &parameters.kwonlyargs {
+        record("keyword_only", &parameter.parameter, parameter.default())?;
+    }
+    if let Some(parameter) = &parameters.kwarg {
+        record("variadic_keyword", parameter, None)?;
+    }
+    Ok((owner, records, function.returns.as_deref().map(span).transpose()?))
 }
 
 struct Collector<'source, 'parsed> {
@@ -212,16 +264,14 @@ impl<'source> Collector<'source, '_> {
             }
             _ => None,
         };
-        let expression_span = |expression: &Expr| {
-            let range = expression.range();
-            written(self.source, range)?;
-            Ok((range.start().to_u32(), range.end().to_u32()))
-        };
         let decorators = decorators
             .iter()
-            .map(|decorator| expression_span(&decorator.expression))
+            .map(|decorator| expression_span(self.source, &decorator.expression))
             .collect::<Result<_, &'static str>>()?;
-        let bases = bases.iter().map(expression_span).collect::<Result<_, &'static str>>()?;
+        let bases = bases
+            .iter()
+            .map(|base| expression_span(self.source, base))
+            .collect::<Result<_, &'static str>>()?;
         Ok((kind, written(self.source, name)?, start.to_u32(), docstring, decorators, bases))
     }
 }
@@ -382,6 +432,16 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
         {
             self.error = Some(error);
             return;
+        } else if let (Stmt::FunctionDef(function), Records::Signatures(records)) =
+            (stmt, &mut self.records)
+        {
+            match signature_record(self.source, function, prefix.0.to_u32()) {
+                Ok(record) => records.push(record),
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
         }
         let previous = self.parent.replace(prefix.0.to_u32());
         self.visit_body(body);
@@ -426,6 +486,7 @@ fn project<'source>(
             Projection::Imports => Records::Imports(Vec::new()),
             Projection::Attributes => Records::Attributes(Vec::new()),
             Projection::Members => Records::Members(Vec::new()),
+            Projection::Signatures => Records::Signatures(Vec::new()),
         },
         error: None,
     };
@@ -438,6 +499,7 @@ fn project<'source>(
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
+        Records::Signatures(records) => records.sort_unstable_by_key(|record| record.0),
     }
     Ok(collector.records)
 }
@@ -582,14 +644,18 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--imports" => (Projection::Imports, path),
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
         (Some(flag), Some(path), None) if flag == "--members" => (Projection::Members, path),
+        (Some(flag), Some(path), None) if flag == "--signatures" => (Projection::Signatures, path),
         (Some(path), None, None)
-            if path != "--imports" && path != "--attributes" && path != "--members" =>
+            if path != "--imports"
+                && path != "--attributes"
+                && path != "--members"
+                && path != "--signatures" =>
         {
             (Projection::Declarations, path)
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!("       python-probe --worker");
