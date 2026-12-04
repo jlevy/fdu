@@ -88,7 +88,8 @@ function compare(cohort, work) {
   writeFileAtomicSync(resolve(reports, importName), readFileSync(importOracle));
   const exact = replayNode("compare_js_ts_corpus.mjs", [
     oxcPath, resolve(binaries, "javascript-probe"), root, cohort.language, comparison,
-    "--native-probe", "--require-exact", "--authored-entities", "--typescript-oracle", typescriptPath,
+    "--native-probe", "--require-exact", "--authored-entities", "--class-members",
+    "--typescript-oracle", typescriptPath,
     "--imports-oracle", importOracle, "--source-manifest-sha256", cohort.sourceManifestSha256,
   ], work);
   const compared = readFileSync(comparison);

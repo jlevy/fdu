@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  loadTypeScript, projectDeclarations, projectEntities, projectImports,
+  loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMembers,
 } from "./collect_typescript_declaration_oracle.mjs";
 
 const [packageDirectory, nativeProbe] = process.argv.slice(2);
@@ -216,12 +216,60 @@ assert.deepEqual(projectEntities(ts, "default.js", defaultBytes), {
   status: "accepted", diagnostics: [], entities: defaultEntities,
 });
 
+const memberFixture = new URL("./native-frontends/fixtures/javascript-members.ts", import.meta.url);
+const memberSource = readFileSync(memberFixture, "utf8").replace(/\r?\n/gu, "\r\n");
+const memberBytes = Buffer.from(memberSource);
+const memberSourceName = "held-out-members.ts";
+const members = [
+  ["method", "decoratorMember", "DecoratorClass"],
+  ["field", "#heritageField", "HeritageClass"],
+  ["constructor", "constructor", "Container"],
+  ["constructor", "constructor", "Container", false, 1],
+  ["constructor", "constructor", "Container", false, 2],
+  ["method", "constructor", "Container", true, 3],
+  ["field", "#secret", "Container"],
+  ["field", "0x10", "Container", true],
+  ["method", "2n", "Container"],
+  ["getter", '"state"', "Container"],
+  ["setter", '"state"', "Container", false, 1],
+  ["method", String.raw`\u0072un`, "Container"],
+  ["method", String.raw`\u0072un`, "Container", false, 1],
+  ["method", String.raw`\u0072un`, "Container", false, 2],
+  ["field", "storage", "Container"],
+  ["field", '"static storage"', "Container", true],
+  ["method", "computedChild", "InsideComputed"],
+  ["method", "blockChild", "InsideStaticBlock", true],
+  ["constructor", String.raw`'constr\u0075ctor'`, "QuotedConstructor"],
+  ["field", "declaredField", "AmbientClass"],
+  ["method", "declaredMethod", "AmbientClass"],
+  ["field", "abstractField", "AbstractClass"],
+  ["method", "abstractMethod", "AbstractClass"],
+  ["method", "nestedMember", "WithinExpression"],
+].map(([kind, name, owner, isStatic = false, occurrence = 0]) => {
+  const { start, end } = fact(memberSource, name, { occurrence });
+  return { kind, name, start, end, owner: fact(memberSource, owner).start, static: isStatic };
+});
+assert.deepEqual(projectMembers(ts, memberSourceName, memberBytes), {
+  status: "accepted", diagnostics: [], members,
+});
+const defaultMembers = [{ kind: "method", name: "run", start: 29, end: 32, owner: 21, static: false }];
+assert.deepEqual(projectMembers(ts, "default.js", defaultBytes), {
+  status: "accepted", diagnostics: [], members: defaultMembers,
+});
+
 const invalidEntityInputs = [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")];
 for (const invalid of invalidEntityInputs) {
   const rejected = projectEntities(ts, entitySourceName, invalid);
   assert.equal(rejected.status, "native_rejected");
   assert.ok(rejected.diagnostics.length > 0);
   assert.deepEqual(rejected.entities, []);
+}
+const invalidMemberInputs = [Buffer.from([0xff]), Buffer.from("class First { method() {} } class Broken { method(")];
+for (const invalid of invalidMemberInputs) {
+  const rejected = projectMembers(ts, memberSourceName, invalid);
+  assert.equal(rejected.status, "native_rejected");
+  assert.ok(rejected.diagnostics.length > 0);
+  assert.deepEqual(rejected.members, []);
 }
 if (nativeProbe) {
   const native = spawnSync(nativeProbe, [fileURLToPath(surrogateFixture)], { encoding: "utf8" });
@@ -267,6 +315,22 @@ if (nativeProbe) {
       assert.equal(rejected.stdout, "", "refusing a source must not emit a partial projection");
     }
   }
+  const memberArgs = ["--members", "--stdin", memberSourceName];
+  for (const [filename, input, expectedMembers] of [
+    [memberSourceName, memberBytes, members],
+    ["default.js", defaultBytes, defaultMembers],
+  ]) {
+    const native = spawnSync(nativeProbe, ["--members", "--stdin", filename], { input, encoding: "utf8" });
+    assert.equal(native.error, undefined);
+    assert.equal(native.status, 0, native.stderr);
+    assert.deepEqual(JSON.parse(native.stdout), { members: expectedMembers });
+  }
+  for (const invalid of invalidMemberInputs) {
+    const rejected = spawnSync(nativeProbe, memberArgs, { input: invalid, encoding: "utf8" });
+    assert.equal(rejected.error, undefined);
+    assert.equal(rejected.status, 2, rejected.stderr);
+    assert.equal(rejected.stdout, "", "refusing a source must not emit partial member facts");
+  }
 }
 
 const cli = spawnSync(process.execPath, [
@@ -283,4 +347,5 @@ assert.equal(report.bytes, Buffer.byteLength(source));
 assert.deepEqual(report.declarations, expected);
 assert.equal(Object.hasOwn(report, "imports"), false);
 assert.equal(Object.hasOwn(report, "entities"), false);
-console.log(`TypeScript 5.9.3 oracle: ${checked} declaration controls, import and entity controls, UTF-8/extension rejection, and CLI fixture passed.`);
+assert.equal(Object.hasOwn(report, "members"), false);
+console.log(`TypeScript 5.9.3 oracle: ${checked} declaration controls, import, entity and member controls, UTF-8/extension rejection, and CLI fixture passed.`);

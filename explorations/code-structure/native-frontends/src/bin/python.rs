@@ -27,12 +27,14 @@ type Span = (u32, u32);
 type Docstring<'source> = (u32, u32, &'source str);
 type AttributeRecord<'source> =
     (&'static str, &'source str, u32, Option<Docstring<'source>>, Vec<Span>, Vec<Span>);
+type MemberRecord<'source> = (&'static str, &'source str, u32, u32, u32, bool);
 
 #[derive(Clone, Copy)]
 enum Projection {
     Declarations,
     Imports,
     Attributes,
+    Members,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -41,6 +43,7 @@ enum Records<'source> {
     Declarations(Vec<Record<'source>>),
     Imports(Vec<ImportRecord>),
     Attributes(Vec<AttributeRecord<'source>>),
+    Members(Vec<MemberRecord<'source>>),
 }
 
 fn encoding_cookie(line: &str) -> Option<&str> {
@@ -86,6 +89,12 @@ fn significant(token: &Token) -> bool {
     !kind.is_trivia() && !matches!(kind, TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent)
 }
 
+fn written(source: &str, range: TextRange) -> Result<&str, &'static str> {
+    source
+        .get(range.start().to_usize()..range.end().to_usize())
+        .ok_or("AST range is outside the source")
+}
+
 struct Collector<'source, 'parsed> {
     source: &'source str,
     tokens: &'parsed [Token],
@@ -95,12 +104,6 @@ struct Collector<'source, 'parsed> {
 }
 
 impl<'source> Collector<'source, '_> {
-    fn written(&self, range: TextRange) -> Result<&'source str, &'static str> {
-        self.source
-            .get(range.start().to_usize()..range.end().to_usize())
-            .ok_or("AST range is outside the source")
-    }
-
     fn declaration_prefix(
         &self,
         kind: &'static str,
@@ -145,7 +148,7 @@ impl<'source> Collector<'source, '_> {
         prefix: (TextSize, usize),
     ) -> Result<Record<'source>, &'static str> {
         let (start, name_index) = prefix;
-        let spelling = self.written(name)?;
+        let spelling = written(self.source, name)?;
 
         // The last colon before the first body statement terminates the header.
         // Earlier colons may belong to annotations, dicts, slices or lambdas.
@@ -205,13 +208,13 @@ impl<'source> Collector<'source, '_> {
         let docstring = match body.first() {
             Some(Stmt::Expr(node)) if matches!(node.value.as_ref(), Expr::StringLiteral(_)) => {
                 let range = node.value.range();
-                Some((range.start().to_u32(), range.end().to_u32(), self.written(range)?))
+                Some((range.start().to_u32(), range.end().to_u32(), written(self.source, range)?))
             }
             _ => None,
         };
         let expression_span = |expression: &Expr| {
             let range = expression.range();
-            self.written(range)?;
+            written(self.source, range)?;
             Ok((range.start().to_u32(), range.end().to_u32()))
         };
         let decorators = decorators
@@ -219,8 +222,48 @@ impl<'source> Collector<'source, '_> {
             .map(|decorator| expression_span(&decorator.expression))
             .collect::<Result<_, &'static str>>()?;
         let bases = bases.iter().map(expression_span).collect::<Result<_, &'static str>>()?;
-        Ok((kind, self.written(name)?, start.to_u32(), docstring, decorators, bases))
+        Ok((kind, written(self.source, name)?, start.to_u32(), docstring, decorators, bases))
     }
+}
+
+fn class_members<'source>(
+    source: &'source str,
+    body: &[Stmt],
+    owner: u32,
+    records: &mut Vec<MemberRecord<'source>>,
+) -> Result<(), &'static str> {
+    let mut record = |kind, name: TextRange, asynchronous| {
+        let spelling = written(source, name)?;
+        records.push((
+            kind,
+            spelling,
+            name.start().to_u32(),
+            name.end().to_u32(),
+            owner,
+            asynchronous,
+        ));
+        Ok::<_, &'static str>(())
+    };
+    // Walk just the direct class suite here. The statement visitor separately discovers
+    // every nested class, with its own defining keyword as the owner of its members.
+    for stmt in body {
+        let targets = match stmt {
+            Stmt::FunctionDef(node) => {
+                let kind = if node.name.as_str() == "__init__" { "constructor" } else { "method" };
+                record(kind, node.name.range, node.is_async)?;
+                continue;
+            }
+            Stmt::Assign(node) => node.targets.as_slice(),
+            Stmt::AnnAssign(node) => std::slice::from_ref(node.target.as_ref()),
+            _ => continue,
+        };
+        for target in targets {
+            if let Expr::Name(name) = target {
+                record("field", name.range(), false)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn import_record(
@@ -333,6 +376,12 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
                     return;
                 }
             }
+        } else if kind == "class"
+            && let Records::Members(records) = &mut self.records
+            && let Err(error) = class_members(self.source, body, prefix.0.to_u32(), records)
+        {
+            self.error = Some(error);
+            return;
         }
         let previous = self.parent.replace(prefix.0.to_u32());
         self.visit_body(body);
@@ -376,6 +425,7 @@ fn project<'source>(
             Projection::Declarations => Records::Declarations(Vec::new()),
             Projection::Imports => Records::Imports(Vec::new()),
             Projection::Attributes => Records::Attributes(Vec::new()),
+            Projection::Members => Records::Members(Vec::new()),
         },
         error: None,
     };
@@ -387,6 +437,7 @@ fn project<'source>(
         Records::Declarations(records) => records.sort_unstable_by_key(|record| record.3),
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
+        Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
     }
     Ok(collector.records)
 }
@@ -530,11 +581,16 @@ fn main() -> ExitCode {
     let (projection, path) = match (args.next(), args.next(), args.next()) {
         (Some(flag), Some(path), None) if flag == "--imports" => (Projection::Imports, path),
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
-        (Some(path), None, None) if path != "--imports" && path != "--attributes" => {
+        (Some(flag), Some(path), None) if flag == "--members" => (Projection::Members, path),
+        (Some(path), None, None)
+            if path != "--imports" && path != "--attributes" && path != "--members" =>
+        {
             (Projection::Declarations, path)
         }
         _ => {
-            eprintln!("usage: python-probe [--imports | --attributes] (SOURCE_PATH | --stdin)");
+            eprintln!(
+                "usage: python-probe [--imports | --attributes | --members] (SOURCE_PATH | --stdin)"
+            );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!("       python-probe --worker");
             return ExitCode::FAILURE;
@@ -647,6 +703,51 @@ mod tests {
 
     fn attribute_facts(source: &str) -> serde_json::Value {
         serde_json::to_value(collect(source, Projection::Attributes).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn matches_cpython_direct_class_members_and_original_byte_ranges() {
+        // CPython 3.12.13 AST and tokenizer on these original BOM/CRLF bytes.
+        let source = concat!(
+            "\u{feff}# coding: UTF-8\r\n",
+            "class K[T]:\r\n",
+            "    field = field = 1\r\n",
+            "    Ω: int\r\n",
+            "    (named): int = 2\r\n",
+            "    a, b = 1, 2\r\n",
+            "    ext.name = values[0] = 3\r\n",
+            "    prior += 1\r\n",
+            "    @decorator\r\n",
+            "    async def __𝚒nit__(self):\r\n",
+            "        self.instance = 1\r\n",
+            "        def hidden(): pass\r\n",
+            "        class Local: member = 2\r\n",
+            "    def direct(self): pass\r\n",
+            "    if flag:\r\n",
+            "        ignored = 1\r\n",
+            "        def ignored_method(self): pass\r\n",
+            "        class Conditional: included: int\r\n",
+            "    class Nested:\r\n",
+            "        inner = 3\r\n",
+            "        def __init__(self): pass\r\n",
+            "def free(): pass\r\n",
+        );
+        let records = collect(source, Projection::Members).unwrap();
+        assert_eq!(
+            serde_json::to_value(records).unwrap(),
+            serde_json::json!([
+                ["field", "field", 39, 44, 20, false],
+                ["field", "field", 47, 52, 20, false],
+                ["field", "Ω", 62, 64, 20, false],
+                ["field", "named", 76, 81, 20, false],
+                ["constructor", "__𝚒nit__", 186, 197, 20, true],
+                ["field", "member", 282, 288, 269, false],
+                ["method", "direct", 302, 308, 20, false],
+                ["field", "included", 424, 432, 405, false],
+                ["field", "inner", 466, 471, 443, false],
+                ["constructor", "__init__", 489, 497, 443, false],
+            ])
+        );
     }
 
     #[test]
