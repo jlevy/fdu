@@ -565,6 +565,45 @@ node explorations/code-structure/collect_javascript_commonjs_binding_oracle.mjs 
   "$qa/results/eslint-commonjs-bindings.json"
 ```
 
+#### CommonJS Relative Source Targets
+
+Run the path comparison on the same ESLint archive and both receipts above.
+A request qualifies when the compiler binds the call’s identifier to the wrapper
+parameter and the call has one quoted argument without optional call syntax.
+The lookup tests what the default loader would resolve if called with that string.
+Establishing the value of `require` at runtime is a separate analysis.
+
+The inventory resolver checks the written file path first, then appends `.js`, `.json`,
+and `.node` in that order.
+Directory fallback checks the same suffixes on `index`. A final slash, `.` or `..`
+requests a directory.
+Percent escapes remain literal path spelling.
+Node’s `createRequire(...).resolve` independently checks those outcomes in a mirror of
+empty files so the comparison can test path discovery without loading code.
+[Node CommonJS lookup rules](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#all-together)
+
+The target pin covers all 398 regular files in `lib/`. The occurrence pin covers its 392
+JavaScript sources. The hosted check accounts for all 819 written calls.
+Before resolving a path, the comparison reruns the pinned TypeScript binding oracle on
+the original bytes and requires every call and binding to agree with the joined
+receipts. It compares 664 paths, with 633 suffix matches, 20 directory indexes, and 11
+exact paths. The other calls account for 39 built-ins, 99 bare requests, 14 outside the
+registered tree, and three expression arguments.
+The held-out controls exercise missing files, path spelling, package configuration, and
+a path that would leave and re-enter the mirror.
+Package and `node_modules` lookup require their own evidence.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
+node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0 \
+  "$qa/results/eslint-commonjs-requires.json" "$qa/results/eslint-commonjs-bindings.json" \
+  "$qa/results/eslint-commonjs-relative-targets.json"
+```
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
