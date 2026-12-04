@@ -19,8 +19,7 @@ maturin 1.14.1, and uv.
 Supply the already verified `python-probe` and `javascript-probe` release executables
 from the [native frontend workspace](../native-frontends/README.md).
 The Cargo registry must already contain the locked extension dependencies.
-The runner refuses an existing scratch or evidence directory and requires at least 1 GiB
-free on the scratch volume.
+The runner refuses an existing scratch or evidence directory.
 Follow the repository’s external scratch policy.
 
 From the repository root, with absolute paths in these variables:
@@ -79,6 +78,8 @@ resource envelope or parser corpus.
 | Shared library substituted for executable type | Native file type |
 | Declared macOS 12 minimum | Wheel deployment floor |
 | Non-system load dependency | Native linkage |
+| Non-system upward dylib load in the extension | Native linkage |
+| Extra native dylib in a member without a native suffix | Complete native inventory |
 | Removed executable bits | Worker mode |
 | Changed bytes with stale `RECORD` | Record hash |
 | Text worker in a fresh install | Identity refusal before any process launch |

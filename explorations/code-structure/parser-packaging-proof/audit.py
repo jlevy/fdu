@@ -18,6 +18,19 @@ PACKAGE = "fdu_packaging_probe"
 WORKERS = {
     language: f"{PACKAGE}/_bin/fdu-parser-{language}" for language in ("python", "javascript")
 }
+# Thin/fat Mach-O in both byte orders, ELF, and PE, regardless of member suffix.
+NATIVE_MAGICS = (
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
+    b"\x7fELF",
+    b"MZ",
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -59,7 +72,7 @@ def native_metadata(data: bytes, *, executable: bool) -> dict:
             require(platform == 1, "native platform is not macOS")
             require(24 + tools * 8 == length, "native build tools are truncated")
             floors.append(version(minimum))
-        elif command in (0xC, 0x80000018, 0x8000001F, 0x20, 0xE):
+        elif command in (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023, 0xE):
             minimum = 12 if command == 0xE else 24
             require(length >= minimum, "native linkage command is truncated")
             start = struct.unpack_from("<I", data, offset + 8)[0]
@@ -140,6 +153,19 @@ def audit_wheel(path: Path, inputs: dict) -> dict:
         {name for name in contents if name.startswith(f"{PACKAGE}/_bin/")} == expected,
         "worker inventory differs",
     )
+    extensions = [name for name in contents if name.endswith(".so")]
+    require(
+        len(extensions) == 1 and extensions[0].startswith(f"{PACKAGE}/_native."),
+        "extension inventory differs",
+    )
+    native_members = expected | set(extensions)
+    unexpected = {
+        name
+        for name, data in contents.items()
+        if name not in native_members
+        and (data.startswith(NATIVE_MAGICS) or name.endswith((".dylib", ".dll", ".exe", ".pyd")))
+    }
+    require(not unexpected, f"unexpected native member: {sorted(unexpected)}")
     natives = {}
     for language, name in WORKERS.items():
         mode = entries[name].external_attr >> 16
@@ -152,17 +178,13 @@ def audit_wheel(path: Path, inputs: dict) -> dict:
         natives[language].update(
             {"sha256": sha256(contents[name]), "mode": oct(stat.S_IMODE(mode))}
         )
-    extensions = [name for name in contents if name.endswith(".so")]
-    require(
-        len(extensions) == 1 and extensions[0].startswith(f"{PACKAGE}/_native."),
-        "extension inventory differs",
-    )
     natives["extension"] = native_metadata(contents[extensions[0]], executable=False)
     return {
         "wheel": path.name,
         "sha256": sha256(path.read_bytes()),
         "tag": TAG,
         "natives": natives,
+        "native_members": sorted(native_members),
         "record_entries": len(rows),
     }
 
@@ -201,6 +223,28 @@ def mutated_wheel(source: Path, destination: Path, mutation: str) -> None:
         original = b"/usr/lib/libSystem.B.dylib"
         require(original in contents[name], "control could not find system linkage")
         contents[name] = contents[name].replace(original, b"/bad/lib/libSystem.B.dylib")
+    elif mutation == "upward-linkage":
+        name = next(name for name in contents if name.endswith(".so"))
+        data = bytearray(contents[name])
+        offset = 32
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            command, length = struct.unpack_from("<II", data, offset)
+            if command == 0xC:
+                struct.pack_into("<I", data, offset, 0x80000023)  # LC_LOAD_UPWARD_DYLIB
+                start = offset + struct.unpack_from("<I", data, offset + 8)[0]
+                require(data[start : start + 5] == b"/usr/", "control needs a system dylib")
+                data[start : start + 4] = b"/bad"
+                break
+            offset += length
+        else:
+            raise ValueError("control could not find an extension dylib load")
+        contents[name] = bytes(data)
+    elif mutation == "extra-native":
+        extension = next(name for name in contents if name.endswith(".so"))
+        name = f"{PACKAGE}/unlisted-payload"
+        contents[name] = contents[extension]
+        entries[name] = zipfile.ZipInfo(name)
+        entries[name].external_attr = (stat.S_IFREG | 0o755) << 16
     elif mutation == "mode":
         entries[name].external_attr = (stat.S_IFREG | 0o644) << 16
     elif mutation == "record":
@@ -224,3 +268,30 @@ def mutated_wheel(source: Path, destination: Path, mutation: str) -> None:
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in contents.items():
             archive.writestr(entries[name], data)
+
+
+def negative_controls(wheel: Path, inputs: dict, directory: Path) -> dict:
+    controls = {}
+    for mutation, message in {
+        "missing": "worker inventory differs",
+        "text": "native magic",
+        "wrong-target": "native architecture",
+        "identity": "worker identity differs",
+        "file-type": "native file type differs",
+        "floor": "native deployment floor",
+        "linkage": "non-system native linkage",
+        "upward-linkage": "non-system native linkage",
+        "extra-native": "unexpected native member",
+        "mode": "worker executable mode differs",
+        "record": "RECORD hash differs",
+    }.items():
+        altered = directory / mutation / wheel.name
+        mutated_wheel(wheel, altered, mutation)
+        try:
+            audit_wheel(altered, inputs)
+        except ValueError as error:
+            require(message in str(error), f"{mutation} rejected for an unrelated reason: {error}")
+            controls[mutation] = {"rejected": True, "reason": str(error)}
+        else:
+            raise ValueError(f"{mutation} wheel was accepted")
+    return controls

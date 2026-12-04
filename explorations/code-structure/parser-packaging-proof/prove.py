@@ -59,10 +59,6 @@ def main() -> None:
         scratch.parent.is_dir() and os.access(scratch.parent, os.W_OK),
         "scratch volume is not writable",
     )
-    audit.require(
-        shutil.disk_usage(scratch.parent).free >= 1024**3,
-        "proof needs at least 1 GiB of free scratch capacity",
-    )
     known = {
         (p["name"], p["version"], p.get("checksum"))
         for p in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
@@ -161,29 +157,7 @@ def main() -> None:
     audit.require(len(wheels) == 1, "expected exactly one built wheel")
     wheel = wheels[0]
     wheel_report = audit.audit_wheel(wheel, inputs)
-    controls = {}
-    for mutation, message in {
-        "missing": "worker inventory differs",
-        "text": "native magic",
-        "wrong-target": "native architecture",
-        "identity": "worker identity differs",
-        "file-type": "native file type differs",
-        "floor": "native deployment floor",
-        "linkage": "non-system native linkage",
-        "mode": "worker executable mode differs",
-        "record": "RECORD hash differs",
-    }.items():
-        altered = scratch / "controls" / mutation / wheel.name
-        audit.mutated_wheel(wheel, altered, mutation)
-        try:
-            audit.audit_wheel(altered, inputs)
-        except ValueError as error:
-            audit.require(
-                message in str(error), f"{mutation} rejected for an unrelated reason: {error}"
-            )
-            controls[mutation] = {"rejected": True, "reason": str(error)}
-        else:
-            raise ValueError(f"{mutation} wheel was accepted")
+    controls = audit.negative_controls(wheel, inputs, scratch / "controls")
 
     def install(name: str, artifact: Path) -> Path:
         venv = scratch / name
