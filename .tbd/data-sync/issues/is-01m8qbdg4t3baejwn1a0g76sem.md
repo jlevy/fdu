@@ -5,7 +5,7 @@ title: "Plan: code structure from fdu-owned scanners (design review)"
 kind: task
 status: in_progress
 priority: 2
-version: 26
+version: 27
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -24,10 +24,11 @@ child_order_hints:
   - is-01m8x2dkn8r92dm7yn5x75bhs6
   - is-01m8x2g7h1aav08jrmwqmhhwrk
   - is-01m8x2g7xndnecanw9j1yazjq7
+  - is-01m90smrk1mn7vatd01at6h9by
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:38.507Z
-updated_at: 2026-12-03T04:28:02.313Z
+updated_at: 2026-12-04T15:09:26.494Z
 started_at: 2026-12-02T07:37:17.923Z
 ---
 Approve the shared scanner framework after the independent design review. The draft and delivery map live in docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md.
