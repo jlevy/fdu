@@ -110,6 +110,20 @@ files and report each facet independently.
 
 [Parser probe scope and replay](../../../explorations/code-structure/native-frontends/README.md)
 
+### Written Class Members
+
+The class member comparison follows authored occurrences.
+A name can appear more than once before a later graph layer groups overloads or resolves
+bindings.
+
+| Language | Kinds and source evidence | Scope |
+| --- | --- | --- |
+| Python | `method`, `constructor`, `field`, source-spelled identifier, original identifier range, class declaration start and an async flag. `__init__` uses CPython’s normalized identifier for constructor classification. | Immediate class suite. Direct assignments and annotations to individual names count, including chained assignment targets. Instance mutation, unpacking, augmented assignment and nested control-flow suites do not contribute fields. |
+| JavaScript and TypeScript | `method`, `constructor`, `getter`, `setter`, `field`, written property key range and text, owning class identifier start and `static` flag. An auto-accessor contributes a written field. | Immediate members of named class declarations, including nested declarations. Property keys can be identifiers, private names or literals. Computed keys, static blocks, class expressions, interface signatures and parameter properties require other projections. |
+
+The JavaScript and TypeScript record identifies the special constructor declaration.
+A static method spelled `constructor` remains a method.
+
 ### Rust
 
 The whole-source observer confirms an ASCII function name when `fn NAME` reaches `(` or

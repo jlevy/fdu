@@ -6,8 +6,8 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
-mod corpus_replay;
 mod verified_parser_client;
+mod verified_source_replay;
 
 const REQUEST: AnalysisRequest = AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 };
 
