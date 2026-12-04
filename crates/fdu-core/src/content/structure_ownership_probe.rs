@@ -64,6 +64,7 @@ struct Inputs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
     provenance: AnalyzerProvenance,
+    claims: BTreeSet<Claim>,
     source: Fingerprint,
     target: Option<(AnalyzerProvenance, u64)>,
     declaration_owner: Option<AnalyzerProvenance>,
@@ -76,6 +77,7 @@ enum Refusal {
     InvalidProducer,
     DuplicateClaim,
     MissingDeclarationOwner,
+    IncompatibleAdmissionLimits,
     ForeignFile,
     ForeignDialect,
     ForeignProducer,
@@ -129,6 +131,12 @@ impl Registry {
         let uses_targets = producer.inputs.contains(&DeclaredInput::TargetDeclarations);
         Stamp {
             provenance: producer.provenance.clone(),
+            claims: producer
+                .claims
+                .iter()
+                .filter(|claim| claim.dialect() == dialect)
+                .copied()
+                .collect(),
             source: inputs.source,
             target: uses_targets.then(|| inputs.target.clone()),
             declaration_owner: uses_targets.then(|| {
@@ -196,11 +204,17 @@ impl Record {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Limits {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdmissionLimits {
     entities: usize,
     relationships: usize,
     observations: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ProjectionLimits {
+    entities: usize,
+    relationships: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,6 +226,7 @@ struct Tally {
 #[derive(Clone, Debug)]
 struct Admitted {
     stamp: Stamp,
+    admission: AdmissionLimits,
     total: Tally,
     retained: Vec<Record>,
 }
@@ -243,7 +258,7 @@ fn admit(
     producer: AnalyzerId,
     inputs: &Inputs,
     receipt: Receipt<impl IntoIterator<Item = Record>>,
-    limits: Limits,
+    limits: AdmissionLimits,
 ) -> Result<Admitted, Refusal> {
     let Scope { file, dialect } = scope;
     let registered = registry.producers.get(&producer).ok_or(Refusal::ForeignProducer)?;
@@ -297,7 +312,7 @@ fn admit(
     }
     let mut retained: Vec<_> = entities.into_values().chain(relationships.into_values()).collect();
     retained.sort_by_key(|record| record.order());
-    Ok(Admitted { stamp: receipt.stamp, total, retained })
+    Ok(Admitted { stamp: receipt.stamp, admission: limits, total, retained })
 }
 
 #[derive(Default)]
@@ -321,7 +336,7 @@ impl Store {
         producer: AnalyzerId,
         inputs: &Inputs,
         receipt: Receipt<impl IntoIterator<Item = Record>>,
-        limits: Limits,
+        limits: AdmissionLimits,
     ) -> Result<(), Refusal> {
         if !registry.producers.contains_key(&producer) {
             return Err(Refusal::ForeignProducer);
@@ -338,9 +353,13 @@ impl Store {
         registry: &Registry,
         scope: Scope,
         inputs: &Inputs,
-        limits: Limits,
-    ) -> Projection {
+        admission: AdmissionLimits,
+        projection: ProjectionLimits,
+    ) -> Result<Projection, Refusal> {
         let Scope { file, dialect } = scope;
+        registry
+            .owner(Claim::Declarations(dialect))
+            .map_err(|_| Refusal::MissingDeclarationOwner)?;
         let mut projected = Projection {
             total: Tally::default(),
             retained: Vec::new(),
@@ -357,6 +376,9 @@ impl Store {
                 projected.counts_exact = false;
                 continue;
             };
+            if admitted.admission != admission {
+                return Err(Refusal::IncompatibleAdmissionLimits);
+            }
             if admitted.stamp != registry.stamp(*id, dialect, inputs) {
                 projected.counts_exact = false;
                 continue;
@@ -365,8 +387,8 @@ impl Store {
             projected.total.relationships += admitted.total.relationships;
             for record in &admitted.retained {
                 let (count, cap) = match record.kind {
-                    Kind::Declaration => (&mut kept.entities, limits.entities),
-                    Kind::Relationship(_) => (&mut kept.relationships, limits.relationships),
+                    Kind::Declaration => (&mut kept.entities, projection.entities),
+                    Kind::Relationship(_) => (&mut kept.relationships, projection.relationships),
                 };
                 if *count < u64::try_from(cap).expect("retention cap fits u64") {
                     projected.retained.push(*record);
@@ -378,7 +400,7 @@ impl Store {
             entities: projected.total.entities - kept.entities,
             relationships: projected.total.relationships - kept.relationships,
         };
-        projected
+        Ok(projected)
     }
 }
 
@@ -387,7 +409,8 @@ const SCOPE: Scope = Scope { file: FILE, dialect: Dialect::TypeScript };
 const DECL: AnalyzerId = AnalyzerId("structure-declarations-v1");
 const IMPORTS: AnalyzerId = AnalyzerId("structure-imports-v1");
 const REFERENCES: AnalyzerId = AnalyzerId("structure-references-v1");
-const LIMITS: Limits = Limits { entities: 1, relationships: 1, observations: 16 };
+const LIMITS: AdmissionLimits = AdmissionLimits { entities: 1, relationships: 1, observations: 16 };
+const PROJECTION: ProjectionLimits = ProjectionLimits { entities: 1, relationships: 1 };
 
 fn provenance(id: AnalyzerId, version: u16) -> AnalyzerProvenance {
     AnalyzerProvenance {
@@ -537,7 +560,9 @@ fn invalid_results_replace_the_old_slot_without_leaking_a_valid_prefix() {
             ),
             Err(expected)
         );
-        let projected = store.project(&registry, SCOPE, &inputs, LIMITS);
+        let projected = store
+            .project(&registry, SCOPE, &inputs, LIMITS, PROJECTION)
+            .expect("supported projection");
         assert_eq!(projected.total, Tally::default());
         assert_eq!(projected.retained, []);
         assert!(!projected.counts_exact);
@@ -554,7 +579,9 @@ fn invalid_results_replace_the_old_slot_without_leaking_a_valid_prefix() {
         )
         .expect("TypeScript result");
     let python = Scope { dialect: Dialect::Python, ..SCOPE };
-    let other = store.project(&registry, python, &inputs, LIMITS);
+    let other = store
+        .project(&registry, python, &inputs, LIMITS, PROJECTION)
+        .expect("supported projection");
     assert_eq!(other.total, Tally::default());
     assert!(!other.counts_exact);
     assert_eq!(
@@ -639,12 +666,21 @@ fn caps_use_source_and_producer_order_under_every_completion_permutation() {
                 let working_bound =
                     registry.producers.len() * (LIMITS.entities + LIMITS.relationships);
                 assert!(pending <= working_bound, "staging remains bounded per registered owner");
-                let partial = store.project(&registry, SCOPE, &inputs, LIMITS);
+                let partial = store
+                    .project(&registry, SCOPE, &inputs, LIMITS, PROJECTION)
+                    .expect("supported projection");
                 assert!(partial.retained.len() <= LIMITS.entities + LIMITS.relationships);
             }
-            assert_eq!(store.project(&registry, SCOPE, &inputs, LIMITS), expected);
-            let none = Limits { entities: 0, relationships: 0, ..LIMITS };
-            let empty = store.project(&registry, SCOPE, &inputs, none);
+            assert_eq!(
+                store
+                    .project(&registry, SCOPE, &inputs, LIMITS, PROJECTION)
+                    .expect("supported projection"),
+                expected
+            );
+            let none = ProjectionLimits { entities: 0, relationships: 0 };
+            let empty = store
+                .project(&registry, SCOPE, &inputs, LIMITS, none)
+                .expect("supported projection");
             assert_eq!(empty.total, expected.total);
             assert_eq!(empty.omitted, expected.total);
             assert_eq!(empty.retained, []);
@@ -672,7 +708,8 @@ fn warm_replay_replaces_one_result_and_protective_refusal_cannot_add_counts() {
                 .expect("install or replay");
         }
     }
-    let before = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let before =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(before.total, Tally { entities: 2, relationships: 3 });
     let replacement = row(DECL, Kind::Declaration, 60, 0, 70);
     store
@@ -685,12 +722,13 @@ fn warm_replay_replaces_one_result_and_protective_refusal_cannot_add_counts() {
             LIMITS,
         )
         .expect("replace with one declaration");
-    let replaced = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let replaced =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(replaced.total, Tally { entities: 1, relationships: 3 });
     assert_eq!(replaced.retained[0], replacement);
     let mut records = completed_records()[0].1.clone();
     records.push(row(DECL, Kind::Declaration, 101, 0, 102));
-    let protective = Limits { observations: 2, ..LIMITS };
+    let protective = AdmissionLimits { observations: 2, ..LIMITS };
     assert_eq!(
         store.install(
             &registry,
@@ -702,7 +740,8 @@ fn warm_replay_replaces_one_result_and_protective_refusal_cannot_add_counts() {
         ),
         Err(Refusal::ProtectiveLimit)
     );
-    let after = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let after =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(after.total, Tally { entities: 0, relationships: 3 });
     assert!(!after.counts_exact);
 }
@@ -730,12 +769,13 @@ fn the_protective_limit_stops_a_lazy_result_with_bounded_identity_tracking() {
             DECL,
             &inputs,
             receipt,
-            Limits { observations: 2, ..LIMITS }
+            AdmissionLimits { observations: 2, ..LIMITS }
         ),
         Err(Refusal::ProtectiveLimit)
     );
     assert_eq!(consumed.get(), 3, "only the bounded prefix and limit witness are consumed");
-    let projected = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let projected =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(projected.retained, []);
     assert_eq!(projected.total, Tally::default());
     assert!(!projected.counts_exact);
@@ -760,7 +800,8 @@ fn relationship_occurrences_keep_discriminators_and_refuse_repetition() {
         ),
         Err(Refusal::DuplicateOccurrence)
     );
-    let refused = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let refused =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(refused.total.relationships, 0);
     assert_eq!(refused.retained, []);
     assert!(!refused.counts_exact);
@@ -776,7 +817,8 @@ fn relationship_occurrences_keep_discriminators_and_refuse_repetition() {
             LIMITS,
         )
         .expect("two distinct occurrences at one anchor");
-    let admitted = store.project(&registry, SCOPE, &inputs, LIMITS);
+    let admitted =
+        store.project(&registry, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(admitted.total.relationships, 2);
     assert_eq!(admitted.retained, [occurrence]);
     assert_eq!(admitted.omitted.relationships, 1);
@@ -801,26 +843,264 @@ fn declared_input_changes_invalidate_only_their_producers_and_consumers() {
     }
     let mut source = original.clone();
     source.source.size += 1;
-    let after_source = store.project(&registry, SCOPE, &source, LIMITS);
+    let after_source =
+        store.project(&registry, SCOPE, &source, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(after_source.total, Tally::default());
     assert!(!after_source.counts_exact);
     let mut configuration = original.clone();
     configuration.configuration = OptionsFingerprint(2);
-    let after_configuration = store.project(&registry, SCOPE, &configuration, LIMITS);
+    let after_configuration = store
+        .project(&registry, SCOPE, &configuration, LIMITS, PROJECTION)
+        .expect("supported projection");
     assert_eq!(after_configuration.total, Tally { entities: 2, relationships: 1 });
     assert!(!after_configuration.counts_exact);
     let mut target = original.clone();
     target.target.1 = 2;
-    let after_target = store.project(&registry, SCOPE, &target, LIMITS);
+    let after_target =
+        store.project(&registry, SCOPE, &target, LIMITS, PROJECTION).expect("supported projection");
     assert_eq!(after_target.total, Tally { entities: 2, relationships: 0 });
     assert!(!after_target.counts_exact);
     let mut changed = producers();
     changed[0].provenance = provenance(DECL, 2);
     let changed_registry =
         Registry::new(&[Dialect::TypeScript], changed).expect("new declaration owner version");
-    let after_owner = store.project(&changed_registry, SCOPE, &original, LIMITS);
+    let after_owner = store
+        .project(&changed_registry, SCOPE, &original, LIMITS, PROJECTION)
+        .expect("supported projection");
     assert_eq!(after_owner.total, Tally::default());
     assert!(!after_owner.counts_exact);
+}
+
+#[test]
+fn changed_relationship_claims_miss_cached_counts_and_capped_payload() {
+    let registered: Vec<_> = producers().into_iter().take(2).collect();
+    let original =
+        Registry::new(&[Dialect::TypeScript], registered.clone()).expect("original claims");
+    let inputs = inputs();
+    let mut store = Store::default();
+    for (id, records) in completed_records().into_iter().take(2) {
+        store
+            .install(&original, SCOPE, id, &inputs, result(&original, id, &inputs, records), LIMITS)
+            .expect("original result");
+    }
+    let before =
+        store.project(&original, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
+    assert_eq!(before.total, Tally { entities: 2, relationships: 2 });
+    assert_eq!(before.omitted, Tally { entities: 1, relationships: 1 });
+    assert!(before.counts_exact);
+    let mut registered = registered;
+    registered[1].claims =
+        BTreeSet::from([Claim::Relationships(Dialect::TypeScript, Relationship::References)]);
+    let changed = Registry::new(&[Dialect::TypeScript], registered).expect("changed claims");
+    assert_eq!(original.producers[&IMPORTS].provenance, changed.producers[&IMPORTS].provenance);
+    assert_eq!(original.producers[&IMPORTS].inputs, changed.producers[&IMPORTS].inputs);
+    let missed =
+        store.project(&changed, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
+    assert_eq!(missed.total, Tally { entities: 2, relationships: 0 });
+    assert_eq!(missed.retained, [row(DECL, Kind::Declaration, 1, 0, 100)]);
+    assert!(!missed.counts_exact);
+    assert_eq!(
+        store.project(&original, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection"),
+        before
+    );
+    let fresh = row(IMPORTS, Kind::Relationship(Relationship::References), 8, 0, 9);
+    store
+        .install(
+            &changed,
+            SCOPE,
+            IMPORTS,
+            &inputs,
+            result(&changed, IMPORTS, &inputs, vec![fresh]),
+            LIMITS,
+        )
+        .expect("re-extracted current claim");
+    let restored =
+        store.project(&changed, SCOPE, &inputs, LIMITS, PROJECTION).expect("supported projection");
+    assert_eq!(restored.total, Tally { entities: 2, relationships: 1 });
+    assert_eq!(restored.retained, [row(DECL, Kind::Declaration, 1, 0, 100), fresh]);
+    assert!(restored.counts_exact);
+}
+
+#[test]
+fn changed_claims_in_another_dialect_preserve_qualified_results() {
+    let original = registry();
+    let inputs = inputs();
+    let mut store = Store::default();
+    for (id, records) in completed_records() {
+        store
+            .install(&original, SCOPE, id, &inputs, result(&original, id, &inputs, records), LIMITS)
+            .expect("original result");
+    }
+    let before = store
+        .project(&original, SCOPE, &inputs, LIMITS, PROJECTION)
+        .expect("supported original dialect");
+    let mut registered = producers();
+    registered[0].claims.remove(&Claim::Declarations(Dialect::Python));
+    registered.push(Producer {
+        provenance: provenance(AnalyzerId("python-declarations-v1"), 1),
+        claims: BTreeSet::from([Claim::Declarations(Dialect::Python)]),
+        inputs: BTreeSet::new(),
+    });
+    let changed = Registry::new(&[Dialect::Python, Dialect::TypeScript], registered)
+        .expect("new owner for Python");
+    assert_eq!(
+        original.stamp(DECL, Dialect::TypeScript, &inputs),
+        changed.stamp(DECL, Dialect::TypeScript, &inputs)
+    );
+    assert_eq!(
+        store
+            .project(&changed, SCOPE, &inputs, LIMITS, PROJECTION)
+            .expect("unchanged qualified dialect"),
+        before
+    );
+}
+
+#[test]
+fn an_absent_dialect_or_empty_registry_is_unavailable() {
+    let inputs = inputs();
+    let mut registered = producers();
+    registered[0].claims.remove(&Claim::Declarations(Dialect::Python));
+    let absent = Registry::new(&[Dialect::TypeScript], registered).expect("TypeScript registry");
+    let empty = Registry::new(&[], Vec::new()).expect("no supported dialects");
+    for (registry, scope) in [(absent, Scope { dialect: Dialect::Python, ..SCOPE }), (empty, SCOPE)]
+    {
+        assert_eq!(
+            Store::default().project(&registry, scope, &inputs, LIMITS, PROJECTION),
+            Err(Refusal::MissingDeclarationOwner)
+        );
+    }
+    let registry = registry();
+    let mut store = Store::default();
+    for id in registry.producers.keys() {
+        store
+            .install(
+                &registry,
+                SCOPE,
+                *id,
+                &inputs,
+                result(&registry, *id, &inputs, Vec::new()),
+                LIMITS,
+            )
+            .expect("observed empty result");
+    }
+    let measured = store
+        .project(&registry, SCOPE, &inputs, LIMITS, PROJECTION)
+        .expect("supported empty dialect");
+    assert_eq!(measured.total, Tally::default());
+    assert_eq!(measured.retained, []);
+    assert!(measured.counts_exact);
+}
+
+#[test]
+fn changed_admission_caps_require_reextraction_before_a_larger_projection() {
+    let declaration = producers().into_iter().next().expect("declaration producer");
+    let registry = Registry::new(&[Dialect::TypeScript], vec![declaration]).expect("one owner");
+    let inputs = inputs();
+    let records = completed_records()[0].1.clone();
+    let mut warm = Store::default();
+    warm.install(
+        &registry,
+        SCOPE,
+        DECL,
+        &inputs,
+        result(&registry, DECL, &inputs, records.clone()),
+        LIMITS,
+    )
+    .expect("admission cap one");
+    let expanded = AdmissionLimits { entities: 2, ..LIMITS };
+    let wider = ProjectionLimits { entities: 2, ..PROJECTION };
+    assert_eq!(
+        warm.project(&registry, SCOPE, &inputs, expanded, wider),
+        Err(Refusal::IncompatibleAdmissionLimits)
+    );
+    let same_admission = warm
+        .project(&registry, SCOPE, &inputs, LIMITS, wider)
+        .expect("a projection does not change admission identity");
+    assert_eq!(same_admission.total.entities, 2);
+    assert_eq!(same_admission.retained.len(), 1);
+    assert_eq!(same_admission.omitted.entities, 1);
+    let mut cold = Store::default();
+    cold.install(
+        &registry,
+        SCOPE,
+        DECL,
+        &inputs,
+        result(&registry, DECL, &inputs, records.clone()),
+        expanded,
+    )
+    .expect("cold cap two");
+    let expected = cold
+        .project(&registry, SCOPE, &inputs, expanded, wider)
+        .expect("qualified expanded result");
+    assert_eq!(expected.total.entities, 2);
+    assert_eq!(expected.retained.len(), 2);
+    assert_eq!(expected.omitted.entities, 0);
+    warm.install(
+        &registry,
+        SCOPE,
+        DECL,
+        &inputs,
+        result(&registry, DECL, &inputs, records),
+        expanded,
+    )
+    .expect("re-extracted expanded result");
+    assert_eq!(
+        warm.project(&registry, SCOPE, &inputs, expanded, wider).expect("warm expanded result"),
+        expected
+    );
+    let hidden = warm
+        .project(
+            &registry,
+            SCOPE,
+            &inputs,
+            expanded,
+            ProjectionLimits { entities: 0, relationships: 0 },
+        )
+        .expect("display cap zero");
+    assert_eq!(hidden.total, expected.total);
+    assert_eq!(hidden.omitted, expected.total);
+    assert_eq!(hidden.retained, []);
+    assert!(hidden.counts_exact);
+}
+
+#[test]
+fn changed_protective_limits_require_a_current_admission_result() {
+    let declaration = producers().into_iter().next().expect("declaration producer");
+    let registry = Registry::new(&[Dialect::TypeScript], vec![declaration]).expect("one owner");
+    let inputs = inputs();
+    let records = completed_records()[0].1.clone();
+    let mut store = Store::default();
+    store
+        .install(
+            &registry,
+            SCOPE,
+            DECL,
+            &inputs,
+            result(&registry, DECL, &inputs, records.clone()),
+            LIMITS,
+        )
+        .expect("complete old admission");
+    let protective = AdmissionLimits { observations: 1, ..LIMITS };
+    assert_eq!(
+        store.project(&registry, SCOPE, &inputs, protective, PROJECTION),
+        Err(Refusal::IncompatibleAdmissionLimits)
+    );
+    assert_eq!(
+        store.install(
+            &registry,
+            SCOPE,
+            DECL,
+            &inputs,
+            result(&registry, DECL, &inputs, records),
+            protective
+        ),
+        Err(Refusal::ProtectiveLimit)
+    );
+    let incomplete = store
+        .project(&registry, SCOPE, &inputs, protective, PROJECTION)
+        .expect("the owner outcome is recorded");
+    assert_eq!(incomplete.total, Tally::default());
+    assert!(!incomplete.counts_exact);
 }
 
 #[test]

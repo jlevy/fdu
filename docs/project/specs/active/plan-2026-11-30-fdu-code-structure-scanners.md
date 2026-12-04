@@ -2173,6 +2173,9 @@ The
 It checks registration before a source callback, stages each result for whole-producer
 admission, and keeps payloads by canonical producer and source order.
 The result slots include file, dialect and producer identity.
+Warm admission also checks the producer’s claims for that dialect and the core’s
+admission limits. Display caps belong to a separate projection.
+A dialect without a declaration owner returns an unavailable outcome.
 Its fixtures cover duplicate occurrences, reordered completion, capped detail, warm
 replacement and declared-input changes.
 A protective observation limit refuses the producer result and leaves dependent counts
