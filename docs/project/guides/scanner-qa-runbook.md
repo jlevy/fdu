@@ -227,6 +227,24 @@ enclosing function syntax node.
 The comparison to the previous FDU receipt covers names.
 Use the remaining facts to qualify the next scanner projection.
 
+### Rust Dependency Targets
+
+Run the fixture through Cargo’s compiler and metadata projection before testing the FDU
+linker. The fixture uses an explicit library name and source path, a package name with a
+hyphen, a local dependency alias, and a workspace alias.
+A decoy package shares the provider’s package name.
+The oracle compares the dependency names and original library paths that Cargo makes
+available to the importing crate.
+
+```shell
+python3 -I -B explorations/code-structure/test_rust_crate_link_oracle.py
+```
+
+The fixture has no registry dependencies.
+It establishes Cargo’s targets for these cases.
+FDU’s linker needs its own comparison against those targets, including refusal when the
+inventory or configuration is incomplete.
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the

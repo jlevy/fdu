@@ -614,7 +614,7 @@ fingerprinted like any record:
 | --- | --- | --- |
 | Python | `pyproject.toml` | Source roots: setuptools `package-dir` and `packages.find.where`, maturin `python-source`, Hatch’s wheel `packages`, and Poetry’s `packages` |
 | TypeScript, JavaScript | `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `package.json` | `compilerOptions.baseUrl`, `compilerOptions.paths`, `extends`, workspace package `name` |
-| Rust | `Cargo.toml` | `[package] name`, `[lib] path`, `[[bin]] path` |
+| Rust | `Cargo.toml` | Package identity, workspace membership, library name and source path, binary paths, and bounded dependency keys described below |
 | Lean | `lakefile.toml`, `lakefile.lean` | Each library’s `srcDir` and `roots` from `lakefile.toml`; from `lakefile.lean`, only the package root |
 
 Each extractor reads only the named keys, under a bound, for its registered file names
@@ -650,11 +650,41 @@ Resolution, per language:
   no matching file, is `unresolved`.
 - **TypeScript and JavaScript:** relative specifiers with the standard extension and
   index rules, then `paths` and `baseUrl`; a bare specifier neither maps is `external`.
-- **Rust:** `mod name;` to `name.rs` or `name/mod.rs`; `use crate::…` against the module
-  tree those files form from the crate root (`[lib] path`, or else `src/lib.rs` or
-  `src/main.rs`); a `use` of a crate whose `[package] name` is in the tree resolves to
-  that crate’s root, and other crates are `external`.
+- **Rust:** resolve `mod name;` to `name.rs` or `name/mod.rs`. Resolve `use crate::…`
+  against the module tree of the source’s library or binary target.
+  Resolve a source-visible dependency name through the importing package’s own
+  dependency map.
 - **Lean:** module names to files under the source directories, `.lean` by default.
+
+**Rust dependency names.** A Cargo package name identifies a package.
+Rust source names the library target, unless the importing manifest renames that
+dependency. An ordinary dependency uses `[lib] name` when present, or the package name
+with hyphens converted to underscores.
+A renamed dependency uses its manifest key with the same normalization.
+Open the library target at `[lib] path` or the admitted `src/lib.rs`. A binary entry
+point establishes its own local `crate::` tree.
+
+The first supported map covers unconditional `[dependencies]` entries with a local
+`path`, including an explicit `package` rename.
+It also covers `workspace = true` when the importing package has a verified workspace
+and the corresponding `[workspace.dependencies]` entry supplies an admitted local path.
+Resolve an inherited path relative to the workspace manifest.
+Check the target package identity and library root against admitted records.
+For example, `ui-kit = { package = "design-system", path = "../design" }` makes
+`use ui_kit::…` depend on the library of `design-system` in `../design`. Other packages
+of the same name in the scan cannot satisfy that lookup.
+
+Retain the keys needed to establish these facts.
+They include `[package] name`, `workspace` and `autolib`, `[lib] name` and `path`, the
+supported `[[bin]]` paths, workspace membership and dependency keys, and each
+dependency’s `package`, `path`, `workspace` and `optional` fields.
+Scope the map to the importing target.
+If inherited settings, conditional dependencies, source overrides, or lexical bindings
+can change the target and the available evidence cannot settle them, report
+`incomplete_input`. Classify a dependency as `external` only when its origin and the
+complete supported lookup establish that it lies outside the inventory.
+Cargo and build scripts are unnecessary for the product lookup.
+Use Cargo’s native metadata to check the fixture targets.
 
 These rules apply only with complete evidence for the relevant search inside the
 requested root and scope.
@@ -1516,6 +1546,12 @@ The multi-file projects exercise what one file cannot: cross-file imports (with
 `tsconfig.json` paths through an `extends` chain, Python relative imports and a stub
 with no source, the Rust `mod` tree, and Lake modules from both lakefile forms), and
 `extends`, `implements`, and `uses_type` edges that cross files.
+The Rust fixture gives a library a name and a source path distinct from its package
+defaults. Import it by its library name, by a local alias and by an inherited workspace
+alias in separate fixture cases.
+Use Cargo metadata to check the source-visible names and target paths.
+Include an unreferenced package with the same display name and a case with unavailable
+workspace configuration to check target isolation and refusal.
 Every source file is valid in its language, written for this fixture rather than copied
 from a third party, and says in a header comment what it exercises.
 The multi-file fixtures also include bindings that emit no entity, payload and identity
@@ -1611,6 +1647,7 @@ be true of any healthy codebase, without a golden that every source edit would c
 
 - Every `.rs` file under a crate’s `src/` is reached from `lib.rs` or `main.rs` through
   resolved `mod` edges.
+- The `fdu_core` dependency of the CLI resolves to the `fdu-core` package’s library.
 - Every relative import in `scripts/` and `packages/cli-animate/src/`, and every `fdu.`
   import in the Python package, resolves to a file in the tree; `from . import _native`
   resolves to its stub, `_native.pyi`.
