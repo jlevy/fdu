@@ -157,9 +157,14 @@ impl RetainedPythonReportJoin {
     }
 
     pub(crate) fn verify_file_key(&self, path: &Path) -> io::Result<String> {
-        let key = self.capture.graph_file_key(0, path);
+        let no_row = || io::Error::other(format!("no captured report row for {path:?}"));
+        let index = self.index();
+        let id = index.lookup(path).ok_or_else(&no_row)?;
+        // Use the index's spelling, including native separators, as the report does.
+        let captured_path = index.path_of(id).ok_or_else(&no_row)?;
+        let key = self.capture.graph_file_key(0, &captured_path);
         if self.pending.get(&key) != Some(&0) {
-            return Err(io::Error::other(format!("no captured report row for {path:?}")));
+            return Err(no_row());
         }
         Ok(key)
     }

@@ -219,6 +219,19 @@ mod tests {
     }
 
     #[test]
+    fn joins_source_keys_through_the_index_entry_path() {
+        let (_fixture, report) = fixture();
+        let authored = Path::new("src/pkg/__init__.py");
+        let native = ["src", "pkg", "__init__.py"].iter().collect::<std::path::PathBuf>();
+        assert_eq!(
+            report.verify_file_key(authored).expect("source path spelling"),
+            report.verify_file_key(&native).expect("native path spelling")
+        );
+        assert!(report.verify_file_key(Path::new("src/pkg")).is_err());
+        assert!(report.verify_file_key(Path::new("src/missing.py")).is_err());
+    }
+
+    #[test]
     fn checks_canonical_importer_selection_without_discarding_source_keys() {
         let (_fixture, report) = fixture();
         let root = Path::new("src");
