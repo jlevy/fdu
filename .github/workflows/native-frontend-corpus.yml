@@ -11,6 +11,7 @@ on:
       - explorations/code-structure/*compare_javascript_esm_declaration_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
+      - explorations/code-structure/*compare_javascript_commonjs_exports.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
@@ -299,7 +300,7 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
           }' "$stdlib_links"
-      - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
+      - name: Compare CommonJS calls, bindings, relative targets, and export writes on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -351,6 +352,20 @@ jobs:
             exclusions:{builtin:39, outside_inventory:14, bare_specifier:99, request_expression:3},
             via:{implicit_extension:633, directory_index:20, exact:11}
           }' "$targets"
+          export OXC_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/oxc-parser"
+          node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+          exports="$work/results/javascript-eslint-commonjs-exports.json"
+          node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$work/eslint-originals/lib" "$source_pin" "$exports"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithAssignments:391, zeroAssignmentFiles:1,
+            assignments:394, wrapperDeclarations:0, objectMembers:799,
+            forms:{module_replacement:386, named_export_property:8},
+            outcomes:{object_literal:342, opaque_value:32, linked:20},
+            memberKinds:{shorthand:152, method:328, property:319},
+            memberOutcomes:{linked:155, opaque_value:316},
+            targetKinds:{variable:43, function:99, class:33}, failures:{}
+          }' "$exports"
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
