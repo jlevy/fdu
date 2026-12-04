@@ -5,7 +5,8 @@ only checks source identities and handwritten name spans, and reports that limit
 The selected native tier installs nothing, writes no compiler outputs, and never loads
 Mathlib imports or elaborates the input fixtures. The optional corpus tier builds an
 ignored FDU unit test and compares import spans and written modifiers in whole upstream
-Init/Data files.
+Init/Data files. A separate body cohort compares direct declaration syntax with the
+compiler's packaged .ilean selection ranges.
 """
 
 from __future__ import annotations
@@ -27,6 +28,15 @@ CORPUS = "Init/Data"
 CORPUS_DIGEST = "0a75490967dc57227a9b5e156c0b4f06a0702229ad4684a5cefb252eb62b74e1"
 CORPUS_IMPORTS = 2_782
 IMPORT_FLAGS = ("public", "meta", "all")
+BODY_KINDS = {"def": "definition", "theorem": "theorem"}
+BODY_SYNTAX_KINDS = frozenset(COMMAND + kind for kind in BODY_KINDS.values())
+BODY_UNMEASURED = [
+    "commands other than direct def and theorem declarations",
+    "declarations within command wrappers, mutual groups, or terms",
+    "generated or elaborator-created declarations",
+    "body and signature spans, attributes, documentation, and relationships",
+    "non-Init distributions, including Mathlib",
+]
 SCANNER_TEST = (
     "content::content_code_metrics::lean_declarations::lean_header_replay::lean_large_header_corpus"
 )
@@ -235,6 +245,234 @@ def verify_release_sources(lean: Path, cases: list) -> None:
         )
         print(
             f"{filename}: matched {len(actual)} native name spans on {len(source)} complete bytes"
+        )
+
+
+def body_syntax(result: dict, source: bytes) -> list[dict]:
+    """Project direct declarations and written namespace commands from parsed syntax."""
+    commands = result["commands"]
+    require(
+        result["mode"] == "module"
+        and result["bytes"] == len(source)
+        and bool(commands)
+        and commands[-1].get("kind") == COMMAND + "eoi"
+        and span(commands[-1]) == [len(source), len(source)],
+        "Incomplete Lean body input",
+    )
+    scopes = []
+    declarations = []
+    for command in commands:
+        kind = command.get("kind", "").removeprefix(COMMAND)
+        if kind in {"namespace", "section", "end"}:
+            # The label is the last grammar child, after any section modifiers.
+            names = [
+                node for node in descendants(command["children"][-1]) if node["type"] == "ident"
+            ]
+            require(len(names) <= 1, "Ambiguous written Lean scope")
+            label = only_ident(names[0], source)[0] if names else None
+            if kind == "end":
+                require(
+                    bool(scopes) and scopes[-1][1] == label,
+                    "Lean scope end does not match its opener",
+                )
+                scopes.pop()
+            else:
+                require(
+                    kind != "namespace" or label is not None,
+                    "Lean namespace lacks its written name",
+                )
+                scopes.append((kind, label))
+        elif kind == "declaration":
+            authored = [
+                node for node in command["children"] if node.get("kind") in BODY_SYNTAX_KINDS
+            ]
+            if not authored:
+                continue
+            require(len(authored) == 1, "Ambiguous direct Lean declaration")
+            declaration = authored[0]
+            names = [
+                node for node in declaration["children"] if node.get("kind") == COMMAND + "declId"
+            ]
+            require(
+                len(names) == 1 and bool(names[0]["children"]),
+                "Lean declaration lacks its written name",
+            )
+            name, selection = only_ident(names[0]["children"][0], source)
+            namespace = [label for scope_kind, label in scopes if scope_kind == "namespace"]
+            declarations.append(
+                {
+                    "kind": declaration["kind"].removeprefix(COMMAND),
+                    "name": name,
+                    "name_span": selection,
+                    "compiler_name": ".".join([*namespace, name]),
+                    "written_namespace": namespace,
+                }
+            )
+    return declarations
+
+
+def ilean_declarations(payload: dict, source: bytes, module: str) -> tuple[list[dict], int]:
+    """Convert compiler selection ranges from UTF-16 columns to original byte offsets."""
+    require(
+        payload["version"] == 5 and payload["module"] == module,
+        "Wrong Lean compiler metadata identity",
+    )
+    lines = source.split(b"\n")
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+
+    def offset(line: int, column: int) -> int:
+        require(0 <= line < len(lines) and column >= 0, "Invalid .ilean position")
+        encoded = lines[line].decode("utf-8").encode("utf-16-le")
+        require(2 * column <= len(encoded), "Invalid .ilean UTF-16 column")
+        return starts[line] + len(encoded[: 2 * column].decode("utf-16-le").encode("utf-8"))
+
+    declarations = []
+    for name, positions in payload["decls"].items():
+        require(len(positions) == 8, "Invalid .ilean declaration range")
+        first_line, first_column, last_line, last_column = positions[4:]
+        start = offset(first_line, first_column)
+        end = offset(last_line, last_column)
+        prefix = source[starts[first_line] : start]
+        # This cohort writes direct command keywords on the name's line.
+        # The .ilean compiler record supplies the selection, and the original
+        # byte prefix supplies the written keyword.
+        keyword = re.search(rb"\b(def|theorem)[ \t]+$", prefix)
+        if keyword is None or not prefix or prefix[:1].isspace():
+            continue
+        require(first_line == last_line and start < end, "Lean name selection is not a token")
+        require(
+            offset(*positions[:2]) <= start < end <= offset(*positions[2:4]),
+            "Lean selection lies outside its declaration",
+        )
+        declarations.append(
+            {
+                "kind": BODY_KINDS[keyword[1].decode("ascii")],
+                "name": source[start:end].decode("utf-8"),
+                "name_span": [start, end],
+                "compiler_name": name,
+            }
+        )
+    declarations.sort(key=lambda row: row["name_span"])
+    require(
+        len({tuple(row["name_span"]) for row in declarations}) == len(declarations),
+        "Duplicate .ilean name span",
+    )
+    return declarations, len(payload["decls"]) - len(declarations)
+
+
+def verify_ilean_projection() -> None:
+    # An astral character before a non-ASCII identifier distinguishes bytes,
+    # code points and UTF-16 code units. The axiom is outside the body cohort.
+    name = "\N{GREEK SMALL LETTER GAMMA}"
+    raw = f"/- 🦀 -/ def {name} := 1\naxiom Outside : Nat\n".encode()
+    payload = {
+        "version": 5,
+        "module": "Control",
+        "decls": {name: [0, 9, 0, 19, 0, 13, 0, 14], "Outside": [1, 0, 1, 19, 1, 6, 1, 13]},
+    }
+    expected = [{"kind": "definition", "name": name, "name_span": [15, 17], "compiler_name": name}]
+    require(ilean_declarations(payload, raw, "Control") == (expected, 1), "Wrong .ilean control")
+    payload["decls"][name][5] = 4
+    try:
+        ilean_declarations(payload, raw, "Control")
+    except UnicodeDecodeError:
+        return
+    raise ValueError("Accepted .ilean selection inside an astral character")
+
+
+def verify_body_corpus(
+    source_root: Path, ilean_root: Path, report: Path, lean: Path | None
+) -> None:
+    verify_ilean_projection()
+    manifest = json.loads(FIXTURE.with_name("body-corpus.json").read_text(encoding="utf-8"))
+    require(
+        manifest["schema"] == 1
+        and manifest["lean_version"] == "4.36.0"
+        and manifest["lean_commit"] == "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"
+        and manifest["supported_kinds"] == list(BODY_KINDS.values()),
+        "Lean body corpus pin changed",
+    )
+    cases = manifest["files"]
+    paths = [case["file"] for case in cases]
+    require(len(paths) == 4 and paths == sorted(set(paths)), "Lean body corpus inventory changed")
+    results = []
+    comparisons = Counter()
+    for case in cases:
+        name = case["file"]
+        raw = (source_root / name).read_bytes()
+        require(
+            len(raw) == case["bytes"] and hashlib.sha256(raw).hexdigest() == case["sha256"],
+            f"Lean body source changed: {name}",
+        )
+        module_path = Path(name).with_suffix("")
+        module = ".".join(module_path.parts)
+        compiled = (ilean_root / module_path.with_suffix(".ilean")).read_bytes()
+        expected, outside = ilean_declarations(json.loads(compiled), raw, module)
+        by_kind = Counter(row["kind"] for row in expected)
+        require(by_kind == case["compiler_by_kind"], f"Lean body denominator changed: {name}")
+        kind, witness_name, symbol, written_scope = case["witness"]
+        require(
+            any(
+                (row["kind"], row["name"], row["compiler_name"]) == (kind, witness_name, symbol)
+                for row in expected
+            ),
+            f"Missing compiled Lean body witness: {name}",
+        )
+        comparisons.update(by_kind)
+        current = {
+            "file": name,
+            "bytes": len(raw),
+            "source_sha256": case["sha256"],
+            "ilean_sha256": hashlib.sha256(compiled).hexdigest(),
+            "compiler_by_kind": dict(by_kind),
+            "compiler_outside_projection": outside,
+            "compiler_declarations": expected,
+            "status": "metadata_checked",
+        }
+        if lean is not None:
+            try:
+                observed = body_syntax(native(lean, "module", name, raw), raw)
+            except (ValueError, subprocess.TimeoutExpired) as error:
+                current.update(status="native_refused", diagnostic=str(error))
+            else:
+                comparable = [
+                    {key: value for key, value in row.items() if key != "written_namespace"}
+                    for row in observed
+                ]
+                has_scope = any(
+                    row["compiler_name"] == symbol and row["written_namespace"] == written_scope
+                    for row in observed
+                )
+                current.update(
+                    status="exact" if comparable == expected and has_scope else "mismatch",
+                    syntax_declarations=observed,
+                )
+        results.append(current)
+    require(
+        set(comparisons) == set(BODY_KINDS.values()), "Lean body corpus has an empty supported kind"
+    )
+    summary = {
+        "schema": 1,
+        "lean_version": manifest["lean_version"],
+        "lean_commit": manifest["lean_commit"],
+        "files": len(results),
+        "bytes": sum(row["bytes"] for row in results),
+        "compiler_by_kind": dict(comparisons),
+        "syntax_status": dict(Counter(row["status"] for row in results)),
+        "unmeasured": BODY_UNMEASURED,
+    }
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps({"summary": summary, "files": results}, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(summary, sort_keys=True), flush=True)
+    if lean is not None:
+        differing_files = [row["file"] for row in results if row["status"] != "exact"]
+        require(
+            not differing_files,
+            f"Native Lean body declaration comparison differs: {differing_files}",
         )
 
 
@@ -482,6 +720,13 @@ def main() -> None:
     mode.add_argument(
         "--check-fixtures", action="store_true", help="Source preflight only; no Lean"
     )
+    mode.add_argument(
+        "--check-body-ilean",
+        nargs=3,
+        type=Path,
+        metavar=("SOURCE_ROOT", "ILEAN_ROOT", "REPORT"),
+        help="Read pinned source and compiler metadata without running Lean",
+    )
     parser.add_argument(
         "--print-keywords", action="store_true", help="Print native ASCII word tokens"
     )
@@ -493,7 +738,15 @@ def main() -> None:
     parser.add_argument(
         "--require-exact-headers", action="store_true", help="Fail on any inexact corpus header"
     )
+    parser.add_argument(
+        "--body-corpus-report", type=Path, help="Compare the pinned whole-file body corpus"
+    )
     args = parser.parse_args()
+    if args.body_corpus_report is not None and args.lean is None:
+        parser.error("--body-corpus-report requires --lean")
+    if args.check_body_ilean is not None:
+        verify_body_corpus(*args.check_body_ilean, lean=None)
+        return
     verify_header_comparison()
     if args.corpus_work_dir is not None and args.lean is None:
         parser.error("--corpus-work-dir requires --lean")
@@ -637,6 +890,11 @@ def main() -> None:
     require(len(release_cases) == 2, "Expected two full Lean release sources")
     verify_release_sources(lean, release_cases)
     print("Native scope: two FDU fixtures, one Mathlib header and two complete Lean release files")
+    if args.body_corpus_report is not None:
+        source_root = release_source_root(lean)
+        verify_body_corpus(
+            source_root, source_root.parent.parent / "lib" / "lean", args.body_corpus_report, lean
+        )
     if args.corpus_work_dir is not None:
         verify_header_corpus(
             lean,

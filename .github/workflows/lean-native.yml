@@ -40,7 +40,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   native:
-    name: Lean 4.36.0 fixture and header syntax
+    name: Lean 4.36.0 fixture, header, and declaration syntax
     needs: supply-chain
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -72,7 +72,8 @@ jobs:
           rm -- "$archive"
           python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
             --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
-            --corpus-work-dir "$RUNNER_TEMP/fdu-lean-corpus" --require-exact-headers
+            --corpus-work-dir "$RUNNER_TEMP/fdu-lean-corpus" --require-exact-headers \
+            --body-corpus-report "$RUNNER_TEMP/fdu-lean-corpus/lean-body-corpus-report.json"
       - name: Preserve the whole-file comparison
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -81,4 +82,11 @@ jobs:
           path: |
             ${{ runner.temp }}/fdu-lean-corpus/lean-corpus-report.json
             ${{ runner.temp }}/fdu-lean-corpus/lean-corpus-scanner.tsv
+          if-no-files-found: ignore
+      - name: Preserve the direct declaration comparison
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lean-body-corpus
+          path: ${{ runner.temp }}/fdu-lean-corpus/lean-body-corpus-report.json
           if-no-files-found: ignore
