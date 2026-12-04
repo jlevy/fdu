@@ -57,6 +57,57 @@ def native_syntax_records(source, filename, projection):
 
     records = []
 
+    def written_identifier(begin, finish, normalized):
+        text = source[begin:finish].decode("utf-8")
+        length = 0
+        for character in text:
+            if not ("a" + character).isidentifier():
+                break
+            length += 1
+        name = text[:length]
+        if not name.isidentifier() or unicodedata.normalize("NFKC", name) != normalized:
+            raise ValueError("CPython identifier disagrees with the source")
+        return name, [begin, begin + len(name.encode("utf-8"))]
+
+    def type_parameters(node, owner_kind):
+        for index, parameter in enumerate(node.type_params):
+            # Variadic AST ranges start at * or **. Tokenize locates the name;
+            # identifier grammar recovers combining characters that tokenize splits.
+            begin, finish = start(parameter), end(parameter)
+            raw = source[begin:finish]
+            lines = raw.splitlines(keepends=True)
+            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", newline=None) as text:
+                token = next(
+                    t for t in tokenize.generate_tokens(text.readline) if t.type == tokenize.NAME
+                )
+            line, column = token.start
+            name_start = (
+                begin
+                + sum(map(len, lines[: line - 1]))
+                + len(lines[line - 1].decode("utf-8")[:column].encode("utf-8"))
+            )
+            name, name_span = written_identifier(name_start, finish, parameter.name)
+            kind = {
+                ast.TypeVar: "type_var",
+                ast.TypeVarTuple: "type_var_tuple",
+                ast.ParamSpec: "param_spec",
+            }[type(parameter)]
+            bound = parameter.bound if isinstance(parameter, ast.TypeVar) else None
+            constraints = bound if isinstance(bound, ast.Tuple) else None
+            records.append(
+                [
+                    owner_kind,
+                    start(node),
+                    index,
+                    kind,
+                    name,
+                    name_span,
+                    None if constraints is not None else optional_span(bound),
+                    optional_span(constraints),
+                    [] if constraints is None else [span(element) for element in constraints.elts],
+                ]
+            )
+
     def signature(node, owner):
         arguments = node.args
 
@@ -64,20 +115,11 @@ def native_syntax_records(source, filename, projection):
             begin = start(argument)
             # CPython places ast.arg at the identifier. Its name is NFKC normalized,
             # so use Python's identifier grammar to recover the raw token's end.
-            source_text = source[begin : end(argument)].decode("utf-8")
-            length = 0
-            for character in source_text:
-                if not ("a" + character).isidentifier():
-                    break
-                length += 1
-            name = source_text[:length]
-            if not name.isidentifier() or unicodedata.normalize("NFKC", name) != argument.arg:
-                raise ValueError("CPython parameter identifier disagrees with the source")
-            finish = begin + len(name.encode("utf-8"))
+            name, name_span = written_identifier(begin, end(argument), argument.arg)
             return [
                 kind,
                 name,
-                [begin, finish],
+                name_span,
                 optional_span(argument.annotation),
                 optional_span(default),
             ]
@@ -125,6 +167,16 @@ def native_syntax_records(source, filename, projection):
                         records.append(["field", written, begin, finish, owner, False])
 
     def walk(node, parent=None):
+        if projection == "type-parameters" and isinstance(
+            node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.TypeAlias)
+        ):
+            owner_kind = {
+                ast.ClassDef: "class",
+                ast.FunctionDef: "function",
+                ast.AsyncFunctionDef: "async_function",
+                ast.TypeAlias: "type_alias",
+            }[type(node)]
+            type_parameters(node, owner_kind)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             parent = start(node)
             if projection == "attributes":
@@ -167,7 +219,9 @@ def native_syntax_records(source, filename, projection):
             walk(child, parent)
 
     walk(tree)
-    anchor = {"imports": 4, "attributes": 2, "members": 2, "signatures": 0}[projection]
+    anchor = {"imports": 4, "attributes": 2, "members": 2, "signatures": 0, "type-parameters": 1}[
+        projection
+    ]
     records.sort(key=lambda row: row[anchor])
     return records, None, len(records)
 
@@ -188,9 +242,14 @@ def compare(binary, source, expected, error, projection):
         }
     result.check_returncode()
     observed = json.loads(result.stdout)
-    width = {"attributes": 6, "members": 6, "imports": 7, "declarations": 8, "signatures": 3}[
-        projection
-    ]
+    width = {
+        "attributes": 6,
+        "members": 6,
+        "imports": 7,
+        "declarations": 8,
+        "signatures": 3,
+        "type-parameters": 9,
+    }[projection]
     if not isinstance(observed, list) or any(
         not isinstance(row, list) or len(row) != width for row in observed
     ):
@@ -207,6 +266,8 @@ def compare(binary, source, expected, error, projection):
             return row[0], row[1], row[2]
         if projection == "signatures":
             return row[0]
+        if projection == "type-parameters":
+            return row[1], row[2]
         return identity(row)
 
     wanted = {key(row): row for row in expected_rows}
@@ -250,7 +311,14 @@ def main():
     )
     parser.add_argument(
         "--projection",
-        choices=["declarations", "imports", "attributes", "members", "signatures"],
+        choices=[
+            "declarations",
+            "imports",
+            "attributes",
+            "members",
+            "signatures",
+            "type-parameters",
+        ],
         default="declarations",
     )
     parser.add_argument("directories", nargs="+")
@@ -276,6 +344,7 @@ def main():
     attribute_counts = Counter()
     member_kinds = Counter()
     parameter_roles = Counter()
+    type_parameter_counts = Counter()
     with subprocess.Popen(
         ["git", "-C", str(args.repo), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -320,6 +389,14 @@ def main():
                 )
                 record["native_parameter_roles"] = roles
                 parameter_roles.update(roles)
+            if args.projection == "type-parameters" and expected is not None:
+                counts = Counter(f"kind:{row[3]}" for row in expected)
+                counts.update(f"owner:{row[0]}" for row in expected)
+                counts["bounds"] = sum(row[6] is not None for row in expected)
+                counts["constraint_tuples"] = sum(row[7] is not None for row in expected)
+                counts["constraint_elements"] = sum(len(row[8]) for row in expected)
+                record["native_type_parameter_counts"] = counts
+                type_parameter_counts.update(counts)
         git.stdin.close()
         if git.wait() != 0:
             raise RuntimeError("Git source read failed")
@@ -341,11 +418,17 @@ def main():
         receipt["native_member_kinds"] = member_kinds
     if args.projection == "signatures":
         receipt["native_parameter_roles"] = parameter_roles
+    if args.projection == "type-parameters":
+        receipt["native_type_parameter_counts"] = type_parameter_counts
+        receipt["positive_type_parameter_witness"] = totals["native_records"] > 0
     write_text_atomic(
         args.output, json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     print(json.dumps(totals, sort_keys=True))
-    return int(totals["exact_files"] != totals["files"])
+    return int(
+        totals["exact_files"] != totals["files"]
+        or (args.projection == "type-parameters" and totals["native_records"] == 0)
+    )
 
 
 if __name__ == "__main__":

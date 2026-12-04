@@ -5,11 +5,13 @@ on:
     paths:
       - .github/workflows/native-frontend-corpus.yml
       - explorations/code-structure/native-frontends/**
+      - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
       - explorations/code-structure/test_python_native_signatures.py
+      - explorations/code-structure/test_python_native_type_parameters.py
       - explorations/code-structure/compare_rust_corpus.py
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
@@ -85,6 +87,7 @@ jobs:
           npm ci --ignore-scripts --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
+          uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
@@ -119,6 +122,11 @@ jobs:
           git init --bare "$work/cpython.git"
           git -C "$work/cpython.git" fetch --no-tags --depth=1 \
             https://github.com/python/cpython 3bb231a6a5dc02b95658877318bf61501a7209e9
+          "$PYTHON312" -I -B explorations/code-structure/test_python_native_type_parameters.py \
+            "$CARGO_TARGET_DIR/release/python-probe" --repo "$work/cpython.git" \
+            --output "$work/results/python-cpython-type-parameters.json"
+          jq -e '.summary == {files: 5, exact_files: 5, native_records: 118, exact_records: 118}' \
+            "$work/results/python-cpython-type-parameters.json"
           git init --bare "$work/pydantic.git"
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
             https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690
