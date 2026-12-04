@@ -75,6 +75,45 @@ An exact measured projection requires a complete match in every file.
 Scope and results remain separate for declarations, template spans, written imports,
 named lexical entities, and written declaration attributes.
 
+## Replay JSX, TSX, and TypeScript Enum Sources
+
+Use the additional cohorts to exercise syntax that needs its own coverage beyond the
+JavaScript and TypeScript denominators above.
+The selected files belong to three upstream projects and enter each comparison as whole
+files.
+
+| Cohort | Pinned scope | Why this scope |
+| --- | --- | --- |
+| JSX | 12 Preact browser lifecycle tests | State, class, and lifecycle examples contain JSX inside nested functions and methods. [Pinned directory](https://github.com/preactjs/preact/tree/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/test/browser/lifecycles) |
+| TSX | 6 Radix Accordion, Dialog, and Tabs implementation and test files | These components use JSX alongside authored TypeScript types, generics, and imported React components. [Pinned package tree](https://github.com/radix-ui/primitives/tree/eb3a2b7091293e27df8f9ba906632d8daa3d81a3/packages/react) |
+| TypeScript enums | 2 TypeScript 5.9.3 compiler files, `scanner.ts` and `types.ts` | The scanner and type definitions contain authored enum declarations alongside other named entities. [Pinned compiler directory](https://github.com/microsoft/TypeScript/tree/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler) |
+
+The [source manifest](dialect-corpora.json) records each commit, path, Git blob ID, byte
+length, SHA-256, and whole-cohort inventory digest.
+Replay fetches the original blob bytes from GitHub at the pinned commit, validates them,
+and compares each file under its original path.
+The strict gate requires complete ordered matches for declarations, template spans,
+written imports, and named lexical entities in every file.
+A parser refusal fails the cohort.
+
+Use the same built probe and oracle dependencies as the main replay.
+This command uses the `gh` CLI to read the public pinned sources and needs access to the
+GitHub API.
+
+```shell
+node "$tools/compare-dialect-corpora.mjs" \
+  "$qa" "$evidence" "$qa/native-target/release" "$PWD/$tools/references/node_modules"
+```
+
+Each cohort writes an import reference, a strict per-file comparison, and a witness
+receipt. The witness receipt reports files, bytes, lexical entity counts by kind, and
+counts of JSX elements, self-closing elements, and fragments where applicable.
+JSX counts come from the TypeScript syntax tree and establish that the cohort exercises
+that grammar. The exact comparison grades the listed projections.
+An empty dialect witness fails replay.
+The hosted native frontend workflow saves these reports beside its other original-file
+comparison artifacts.
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->
