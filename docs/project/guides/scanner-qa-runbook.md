@@ -342,6 +342,15 @@ A class namespace may still fall back at runtime.
 The graph must preserve that uncertainty when its admitted facts cannot determine a
 target.
 
+The larger check covers all 1,807 tracked `.py` files under the pinned CPython `Lib/`
+tree, including the test suite.
+It compares 12,515 supported bases and records 72 expressions outside the supported
+receiver shapes. The file baseline pins the Git blob of each of 17 compiler refusal
+fixtures and three unsupported encoding fixtures.
+Every other file must compile, and each listed refusal must recur.
+The test fails if a supported record is missing, extra, mismatched, or lacks a compiler
+lookup witness.
+
 Use this evidence when checking that an extractor recognizes shadowing by local values
 before emitting graph targets.
 An opcode describes lookup behavior.

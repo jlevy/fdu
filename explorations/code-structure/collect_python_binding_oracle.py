@@ -36,6 +36,53 @@ LEXICAL_LOADS = {
 }
 
 
+class UnsupportedSourceEncoding(ValueError):
+    """The oracle cannot express original byte spans for this source encoding."""
+
+
+def read_refusal_baseline(path, revision, inventory_digest, inventory):
+    if path is None:
+        return {}
+    baseline = json.loads(path.read_bytes())
+    if (
+        baseline["source_commit"] != revision
+        or baseline["source_manifest_sha256"] != inventory_digest
+    ):
+        raise ValueError("refusal baseline does not identify the admitted inventory")
+    refusals = {}
+    for record in baseline["refusals"]:
+        name = PurePosixPath(record["path"])
+        if (
+            name in refusals
+            or name.suffix != ".py"
+            or name not in inventory
+            or inventory[name] != record["git_blob"]
+            or record["reason"] not in {"compiler_refused", "unsupported_encoding"}
+        ):
+            raise ValueError(f"invalid refusal baseline record for {name}")
+        refusals[name] = record["reason"]
+    return refusals
+
+
+def original_base_evidence(source, name, expected_refusal):
+    try:
+        bases = class_base_loads(source, name)
+    except (SyntaxError, UnsupportedSourceEncoding) as error:
+        reason = (
+            "unsupported_encoding"
+            if isinstance(error, UnsupportedSourceEncoding)
+            else "compiler_refused"
+        )
+        if reason != expected_refusal:
+            raise
+        return {"bases": [], "refusal": reason}
+    if expected_refusal is not None:
+        raise ValueError(
+            f"expected {expected_refusal} in {name}, but CPython accepted it"
+        )
+    return {"bases": bases}
+
+
 def source_span(node, raw_line_starts, bom_length):
     """CPython columns count UTF-8 bytes; keep the original prefix and newlines."""
     start_prefix = bom_length if node.lineno == 1 else 0
@@ -79,7 +126,9 @@ def instruction_position(node):
 def class_base_loads(source, name):
     encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
     if encoding not in {"utf-8", "utf-8-sig"}:
-        raise ValueError(f"original UTF-8 lookup positions unavailable for {encoding}")
+        raise UnsupportedSourceEncoding(
+            f"original UTF-8 lookup positions unavailable for {encoding}"
+        )
     tree = ast.parse(source, filename=name)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
@@ -183,7 +232,7 @@ def class_base_loads(source, name):
     return records
 
 
-def collect(repo, commit, inventory):
+def collect(repo, commit, inventory, refusals):
     counts = Counter()
     lookup_kinds = Counter()
     files = []
@@ -196,7 +245,10 @@ def collect(repo, commit, inventory):
             if path.suffix != ".py":
                 continue
             source = read_blob(git, blob)
-            records = class_base_loads(source, path.as_posix())
+            evidence = original_base_evidence(
+                source, path.as_posix(), refusals.get(path)
+            )
+            records = evidence["bases"]
             counts.update(row["outcome"] for row in records)
             lookup_kinds.update(
                 row["compiler_loads"][0]["lookup"]
@@ -208,7 +260,7 @@ def collect(repo, commit, inventory):
                     "path": path.as_posix(),
                     "git_blob": blob,
                     "sha256": hashlib.sha256(source).hexdigest(),
-                    "bases": records,
+                    **evidence,
                 }
             )
         git.stdin.close()
@@ -224,6 +276,7 @@ def main():
     parser.add_argument("--import-root", required=True, type=PurePosixPath)
     parser.add_argument("--inventory-prefix", required=True, type=PurePosixPath)
     parser.add_argument("--source-manifest-sha256", required=True)
+    parser.add_argument("--refusal-baseline", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if (
@@ -244,13 +297,20 @@ def main():
     ).hexdigest()
     if inventory_digest != args.source_manifest_sha256:
         parser.error(f"source manifest differs: {inventory_digest}")
-    files, outcomes, lookup_kinds = collect(args.repo, revision, inventory)
+    refusals = read_refusal_baseline(
+        args.refusal_baseline, revision, inventory_digest, inventory
+    )
+    files, outcomes, lookup_kinds = collect(args.repo, revision, inventory, refusals)
     summary = {
         "files": len(files),
         "written_bases": sum(outcomes.values()),
         "outcomes": outcomes,
         "observed_lookup_kinds": lookup_kinds,
     }
+    if refusals:
+        summary["file_refusals"] = Counter(
+            file["refusal"] for file in files if "refusal" in file
+        )
     receipt = {
         "projection": "python-class-base-compiler-references-v1",
         "oracle": "CPython 3.12.13 compile and dis",
