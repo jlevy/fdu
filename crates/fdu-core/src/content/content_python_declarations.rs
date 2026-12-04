@@ -1,8 +1,8 @@
 //! Private retained Python declaration admission, dormant until explicitly prepared.
 //!
-//! Only the test worker adapter can prepare/capture this slice today. Admission and
-//! invalidation run at the ordinary content commit boundary; there is no public
-//! request, parser launch, persisted format, or inference/resolution here.
+//! The private test worker adapters prepare this slot. Admission and invalidation
+//! run at the ordinary content commit boundary. The class graph adapter also
+//! admits authored class-base facts under a separate producer identity.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,10 @@ use std::sync::Arc;
 use super::{AnalysisCandidate, AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 use crate::{EntryId, Fingerprint};
 
-/// This slice has one fixed claim: Python class/def/async-def declarations. A
-/// change to that projection changes its version; it has no relationship claims.
+/// Identifies a fixed Python projection. Declaration capture records class, def,
+/// and async def facts. The test graph producer also records class bases and
+/// finite same-file binding outcomes. Changes to either projection use that
+/// producer's version policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PythonProducer {
     pub analyzer: AnalyzerId,
