@@ -66,4 +66,4 @@ jobs:
           tar --zstd -xf "$archive" -C "$lean_tmp"
           rm -- "$archive"
           python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
-            --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" --print-keywords
+            --lean "$lean_tmp/lean-4.36.0-linux/bin/lean"

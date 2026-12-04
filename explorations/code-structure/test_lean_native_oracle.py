@@ -163,24 +163,31 @@ def main() -> None:
         result = invoke(lean, flag)
         require(result.returncode == 0 and not result.stderr, f"Cannot query Lean {flag}")
         require(result.stdout.decode().strip() == expected, f"Lean pin mismatch: {flag}")
+    result = invoke(lean, "--run", str(ADAPTER), "keywords", "<keywords>")
+    require(
+        result.returncode == 0 and not result.stderr,
+        f"Lean keyword query failed: {result.stdout!r} {result.stderr!r}",
+    )
+    keywords = sorted(
+        {
+            token
+            for token in json.loads(result.stdout)
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", token)
+        }
+    )
     if args.print_keywords:
-        result = invoke(lean, "--run", str(ADAPTER), "keywords", "<keywords>")
-        require(
-            result.returncode == 0 and not result.stderr,
-            f"Lean keyword query failed: {result.stdout!r} {result.stderr!r}",
-        )
-        keywords = sorted(
-            {token for token in json.loads(result.stdout)
-             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", token)}
-        )
-        require("forall" in keywords and "nomatch" in keywords, "Lean keyword table incomplete")
         print(f"Native ASCII Lean keywords: {' '.join(keywords)}")
+    expected_keywords = FIXTURE.with_name("reserved-words.txt").read_text(encoding="utf-8")
+    require(keywords == expected_keywords.splitlines(), "Pinned Lean ASCII word tokens changed")
+    print(f"Matched {len(keywords)} native Lean ASCII word tokens")
     declaration_rows = []
     for case, source in zip(fixture["cases"], sources, strict=True):
         result = native(lean, case["mode"], case["file"], source)
         actual = projection(result, source)
         compare_names(actual, case["names"])
         for kind, name, (start, end), _ in actual:
+            if kind == "notation":
+                break
             if kind in {"axiom", "definition", "theorem"}:
                 declaration_rows.append(
                     f"{Path(case['file']).name}\t{kind}\t{name}\t{start}\t{end}"
@@ -199,10 +206,15 @@ def main() -> None:
         declaration_rows == expected_rows.splitlines(), "Lean consumer native name spans changed"
     )
     print(f"Matched {len(declaration_rows)} native Lean declaration name spans for consumer replay")
-    malformed = invoke(
-        lean, "--run", str(ADAPTER), "module", "invalid.lean", source=b"def broken := (\n"
-    )
-    require(malformed.returncode != 0, "Malformed Lean was accepted")
+    for invalid in (
+        b"def broken := (\n",
+        b"axiom forall : Type\n",
+        b"axiom A : forall\n",
+        b"axiom A : nomatch\n",
+        b"axiom Good\t: Type\n",
+    ):
+        malformed = invoke(lean, "--run", str(ADAPTER), "module", "invalid.lean", source=invalid)
+        require(malformed.returncode != 0, f"Malformed Lean was accepted: {invalid!r}")
     suffix = invoke(
         lean, "--run", str(ADAPTER), "header", "body.lean", source=b"module\n\ndef body := 1\n"
     )

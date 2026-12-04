@@ -162,6 +162,10 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
     }
 
     fn code(&mut self, byte: u8, offset: usize) {
+        if byte == b'\t' {
+            self.stop(offset, Stop::UnsupportedCommand);
+            return;
+        }
         if !byte.is_ascii() {
             self.stop(offset, Stop::NonAsciiCode);
             return;
@@ -255,6 +259,12 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
         }
         match context {
             LexicalContext::Code | LexicalContext::Whitespace | LexicalContext::Comment => {
+                if context == LexicalContext::Whitespace
+                    && let Some(index) = bytes.iter().position(|&byte| byte == b'\t')
+                {
+                    self.stop(start + index, Stop::UnsupportedCommand);
+                    return;
+                }
                 self.outside_literal();
                 if context == LexicalContext::Code {
                     for (index, &byte) in bytes.iter().enumerate() {
@@ -430,22 +440,6 @@ fn parse_command(tokens: &[Token]) -> Option<Command> {
     } else if cursor.word(b"example") {
         cursor.signature(false)?;
         Command::Other
-    } else if cursor.word(b"notation") {
-        if !(cursor.symbol(b'(') && cursor.word(b"name")) {
-            return None;
-        }
-        cursor.operator(b':', b'=')?;
-        cursor.name()?;
-        if !cursor.symbol(b')') {
-            return None;
-        }
-        if cursor.tokens.get(cursor.index)?.atom != Atom::Literal {
-            return None;
-        }
-        cursor.index += 1;
-        cursor.operator(b'=', b'>')?;
-        cursor.name()?;
-        Command::Other
     } else {
         return None;
     };
@@ -453,40 +447,13 @@ fn parse_command(tokens: &[Token]) -> Option<Command> {
 }
 
 fn reserved(word: &[u8]) -> bool {
-    matches!(
-        word,
-        b"def"
-            | b"theorem"
-            | b"axiom"
-            | b"namespace"
-            | b"section"
-            | b"end"
-            | b"notation"
-            | b"example"
-            | b"Type"
-            | b"Sort"
-            | b"by"
-            | b"do"
-            | b"fun"
-            | b"match"
-            | b"let"
-            | b"if"
-            | b"then"
-            | b"else"
-            | b"where"
-            | b"macro"
-            | b"syntax"
-            | b"elab"
-            | b"termination_by"
-            | b"decreasing_by"
-            | b"partial"
-            | b"calc"
-            | b"show"
-            | b"have"
-            | b"suffices"
-            | b"letI"
-            | b"haveI"
+    // The hosted oracle compares this table with the pinned Lean tokenizer.
+    // This proof stops before any command that can change that token table.
+    include_str!(
+        "../../../../../explorations/code-structure/fixtures/lean-native/reserved-words.txt"
     )
+    .lines()
+    .any(|keyword| keyword.as_bytes() == word)
 }
 
 #[cfg(test)]

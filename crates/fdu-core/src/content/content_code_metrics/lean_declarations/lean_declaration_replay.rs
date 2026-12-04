@@ -59,12 +59,24 @@ fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
 
 #[test]
 fn native_fixture_declarations_survive_every_byte_split_and_window() {
-    for (case, source) in [("Lean.lean", BASIC), ("LeanHazards.lean", HAZARDS)] {
-        let expected = expected(case, source);
+    for (case, source, expected_complete) in
+        [("Lean.lean", BASIC, true), ("LeanHazards.lean", HAZARDS, false)]
+    {
+        let mut expected = expected(case, source);
+        if !expected_complete {
+            let notation = source
+                .windows(b"notation ".len())
+                .position(|part| part == b"notation ")
+                .expect("local notation");
+            expected.push(Event::Stopped { offset: notation, reason: Stop::UnsupportedCommand });
+        }
         for split in 0..=source.len() {
             for window in [1, 3, LINE_WINDOW_BYTES] {
                 let (events, complete) = replay(&[&source[..split], &source[split..]], window);
-                assert!(complete, "split {split}, window {window}: {events:?}");
+                assert_eq!(
+                    complete, expected_complete,
+                    "split {split}, window {window}: {events:?}"
+                );
                 assert_eq!(events, expected, "split {split}, window {window}");
             }
         }
@@ -82,6 +94,10 @@ fn command_ambiguity_never_recovers_into_tactic_or_macro_lookalikes() {
         b"macro \"hidden\" : command => `(\n",
         b"syntax \"hidden\" : command\n",
         b"  def hidden : Good := 1\n",
+        b"axiom Bad\t: Type\n",
+        b"axiom forall : Type\n",
+        b"axiom Bad : forall\n",
+        b"axiom Bad : nomatch\n",
         b"def hidden\n",
         "def «hidden» : Good := 1\n".as_bytes(),
     ] {
