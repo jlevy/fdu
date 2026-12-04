@@ -117,6 +117,10 @@ ${declaration}`);
 
 test("ambient declarations and for-in/of bindings keep their interface facts", () => {
   const declaration = "interface I { good: Unknown }";
+  const invalidAmbientUsing = Buffer.from(`for (using resource; ; ) {} ${declaration}`);
+  for (const project of projectors) {
+    assert.equal(project("resource.d.ts", invalidAmbientUsing).status, "native_rejected");
+  }
   for (const suffix of ["ts", "tsx", "mts", "cts"]) {
     assert.equal(check(`for (let; ; ) {} ${declaration}`, `variables.${suffix}`).length, 1);
     assert.equal(check(`for (let in source) {} ${declaration}`, `variables.${suffix}`).length, 1);

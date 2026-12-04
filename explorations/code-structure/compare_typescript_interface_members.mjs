@@ -127,11 +127,12 @@ function typeScriptVariableGrammar(ts, sourceFile, node) {
     }
     return "A variable declaration list cannot be empty";
   }
-  if (ts.isForInStatement(node) && (list.flags & ts.NodeFlags.Using)) {
+  const using = list.flags & ts.NodeFlags.Using;
+  if (ts.isForInStatement(node) && using) {
     return "A for-in left side cannot declare a using binding";
   }
-  if (forEach || (list.flags & ts.NodeFlags.Ambient)) return null;
-  const requiresInitializer = list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using);
+  if (forEach || (!using && (list.flags & ts.NodeFlags.Ambient))) return null;
+  const requiresInitializer = using || (list.flags & ts.NodeFlags.Const);
   for (const declaration of list.declarations) {
     if (declaration.initializer) continue;
     if (!ts.isIdentifier(declaration.name)) return "A destructuring declaration requires an initializer";
