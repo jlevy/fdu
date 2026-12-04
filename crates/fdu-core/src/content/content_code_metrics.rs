@@ -1693,6 +1693,7 @@ fn heredoc_open(language: Language, input: &[u8]) -> Option<(Vec<u8>, bool, bool
 #[cfg(test)]
 mod tests {
     mod javascript_dialect;
+    mod javascript_templates;
     mod python_boundaries;
 
     use super::*;
