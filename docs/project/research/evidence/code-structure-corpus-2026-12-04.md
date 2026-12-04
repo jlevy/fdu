@@ -79,6 +79,26 @@ child. One missing declaration ended before the stop.
 The project replay counted incomplete outputs and retained records separately from the
 fixture-only exactness tests.
 
+### Prototype Regression Found by the Manual Run
+
+The portable prototype replay extended the declaration check to the 538 JavaScript files
+in Metabrowser. It found five false names at top-level generator declarations.
+The prototype interpreted the `*` between `function` and the identifier as the name.
+The corrected scanner accepts the generator marker at that point and requires a real
+name and parameter-list opener.
+In the same 538 files, all five false spans disappeared and five native names matched.
+The two TypeScript projections held their prior counts.
+
+| Prototype Corpus | Full Files | Partial Files | Matched / Native Declarations | Matched / Native Raw Template Spans | Extra Spans |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metabrowser JavaScript | 183 | 355 | 1,234 / 4,957 | 5,332 / 20,946 | 0 |
+| tbd TypeScript | 220 | 171 | 785 / 1,491 | 3,225 / 8,093 | 0 |
+
+Full files in this table reached EOF. The report retains exact facts and unmatched facts
+per file and facet. Its raw-template row is from the standalone prototype.
+The shared-classifier template comparison above also projects delimiter and replacement
+spans.
+
 ### Lean Import Headers
 
 Lean 4.36.0 parsed all 508 files under `Init/Data`, totaling 7,043,301 bytes, for import
@@ -98,6 +118,25 @@ comparison.
 
 Lean module bodies can depend on syntax installed by imports.
 They have their own qualification scope.
+
+## Native JavaScript and TypeScript Import Occurrences
+
+Oxc accepted every file in the two pinned snapshots.
+The reference records keep the module specifier’s original quoted span and raw spelling
+alongside its decoded value.
+String-literal dynamic imports have their own denominator.
+These runs count written references and leave FDU extraction and target resolution
+unmeasured.
+
+| Corpus | Files Accepted | Static Imports | Export-From | Literal Dynamic Imports |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser JavaScript | 538 | 1,202 | 4 | 76 |
+| tbd TypeScript | 391 | 2,487 | 14 | 49 |
+
+The TypeScript projection marks 243 statement-level type-only occurrences.
+Computed dynamic imports, type queries and `require` calls are outside this projection.
+The same manifests as the declaration and template runs identify the original source
+bytes.
 
 ## Source and Tool Pins
 
@@ -131,6 +170,9 @@ release archive digest before running the native adapter and corpus replay.
 The
 [scanner plan](../../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#tier-3-external-corpora)
 defines the separate fixture, corpus accuracy, and speed gates.
+
+The [scanner QA runbook](../../guides/scanner-qa-runbook.md) gives the post-merge replay
+procedure and the evidence to retain.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

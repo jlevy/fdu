@@ -1,0 +1,399 @@
+# Code Structure Scanner QA Runbook
+
+Run this after a scanner, shared lexer, or structural projection lands.
+Check the exact landed commit and compare the same original source bytes against an
+independent native frontend.
+Fixture tests catch a specific syntax regression.
+Whole-source runs show how often an unsupported construct stops the scanner before it
+reaches otherwise supported code.
+[First whole-source results](../research/evidence/code-structure-corpus-2026-12-04.md)
+
+## 1. Record the Build and Choose the Checks
+
+Work from the checkout you intend to test.
+Use a fresh result directory on a writable scratch volume and keep the final evidence
+outside disposable scratch.
+Each checkout gets its own Cargo target directory.
+Run the commands in Bash.
+
+```shell
+set -euo pipefail
+fdu_repo=$(git rev-parse --show-toplevel)
+cd "$fdu_repo"
+scanner_commit=$(git rev-parse HEAD)
+: "${QA_SCRATCH_PARENT:?Set QA_SCRATCH_PARENT to a writable scratch directory}"
+test -d "$QA_SCRATCH_PARENT" && test -w "$QA_SCRATCH_PARENT"
+qa=$(mktemp -d "$QA_SCRATCH_PARENT/fdu-scanner-qa.XXXXXX")
+: "${QA_EVIDENCE_PARENT:?Choose an existing durable evidence directory}"
+evidence=$(mktemp -d "$QA_EVIDENCE_PARENT/fdu-scanner-qa.XXXXXX")
+mkdir -p "$qa/tmp" "$qa/target" "$qa/uv" "$qa/results"
+export TMPDIR="$qa/tmp" CARGO_TARGET_DIR="$qa/target" UV_CACHE_DIR="$qa/uv"
+export PYTEST_ADDOPTS='-o tmp_path_retention_policy=failed -o tmp_path_retention_count=1'
+git status --short
+printf '%s\n' "$scanner_commit" > "$qa/results/scanner-commit.txt"
+rustc --version
+uname -sm
+```
+
+Resolve uncommitted tracked changes before using the commit as the identity of a run.
+Take the Rust and uv versions from the checkout’s
+[build instructions](../../../AGENTS.md).
+Record the native tools’ versions and the effective analyzer options with the results.
+If a build will not fit on the local volume, use a prepared runner and record its host
+with the evidence.
+
+| Change | Checks to Run |
+| --- | --- |
+| One language’s observer or projection | Fixture tests, native fixture oracle, and the corresponding pinned full-file replay |
+| Shared lexer or scanner interface | Fixture tests and all available language replays, including chunk and empty-sink controls |
+| Public reports, cache, or graph export | Check the handoff gate and run the applicable serving and parity checks |
+| Performance-sensitive code | Run the separate paired comparison in step 6 after correctness is verified |
+
+```shell
+make test-structure-fixtures
+cargo test --locked -p fdu-core --lib --no-default-features content_code_metrics
+```
+
+These commands exercise the checked-in witnesses and the ordinary shared counters.
+A fixture pass establishes the behavior of those cases, including their boundary and
+failure controls. Keep that output even when a later native tool or whole-source job
+fails.
+
+## 2. Use the Same Source Snapshots
+
+Make the public Git objects below available locally, by using an existing clone or
+fetching the exact commit into a scratch checkout.
+The pinned corpus should stay fixed while the scanner commit changes.
+An updated corpus requires its own baseline.
+
+| Source and Commit | Files in the Baseline | Scope |
+| --- | ---: | --- |
+| [FDU at `f400fc84`](https://github.com/jlevy/fdu/tree/f400fc843e329301ba5c3e252a4afa2762ec5427) | Rust 83, Python 181 | Rust in `crates/fdu-core/src`. Python in `crates/fdu-py/python/fdu`, `explorations`, `tests`, and `scripts`. |
+| [eza at `0e544f76`](https://github.com/jlevy/eza/tree/0e544f764cfd8e774f5c602a690d677bc3f15315) | Rust 66 | `src` |
+| [Metabrowser at `0047ed0a`](https://github.com/jlevy/metabrowser/tree/0047ed0abd7037421d2295b3165a7b24de5b912f) | Python 269, JavaScript 538 | Python in `src/metabrowser`. JavaScript in `src/metabrowser` and `tests/dom`, including vendored assets. |
+| [tbd at `0006467f`](https://github.com/jlevy/tbd/tree/0006467fa4533d20aed5640b4cb396cb7d7ff204) | TypeScript 391 | `packages/tbd` |
+| [Lean at `611c117b`](https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9) | Lean 508 | `Init/Data` in the Lean 4.36.0 release’s bundled sources |
+
+Run the oracle and scanner on the same Git blob bytes.
+Avoid source generators, newline conversion, cropping a file to its successful prefix,
+or rescanning fewer files after a failure.
+A trimmed prefix can reproduce a defect for diagnosis.
+Keep that result separate from the whole-source comparison.
+
+## 3. Run the Language Checks
+
+Supply the existing native tools directly.
+The version checks in the drivers keep a tool upgrade from being mistaken for a scanner
+change. Run from the FDU checkout with the shell variables from step 1 still set.
+
+### Python Declarations
+
+Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.
+Build the Rust library test executable once and pass its path to the corpus driver.
+The driver extracts the pinned Git blobs and runs both chunk schedules.
+
+```shell
+cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+  --message-format=json > "$qa/build.jsonl"
+observer=$(jq -ser '
+  [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+      and .profile.test and .executable != null) | .executable]
+  | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+' "$qa/build.jsonl")
+driver=explorations/code-structure/compare_python_corpus.py
+python3.12 -I -B "$driver" --repo "$METABROWSER_REPO" \
+  --commit 0047ed0abd7037421d2295b3165a7b24de5b912f \
+  --scanner-commit "$scanner_commit" --observer "$observer" \
+  --output-dir "$qa/python-metabrowser" src/metabrowser
+python3.12 -I -B "$driver" --repo "$fdu_repo" \
+  --commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
+  --scanner-commit "$scanner_commit" --observer "$observer" \
+  --output-dir "$qa/python-fdu" crates/fdu-py/python/fdu explorations tests scripts
+cp "$qa/python-metabrowser/comparison.json" "$qa/results/python-metabrowser.json"
+cp "$qa/python-fdu/comparison.json" "$qa/results/python-fdu.json"
+```
+
+Read both summaries.
+Look for changes in native acceptance, AST declaration count, comparable spans, exact
+per-file records, stop reasons, and counter agreement.
+The driver exits successfully when it can write the evidence, including evidence of a
+mismatch. Apply the decision table in step 4.
+
+### Rust Function Names
+
+Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
+fixture projection checks native function names and the smaller set of complete function
+envelopes. Its negative controls must catch shifted ranges and missing facts.
+
+```shell
+python3 -I -B explorations/code-structure/test_rust_native_oracle.py \
+  "$RUST_ANALYZER" "$RUSTFMT" --self-test
+```
+
+For the full corpus, set `EZA_REPO` to the local eza clone and reuse the `observer`
+executable from the Python build step.
+If running Rust alone, run just that build block first.
+The executable must come from the tested scanner checkout.
+
+```shell
+python3 -I -B explorations/code-structure/compare_rust_corpus.py \
+  --repo "$fdu_repo" --source-commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
+  --scanner-commit "$scanner_commit" --observer "$observer" \
+  --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
+  --eza-repo "$EZA_REPO" --eza-commit 0e544f764cfd8e774f5c602a690d677bc3f15315 \
+  --scratch "$qa" --output "$evidence/rust-corpus.json"
+```
+
+The driver writes its report before returning a nonzero status for partial or mismatched
+comparisons. Use the report to investigate why a file changed status.
+
+The whole-source baseline measures names and name spans on unexpanded Rust syntax.
+Include methods, nested items, and conditionally compiled items.
+Keep macro token-tree contents and expansions outside that denominator.
+Body and parameter ranges are a separate projection.
+
+### JavaScript and TypeScript
+
+Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
+project’s pinned Node version.
+The template command checks the native witnesses for competing lexical goals.
+The prototype command checks the bounded TypeScript scanner using independent Oxc
+declarations and lexical spans.
+
+```shell
+node explorations/code-structure/test_javascript_template_facts.mjs "$OXC_PACKAGE_DIR"
+rustc --edition=2024 -D warnings \
+  explorations/code-structure/typescript-scanner-prototype.rs \
+  -o "$qa/typescript-probe"
+node explorations/code-structure/test_typescript_scanner.mjs \
+  "$OXC_PACKAGE_DIR" "$qa/typescript-probe"
+```
+
+To assert exact projection on a specific whole file, export its original blob and add
+that path to the last command.
+Keep the extension so Oxc selects the source grammar.
+This strict witness fails if the scanner stops.
+Use the corpus driver below when you need stops and partial facts across the project.
+
+For a full pass with the shipped prototype, set `METABROWSER_REPO` and `TBD_REPO` to
+clones that contain the pinned commits.
+Export just the scoped paths, then pass the roots to the corpus driver.
+It records each native parse rejection and scanner stop, continues to the next file, and
+writes separate declaration and template-raw counts.
+
+```shell
+mkdir -p "$qa/metabrowser-js" "$qa/tbd-ts"
+git -C "$METABROWSER_REPO" archive 0047ed0abd7037421d2295b3165a7b24de5b912f \
+  src/metabrowser tests/dom | tar -xf - -C "$qa/metabrowser-js"
+git -C "$TBD_REPO" archive 0006467fa4533d20aed5640b4cb396cb7d7ff204 \
+  packages/tbd | tar -xf - -C "$qa/tbd-ts"
+
+driver=explorations/code-structure/compare_js_ts_corpus.mjs
+node "$driver" "$OXC_PACKAGE_DIR" "$qa/typescript-probe" \
+  "$qa/metabrowser-js" javascript "$qa/results/metabrowser-js-prototype.json"
+node "$driver" "$OXC_PACKAGE_DIR" "$qa/typescript-probe" \
+  "$qa/tbd-ts" typescript "$qa/results/tbd-ts-prototype.json"
+```
+
+Check the printed file and byte counts and each saved `sourceManifestSha256`. A
+difference means the exported paths or bytes changed, so it needs diagnosis before
+comparison. The pinned manifest digests are:
+
+- JavaScript: `8f17fc6ca1b6897258b773af1e62f93307732e3f84f9d7500a6b7f8bd3aa4f41`
+- TypeScript: `4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6`
+
+The TypeScript declaration row is comparable with the original prototype result.
+Use the first full prototype template-raw run as its own baseline.
+The earlier whole-source template rows compare replacement delimiters and raw spans on
+the shared classifier and should keep their own comparison history.
+
+To establish the native module-occurrence denominator on the same archives, run the Oxc
+import oracle. It keeps the original quoted span and decoded specifier, and separates
+static imports, export-from statements, and string-literal dynamic imports.
+It does not load any modules.
+
+```shell
+oracle=explorations/code-structure/collect_js_ts_import_oracle.mjs
+node "$oracle" "$OXC_PACKAGE_DIR" "$qa/metabrowser-js" javascript \
+  "$qa/results/metabrowser-js-import-oracle.json"
+node "$oracle" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" typescript \
+  "$qa/results/tbd-ts-import-oracle.json"
+```
+
+Record these facts as native expectations.
+Grade import recall and target resolution when a corresponding FDU producer emits those
+facets.
+
+### Lean Import Headers
+
+Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
+sources under the prefix reported by `--print-prefix`. The workflow verifies the Linux
+release archive digest.
+The driver verifies the installed Lean version and commit, then pins the source
+inventory and bytes before comparing spans.
+[Lean CI](../../../.github/workflows/lean-native.yml)
+
+```shell
+python3 -I -B explorations/code-structure/test_lean_native_oracle.py --check-fixtures
+lean_status=0
+python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
+  --lean "$LEAN_BIN" --corpus-work-dir "$qa/results/lean" \
+  2>&1 | tee "$qa/results/lean.log" || lean_status=$?
+printf 'Lean replay exit status %s\n' "$lean_status"
+```
+
+The first command checks fixture identities and comparator controls.
+The second checks native syntax and the 508-file import corpus.
+The result keeps the diagnostic stop offset and the first unverified byte.
+An inline comment, for example, can stop the observer before it commits the import on
+that line. A verified header says nothing about a body that depends on imported syntax.
+
+If using CI evidence, open the **Lean native syntax** run for the exact tested commit
+and download the `lean-header-corpus` artifact.
+A different commit can reproduce an older baseline but cannot verify the landed change.
+
+## 4. Decide What the Results Establish
+
+Record one row per language, dialect, and projection.
+Include the number of files and bytes attempted, native acceptance and projection
+availability, exact files with at least one fact, exact files with zero facts, native
+fact count, matched, missing, and extra facts, and counts and byte offsets for scanner
+stops.
+
+| Observation | Decision |
+| --- | --- |
+| Native input, projected scope, or tool identity changed | Record a new baseline or rerun the old pins before attributing a delta to FDU. |
+| A checked fixture changes, an emitted source span is false, or metric and chunk schedules disagree | Investigate and record a minimal reproduction. Keep the changed projection unqualified until its evidence is repaired. |
+| A file ends with a trusted prefix or an explicit unsupported construct | Keep it partial. Include native facts after the stop as missing in the full corpus total. A matching prefix can still prove its retained facts. |
+| A previously verified fact disappears or first stops move earlier | Record which files and spans lost coverage. Check whether the change corrects an old false claim or introduced a regression. |
+| The same named facet gains exact matches with its denominator intact | Record the improvement and the remaining exclusions. Use the scanner plan’s existing qualification thresholds when assessing admission. |
+
+Inspect the first changed file and the first differing original byte range before
+reviewing totals. Keep counts for comparator failures, native rejections, and native
+acceptance with an unavailable projection separate.
+Include tool commands, versions, source and scanner commits, options, digests, and links
+to per-file evidence in the QA record.
+For each unresolved discrepancy, retain a pinned path and byte range and link its
+tracking issue.
+[Accuracy and corpus criteria](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#tier-3-external-corpora)
+
+For a Python discrepancy, substitute the corpus and path from the summary to print the
+saved native declarations, both stop information and the exact differences.
+
+```shell
+jq --arg path src/metabrowser/activity.py '
+  .files[] | select(.path == $path)
+  | {path, git_blob, bytes, native_error, native_declarations,
+     observer, observer_alternate, decl_comparison}
+' "$qa/results/python-metabrowser.json"
+```
+
+A brief QA record can use this form.
+
+```text
+Scanner commit / observer binary digest:
+Baseline commit / comparison record:
+Native tool versions and analyzer options:
+Corpus commit, inventory digest, files and bytes:
+Projection:
+Native accepted / rejected / projection unavailable:
+Whole-file exact (with facts / without facts):
+Native facts / matched / missing / extra:
+First changed stop or span (path and byte range):
+Split/window and EmptySink results:
+Artifacts, repro commands, and tracking issues:
+Speed evidence, if run:
+```
+
+Keep failed-run logs and any reports alongside successful ones.
+Save command output with `2>&1 | tee "$qa/results/<check>.log"` and keep the pipeline
+exit status via Bash’s `pipefail`. Copy the result files out of scratch before cleaning
+it. The evidence directory from step 1 is outside the checkout and disposable scratch.
+
+```shell
+cp -R "$qa/results/." "$evidence/"
+printf 'Evidence directory %s\n' "$evidence"
+```
+
+## 5. Check a Graph Export
+
+Run the graph checks when the tested checkout exposes a writer for the requested
+projection. Record the exact export request and its matching report from one prepared
+capture. Graph coverage and export validity answer different questions.
+A stream can finish and validate while most source files remain partial.
+Use the installed softschema 0.9.1 CLI for the structural flags below.
+Two independently prepared requests do not establish a shared capture.
+
+```shell
+make test-graph-export
+graph_schema=docs/project/specs/active/schemas/graph-export.schema.json
+tool_dir=explorations/code-structure
+softschema validate --schema "$graph_schema" --contract fdu:GraphExport/v1 \
+  --profile pure-yaml --status permissive --require structural "$GRAPH_JSON"
+python3 -I -B "$tool_dir/graph_verify.py" json "$GRAPH_JSON"
+python3 -I -B "$tool_dir/graph_verify.py" jsonl "$GRAPH_JSONL"
+python3 -I -B "$tool_dir/graph_schema.py" record > "$qa/graph-record.schema.json"
+UV_PROJECT_ENVIRONMENT="$qa/schema-tools" uv run --project explorations/benchmarks \
+  --frozen --only-group dev python -I -B - "$qa/graph-record.schema.json" "$GRAPH_JSONL" <<'PYCODE'
+import json
+import sys
+from pathlib import Path
+from jsonschema.validators import validator_for
+
+schema = json.loads(Path(sys.argv[1]).read_bytes())
+validator = validator_for(schema)(schema)
+with Path(sys.argv[2]).open(encoding="utf-8") as stream:
+    for number, line in enumerate(stream, start=1):
+        error = next(validator.iter_errors(json.loads(line)), None)
+        if error is not None:
+            raise SystemExit(f"record {number}: {error.message}")
+PYCODE
+```
+
+The stream verifier checks references, parent chains, producer keys and the terminal
+summary through EOF. The last command validates each line against `fdu:GraphRecord/v1`
+with the locked schema engine.
+Retain a short witness for JSON and JSON Lines equivalence on the same capture before
+testing a large export.
+[Draft graph schema and coverage contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
+
+| Graph Evidence | Manual Check |
+| --- | --- |
+| File identity and report join | Compare root-relative file keys, capture token and effective scope. Try the same relative path under two roots and an ignored directory. Confirm per-file tally equality where both projections cover the same population. |
+| Entity kind, name, source span and containment | Compare native source identities and parents on the pinned files. Check nested declarations and duplicate names under different owners. Keep unmeasured span and kind facets visible. |
+| Import and other edge occurrences | Compare kind, original occurrence and text before grading targets. Record unsupported constructs and unresolved or external outcomes. A resolved target requires its own oracle and denominator. |
+| Explicit limits and stream continuity | Exercise unread inputs, stopped scanners, record caps, and selected-out targets. Require one terminal summary and reconcile its emitted records and coverage with the stream. |
+| Cold, warm and updated captures | Confirm warm reuse produces the same facts and outcomes. Change one input, then check the affected file, summaries and edges and verify capture identity changes appropriately. |
+
+Grade the actual emitted fields.
+For example, native Python declarations can grade observed parentage, and native Lean
+headers can grade original import names and ranges.
+Seeing an import string does not establish its resolved target.
+The JS/TS prototype and Rust name scanner cover narrower projections than a graph
+writer. The plan’s qualification thresholds and separate native oracles apply when the
+corresponding producer emits the facet.
+[Accuracy criteria](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#coverage-and-accuracy)
+
+When only the draft verifier and private replay are available, keep that evidence under
+their respective tool names.
+Mark production graph export and unsupported edge facets unmeasured.
+
+## 6. Check Ordinary Work and Speed Separately
+
+Check that the exact landed commit passed the repository’s required handoff gate.
+This manual QA supplements `make check` and its CLI, Rust, and Python parity checks.
+For caching or serving changes, also exercise warm and cold requests and confirm the
+warm path served. [Cache correctness runbook](correctness-runbook.md)
+
+If the change can affect the ordinary path or adds a scanner to a request, register the
+exact corpus, requests, equal-output condition, and host before timing.
+Use the paired, interleaved performance loop for default, code-only, and applicable warm
+requests. Collect counters separately from timings.
+Compare to a native frontend only on cases specified in advance that project comparable
+work. Keep the larger correctness run and its partial files in the evidence even when
+they fall outside a registered speed comparison.
+[Performance loop](performance-loop.md)
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->

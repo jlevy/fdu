@@ -1615,6 +1615,8 @@ adapters are ready. Publish which comparisons each language can currently suppor
 The
 [whole-source scanner results](../../research/evidence/code-structure-corpus-2026-12-04.md)
 record the first multi-file pass and the constructs that most often stop observation.
+Use the [scanner QA runbook](../../guides/scanner-qa-runbook.md) to replay the pins and
+record post-merge results.
 
 | Language | Reference for lexical facts | Reference for structure |
 | --- | --- | --- |

@@ -5,7 +5,7 @@
 //! The test runner also runs the original TypeScript oracle assertions.
 //!
 //! This is a bounded lexical experiment, not a TSX parser or a proposed token API.
-//! It recognizes top-level named function signatures/implementations and single-name
+//! It recognizes top-level named function signatures, implementations and generators, and single-name
 //! const/let generic arrows with the unambiguous TSX prefix `<Name,>(...) =>`, with
 //! optional named `export` (no `default`, `async` or ambient modifiers).
 //! Overloads group only adjacent equal names, ending at an implementation or another
@@ -110,12 +110,13 @@ impl<R: Read> Input<R> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Token {
     text: String,
     start: usize,
     end: usize,
     depth: usize,
+    word: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -327,7 +328,8 @@ impl<R: Read, W: Write> Probe<R, W> {
         // Whitespace/comments preserve a pending block; every significant token consumes it.
         let block_next = std::mem::take(&mut self.block_next);
         let text;
-        if word_start(byte) || byte.is_ascii_digit() {
+        let word = word_start(byte);
+        if word || byte.is_ascii_digit() {
             // Put the first byte back so all words share the same bound and UTF-8 path.
             self.input.ahead.push_front(byte);
             self.input.offset -= 1;
@@ -455,11 +457,11 @@ impl<R: Read, W: Write> Probe<R, W> {
                 }
             }
         }
-        self.token(Token { text, start, end: self.input.offset, depth })?;
+        self.token(Token { text, start, end: self.input.offset, depth, word })?;
         Ok(true)
     }
 
-    fn run(mut self) -> Result<()> {
+    fn run(&mut self) -> Result<()> {
         loop {
             if matches!(self.frames.last(), Some(Frame::Template)) {
                 self.template()?;
@@ -482,6 +484,8 @@ enum Statement {
     Start,
     Export,
     FunctionName,
+    GeneratorName,
+    GeneratorParameters(Token),
     FunctionHeader(Token, usize),
     VariableName,
     VariableEquals(Token),
@@ -588,21 +592,19 @@ impl Declarations {
                     Statement::Ignore
                 }
             },
-            Statement::FunctionName => Statement::FunctionHeader(
-                Token {
-                    text: token.text.clone(),
-                    start: token.start,
-                    end: token.end,
-                    depth: token.depth,
-                },
-                0,
-            ),
-            Statement::VariableName => Statement::VariableEquals(Token {
-                text: token.text.clone(),
-                start: token.start,
-                end: token.end,
-                depth: token.depth,
-            }),
+            Statement::FunctionName if token.text == "*" => Statement::GeneratorName,
+            Statement::FunctionName if token.word => Statement::FunctionHeader(token.clone(), 0),
+            Statement::GeneratorName if token.word => Statement::GeneratorParameters(token.clone()),
+            Statement::FunctionName | Statement::GeneratorName => {
+                return Err("expected named function declaration".into());
+            }
+            Statement::GeneratorParameters(name) if token.text == "(" => {
+                Statement::FunctionHeader(name, 1)
+            }
+            Statement::GeneratorParameters(_) => {
+                return Err("expected generator parameter list".into());
+            }
+            Statement::VariableName => Statement::VariableEquals(token.clone()),
             Statement::VariableEquals(name) if token.text == "=" => {
                 Statement::GenericArrow { name, phase: 0, tokens: 0 }
             }
@@ -621,6 +623,8 @@ impl Declarations {
         if matches!(
             self.statement,
             Statement::FunctionName
+                | Statement::GeneratorName
+                | Statement::GeneratorParameters(_)
                 | Statement::FunctionHeader(..)
                 | Statement::VariableName
                 | Statement::VariableEquals(_)
@@ -633,7 +637,7 @@ impl Declarations {
 }
 
 fn scan(input: impl Read, output: impl Write) -> Result<()> {
-    Probe {
+    let mut probe = Probe {
         input: Input { reader: input, ahead: VecDeque::new(), offset: 0 },
         output,
         frames: Vec::new(),
@@ -642,8 +646,8 @@ fn scan(input: impl Read, output: impl Write) -> Result<()> {
         block_next: true,
         previous: String::new(),
         declarations: Declarations::default(),
-    }
-    .run()
+    };
+    probe.run().map_err(|error| format!("at byte {}: {error}", probe.input.offset))
 }
 
 fn main() {
