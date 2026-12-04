@@ -151,15 +151,21 @@ def compare(actual: dict, expected: dict) -> None:
     require(actual["declarations"] == expected["declarations"], "Native declarations changed")
 
 
-def verify_function_consumer_names(binary: Path, rustfmt: Path, admission: bytes) -> None:
+def verify_function_consumer_names(
+    binary: Path, rustfmt: Path, admission_declarations: list
+) -> None:
     """Check the same native name-span rows as the shared Rust consumer tests."""
     fixtures = ROOT.parent.parent / "crates" / "fdu-core" / "tests" / "fixtures"
     fixture = fixtures / "rust-scanner-functions.rs"
-    prefix_end = admission.index(b"#[cfg(test)]")
+    fixture_source = fixture.read_bytes()
+    syntax_guard(rustfmt, fixture_source)
+    fixture_declarations = native_projection(binary, fixture_source)["declarations"]
     rows = []
-    for label, source in (("fixture", fixture.read_bytes()), ("admission", admission[:prefix_end])):
-        syntax_guard(rustfmt, source)
-        for kind, name, (start, end), _, _ in native_projection(binary, source)["declarations"]:
+    for label, declarations in (
+        ("fixture", fixture_declarations),
+        ("admission", admission_declarations),
+    ):
+        for kind, name, (start, end), _, _ in declarations:
             if kind != "FN":
                 continue
             raw = name.startswith("r#")
@@ -242,7 +248,7 @@ def main() -> None:
     syntax_guard(rustfmt, source)
     actual = native_projection(binary, source)
     compare(actual, expected)
-    verify_function_consumer_names(binary, rustfmt, source)
+    verify_function_consumer_names(binary, rustfmt, actual["declarations"])
     if args.self_test:
         negative_probes(source, expected, actual, binary, rustfmt)
     print(

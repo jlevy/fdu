@@ -11,10 +11,6 @@ const ADMISSION: &[u8] = include_bytes!(
 // The optional native oracle regenerates these exact rows from rust-analyzer.
 const ORACLE: &str = include_str!("../../../../tests/fixtures/rust-scanner-functions.tsv");
 
-// This is exactly the pre-test-module prefix of blob
-// 6bfbe920f78cc446662bd265468f6136bdca5616.
-const ADMISSION_END: usize = 5564;
-
 fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
     let mut events = Vec::new();
     let complete = {
@@ -69,9 +65,8 @@ fn native_function_names_survive_every_fixture_split_and_window() {
 }
 
 #[test]
-fn native_admission_prefix_names_survive_bytewise_and_chunked_input() {
-    assert!(ADMISSION[ADMISSION_END..].starts_with(b"#[cfg(test)]"));
-    let source = &ADMISSION[..ADMISSION_END];
+fn native_admission_names_survive_bytewise_and_chunked_input() {
+    let source = ADMISSION;
     for chunk in [1, 7, 257, source.len()] {
         let chunks: Vec<_> = source.chunks(chunk).collect();
         for window in [1, 3, LINE_WINDOW_BYTES] {
