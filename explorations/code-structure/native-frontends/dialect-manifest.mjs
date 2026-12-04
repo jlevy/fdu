@@ -5,6 +5,14 @@ const requiredCohorts = new Map([
   ["preact-jsx", { repository: "preactjs/preact", language: "javascript", witness: "jsx", extension: ".jsx" }],
   ["radix-tsx", { repository: "radix-ui/primitives", language: "typescript", witness: "tsx", extension: ".tsx" }],
   ["typescript-enums", { repository: "microsoft/TypeScript", language: "typescript", witness: "enum", extension: ".ts" }],
+  ["yocto-queue-computed-members", {
+    repository: "sindresorhus/yocto-queue", language: "javascript", witness: "computed_members",
+    extension: ".js", wholeFile: "index.js",
+  }],
+  ["vscode-computed-members", {
+    repository: "microsoft/vscode", language: "typescript", witness: "computed_members",
+    extension: ".ts", wholeFile: "src/vs/base/common/history.ts",
+  }],
 ]);
 
 export function validateDialectManifest(manifest) {
@@ -31,6 +39,9 @@ export function validateDialectManifest(manifest) {
       assert.equal(extname(path), required.extension, `${name}: ${path} is outside the ${required.extension} dialect`);
       assert.ok(!paths.has(path), `${name}: duplicate source path ${path}`);
       paths.add(path);
+    }
+    if (required.wholeFile) {
+      assert.deepEqual([...paths], [required.wholeFile], `${name}: wrong required whole file`);
     }
   }
   for (const name of requiredCohorts.keys()) {

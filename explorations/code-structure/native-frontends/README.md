@@ -14,6 +14,7 @@ FDU’s ordinary scan.
 | JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
 | JavaScript and TypeScript named lexical entities | Oxc 0.159.0 | TypeScript 5.9.3 |
 | JavaScript and TypeScript written class members | Oxc 0.159.0 | TypeScript 5.9.3 |
+| JavaScript and TypeScript computed class keys | Oxc 0.159.0 | TypeScript 5.9.3 original expression spans |
 | JavaScript and TypeScript raw template spans | Oxc 0.159.0 | Oxc 0.95.0 corpus reference and hand-labelled Rust fixtures |
 
 The corpus drivers pass the same original bytes to the candidate and references.

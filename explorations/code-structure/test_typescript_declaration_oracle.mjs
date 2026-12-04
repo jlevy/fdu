@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMembers,
+  loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys, projectMembers,
 } from "./collect_typescript_declaration_oracle.mjs";
 
 const [packageDirectory, nativeProbe] = process.argv.slice(2);
@@ -257,6 +257,38 @@ assert.deepEqual(projectMembers(ts, "default.js", defaultBytes), {
   status: "accepted", diagnostics: [], members: defaultMembers,
 });
 
+const computedFixture = new URL("./native-frontends/fixtures/javascript-computed-members.tsx", import.meta.url);
+const computedSource = readFileSync(computedFixture, "utf8").replace(/\r?\n/gu, "\r\n");
+const computedBytes = Buffer.from(computedSource);
+const computedSourceName = "held-out-computed.tsx";
+const computedMembers = [
+  ["method", '(keys["𐐀"] + 1)'],
+  ["getter", "getKey", true],
+  ["setter", "setKey"],
+  ["method", '"constructor"'],
+  ["field", "0x10"],
+  ["field", "`name-${key}`", true],
+  ["field", "autoKey"],
+  ["method", "<span />"],
+  ["method", "(function () { class Middle { [nestedKey]() {} } return Middle; })()"],
+  ["method", "nestedKey", false, "Middle"],
+].map(([kind, name, isStatic = false, owner = "Computed"]) => {
+  const { start, end } = fact(computedSource, name);
+  return { kind, name, start, end, owner: fact(computedSource, owner).start, static: isStatic };
+});
+const plainComputedFixtureMembers = ["plain", "method"].map((name) => {
+  const { start, end } = fact(computedSource, name);
+  return { kind: "method", name, start, end, owner: fact(computedSource, "Computed").start, static: false };
+});
+assert.deepEqual(projectMemberKeys(ts, computedSourceName, computedBytes), {
+  status: "accepted", diagnostics: [], members: plainComputedFixtureMembers, computedMembers,
+});
+const validPrefixInvalidComputed = Buffer.from("class Valid { [key]() {} } class Invalid { [ }");
+const refusedKeys = projectMemberKeys(ts, computedSourceName, validPrefixInvalidComputed);
+assert.equal(refusedKeys.status, "native_rejected");
+assert.ok(refusedKeys.diagnostics.length);
+assert.deepEqual(refusedKeys.computedMembers, []);
+
 const invalidEntityInputs = [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")];
 for (const invalid of invalidEntityInputs) {
   const rejected = projectEntities(ts, entitySourceName, invalid);
@@ -331,6 +363,19 @@ if (nativeProbe) {
     assert.equal(rejected.status, 2, rejected.stderr);
     assert.equal(rejected.stdout, "", "refusing a source must not emit partial member facts");
   }
+  const memberKeyArgs = ["--member-keys", "--stdin", computedSourceName];
+  const withKeyExpressions = spawnSync(nativeProbe, memberKeyArgs, {
+    input: computedBytes, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(withKeyExpressions.error, undefined);
+  assert.equal(withKeyExpressions.status, 0, withKeyExpressions.stderr);
+  assert.deepEqual(JSON.parse(withKeyExpressions.stdout), { members: plainComputedFixtureMembers, computedMembers });
+  const refusedExpressions = spawnSync(nativeProbe, memberKeyArgs, {
+    input: validPrefixInvalidComputed, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(refusedExpressions.error, undefined);
+  assert.equal(refusedExpressions.status, 2, refusedExpressions.stderr);
+  assert.equal(refusedExpressions.stdout, "");
 }
 
 const cli = spawnSync(process.execPath, [

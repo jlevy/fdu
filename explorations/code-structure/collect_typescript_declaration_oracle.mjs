@@ -209,6 +209,7 @@ function memberOccurrence(ts, member, sourceFile, owner) {
   const isStatic = ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword) ?? false;
   let key = member.name;
   let kind;
+  const computed = !!key && ts.isComputedPropertyName(key);
   if (ts.isConstructorDeclaration(member)) {
     // The compiler gives constructors no `name` node, including quoted names.
     // A static member named constructor is an ordinary method.
@@ -218,7 +219,8 @@ function memberOccurrence(ts, member, sourceFile, owner) {
     assert.ok(key, "Constructor must have a source name token");
     kind = isStatic ? "method" : "constructor";
   } else {
-    if (!key || !(ts.isIdentifier(key) || ts.isPrivateIdentifier(key) || ts.isStringLiteral(key)
+    if (computed) key = key.expression;
+    else if (!key || !(ts.isIdentifier(key) || ts.isPrivateIdentifier(key) || ts.isStringLiteral(key)
       || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key))) return undefined;
     if (ts.isMethodDeclaration(member)) kind = "method";
     else if (ts.isGetAccessorDeclaration(member)) kind = "getter";
@@ -226,13 +228,19 @@ function memberOccurrence(ts, member, sourceFile, owner) {
     else if (ts.isPropertyDeclaration(member)) kind = "field";
     else return undefined;
   }
-  return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic };
+  return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic, computed };
 }
 
 /** Project supported immediate members of named class declarations at any depth. */
 export function projectMembers(ts, filename, raw) {
+  const { status, diagnostics, members } = projectMemberKeys(ts, filename, raw);
+  return { status, diagnostics, members };
+}
+
+/** Include the original expression inside a computed key's brackets, excluding edge trivia. */
+export function projectMemberKeys(ts, filename, raw) {
   const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
-  if (diagnostics.length) return { status: "native_rejected", diagnostics, members: [] };
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, members: [], computedMembers: [] };
 
   const occurrences = [];
   const pending = [sourceFile];
@@ -265,11 +273,16 @@ export function projectMembers(ts, filename, raw) {
     byteOffsets.set(offset, previousByte);
     previousOffset = offset;
   }
-  const members = occurrences.map(({ kind, start, end, owner, static: isStatic }) => ({
-    kind, name: source.slice(start, end), start: byteOffsets.get(start), end: byteOffsets.get(end),
-    owner: byteOffsets.get(owner), static: isStatic,
-  }));
-  return { status: "accepted", diagnostics: [], members };
+  const members = [];
+  const computedMembers = [];
+  for (const { kind, start, end, owner, static: isStatic, computed } of occurrences) {
+    const facts = computed ? computedMembers : members;
+    facts.push({
+      kind, name: source.slice(start, end), start: byteOffsets.get(start), end: byteOffsets.get(end),
+      owner: byteOffsets.get(owner), static: isStatic,
+    });
+  }
+  return { status: "accepted", diagnostics: [], members, computedMembers };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
