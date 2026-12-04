@@ -20,6 +20,20 @@ const typescriptPath = resolve(references, "typescript");
 const oxcPath = resolve(references, "oxc-parser");
 const typescript = loadTypeScript(typescriptPath);
 const scripts = fileURLToPath(new URL("../", import.meta.url));
+const heritageExpectations = {
+  "radix-tsx": {
+    references: 22, withTypeArguments: 3, typeArguments: 6,
+    byKind: { class_extends: 0, class_implements: 0, interface_extends: 22 },
+  },
+  "typescript-enums": {
+    references: 550, withTypeArguments: 12, typeArguments: 14,
+    byKind: { class_extends: 0, class_implements: 0, interface_extends: 550 },
+  },
+  "vscode-computed-members": {
+    references: 1, withTypeArguments: 1, typeArguments: 1,
+    byKind: { class_extends: 0, class_implements: 1, interface_extends: 0 },
+  },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -106,6 +120,20 @@ function compare(cohort, work) {
     assert.equal(summary.files, cohort.files.length);
     assert.equal(summary.written, 65);
     assert.equal(summary.resolved, 3);
+  }
+  if (cohort.language === "typescript") {
+    const heritage = resolve(reports, `${cohort.name}-heritage.json`);
+    assert.ok(replayNode("compare_typescript_heritage.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, heritage,
+    ], work), `${cohort.name}: written heritage references differ`);
+    const { summary } = JSON.parse(readFileSync(heritage));
+    assert.equal(summary.files, cohort.files.length);
+    assert.equal(summary.exactFiles, cohort.files.length);
+    assert.equal(summary.disagreements, 0);
+    const { references, withTypeArguments, typeArguments, byKind } = summary;
+    assert.deepEqual({ references, withTypeArguments, typeArguments, byKind }, heritageExpectations[cohort.name]);
+    assert.deepEqual(summary.byShape, { identifier: references, qualified_name: 0, expression: 0 });
+    assert.deepEqual(summary.excluded, { classExpression: 0, anonymousClass: 0 });
   }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,
