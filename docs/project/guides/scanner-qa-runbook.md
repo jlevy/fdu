@@ -678,7 +678,8 @@ Parentheses within the arrow body remain in the reported body range.
 | --- | ---: | ---: | ---: | ---: |
 | Metabrowser | 538 | 16,370 | 1,689 | 318 |
 | ESLint | 392 | 1,010 | 1 | 0 |
-| Preact JSX | 12 | 315 | 35 | 0 |
+| Preact JSX tests | 12 | 315 | 35 | 0 |
+| Preact JSX demo | 1 | 5 | 1 | 1 |
 | Node | 3 | 51 | 4 | 1 |
 
 Replay with the pinned TypeScript and Oxc packages, the compiled native probe and the
@@ -691,11 +692,12 @@ node explorations/code-structure/compare_javascript_module_arrows.mjs \
   metabrowser "$qa/metabrowser-js" "$qa/results/metabrowser-module-arrows.json"
 ```
 
-Use the corresponding `eslint`, `preact` and `node` cohort names for the other roots.
-Preact has 35 identifier-bound arrows inside callbacks and zero admitted module
-bindings. A positive JSX control checks the grammar.
-Add a pinned whole original with a module-level JSX arrow before claiming positive
-original JSX coverage.
+Use the corresponding `eslint`, `preact`, `preact-demo` and `node` cohort names for the
+other roots. The Preact browser tests have 35 identifier-bound arrows inside callbacks
+and zero admitted module bindings.
+The separately pinned Preact demo contributes the module-level `HookView` arrow with a
+JSX body.
+[Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
 
 #### JavaScript ESM Declaration Targets
 

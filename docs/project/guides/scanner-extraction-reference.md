@@ -73,8 +73,9 @@ declaration owner.
 
 Initializer parentheses, destructuring, nested arrows, callbacks and assignments stay in
 the broader arrow census.
-The four pinned JavaScript cohorts contain 319 admitted bindings across 945 originals.
-Preact provides JSX exclusion evidence and the controls exercise positive JSX admission.
+The five pinned JavaScript cohorts contain 320 admitted bindings across 946 originals.
+The Preact tests cover excluded nested JSX bindings.
+The separately pinned Preact demo supplies one positive module binding with a JSX body.
 [Original-cohort checks](scanner-qa-runbook.md#javascript-module-arrow-bindings)
 
 ### Written Class Members
