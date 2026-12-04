@@ -13,6 +13,7 @@ on:
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
       - explorations/code-structure/test_rust_native_oracle.py
+      - explorations/code-structure/test_rust_use_records.py
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
@@ -114,7 +115,7 @@ jobs:
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
             "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
-      - name: Compare complete Rust function records on original files
+      - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -152,6 +153,11 @@ jobs:
           python3 -I -B explorations/code-structure/compare_rust_native_candidate.py \
             --candidate "$candidate" --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
             --eza-repo "$work/eza.git" --output "$work/results/rust-function-candidate.json"
+          python3 -I -B explorations/code-structure/test_rust_use_records.py \
+            --candidate "$CARGO_TARGET_DIR/release/rust-use-probe" \
+            --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
+            --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
+            --output "$work/results/rust-use-candidate.json"
       - name: Compare pinned JSX, TSX, and authored enum sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
