@@ -312,6 +312,28 @@ The oracle finds 779 loads and keeps 53 compound expressions as a separate denom
 A compiler optimization may remove an unreachable load.
 Its absence is visible in the receipt and does not establish that a name is unbound.
 
+The standalone Ruff candidate (`python-probe --base-lookups`) independently derives
+lookup classes from declarations and binding facts.
+It distinguishes locals, enclosing cells, globals, and dynamic class namespaces.
+The comparison accounts for a local that became a cell and for the compiler’s synthetic
+class dictionary load in generic scopes.
+Ordinary module loads share one class because this proof models an imported module with
+a single namespace.
+
+Run the candidate controls with the executable from the locked native build:
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
+```
+
+The original-file comparisons require all 779 simple lookup classes and all 53 compound
+expressions to be accounted for.
+The controls include parameters, explicit global and nonlocal, later assignments and
+annotations, pattern and exception bindings, and PEP 695 scopes.
+A class namespace may still fall back at runtime.
+The graph must preserve that uncertainty when its admitted facts cannot determine a
+target.
+
 Use this evidence when checking that an extractor recognizes shadowing by local values
 before emitting graph targets.
 An opcode describes lookup behavior.
