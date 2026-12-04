@@ -82,6 +82,12 @@ Keep that result separate from the whole-source comparison.
 
 ## 3. Run the Language Checks
 
+The
+[native frontend probe](../../../explorations/code-structure/native-frontends/README.md)
+replays Python and JavaScript or TypeScript parser candidates on the same registered
+original files.
+Read those receipts separately from the streaming observer results below.
+
 Use the [extraction reference](scanner-extraction-reference.md) to identify the exact
 fields and relationships a check can grade.
 

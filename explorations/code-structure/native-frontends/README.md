@@ -1,0 +1,56 @@
+# Native Frontend Probes
+
+These executables compare parser-backed extraction with independent references before
+choosing a production backend.
+They use their own locked Cargo workspace so the experiment does not link parsers into
+FDU’s ordinary scan.
+
+| Probe | Candidate | Independent comparison |
+| --- | --- | --- |
+| Python declarations and written imports | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
+| JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
+| JavaScript and TypeScript raw template spans | Oxc 0.159.0 | Oxc 0.95.0 corpus reference and hand-labelled Rust fixtures |
+
+The corpus drivers pass the same original bytes to the candidate and references.
+Each binary exits with status 2 without facts when it refuses a source input.
+Byte spans are half-open ranges in the original UTF-8 source.
+JavaScript accepts JSX for its registered extensions in this experiment.
+Python preserves source-spelled declarations and uses the CPython AST spelling for
+import aliases, while retaining the original byte ranges in both cases.
+
+The Python import record contains the statement kind, module, relative depth, lexical
+declaration owner, statement range and named alias ranges.
+The JavaScript and TypeScript records include the raw quoted span, decoded specifier and
+statement-level type-only flag.
+Binding, target resolution and production graph composition have their own qualification
+work.
+
+## Replay the Pinned Corpora
+
+From the repository root, use the pinned Rust and Node versions and CPython 3.12.13. Use
+a separate target directory and provide the local Metabrowser and tbd Git clones at the
+commits listed in the
+[scanner QA runbook](../../../docs/project/guides/scanner-qa-runbook.md).
+
+```shell
+tools=explorations/code-structure/native-frontends
+make supply-chain
+npm ci --ignore-scripts --prefix "$tools/references"
+CARGO_TARGET_DIR="$qa/native-target" \
+  cargo test --locked --manifest-path "$tools/Cargo.toml" --all-features
+CARGO_TARGET_DIR="$qa/native-target" \
+  cargo build --locked --manifest-path "$tools/Cargo.toml" --all-features --release
+node "$tools/../test_typescript_declaration_oracle.mjs" \
+  "$tools/references/node_modules/typescript" "$qa/native-target/release/javascript-probe"
+PYTHON312=python3.12 bash "$tools/compare-corpora.sh" \
+  "$qa" "$evidence" "$qa/native-target/release" "$PWD/$tools/references/node_modules" \
+  "$METABROWSER_REPO" "$TBD_REPO"
+```
+
+Each driver checks the registered source inventory and writes a per-file receipt.
+An exact measured projection requires a complete match in every file.
+Scope and results remain separate for declarations, template spans and written imports.
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->

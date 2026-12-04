@@ -1,12 +1,12 @@
 // Optional, no-build controls for the second declaration frontend.
-// node test_typescript_declaration_oracle.mjs TYPESCRIPT_PACKAGE_DIRECTORY
+// node test_typescript_declaration_oracle.mjs TYPESCRIPT_PACKAGE_DIRECTORY [JAVASCRIPT_PROBE]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { loadTypeScript, projectDeclarations } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectDeclarations, projectImports } from "./collect_typescript_declaration_oracle.mjs";
 
-const [packageDirectory] = process.argv.slice(2);
+const [packageDirectory, nativeProbe] = process.argv.slice(2);
 const ts = loadTypeScript(packageDirectory);
 let checked = 0;
 
@@ -116,6 +116,91 @@ assert.equal(invalidUtf8.status, "native_rejected");
 assert.deepEqual(invalidUtf8.declarations, []);
 assert.throws(() => projectDeclarations(ts, "unknown.txt", Buffer.from("")), /Unsupported source extension/u);
 
+const importsSource = [
+  "// 𐐀 🦀",
+  "import type { Foo } from './input.ts';",
+  "import { type Bar, baz } from './mixed.js';",
+  "export type { Foo } from './types.ts';",
+  'export * as outputs from "./forward.js";',
+  "const direct = import(('./mod\\u002ejs'));",
+  "const nested = import(import('./nested.js'));",
+  "const unknown = import(name);",
+  "const template = import(\x60./template.js\x60);",
+  "const commonjs = require('./common.cjs');",
+  "type Remote = import('./type.ts').Foo;",
+  "import old = require('./legacy');",
+  "export { direct };",
+].join("\r\n");
+function importFact(source, kind, raw, specifier, statementTypeOnly = false) {
+  const start = Buffer.from(source).indexOf(raw);
+  assert.ok(start >= 0, raw);
+  return { kind, start, end: start + Buffer.byteLength(raw), raw, specifier, statementTypeOnly };
+}
+const imports = [
+  ["static_import", "'./input.ts'", "./input.ts", true],
+  ["static_import", "'./mixed.js'", "./mixed.js"],
+  ["export_from", "'./types.ts'", "./types.ts", true],
+  ["export_from", '"./forward.js"', "./forward.js"],
+  ["dynamic_import", "'./mod\\u002ejs'", "./mod.js"],
+  ["dynamic_import", "'./nested.js'", "./nested.js"],
+].map((label) => importFact(importsSource, ...label));
+assert.deepEqual(projectImports(ts, "imports.ts", Buffer.from(importsSource)), {
+  status: "accepted", diagnostics: [], imports,
+});
+const jsxImport = "const markup = <div>{import('./lazy.js')}</div>;";
+assert.deepEqual(projectImports(ts, "jsx-import.js", Buffer.from(jsxImport)), {
+  status: "accepted", diagnostics: [],
+  imports: [importFact(jsxImport, "dynamic_import", "'./lazy.js'", "./lazy.js")],
+});
+const malformedImports = projectImports(ts, "broken.ts", Buffer.from("import './before'; function broken("));
+assert.equal(malformedImports.status, "native_rejected");
+assert.ok(malformedImports.diagnostics.length > 0);
+assert.deepEqual(malformedImports.imports, []);
+const invalidImportUtf8 = projectImports(ts, "invalid.js", Buffer.from([0xff]));
+assert.equal(invalidImportUtf8.status, "native_rejected");
+assert.deepEqual(invalidImportUtf8.imports, []);
+assert.throws(() => projectImports(ts, "unknown.txt", Buffer.from("")), /Unsupported source extension/u);
+
+const surrogateFixture = new URL("./native-frontends/fixtures/javascript-import-surrogates.cjs", import.meta.url);
+const surrogateBytes = readFileSync(surrogateFixture);
+const surrogateSource = surrogateBytes.toString("utf8");
+const expectedSurrogates = [
+  importFact(
+    surrogateSource, "dynamic_import", String.raw`"./left\uD800😀\uDC00-tail.js"`, "./left\uD800😀\uDC00-tail.js",
+  ),
+  importFact(
+    surrogateSource, "dynamic_import", String.raw`"./literal\\ud800.js"`, String.raw`./literal\ud800.js`,
+  ),
+];
+assert.deepEqual(projectImports(ts, "imports.cjs", surrogateBytes), {
+  status: "accepted", diagnostics: [], imports: expectedSurrogates,
+});
+if (nativeProbe) {
+  const native = spawnSync(nativeProbe, [fileURLToPath(surrogateFixture)], { encoding: "utf8" });
+  assert.equal(native.error, undefined);
+  assert.equal(native.status, 0, native.stderr);
+  const projection = JSON.parse(native.stdout);
+  assert.deepEqual(projection.imports, expectedSurrogates);
+  assert.deepEqual(projection.declarations, projectDeclarations(ts, "imports.cjs", surrogateBytes).declarations);
+  assert.deepEqual(projection.templateRaw, []);
+
+  // The source name selects the dialect. The named path need not exist.
+  const absentSourceName = fileURLToPath(new URL("./native-frontends/fixtures/absent-stdin-source.cjs", import.meta.url));
+  assert.equal(existsSync(absentSourceName), false);
+  const stdinArgs = ["--stdin", absentSourceName];
+  const fromStdin = spawnSync(nativeProbe, stdinArgs, { input: surrogateBytes, encoding: "utf8" });
+  assert.equal(fromStdin.error, undefined);
+  assert.equal(fromStdin.status, 0, fromStdin.stderr);
+  assert.deepEqual(JSON.parse(fromStdin.stdout), projection);
+
+  for (const invalid of [Buffer.from([0xff]), Buffer.from("function before() {} const = ;")]) {
+    const rejected = spawnSync(nativeProbe, stdinArgs, { input: invalid, encoding: "utf8" });
+    assert.equal(rejected.error, undefined);
+    assert.equal(rejected.status, 2, rejected.stderr);
+    assert.equal(rejected.stdout, "", "refusing a source must not emit a partial projection");
+  }
+}
+
 const cli = spawnSync(process.execPath, [
   fileURLToPath(new URL("./collect_typescript_declaration_oracle.mjs", import.meta.url)),
   packageDirectory, fileURLToPath(fixture),
@@ -128,4 +213,5 @@ assert.deepEqual(report.oracle, { name: "typescript", version: "5.9.3", diagnost
 assert.equal(report.projection, "js-ts-top-level-declarations-v1");
 assert.equal(report.bytes, Buffer.byteLength(source));
 assert.deepEqual(report.declarations, expected);
-console.log(`TypeScript 5.9.3 declaration oracle: ${checked} source controls, UTF-8/extension rejection, and CLI fixture passed.`);
+assert.equal(Object.hasOwn(report, "imports"), false);
+console.log(`TypeScript 5.9.3 declaration oracle: ${checked} declaration controls, import controls, UTF-8/extension rejection, and CLI fixture passed.`);
