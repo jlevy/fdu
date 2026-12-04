@@ -7,6 +7,7 @@ on:
       - explorations/code-structure/native-frontends/**
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
+      - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
@@ -87,6 +88,8 @@ jobs:
           tools=explorations/code-structure/native-frontends
           npm ci --ignore-scripts --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            node --test explorations/code-structure/test_compare_typescript_relative_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
