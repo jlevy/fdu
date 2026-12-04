@@ -1,5 +1,7 @@
 //! Shared utilities for the standalone native-frontend probes.
 
+pub mod worker_protocol;
+
 /// FNV-1a checksum of the bytes actually loaded by a probe.
 /// The caller separately checks the archived source against its SHA-256 receipt.
 pub fn benchmark_checksum(bytes: &[u8]) -> String {
