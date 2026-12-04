@@ -524,14 +524,23 @@ fn class_keyword(tokens: &Tokens, name: &Identifier) -> Option<u32> {
 }
 
 #[derive(Default)]
-struct ExplicitGlobals<'ast>(BTreeSet<&'ast str>);
+struct ExplicitGlobals<'ast> {
+    private: Option<&'ast str>,
+    names: BTreeSet<Cow<'ast, str>>,
+}
 
 impl<'ast> Visitor<'ast> for ExplicitGlobals<'ast> {
     fn visit_stmt(&mut self, statement: &'ast Stmt) {
-        if let Stmt::Global(declaration) = statement {
-            self.0.extend(declaration.names.iter().map(Identifier::as_str));
-        } else {
-            visitor::walk_stmt(self, statement);
+        match statement {
+            Stmt::Global(declaration) => self
+                .names
+                .extend(declaration.names.iter().map(|name| mangle(self.private, name.as_str()))),
+            Stmt::ClassDef(definition) => {
+                let outer = self.private.replace(definition.name.as_str());
+                self.visit_body(&definition.body);
+                self.private = outer;
+            }
+            _ => visitor::walk_stmt(self, statement),
         }
     }
 }
@@ -585,7 +594,7 @@ pub(super) fn module_class_links(
             let owner = base.class_start.expect("class anchors requested");
             let link = match base.reference.name.as_deref() {
                 Some(name) if direct_owners.contains(&owner) => {
-                    if bindings.wildcard_import || globals.0.contains(name) {
+                    if bindings.wildcard_import || globals.names.contains(name) {
                         ModuleClassLink::OpaqueModuleBinding
                     } else if writes.get(name).is_some_and(|&count| count > 1) {
                         ModuleClassLink::MultipleWrites

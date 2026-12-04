@@ -266,6 +266,17 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{exact:7718,exact_attribute:4534,exact_subscript:263,unsupported_expression:72}
           }' "$stdlib_receipt"
+          stdlib_links="$work/results/python-cpython-lib-module-class-links.json"
+          "$PYTHON312" -I -B explorations/code-structure/collect_python_module_class_links.py \
+            --candidate "$python_probe" --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 --import-root . --inventory-prefix Lib \
+            --source-manifest-sha256 7d8db72f5206cc9f4e4e22172afe8f1dc0cf5ce04402a328d1fe31b62548cf44 \
+            --refusal-baseline "$refusals" --output "$stdlib_links"
+          jq -e '.summary == {
+            files:1807, bases:12587, mismatched_files:0,
+            file_refusals:{compiler_refused:17,unsupported_encoding:3},
+            outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
+          }' "$stdlib_links"
       - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash

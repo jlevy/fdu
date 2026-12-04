@@ -1995,6 +1995,16 @@ Resolved graph targets still require a source model that can prove the declarati
 import behind the root and its members.
 [Python binding QA](../../guides/scanner-qa-runbook.md#python-class-base-binding-evidence)
 
+The same-file link comparison resolves a simple module class base to an earlier class
+declaration only when the name has a single authored module write.
+Comparing the target keyword’s original byte offset catches links to the wrong
+declaration even when names match.
+The independent compiler symbol table accounts for explicit globals, including
+class-private names that refer to mangled module bindings.
+A dynamic write, imported member, or more involved base expression still needs a
+separate linking contract.
+[Same-file class-link QA](../../guides/scanner-qa-runbook.md#same-file-class-links)
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree

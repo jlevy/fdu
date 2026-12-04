@@ -7,15 +7,21 @@ import ast
 import codecs
 import hashlib
 import json
+import keyword
 import subprocess
+import symtable
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from atomic_write import write_text_atomic
-from collect_python_binding_oracle import class_base_loads, source_span
+from collect_python_binding_oracle import (
+    original_base_evidence,
+    read_refusal_baseline,
+    source_span,
+)
 from compare_python_base_lookups import expected_lookup
 from compare_python_corpus import read_blob
 from compare_python_source_resolution import source_inventory
@@ -103,9 +109,61 @@ class ModuleWrites(ast.NodeVisitor):
         self.visit(node.name)
 
 
-def class_links(source, filename):
+class AuthoredGlobals(ast.NodeVisitor):
+    """Find global statements and let CPython spell their effective bindings."""
+
+    def __init__(self):
+        self.owner = None
+        self.names = defaultdict(set)
+
+    def visit_ClassDef(self, node):
+        outer, self.owner = self.owner, node.name
+        for statement in node.body:
+            self.visit(statement)
+        self.owner = outer
+
+    def visit_Global(self, node):
+        self.names[self.owner].update(node.names)
+
+    def compiler_names(self):
+        result = set(self.names.get(None, ()))
+        # The real symbol table also marks comprehension-generated bindings as
+        # declared global. Probe only the authored statements in their class scopes.
+        for owner, names in self.names.items():
+            if owner is None:
+                continue
+            declarations = ", ".join(map(identifier_spelling, sorted(names)))
+            scope = symtable.symtable(
+                f"class {identifier_spelling(owner)}:\n    global {declarations}\n",
+                "<class-globals>",
+                "exec",
+            )
+            result.update(declared_globals(scope))
+        return result
+
+
+def identifier_spelling(name):
+    # CPython accepts non-ASCII spellings that normalize to a reserved word. Restore
+    # such a spelling before putting the normalized identifier in synthetic source.
+    return (
+        "".join(chr(ord(char) + 0xFEE0) for char in name)
+        if keyword.iskeyword(name)
+        else name
+    )
+
+
+def declared_globals(scope):
+    return {
+        symbol.get_name()
+        for symbol in scope.get_symbols()
+        if symbol.is_declared_global()
+    }
+
+
+def class_links(source, filename, *, bases=None):
     """Return one decision per authored class base, including unqualified cases."""
-    evidence = class_base_loads(source, filename)
+    if bases is None:
+        bases = original_base_evidence(source, filename, None)["bases"]
     tree = ast.parse(source, filename=filename)
     starts = [0]
     for line in source.splitlines(keepends=True):
@@ -113,12 +171,13 @@ def class_links(source, filename):
     bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
     writes = ModuleWrites()
     writes.visit(tree)
-    explicit_globals = {
-        name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Global)
-        for name in node.names
-    }
+    globals_ = AuthoredGlobals()
+    globals_.visit(tree)
+    explicit_globals = globals_.compiler_names()
+    if explicit_globals and not explicit_globals <= declared_globals(
+        symtable.symtable(source, filename, "exec")
+    ):
+        raise ValueError(f"{filename}: compiler omitted authored global declarations")
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     direct_classes = {
         source_span(node, starts, bom)[0] for node in classes if not node.type_params
@@ -129,7 +188,7 @@ def class_links(source, filename):
             earlier_class[node.name] = source_span(node, starts, bom)[0]
 
     rows = []
-    for base in evidence:
+    for base in bases:
         owner = base["class_start"]
         name = base.get("authored_name")
         target = None
@@ -183,6 +242,7 @@ def main():
     parser.add_argument("--import-root", required=True, type=PurePosixPath)
     parser.add_argument("--inventory-prefix", required=True, type=PurePosixPath)
     parser.add_argument("--source-manifest-sha256", required=True)
+    parser.add_argument("--refusal-baseline", type=Path)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -204,8 +264,12 @@ def main():
     ).hexdigest()
     if inventory_digest != args.source_manifest_sha256:
         parser.error(f"source manifest differs: {inventory_digest}")
+    refusals = read_refusal_baseline(
+        args.refusal_baseline, revision, inventory_digest, inventory
+    )
     files = []
     outcomes = Counter()
+    file_refusals = Counter()
     candidate = args.candidate.resolve(strict=True) if args.candidate else None
     mismatched_files = 0
     with subprocess.Popen(
@@ -217,19 +281,24 @@ def main():
             if path.suffix != ".py":
                 continue
             source = read_blob(git, blob)
-            records = class_links(source, path.as_posix())
-            outcomes.update(record["outcome"] for record in records)
             file = {
                 "path": path.as_posix(),
                 "git_blob": blob,
                 "source_sha256": hashlib.sha256(source).hexdigest(),
-                "bases": records,
             }
-            if candidate:
-                actual = candidate_links(candidate, source, path.as_posix())
-                if actual != records:
-                    mismatched_files += 1
-                    file["candidate_mismatch"] = actual
+            evidence = original_base_evidence(source, file["path"], refusals.get(path))
+            if "refusal" in evidence:
+                file.update(evidence)
+                file_refusals[evidence["refusal"]] += 1
+            else:
+                records = class_links(source, file["path"], bases=evidence["bases"])
+                file["bases"] = records
+                outcomes.update(record["outcome"] for record in records)
+                if candidate:
+                    actual = candidate_links(candidate, source, file["path"])
+                    if actual != records:
+                        mismatched_files += 1
+                        file["candidate_mismatch"] = actual
             files.append(file)
         git.stdin.close()
         if git.wait() != 0:
@@ -239,6 +308,8 @@ def main():
         "bases": sum(outcomes.values()),
         "outcomes": outcomes,
     }
+    if refusals:
+        summary["file_refusals"] = file_refusals
     receipt = {
         "projection": "python-module-class-base-declarations",
         "oracle": "CPython 3.12.13 AST and compiler lookup",
