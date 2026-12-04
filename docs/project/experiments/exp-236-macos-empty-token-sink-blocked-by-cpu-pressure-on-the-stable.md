@@ -936,28 +936,20 @@ experiment:
     primary_job: default-tree-first
     primary_metric: wall_ns
     change_pct: -1.024
-    reason: "The registered metadata fingerprint was stable, while 26 of 280 timed samples exceeded the quiet-host CPU budget. All seven jobs were run in the original schedule. This cell does not decide noninferiority."
+    reason: "The registered metadata fingerprint was stable, while 26 of 280 timed samples exceeded the quiet-host CPU budget. All seven jobs were run in the original schedule. The retained pairs do not establish ordinary-scan noninferiority."
     commit: null
     kept: neither
 ---
 # macOS empty token sink blocked by CPU pressure on the stable corpus
 
-## Hypothesis
-
-—: *state what you expected to be slow, why, and which metric would move.*
-
-## What was tried
-
-*The smallest change that tests the hypothesis.*
-
-## What the numbers said
-
-*Read the tables in the frontmatter.
-Say what surprised you.*
+The third attempt reran the seven registered jobs on the same 1,533-entry corpus with
+the same release binaries.
+The oracle verified that the reference tree and candidate outputs stayed stable
+throughout the schedule.
 
 ## Verdict
 
 **BLOCKED** — The registered metadata fingerprint was stable, while 26 of 280 timed
 samples exceeded the quiet-host CPU budget.
 All seven jobs were run in the original schedule.
-This cell does not decide noninferiority.
+The retained pairs do not establish ordinary-scan noninferiority.
