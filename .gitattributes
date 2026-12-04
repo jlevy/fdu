@@ -13,6 +13,7 @@ crates/fdu-core/tests/fixtures/python-*.py text eol=lf
 explorations/code-structure/fixtures/rust-native/admission.rs text eol=lf
 explorations/code-structure/fixtures/expectations/Lean*.lean text eol=lf
 explorations/code-structure/fixtures/lean-native/MathlibDefsHeader.lean text eol=lf
+explorations/code-structure/fixtures/lean-native/InitModulePilot.lean text eol=lf
 explorations/code-structure/fixtures/expectations/python*.py text eol=lf
 crates/fdu-core/tests/fixtures/javascript-template-rejected.* text eol=lf
 crates/fdu-core/tests/fixtures/javascript-template-root-* text eol=lf

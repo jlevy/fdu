@@ -78,16 +78,21 @@ def span(node: dict) -> list[int]:
     return [min(value[0] for value in ranges), max(value[1] for value in ranges)]
 
 
+def import_projection(header: dict, source: bytes) -> list:
+    names = []
+    for node in descendants(header):
+        if node.get("kind") == "Lean.Parser.Module.import":
+            name, name_span = only_ident(node, source)
+            names.append(["import", name, name_span, span(node)])
+    return names
+
+
 def projection(result: dict, source: bytes) -> list:
     require(result["bytes"] == len(source), "Native byte length changed")
-    names = []
     if result["mode"] == "header":
-        for node in descendants(result["header"]):
-            if node.get("kind") == "Lean.Parser.Module.import":
-                name, name_span = only_ident(node, source)
-                names.append(["import", name, name_span, span(node)])
-        return names
+        return import_projection(result["header"], source)
     require(result["mode"] == "module", "Unknown native mode")
+    names = []
     for command in result["commands"]:
         kind = command.get("kind")
         if kind == COMMAND + "namespace":
@@ -151,6 +156,21 @@ def verify_import_spans(actual: list) -> None:
     require(rows == expected.splitlines(), "Lean consumer native import spans changed")
 
 
+def module_pilot_fixture() -> tuple[Path, bytes, list]:
+    path = FIXTURE.with_name("InitModulePilot.lean")
+    source = path.read_bytes()
+    rows = []
+    snapshot = FIXTURE.with_name("module-pilot.tsv").read_text(encoding="utf-8")
+    for row in snapshot.splitlines():
+        kind, name, *numbers = row.split("\t")
+        start, end, command_start, command_end = map(int, numbers)
+        require(0 <= command_start <= start < end <= command_end <= len(source), "Invalid span")
+        require(source[start:end].decode("utf-8") == name, f"Pilot source name changed: {name}")
+        rows.append([kind, name, [start, end], [command_start, command_end]])
+    require([row[0] for row in rows] == ["import", "definition"], "Unexpected pilot records")
+    return path, source, rows
+
+
 def verify_release_sources(lean: Path, cases: list) -> None:
     result = invoke(lean, "--print-prefix")
     require(result.returncode == 0 and not result.stderr, "Cannot query Lean release prefix")
@@ -194,12 +214,14 @@ def main() -> None:
     args = parser.parse_args()
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     sources = [source_for(case) for case in fixture["cases"]]
+    pilot_path, pilot_source, pilot_expected = module_pilot_fixture()
     require(len(sources) == 3, "Expected both Lean fixtures and the Mathlib header")
     if args.check_fixtures:
         verify_import_spans(
             next(case["names"] for case in fixture["cases"] if case["mode"] == "header")
         )
         print("3 source identities and 12 handwritten name spans checked; native Lean was NOT run")
+        print("2 fixed-Init module name spans checked against source bytes")
         return
     lean = args.lean.resolve(strict=True)
     for flag, expected in (
@@ -254,6 +276,12 @@ def main() -> None:
         declaration_rows == expected_rows.splitlines(), "Lean consumer native name spans changed"
     )
     print(f"Matched {len(declaration_rows)} native Lean declaration name spans for consumer replay")
+    pilot = native(lean, "module", pilot_path.name, pilot_source)
+    pilot_actual = import_projection(pilot["header"], pilot_source) + projection(
+        pilot, pilot_source
+    )
+    compare_names(pilot_actual, pilot_expected)
+    print("Matched 2 native import and declaration spans on the complete fixed-Init module")
     for invalid in (
         b"def broken := (\n",
         b"axiom forall : Type\n",

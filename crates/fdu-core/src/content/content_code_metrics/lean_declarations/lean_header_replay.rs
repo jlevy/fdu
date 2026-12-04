@@ -1,4 +1,4 @@
-use super::{DeclarationSink, Event, LINE_TOKENS, NAME_BYTES, Stop};
+use super::{DeclarationSink, Event, Kind, LINE_TOKENS, NAME_BYTES, Stop};
 use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES};
 
 const HEADER: &[u8] = include_bytes!(
@@ -7,16 +7,27 @@ const HEADER: &[u8] = include_bytes!(
 const IMPORTS: &str = include_str!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/import-spans.tsv"
 );
+const MODULE: &[u8] = include_bytes!(
+    "../../../../../../explorations/code-structure/fixtures/lean-native/InitModulePilot.lean"
+);
+const MODULE_SPANS: &str = include_str!(
+    "../../../../../../explorations/code-structure/fixtures/lean-native/module-pilot.tsv"
+);
 
 fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
+    replay_with_mode(chunks, window, false)
+}
+
+fn replay_with_mode(chunks: &[&[u8]], window: usize, module: bool) -> (Vec<Event>, bool) {
     let mut events = Vec::new();
     let complete = {
-        let mut observed = CodeMachine::new(
-            "lean",
-            window,
-            DeclarationSink::with_header(|event| events.push(event)),
-        )
-        .expect("Lean is supported");
+        let emit = |event| events.push(event);
+        let sink = if module {
+            DeclarationSink::with_init_module(emit)
+        } else {
+            DeclarationSink::with_header(emit)
+        };
+        let mut observed = CodeMachine::new("lean", window, sink).expect("Lean is supported");
         let mut empty = CodeMachine::new("lean", window, EmptySink).expect("Lean is supported");
         for chunk in chunks {
             observed.push(chunk);
@@ -32,12 +43,83 @@ fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
 }
 
 fn check_splits(source: &[u8], expected: &[Event], complete: bool) {
+    check_splits_with_mode(source, expected, complete, false);
+}
+
+fn check_splits_with_mode(source: &[u8], expected: &[Event], complete: bool, module: bool) {
     for split in 0..=source.len() {
         for window in [1, 3, LINE_WINDOW_BYTES] {
-            let (events, actual_complete) = replay(&[&source[..split], &source[split..]], window);
+            let (events, actual_complete) =
+                replay_with_mode(&[&source[..split], &source[split..]], window, module);
             assert_eq!(actual_complete, complete, "split {split}, window {window}: {events:?}");
             assert_eq!(events, expected, "split {split}, window {window}");
         }
+    }
+}
+
+#[test]
+fn fixed_init_module_replays_the_first_public_definition() {
+    let expected: Vec<_> = MODULE_SPANS
+        .lines()
+        .map(|row| {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [kind, spelling, start, end, command_start, command_end] = fields.as_slice() else {
+                panic!("invalid native Lean module row");
+            };
+            let name = start.parse().expect("name start")..end.parse().expect("name end");
+            assert_eq!(&MODULE[name.clone()], spelling.as_bytes());
+            match *kind {
+                "import" => Event::Import {
+                    name,
+                    command: command_start.parse().expect("command start")
+                        ..command_end.parse().expect("command end"),
+                },
+                "definition" => Event::Declaration { kind: Kind::Definition, name },
+                _ => panic!("unknown native Lean module kind"),
+            }
+        })
+        .collect();
+    assert_eq!(expected.len(), 2);
+    check_splits_with_mode(MODULE, &expected, true, true);
+    check_splits_with_mode(&MODULE[..MODULE.len() - 1], &expected, true, true);
+    let blocked =
+        [expected[0].clone(), Event::Stopped { offset: 41, reason: Stop::UnsupportedCommand }];
+    check_splits(MODULE, &blocked, false);
+}
+
+#[test]
+fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
+    for (header, imports) in [
+        (b"module\nimport Init.Other\n".as_slice(), 1),
+        (b"module\nimport Init\nimport Other\n", 2),
+        (b"module\nimport Init\nimport Init\n", 2),
+        (b"module\nprelude\n", 0),
+        (b"import Init\n", 1),
+    ] {
+        let source = [header, b"public def hidden : Nat := 1\n"].concat();
+        let (events, complete) = replay_with_mode(&[&source], 1, true);
+        assert!(!complete, "{events:?}");
+        assert_eq!(events.len(), imports + 1, "{events:?}");
+        assert!(events[..imports].iter().all(|event| matches!(event, Event::Import { .. })));
+        assert_eq!(
+            events[imports],
+            Event::Stopped { offset: header.len(), reason: Stop::UnsupportedCommand }
+        );
+    }
+
+    let import = Event::Import { name: 29..33, command: 15..33 };
+    for (suffix, stopped_at, reason) in [
+        (b"  + 2\n".as_slice(), MODULE.len() + 2, Stop::UnsupportedCommand),
+        (b"public def later : Nat := 2\n", MODULE.len(), Stop::UnsupportedCommand),
+        (b"/- unclosed\n", MODULE.len() + 12, Stop::Unfinished),
+    ] {
+        let source = [MODULE, suffix].concat();
+        check_splits_with_mode(
+            &source,
+            &[import.clone(), Event::Stopped { offset: stopped_at, reason }],
+            false,
+            true,
+        );
     }
 }
 
