@@ -62,7 +62,7 @@ compare_javascript() {
     fi
     node "$scripts/collect_js_ts_import_oracle.mjs" "$oxc" "$root" "$language" "$imports" || return
     node "$scripts/compare_js_ts_corpus.mjs" "$oxc" "$binaries/javascript-probe" "$root" \
-        "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities \
+        "$language" "$reports/$language.json" --native-probe --require-exact --authored-entities --class-members \
         --typescript-oracle "$references/typescript" --imports-oracle "$imports" \
         --source-manifest-sha256 "$source_inventory"
 }
@@ -98,7 +98,7 @@ if [[ -n "$verified_test" ]]; then
         crates/fdu-py/python/fdu explorations tests scripts
     prepare_python_capture metabrowser "$metabrowser_repo" "$metabrowser_commit" src/metabrowser
 fi
-for projection in declarations imports attributes; do
+for projection in declarations imports attributes members; do
     compare_python "$projection" fdu "$fdu_repo" "$fdu_commit" "$fdu_python_inventory" \
         crates/fdu-py/python/fdu explorations tests scripts || status=$?
     compare_python "$projection" metabrowser "$metabrowser_repo" "$metabrowser_commit" \

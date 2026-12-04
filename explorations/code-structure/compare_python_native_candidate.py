@@ -35,12 +35,12 @@ def native_syntax_records(source, filename, projection):
     if starts and source.startswith(codecs.BOM_UTF8):
         starts[0] += len(codecs.BOM_UTF8)
 
-    declaration_names = {}
-    if projection == "attributes":
+    declaration_records = {}
+    if projection in {"attributes", "members"}:
         declarations, error, count = native(source, filename)
         if error is not None:
             return None, error, count
-        declaration_names = {row[3]: (row[0], row[1]) for row in declarations}
+        declaration_records = {row[3]: row for row in declarations}
 
     def start(node):
         return starts[node.lineno - 1] + node.col_offset
@@ -53,11 +53,34 @@ def native_syntax_records(source, filename, projection):
 
     records = []
 
+    def class_members(node, owner):
+        for member in node.body:
+            if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _, name, _, _, _, name_start, name_end, _ = declaration_records[start(member)]
+                kind = "constructor" if member.name == "__init__" else "method"
+                records.append(
+                    [
+                        kind,
+                        name,
+                        name_start,
+                        name_end,
+                        owner,
+                        isinstance(member, ast.AsyncFunctionDef),
+                    ]
+                )
+            if isinstance(member, (ast.Assign, ast.AnnAssign)):
+                targets = member.targets if isinstance(member, ast.Assign) else [member.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        begin, finish = span(target)
+                        written = source[begin:finish].decode("utf-8")
+                        records.append(["field", written, begin, finish, owner, False])
+
     def walk(node, parent=None):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             parent = start(node)
             if projection == "attributes":
-                kind, name = declaration_names[parent]
+                kind, name, *_ = declaration_records[parent]
                 first = node.body[0]
                 docstring = None
                 if (
@@ -72,6 +95,8 @@ def native_syntax_records(source, filename, projection):
                     [span(base) for base in node.bases] if isinstance(node, ast.ClassDef) else []
                 )
                 records.append([kind, name, parent, docstring, decorators, bases])
+            if projection == "members" and isinstance(node, ast.ClassDef):
+                class_members(node, parent)
         if projection == "imports" and isinstance(node, (ast.Import, ast.ImportFrom)):
             is_from = isinstance(node, ast.ImportFrom)
             aliases = [[name.name, name.asname, start(name), end(name)] for name in node.names]
@@ -110,7 +135,7 @@ def compare(binary, source, expected, error, projection):
         }
     result.check_returncode()
     observed = json.loads(result.stdout)
-    width = {"attributes": 6, "imports": 7, "declarations": 8}[projection]
+    width = {"attributes": 6, "members": 6, "imports": 7, "declarations": 8}[projection]
     if not isinstance(observed, list) or any(
         not isinstance(row, list) or len(row) != width for row in observed
     ):
@@ -123,7 +148,7 @@ def compare(binary, source, expected, error, projection):
     def key(row):
         if projection == "imports":
             return row[0], row[4], row[5]
-        if projection == "attributes":
+        if projection in {"attributes", "members"}:
             return row[0], row[1], row[2]
         return identity(row)
 
@@ -167,7 +192,9 @@ def main():
         help="use the original bytes staged from FDU's verified-source corpus capture",
     )
     parser.add_argument(
-        "--projection", choices=["declarations", "imports", "attributes"], default="declarations"
+        "--projection",
+        choices=["declarations", "imports", "attributes", "members"],
+        default="declarations",
     )
     parser.add_argument("directories", nargs="+")
     args = parser.parse_args()
@@ -190,6 +217,7 @@ def main():
 
     totals = Counter()
     attribute_counts = Counter()
+    member_kinds = Counter()
     with subprocess.Popen(
         ["git", "-C", str(args.repo), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -224,6 +252,10 @@ def main():
                 }
                 record["native_attribute_counts"] = counts
                 attribute_counts.update(counts)
+            if args.projection == "members" and expected is not None:
+                counts = Counter(row[0] for row in expected)
+                record["native_member_kinds"] = counts
+                member_kinds.update(counts)
         git.stdin.close()
         if git.wait() != 0:
             raise RuntimeError("Git source read failed")
@@ -241,6 +273,8 @@ def main():
         receipt["candidate_input"] = "verified-fdu-source"
     if args.projection == "attributes":
         receipt["native_attribute_counts"] = attribute_counts
+    if args.projection == "members":
+        receipt["native_member_kinds"] = member_kinds
     write_text_atomic(
         args.output, json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
     )

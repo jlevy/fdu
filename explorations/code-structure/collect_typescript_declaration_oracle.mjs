@@ -3,7 +3,7 @@
 // Emits one JSON report per file; exits 1 if any input fails the syntactic gate.
 // This freezes compare_js_ts_corpus.mjs's declaration denominator, not the wider
 // proposed graph: top-level named functions and directly initialized generic arrows.
-// The import and lexical entity projections are separate APIs. These projections
+// The import, lexical entity, and class member projections are separate APIs. They
 // describe written syntax and lexical ownership, without resolving symbols or modules.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
@@ -203,6 +203,73 @@ export function projectEntities(ts, filename, raw) {
     kind, name, start: byteStart, end: byteEnd, owner: owner?.byteStart ?? null,
   }));
   return { status: "accepted", diagnostics: [], entities };
+}
+
+function memberOccurrence(ts, member, sourceFile, owner) {
+  const isStatic = ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword) ?? false;
+  let key = member.name;
+  let kind;
+  if (ts.isConstructorDeclaration(member)) {
+    // The compiler gives constructors no `name` node, including quoted names.
+    // A static member named constructor is an ordinary method.
+    key = member.getChildren(sourceFile).find((child) => (
+      child.kind === ts.SyntaxKind.ConstructorKeyword || ts.isStringLiteral(child)
+    ));
+    assert.ok(key, "Constructor must have a source name token");
+    kind = isStatic ? "method" : "constructor";
+  } else {
+    if (!key || !(ts.isIdentifier(key) || ts.isPrivateIdentifier(key) || ts.isStringLiteral(key)
+      || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key))) return undefined;
+    if (ts.isMethodDeclaration(member)) kind = "method";
+    else if (ts.isGetAccessorDeclaration(member)) kind = "getter";
+    else if (ts.isSetAccessorDeclaration(member)) kind = "setter";
+    else if (ts.isPropertyDeclaration(member)) kind = "field";
+    else return undefined;
+  }
+  return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic };
+}
+
+/** Project supported immediate members of named class declarations at any depth. */
+export function projectMembers(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, members: [] };
+
+  const occurrences = [];
+  const pending = [sourceFile];
+  while (pending.length) {
+    const node = pending.pop();
+    if (ts.isClassDeclaration(node) && node.name) {
+      const owner = node.name.getStart(sourceFile);
+      for (const member of node.members) {
+        const occurrence = memberOccurrence(ts, member, sourceFile, owner);
+        if (occurrence) occurrences.push(occurrence);
+      }
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+
+  occurrences.sort((left, right) => left.start - right.start);
+  // A first member may follow an inner class in a heritage expression. Convert
+  // every name and owner offset in source order before joining the records.
+  const offsets = new Set();
+  for (const { start, end, owner } of occurrences) {
+    offsets.add(start);
+    offsets.add(end);
+    offsets.add(owner);
+  }
+  const byteOffsets = new Map();
+  let previousOffset = 0;
+  let previousByte = 0;
+  for (const offset of [...offsets].sort((left, right) => left - right)) {
+    previousByte += Buffer.byteLength(source.slice(previousOffset, offset));
+    byteOffsets.set(offset, previousByte);
+    previousOffset = offset;
+  }
+  const members = occurrences.map(({ kind, start, end, owner, static: isStatic }) => ({
+    kind, name: source.slice(start, end), start: byteOffsets.get(start), end: byteOffsets.get(end),
+    owner: byteOffsets.get(owner), static: isStatic,
+  }));
+  return { status: "accepted", diagnostics: [], members };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
