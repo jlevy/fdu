@@ -3,7 +3,9 @@
 use std::{ffi::OsStr, io, path::Path};
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{PropertyKey, TSInterfaceDeclaration, TSMethodSignatureKind, TSSignature};
+use oxc_ast::ast::{
+    PropertyKey, TSInterfaceDeclaration, TSMethodSignature, TSMethodSignatureKind, TSSignature,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use serde::Serialize;
@@ -161,7 +163,7 @@ struct Collector<'source> {
 
 impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_ts_interface_declaration(&mut self, interface: &TSInterfaceDeclaration<'ast>) {
-        if self.error.is_some() || self.unsupported {
+        if self.error.is_some() {
             return;
         }
         for (index, signature) in interface.body.body.iter().enumerate() {
@@ -169,7 +171,6 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                 Ok(Some(member)) => self.members.push(member),
                 Ok(None) => {
                     self.unsupported = true;
-                    return;
                 }
                 Err(error) => {
                     self.error = Some(error);
@@ -180,6 +181,31 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         // A computed key can contain another interface declaration. Walking the
         // whole interface finds it without projecting nested type-literal members.
         walk::walk_ts_interface_declaration(self, interface);
+    }
+
+    fn visit_ts_method_signature(&mut self, signature: &TSMethodSignature<'ast>) {
+        if self.error.is_some() {
+            return;
+        }
+        // Oxc 0.159.0 drops readonly modifiers on get/set signatures, including
+        // inside type literals. Its span still starts at the modifier token;
+        // comments and keys containing "readonly" cannot match this position.
+        // Escaped modifier keywords are already refused by the parser.
+        if signature.kind != TSMethodSignatureKind::Method
+            && self
+                .source
+                .get(signature.span.start as usize..)
+                .is_some_and(|head| head.starts_with("readonly"))
+        {
+            self.error = Some(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "An accessor cannot have a readonly modifier",
+            ));
+            return;
+        }
+        // Validate unprojected nested type literals too. An earlier unsupported
+        // interface accessor must not conceal malformed syntax later in the file.
+        walk::walk_ts_method_signature(self, signature);
     }
 }
 
@@ -317,7 +343,7 @@ mod tests {
             "function outer() { interface Local { q: number } }\n",
             "type Unprojected = { extra: T }; class C { extra: T; }",
         );
-        for extension in ["ts", "tsx", "mts", "cts", "d.ts"] {
+        for extension in ["ts", "tsx", "mts", "cts"] {
             let result = project(source, Path::new(&format!("fixture.{extension}"))).unwrap();
             let keys: Vec<_> = result
                 .interface_members
@@ -332,6 +358,8 @@ mod tests {
                 result.interface_members.iter().map(|member| member.owner).collect();
             assert_eq!(owners.len(), 4);
         }
+        let ambient = "interface I { f(x: 1): T; f(x: 2): U; } interface I { p: string }";
+        assert_eq!(project(ambient, Path::new("owners.d.ts")).unwrap().interface_members.len(), 3);
         let nested = "interface I { [(() => { interface Inner { x: T } return key; })()]: T }";
         assert_eq!(project(nested, Path::new("nested.ts")).unwrap().interface_members.len(), 2);
         let empty = "interface Empty {} type T = { x: number }; class C { x: number }";
@@ -386,5 +414,81 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn rejects_readonly_accessors_even_after_unsupported_or_inside_unprojected_types() {
+        for accessor in [
+            "readonly get x(): T;",
+            "readonly /* modifier */ set x(value: T);",
+            "\\u0072eadonly get x(): T;",
+            "\\u0072eadonly set x(value: T);",
+        ] {
+            for source in [
+                format!("interface I {{ good: T; {accessor} }}"),
+                format!("interface I {{ good: T; p: {{ {accessor} }}; }}"),
+                format!("interface I {{ get valid(): T; p: {{ {accessor} }}; }}"),
+                format!("interface I {{ get valid(): T; }} type Unprojected = {{ {accessor} }};"),
+                format!("type Unprojected = {{ {accessor} }}; interface I {{ get valid(): T; }}"),
+            ] {
+                assert_eq!(
+                    project(&source, Path::new("bad.ts")).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData,
+                    "{source}"
+                );
+            }
+        }
+        let source = concat!(
+            "interface I { good: T; p: { /** readonly */ get /* readonly */ readonly(): T; ",
+            "set /* readonly */ readonly(value: T); get [readonly](): T; }; }",
+        );
+        let result = project(source, Path::new("valid.ts")).unwrap();
+        assert!(matches!(result.status, super::Status::Accepted));
+        assert_eq!(result.interface_members.len(), 2);
+    }
+
+    #[test]
+    fn checks_type_member_parameters_and_preserves_ambient_rest_commas() {
+        for member in [
+            "f(public x: T): T;",
+            "f(private x: T): T;",
+            "f(protected x: T): T;",
+            "f(readonly x: T): T;",
+            "f(x: T, this: I): T;",
+            "f(...x: T[],): T;",
+            "(public x: T): T;",
+            "new(public x: T): I;",
+            "(x: T, this: I): T;",
+            "(...x: T[],): T;",
+            "new(...x: T[],): I;",
+            "get x<T>(): T;",
+            "set x<T>(value: T);",
+        ] {
+            for source in [
+                format!("interface I {{ good: T; {member} }}"),
+                format!("interface I {{ good: T; p: {{ {member} }}; }}"),
+            ] {
+                assert_eq!(
+                    project(&source, Path::new("bad.ts")).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData,
+                    "{source}"
+                );
+            }
+        }
+        let body =
+            "{ f(...x: T[],): T; (...x: T[],): T; new(...x: T[],): I; p: { f(...x: T[],): T; }; }";
+        for (source, filename) in [
+            (format!("interface I {body}"), "ambient.d.ts"),
+            (format!("declare interface I {body}"), "ambient.ts"),
+            (format!("declare namespace N {{ interface I {body} }}"), "ambient.ts"),
+        ] {
+            assert_eq!(
+                project(&source, Path::new(filename)).unwrap().interface_members.len(),
+                4,
+                "{source}"
+            );
+        }
+        let source = "interface I { f(this: I, x: T,): T; (this: I,): T; f(...x: T[]): T; }";
+        assert_eq!(project(source, Path::new("valid.ts")).unwrap().interface_members.len(), 3);
     }
 }

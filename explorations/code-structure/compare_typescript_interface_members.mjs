@@ -56,6 +56,9 @@ function typeMemberGrammar(ts, member) {
   const parameters = member.parameters ?? [];
   const hasThis = parameters.some(({ name }) => ts.isIdentifier(name) && name.text === "this");
   if (ts.isConstructSignatureDeclaration(member) && hasThis) return "A construct signature cannot have a this parameter";
+  if ((ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) && member.typeParameters?.length) {
+    return "An accessor cannot have type parameters";
+  }
   if (ts.isGetAccessorDeclaration(member) && parameters.length) return "A getter cannot have parameters";
   if (ts.isSetAccessorDeclaration(member)) {
     if (member.type) return "A setter cannot have a return annotation";
@@ -70,9 +73,17 @@ function typeMemberGrammar(ts, member) {
     if (!ts.isIdentifier(parameter.name) || !parameter.type || parameter.questionToken || parameter.dotDotDotToken ||
       parameter.initializer || parameter.modifiers?.length) return "Unsupported index signature parameter syntax";
   }
-  for (const [index, parameter] of (member.parameters ?? []).entries()) {
-    if (parameter.dotDotDotToken && (index !== member.parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
+  for (const [index, parameter] of parameters.entries()) {
+    if (parameter.modifiers?.length) return "A type member parameter cannot have modifiers or decorators";
+    if (index !== 0 && ts.isIdentifier(parameter.name) && parameter.name.text === "this") {
+      return "A this parameter must be first";
+    }
+    if (parameter.dotDotDotToken && (index !== parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
       return "A rest parameter must be last and cannot be optional or initialized";
+    }
+    // Oxc permits a trailing rest comma in .d.ts files and declare contexts.
+    if (parameter.dotDotDotToken && parameters.hasTrailingComma && !(member.flags & ts.NodeFlags.Ambient)) {
+      return "A rest parameter cannot have a trailing comma outside an ambient context";
     }
   }
   return null;
@@ -101,9 +112,9 @@ function typeScriptParameterOrder(node) {
   return null;
 }
 
-// Oxc 0.95.0 admits these forms, while native 0.159.0 diagnoses them. Keep that
-// difference explicit as a projection gate after parsing, not a parser claim.
-function oxcNativeGrammar(node) {
+// Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
+// them. Keep that explicit as a projection gate after parsing, not a parser claim.
+function oxcNativeGrammar(node, source) {
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
@@ -122,6 +133,9 @@ function oxcNativeGrammar(node) {
       "TSUnknownKeyword"].includes(type)) return "Unsupported literal or keyword index parameter type";
   }
   if (node.type === "TSMethodSignature" && node.kind !== "method") {
+    // Both Oxc versions drop accessor modifiers, but the member span retains
+    // their first token. Testing there cannot match comments or accessor keys.
+    if (source.startsWith("readonly", node.start)) return "An accessor cannot have a readonly modifier";
     if (node.kind === "get" && node.params.length) return "A getter cannot have parameters";
     if (node.kind === "set" && (node.params.length !== 1 || node.params[0].optional ||
       node.params[0].type === "RestElement" || node.params[0].name === "this")) {
@@ -214,7 +228,7 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
-    const error = oxcNativeGrammar(node);
+    const error = oxcNativeGrammar(node, source);
     if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
       for (const [index, member] of node.body.body.entries()) {

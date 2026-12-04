@@ -77,12 +77,13 @@ test("overloads, merging and nested interface owners stay distinct; type literal
     "interface I { p: string } namespace N { export interface I { local(): void; } }\n" +
     "function outer() { interface Local { q: number } }\n" +
     "type Unprojected = { extra: T }; class C { extra: T; }";
-  for (const extension of ["ts", "tsx", "mts", "cts", "d.ts"]) {
+  for (const extension of ["ts", "tsx", "mts", "cts"]) {
     const rows = check(source, `member.${extension}`);
     assert.deepEqual(rows.map(({ key }) => key.raw), ["f", "f", "p", "p", "local", "q"]);
     assert.deepEqual(rows.map(({ index }) => index), [0, 1, 2, 0, 0, 0]);
     assert.equal(new Set(rows.map(({ owner }) => owner)).size, 4);
   }
+  assert.equal(check("interface I { f(x: 1): T; f(x: 2): U; } interface I { p: string }", "owners.d.ts").length, 3);
   assert.deepEqual(check("interface Empty {} type T = { x: number }; class C { x: number }"), []);
   assert.equal(check("interface I { [(() => { interface Inner { x: T } return key; })()]: T }").length, 2);
 });
@@ -130,9 +131,53 @@ test("malformed member grammar and broken file tails refuse every row", () => {
   }
 });
 
+test("readonly accessors refuse the whole file, including nested and unprojected type literals", () => {
+  for (const accessor of ["readonly get x(): T;", "readonly /* modifier */ set x(value: T);",
+    "\\u0072eadonly get x(): T;", "\\u0072eadonly set x(value: T);"]) {
+    for (const source of [
+      `interface I { good: T; ${accessor} }`,
+      `interface I { good: T; p: { ${accessor} }; }`,
+      `interface I { get valid(): T; p: { ${accessor} }; }`,
+      `interface I { get valid(): T; } type Unprojected = { ${accessor} };`,
+      `type Unprojected = { ${accessor} }; interface I { get valid(): T; }`,
+    ]) {
+      for (const project of projectors) {
+        const result = project("bad.ts", Buffer.from(source));
+        assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
+        assert.deepEqual(result.interfaceMembers, []);
+        assert.ok(result.diagnostics.length);
+      }
+    }
+  }
+  const source = "interface I { good: T; p: { /** readonly */ get /* readonly */ readonly(): T; " +
+    "set /* readonly */ readonly(value: T); get [readonly](): T; }; }";
+  assert.equal(check(source).length, 2);
+});
+
+test("type member parameter and accessor grammar follows native admission, including ambient rest commas", () => {
+  for (const member of ["f(public x: T): T;", "f(private x: T): T;", "f(protected x: T): T;",
+    "f(readonly x: T): T;", "f(x: T, this: I): T;", "f(...x: T[],): T;",
+    "(public x: T): T;", "new(public x: T): I;", "(x: T, this: I): T;",
+    "(...x: T[],): T;", "new(...x: T[],): I;", "get x<T>(): T;", "set x<T>(value: T);"]) {
+    for (const source of [`interface I { good: T; ${member} }`, `interface I { good: T; p: { ${member} }; }`]) {
+      for (const project of projectors) {
+        const result = project("bad.ts", Buffer.from(source));
+        assert.equal(result.status, "native_rejected", `${source}: ${JSON.stringify(result)}`);
+        assert.deepEqual(result.interfaceMembers, []);
+        assert.ok(result.diagnostics.length);
+      }
+    }
+  }
+  const body = "{ f(...x: T[],): T; (...x: T[],): T; new(...x: T[],): I; p: { f(...x: T[],): T; }; }";
+  assert.equal(check(`interface I ${body}`, "ambient.d.ts").length, 4);
+  assert.equal(check(`declare interface I ${body}`).length, 4);
+  assert.equal(check(`declare namespace N { interface I ${body} }`).length, 4);
+  assert.equal(check("interface I { f(this: I, x: T,): T; (this: I,): T; f(...x: T[]): T; }").length, 3);
+});
+
 test("the older Oxc rehearsal labels explicit native grammar restrictions after parsing", () => {
   for (const member of ["[key: boolean]: T;", "[key: 'literal']: T;", "get value(x: T): U;", "set value();",
-    "method(x?: T, y: U): V;"]) {
+    "method(x?: T, y: U): V;", "readonly get value(): T;", "readonly set value(x: T);"]) {
     const source = `interface I { good: T; ${member} }`;
     assert.deepEqual(oxc.parseSync("native.ts", source, { astType: "ts" }).errors, [], member);
     const result = projectOxcInterfaceMembers(oxc, "native.ts", Buffer.from(source));
