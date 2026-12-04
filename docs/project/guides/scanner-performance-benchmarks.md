@@ -27,11 +27,21 @@ its linked QA commands.
 | Rust | 149 FDU and eza sources. Compare complete written function records and then the separately qualified use leaves. | rust-analyzer’s `ra_ap_syntax` for in-process syntax, and Syn as the current FDU trial. | The pinned rust-analyzer syntax tree with the rustfmt syntax guard for the existing reference. A `cargo check` run includes compilation and resolved project diagnostics in a separate workload. [rust-analyzer syntax](https://rust-lang.github.io/rust-analyzer/syntax/index.html) |
 | Lean 4 | 508 original Init/Data sources for import names, byte ranges and written modifiers. Use the four pinned direct-body originals only for the declaration fields that have an independent witness. | Lean 4.36.0’s own `Lean.Parser.parseHeader` on the same original headers. | Compare the parsed header tokens and use the shipped `.ilean` metadata for direct body identities. Put imported module loading and elaboration in a separate workload. [Lean header parser](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Parser/Module.lean) · [Lean frontend](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Elab/Frontend.lean) |
 
-The current JavaScript and TypeScript speed choice uses a native parser with both
-dialects and a published comparison against SWC and Biome.
-Use the comparison to choose candidates for a new run.
-Its published ratios apply to its own corpus and work.
-[Oxc comparison harness](https://github.com/oxc-project/bench-javascript-parser-written-in-rust)
+Oxc supplies the qualified JavaScript and TypeScript candidate.
+SWC Next 0.7.0 led Oxc’s November 2026 published CPU benchmark on its two fixtures.
+Treat it as the next speed comparison for each language once it can reproduce the same
+projected rows from FDU’s originals.
+Run JavaScript and TypeScript separately.
+For a Node adapter comparison, include lazy AST decoding and convert UTF-16 offsets to
+the same UTF-8 anchors.
+The upstream Rust API is experimental.
+[Oxc parser comparison](https://github.com/oxc-project/bench-javascript-parser-written-in-rust#summary)
+· [SWC Next parser API](https://next.swc.rs/api/javascript/parser)
+
+Use the native TypeScript 7 compiler for a future whole-project diagnostics comparison.
+Keep the pinned 5.9.3 Compiler API for the current exact source records; its stable
+embedded API and finite syntax workload differ from project checking.
+[TypeScript 7 release](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)
 
 ## Run the Same Work at Each Boundary
 
@@ -70,9 +80,35 @@ Its published ratios apply to its own corpus and work.
 
 ## Run the Adapter and Validation Timers
 
-For Python, JavaScript, and TypeScript, use the native benchmark command above after the
-QA replay on the exact binaries.
+The native corpus workflow runs two alternating pairs on the already qualified originals
+for Python, JavaScript, TypeScript and Rust.
+The Lean workflow runs its header adapter separately.
+Both retain raw samples with the parity receipts.
+Shared runner results check that the commands and denominators still work.
+Register a host and rerun the longer commands below when deciding whether to keep an
+optimization.
+
+For in-process JavaScript and TypeScript timings, use the native benchmark command above
+after the QA replay on the exact binary.
 Time each language separately and preserve its qualification receipt.
+
+For Python, the paired command reads and verifies the captured Git blobs once before
+warming the two arms.
+Each pass starts one worker and includes framed request and reply transport, the
+declaration projection, and worker shutdown.
+The CPython arm uses the AST and tokenizer to construct the same written declaration
+records. The workflow keeps FDU’s 181 files and Metabrowser’s 269 files as separate
+timing cohorts.
+
+```shell
+tools=explorations/code-structure/native-frontends
+python3.12 -I -B "$tools/benchmark-python-declarations.py" \
+  --candidate "$binaries/python-probe" --repo "$FDU_REPO" \
+  --qualification "$evidence/python-fdu-declarations.json" --rounds 12 \
+  > "$evidence/python-fdu-declaration-adapter-baseline.json"
+```
+
+Repeat with `--repo "$METABROWSER_REPO"` and `python-metabrowser-declarations.json`.
 
 For the JavaScript and TypeScript command path, compare the existing native worker with
 the pinned TypeScript Compiler API. Both adapters read the qualified files and serialize
