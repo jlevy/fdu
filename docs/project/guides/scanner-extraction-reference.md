@@ -159,6 +159,22 @@ expressions. Whole-corpus qualification currently covers names and their ranges.
 ·
 [Complete-item fixture](../../../crates/fdu-core/src/content/content_code_metrics/rust_tokens/function_envelope.rs)
 
+#### Written Use Leaves
+
+The native comparison emits a record for each written name, glob or `self` leaf in a
+Rust `use` tree. Each record keeps the containing use item and leaf byte ranges, written
+visibility, aliases and original ranges of path segments, including inherited prefixes
+from surrounding brace groups.
+Separate leaf records preserve repeated occurrences of the same path.
+
+Syn and rust-analyzer agree on all 2,713 records across 149 original FDU and eza files.
+The candidate refuses a whole file when Syn cannot represent a written form, such as an
+absolute path nested inside a group.
+The pinned rust-analyzer refuses a leading UTF-8 BOM, which keeps BOM inputs outside the
+native comparison. Macro expansion, target resolution and production graph admission
+require separate evidence.
+[Whole-source comparison](../../../explorations/code-structure/test_rust_use_records.py)
+
 ### Lean 4
 
 Header mode recognizes optional `module` and `prelude`, then `import` with supported

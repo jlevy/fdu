@@ -14,6 +14,7 @@ on:
       - explorations/code-structure/*rust_native_candidate.py
       - explorations/code-structure/test_rust_function_records.py
       - explorations/code-structure/test_rust_native_oracle.py
+      - explorations/code-structure/test_rust_use_records.py
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
@@ -132,7 +133,7 @@ jobs:
             --repo "$work/pydantic.git" --commit 5f033e46c54fea1b59b6894d6527daf49475e690 \
             --source-manifest-sha256 7df3017e8fadb8e737ea766658e2859a7bb06e541915a494306b22ce13bcbcdf \
             --output "$work/results/python-pydantic-signatures.json" pydantic
-      - name: Compare complete Rust function records on original files
+      - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -170,6 +171,11 @@ jobs:
           python3 -I -B explorations/code-structure/compare_rust_native_candidate.py \
             --candidate "$candidate" --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
             --eza-repo "$work/eza.git" --output "$work/results/rust-function-candidate.json"
+          python3 -I -B explorations/code-structure/test_rust_use_records.py \
+            --candidate "$CARGO_TARGET_DIR/release/rust-use-probe" \
+            --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
+            --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
+            --output "$work/results/rust-use-candidate.json"
       - name: Compare pinned JSX, TSX, and authored enum sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
