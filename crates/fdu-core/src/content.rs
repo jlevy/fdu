@@ -22,6 +22,8 @@ mod content_markdown_metrics;
 mod content_model;
 #[cfg(test)]
 mod content_unit_sets_tests;
+#[cfg(test)]
+mod structure_ownership_probe;
 
 pub use content_analysis::{AnalysisReport, AnalyzerCoverage, analyze_index};
 pub(crate) use content_analysis::{MARKDOWN_EXACT_BYTES, analyze_index_observed};

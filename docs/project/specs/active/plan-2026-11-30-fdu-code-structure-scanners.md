@@ -2167,6 +2167,22 @@ file. Use the first language scanner to exercise registration.
 Runtime plugin loading and combining different interpretations of the same declaration
 or relationship kind need a separate composition contract.
 
+The
+[ownership proof](../../../../crates/fdu-core/src/content/structure_ownership_probe.rs)
+(`fdu-cna3`) uses the existing analyzer identity and provenance types.
+It checks registration before a source callback, stages each result for whole-producer
+admission, and keeps payloads by canonical producer and source order.
+The result slots include file, dialect and producer identity.
+Warm admission also checks the producer’s claims for that dialect and the core’s
+admission limits. Display caps belong to a separate projection.
+A dialect without a declaration owner returns an unavailable outcome.
+Its fixtures cover duplicate occurrences, reordered completion, capped detail, warm
+replacement and declared-input changes.
+A protective observation limit refuses the producer result and leaves dependent counts
+incomplete. The prototype also checks reuse of the engine’s line and word records.
+Source parsing, pending declaration recognition, production coverage records and the
+public registration contract need their own qualification.
+
 | Ownership test | Required result |
 | --- | --- |
 | Register two declaration owners or two owners for the same dialect and relationship kind | Return a registration error before extraction starts. |
