@@ -13,14 +13,15 @@ import json
 import platform
 import resource
 import sys
+from importlib import import_module
 from pathlib import Path
 from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import compare_rust_corpus as corpus
-import compare_rust_native_candidate as candidate
-import test_rust_function_records as reference
+corpus = import_module("compare_rust_corpus")
+candidate = import_module("compare_rust_native_candidate")
+reference = import_module("test_rust_function_records")
 
 
 def file_sha256(path):
@@ -73,8 +74,7 @@ def replay(rows, repos, extract, syntax_guard=None):
     for row, (source, records) in zip(rows, outputs, strict=True):
         identity = f"{row['corpus']}:{row['path']}"
         corpus.require(
-            len(source) == row["bytes"]
-            and hashlib.sha256(source).hexdigest() == row["sha256"],
+            len(source) == row["bytes"] and hashlib.sha256(source).hexdigest() == row["sha256"],
             f"Git source changed: {identity}",
         )
         corpus.require(
@@ -92,12 +92,8 @@ def main():
     parser.add_argument("--rust-analyzer", type=Path, required=True)
     parser.add_argument("--rustfmt", type=Path, required=True)
     parser.add_argument("--native-receipt", type=Path, required=True)
-    parser.add_argument(
-        "--repo", type=Path, default=Path.cwd(), help="Existing FDU Git checkout"
-    )
-    parser.add_argument(
-        "--eza-repo", type=Path, required=True, help="Existing eza Git checkout"
-    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Existing FDU Git checkout")
+    parser.add_argument("--eza-repo", type=Path, required=True, help="Existing eza Git checkout")
     parser.add_argument("--rounds", type=int, default=12)
     args = parser.parse_args()
     if args.rounds < 1:
@@ -125,18 +121,13 @@ def main():
     repos = {"fdu-core": args.repo, "eza-src": args.eza_repo}
     inventory = []
     for label, commit, prefix in candidate.CORPORA:
-        corpus.require(
-            corpus.revision(repos[label], commit) == commit, "Pinned commit unavailable"
-        )
+        corpus.require(corpus.revision(repos[label], commit) == commit, "Pinned commit unavailable")
         inventory.extend(
             (label, commit, path, blob)
             for path, blob in corpus.entries(repos[label], commit, prefix)
         )
     corpus.require(
-        inventory
-        == [
-            (row["corpus"], row["commit"], row["path"], row["git_blob"]) for row in rows
-        ],
+        inventory == [(row["corpus"], row["commit"], row["path"], row["git_blob"]) for row in rows],
         "Git inventory differs from the pinned reference",
     )
 
