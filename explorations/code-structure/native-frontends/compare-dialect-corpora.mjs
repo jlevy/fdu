@@ -1,0 +1,132 @@
+// Strict replay of the additional pinned JSX, TSX and TypeScript enum cohorts.
+import assert from "node:assert/strict";
+import { isUtf8 } from "node:buffer";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeFileAtomicSync } from "../../../scripts/atomic-write.mjs";
+import { loadTypeScript } from "../collect_typescript_declaration_oracle.mjs";
+import { requireDialectWitness, validateDialectManifest } from "./dialect-manifest.mjs";
+
+const [scratch, reports, binaries, references, ...extra] = process.argv.slice(2);
+assert.ok(scratch && reports && binaries && references && !extra.length,
+  "Usage: node compare-dialect-corpora.mjs SCRATCH REPORTS BIN_DIR REFERENCE_NODE_MODULES");
+
+const manifest = JSON.parse(readFileSync(new URL("dialect-corpora.json", import.meta.url), "utf8"));
+validateDialectManifest(manifest);
+const typescriptPath = resolve(references, "typescript");
+const oxcPath = resolve(references, "oxc-parser");
+const typescript = loadTypeScript(typescriptPath);
+const scripts = fileURLToPath(new URL("../", import.meta.url));
+
+function upstreamBytes(cohort, file) {
+  const path = file.path.split("/").map(encodeURIComponent).join("/");
+  const endpoint = `repos/${cohort.repository}/contents/${path}?ref=${cohort.commit}`;
+  const fetched = spawnSync("gh", ["api", "--method", "GET", endpoint], {
+    encoding: "utf8", maxBuffer: 2 * 1024 * 1024, timeout: 30_000,
+  });
+  if (fetched.error) throw fetched.error;
+  assert.equal(fetched.status, 0, `${endpoint}: ${fetched.stderr || fetched.signal}`);
+  const entry = JSON.parse(fetched.stdout);
+  assert.equal(entry.path, file.path);
+  assert.equal(entry.type, "file", file.path);
+  assert.equal(entry.encoding, "base64", file.path);
+  assert.equal(entry.sha, file.gitBlobSha1, file.path);
+  assert.equal(entry.size, file.bytes, file.path);
+  const raw = Buffer.from(entry.content, "base64");
+  assert.equal(raw.length, file.bytes, file.path);
+  const gitBlobSha1 = createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex");
+  assert.equal(gitBlobSha1, file.gitBlobSha1, file.path);
+  assert.equal(createHash("sha256").update(raw).digest("hex"), file.sha256, file.path);
+  return raw;
+}
+
+function jsxPresence(filename, raw) {
+  const jsx = { element: 0, selfClosingElement: 0, fragment: 0 };
+  if (!isUtf8(raw)) return jsx; // Strict replay reports invalid UTF-8 as a failure.
+  const source = typescript.createSourceFile(filename, raw.toString("utf8"), typescript.ScriptTarget.Latest);
+  const pending = [source];
+  while (pending.length) {
+    const node = pending.pop();
+    if (typescript.isJsxElement(node)) jsx.element++;
+    else if (typescript.isJsxSelfClosingElement(node)) jsx.selfClosingElement++;
+    else if (typescript.isJsxFragment(node)) jsx.fragment++;
+    typescript.forEachChild(node, (child) => { pending.push(child); });
+  }
+  return jsx;
+}
+
+function replayNode(script, args, scratchDir) {
+  const env = { ...process.env, TMPDIR: scratchDir };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  const result = spawnSync(process.execPath, [join(scripts, script), ...args], { stdio: "inherit", env });
+  if (result.error) throw result.error;
+  return result.status === 0;
+}
+
+function compare(cohort, work) {
+  const root = join(work, cohort.name);
+  mkdirSync(root);
+  const presence = [];
+  for (const file of cohort.files) {
+    const raw = upstreamBytes(cohort, file);
+    const destination = join(root, file.path);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileAtomicSync(destination, raw);
+    if (cohort.witness !== "enum") presence.push({ source: file.path, ...jsxPresence(file.path, raw) });
+  }
+
+  const importName = `${cohort.name}-import-oracle.json`;
+  const comparisonName = `${cohort.name}.json`;
+  const importOracle = join(work, importName);
+  const comparison = join(work, comparisonName);
+  assert.ok(replayNode("collect_js_ts_import_oracle.mjs", [oxcPath, root, cohort.language, importOracle], work),
+    `${cohort.name}: could not collect written import reference`);
+  writeFileAtomicSync(resolve(reports, importName), readFileSync(importOracle));
+  const exact = replayNode("compare_js_ts_corpus.mjs", [
+    oxcPath, resolve(binaries, "javascript-probe"), root, cohort.language, comparison,
+    "--native-probe", "--require-exact", "--authored-entities", "--typescript-oracle", typescriptPath,
+    "--imports-oracle", importOracle, "--source-manifest-sha256", cohort.sourceManifestSha256,
+  ], work);
+  const compared = readFileSync(comparison);
+  writeFileAtomicSync(resolve(reports, comparisonName), compared);
+  const report = JSON.parse(compared);
+  assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  const jsx = presence.reduce((counts, file) => ({
+    element: counts.element + file.element,
+    selfClosingElement: counts.selfClosingElement + file.selfClosingElement,
+    fragment: counts.fragment + file.fragment,
+  }), { element: 0, selfClosingElement: 0, fragment: 0 });
+  const authoredKinds = report.authoredEntityComparison.nativeKinds;
+  const witnessCount = cohort.witness === "enum"
+    ? authoredKinds.enum ?? 0
+    : jsx.element + jsx.selfClosingElement + jsx.fragment;
+  const witnesses = {
+    schema: 1, cohort: cohort.name, repository: cohort.repository, commit: cohort.commit,
+    sourceManifestSha256: report.sourceManifestSha256, files: report.summary.files, bytes: report.summary.bytes,
+    exact, authoredKinds, witness: cohort.witness,
+    ...(cohort.witness === "enum" ? { enums: witnessCount } : { jsx, jsxFiles: presence }),
+  };
+  writeFileAtomicSync(resolve(reports, `${cohort.name}-witnesses.json`), `${JSON.stringify(witnesses, null, 2)}\n`);
+  console.log(JSON.stringify({ ...witnesses, jsxFiles: undefined }));
+  requireDialectWitness(cohort, witnessCount);
+  return exact;
+}
+
+const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
+try {
+  mkdirSync(reports, { recursive: true });
+  for (const cohort of manifest.cohorts) {
+    try {
+      if (!compare(cohort, work)) process.exitCode = 1;
+    } catch (error) {
+      console.error(`${cohort.name}: ${error}`);
+      process.exitCode = 1;
+    }
+  }
+} finally {
+  rmSync(work, { recursive: true });
+}
