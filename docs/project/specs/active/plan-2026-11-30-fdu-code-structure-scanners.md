@@ -2011,6 +2011,18 @@ A re-export, dynamic attribute, namespace loader, or more involved base expressi
 further linking evidence.
 [Imported class-link QA](../../guides/scanner-qa-runbook.md#imported-class-links)
 
+The JavaScript class heritage proof compares original `extends` spans across CommonJS
+and JSX grammar, including nested and anonymous class owners.
+It checks a finite lexical edge when the owner and the named class declaration share an
+immediate source or block statement list.
+The declaration anchor keeps source order so a future or self binding remains visible.
+That identity is useful for graph navigation even when evaluation could encounter the
+temporal dead zone or a reassigned value.
+Class expressions and computed bases keep their written ranges, and imports and
+cross-scope target lookup have separate qualification requirements.
+This proof is tracked in `fdu-3u09` under JavaScript parity `fdu-4uhi`.
+[JavaScript class heritage QA](../../guides/scanner-qa-runbook.md#javascript-and-jsx-class-heritage)
+
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
 isolated compiler binding receipt on every authored alias RHS reference.
 The five cohorts contain 1,618 root anchors and 39 alias-parameter uses across 403

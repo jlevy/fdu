@@ -1022,6 +1022,57 @@ node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
   "$qa/results/eslint-commonjs-exports.json"
 ```
 
+#### JavaScript and JSX Class Heritage
+
+The comparison records every class `extends` expression, including nested declarations
+and named and anonymous class expressions.
+`owner` stores the declaration or expression scope, the opening brace’s byte offset, and
+the owner’s name and range when present.
+`reference` stores the expression shape and original byte range, plus a separate
+identifier name and range for a simple base inside or outside parentheses.
+Member accesses, calls, and other computed bases keep their expression range.
+`extends null` has its own outcome.
+
+TypeScript resolves identifier symbols inside an isolated source file.
+Oxc independently indexes class declarations by their immediate source or block
+statement list, including function bodies and class static blocks.
+The two projections agree on a lexical target when both declarations share that list.
+`target` records the outcome and, for an eligible link, the written declaration name and
+range plus its order of `earlier`, `later`, or `self`. A later or self binding can be in
+the temporal dead zone when evaluated.
+An earlier binding can already have been reassigned.
+An anchor therefore describes lexical binding identity.
+Evaluation, class expression scopes, switch cases, ancestor scope traversal, and
+imported targets have separate qualification boundaries.
+[ECMAScript class definition evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-runtime-semantics-classdefinitionevaluation)
+
+Run the held-out tests and the ESLint original-source gate with the pinned frontends.
+The CommonJS replay compiles the wrapper syntax without running it.
+The JSX replay runs the frontends in module grammar and keeps refused inputs in the
+census.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_class_extends.mjs
+node explorations/code-structure/compare_javascript_class_extends.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" commonjs "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-class-extends.json"
+```
+
+The native frontend workflow pins the original population and outcome counts for each
+cohort.
+
+- ESLint `lib` contributes 392 files, 30 occurrences, and six same-file class anchors.
+- The selected Node.js `v24.18.0` sources are `lib/internal/blob.js`,
+  `lib/internal/errors.js`, and `lib/internal/url.js`. They contribute three files and
+  15 occurrences with zero eligible class anchors.
+- The Preact lifecycle JSX cohort contributes 12 files, 154 occurrences, and three
+  same-block anchors. The workflow reuses the existing exact JSX inventory.
+
+The per-file receipts include source hashes and the zero-occurrence files.
+[Native frontend corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
