@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 12
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,7 @@ parent_id: is-01m8x2g7xndnecanw9j1yazjq7
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-04T00:48:41.582Z
+updated_at: 2026-12-04T01:58:46.629Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -38,3 +38,5 @@ A fresh preflight after the focused local compiler was stopped showed steady int
 After the native smoke probes drained, a second preflight was still above the 25% threshold in both steady intervals (64.65% and 56.73% CPU busy). No FDU timing samples were taken. Current delivery comparison is tracked separately under fdu-i15j.
 
 Quiet-host retry on December 3 began after steady intervals of 18.74% and 20.37% CPU busy, on AC without a thermal warning. The registered control and candidate were unchanged. The first job reported 6 warm-ups and 39 timed observations, 16 invalidated by pre- or post-sample host CPU pressure over 25%. The timing acceptance rejects any such invalidation, so the run was stopped in the final sample of the first cell. No eligible experiment or speed verdict was produced. Raw terminal output is preserved in the current task scratch record empty-sink-quiet-run-dec03.log. Both checked-out probe branches were restored unchanged. Rerun the preregistered cell on a consistently quiet host.
+
+The next session checked the host after the earlier attempt. Steady intervals remained above the registered 25% threshold: approximately 28%, 38%, then 47%, 39%, and 55% across two preflights. The walks were not sampled again. The frozen artifacts remain available for a retry.
