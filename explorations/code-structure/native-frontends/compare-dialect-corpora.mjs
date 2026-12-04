@@ -34,6 +34,24 @@ const heritageExpectations = {
     byKind: { class_extends: 0, class_implements: 1, interface_extends: 0 },
   },
 };
+const aliasExpectations = {
+  "radix-tsx": {
+    filesWithReferences: 3, aliases: 49, references: 48, qualified: 30, withArguments: 30, argumentItems: 30,
+    excluded: { typeQuery: 38, importType: 0, typeofImportType: 0 },
+  },
+  "typescript-enums": {
+    filesWithReferences: 2, aliases: 275, references: 1488, qualified: 374, withArguments: 63, argumentItems: 73,
+    excluded: { typeQuery: 0, importType: 0, typeofImportType: 0 },
+  },
+  "vscode-computed-members": {
+    filesWithReferences: 0, aliases: 0, references: 0, qualified: 0, withArguments: 0, argumentItems: 0,
+    excluded: { typeQuery: 0, importType: 0, typeofImportType: 0 },
+  },
+  "typescript-alias-import-types": {
+    filesWithReferences: 1, aliases: 5, references: 1, qualified: 0, withArguments: 0, argumentItems: 0,
+    excluded: { typeQuery: 0, importType: 2, typeofImportType: 2 },
+  },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -81,10 +99,8 @@ function replayNode(script, args, scratchDir, nodeFlags = []) {
   return result.status === 0;
 }
 
-function compare(cohort, work) {
-  const root = join(work, cohort.name);
+function stageSources(cohort, root, measureJsx = false) {
   mkdirSync(root);
-  const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
   const presence = [];
   for (const file of cohort.files) {
     const raw = upstreamBytes(cohort, file);
@@ -93,6 +109,30 @@ function compare(cohort, work) {
     writeFileAtomicSync(destination, raw);
     if (measureJsx) presence.push({ source: file.path, ...jsxPresence(file.path, raw) });
   }
+  return presence;
+}
+
+function compareAliasReferences(cohort, root, work) {
+  const expected = aliasExpectations[cohort.name];
+  assert.ok(expected, `${cohort.name}: missing alias reference expectations`);
+  const expectZero = expected.references === 0;
+  const receipt = resolve(reports, `${cohort.name}-${expectZero ? "alias-reference-zero" : "alias-references"}.json`);
+  const args = [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt];
+  if (expectZero) args.push("--expect-zero");
+  assert.ok(replayNode("compare_typescript_alias_references.mjs", args, work), `${cohort.name}: written alias references differ`);
+  const { summary, expectation } = JSON.parse(readFileSync(receipt));
+  assert.equal(expectation, expectZero ? "zero_references" : "positive_references");
+  assert.equal(summary.files, cohort.files.length);
+  assert.equal(summary.exactFiles, cohort.files.length);
+  assert.equal(summary.disagreements, 0);
+  const { filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded } = summary;
+  assert.deepEqual({ filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded }, expected);
+}
+
+function compare(cohort, work) {
+  const root = join(work, cohort.name);
+  const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
+  const presence = stageSources(cohort, root, measureJsx);
 
   const importName = `${cohort.name}-import-oracle.json`;
   const comparisonName = `${cohort.name}.json`;
@@ -134,6 +174,7 @@ function compare(cohort, work) {
     assert.deepEqual({ references, withTypeArguments, typeArguments, byKind }, heritageExpectations[cohort.name]);
     assert.deepEqual(summary.byShape, { identifier: references, qualified_name: 0, expression: 0 });
     assert.deepEqual(summary.excluded, { classExpression: 0, anonymousClass: 0 });
+    compareAliasReferences(cohort, root, work);
   }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,
@@ -172,11 +213,8 @@ function compare(cohort, work) {
 function compareEsmWitness(work) {
   const cohort = JSON.parse(readFileSync(new URL("javascript-esm-witness.json", import.meta.url), "utf8"));
   const root = join(work, "yocto-queue-esm");
-  mkdirSync(root);
   assert.deepEqual(cohort.files.map(({ path }) => path), ["index.js", "test.js"]);
-  for (const file of cohort.files) {
-    writeFileAtomicSync(join(root, file.path), upstreamBytes(cohort, file));
-  }
+  stageSources(cohort, root);
   const imports = join(work, "yocto-queue-esm-import-oracle.json");
   const targets = resolve(reports, "yocto-queue-esm-relative-targets.json");
   assert.ok(replayNode("collect_js_ts_import_oracle.mjs", [oxcPath, root, "javascript", imports], work),
@@ -191,6 +229,23 @@ function compareEsmWitness(work) {
   assert.equal(summary.outcomes.resolved, 1);
 }
 
+function compareAliasImportWitness(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-alias-import-witness.json", import.meta.url), "utf8"));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-alias-import-types");
+  const compiler = manifest.cohorts.find(({ name }) => name === "typescript-enums");
+  assert.equal(cohort.repository, compiler.repository);
+  assert.equal(cohort.commit, compiler.commit);
+  assert.match(cohort.sourceManifestSha256, /^[a-f0-9]{64}$/u);
+  assert.equal(cohort.files.length, 3);
+  const paths = cohort.files.map(({ path }) => path);
+  assert.equal(new Set(paths).size, 3);
+  for (const path of paths) assert.match(path, /^tests\/cases\/compiler\/[A-Za-z][\w]*\.ts$/u);
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  compareAliasReferences(cohort, root, work);
+}
+
 const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
 try {
   mkdirSync(reports, { recursive: true });
@@ -203,6 +258,7 @@ try {
       process.exitCode = 1;
     }
   }
+  compareAliasImportWitness(work);
 } finally {
   rmSync(work, { recursive: true });
 }

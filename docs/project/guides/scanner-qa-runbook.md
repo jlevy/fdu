@@ -474,6 +474,43 @@ Every original reference in these inventories uses an identifier.
 The held-out TSX and refusal cases exercise qualified names, expressions, Unicode
 ranges, anonymous or expression carriers, and malformed clauses.
 
+#### TypeScript Type-Alias References
+
+TypeScript and Oxc compare every written type reference in a named alias’s right-hand
+side, including aliases inside functions and namespaces.
+The alias identifier’s first byte identifies the owner, so two declarations with the
+same name retain separate occurrences.
+Each occurrence records its half-open UTF-8 byte range, written qualified name and
+ordered identifier segments, and the full angle-bracket envelope and its top-level
+argument spans when present.
+These ranges preserve comments, escapes, and spacing where they occur in the written
+name or argument envelope.
+
+The right-hand side includes written references to local generic parameters.
+Identifying the declaration bound to a reference requires a separate binding pass.
+The projection starts after the alias’s `=`, so the alias’s own generic constraints and
+defaults are outside its scope.
+`typeof`, `import(...)`, and `typeof import(...)` are counted as separate carrier kinds.
+Ordinary type references inside those carriers’ generic arguments still count.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_alias_references.mjs
+node explorations/code-structure/compare_typescript_alias_references.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-references.json"
+```
+
+The hosted job requires 1,618 references across 402 original files from tbd, Radix, and
+TypeScript. The receipt includes 443 qualified names and 165 argument items in 146
+generic uses. Three
+[pinned compiler test files](../../../explorations/code-structure/native-frontends/typescript-alias-import-witness.json)
+witness both import carrier kinds using their complete Git blob bytes.
+The VS Code file has a separate `alias-reference-zero` receipt and must have zero
+references under `--expect-zero`. The default replay requires a positive reference count
+and exact agreement for every file in the pinned inventory.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
