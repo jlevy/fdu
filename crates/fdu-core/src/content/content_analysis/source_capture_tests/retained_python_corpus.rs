@@ -16,7 +16,12 @@ use crate::content::content_python_declarations::{
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
-use super::retained_python_modules::{CapturedModuleRoot, ModuleChoice, parse_import_root};
+use super::retained_python_module_cycles::{
+    CycleCoverage, CycleGraph, CycleGraphBuilder, CycleLimits,
+};
+use super::retained_python_modules::{
+    CapturedModuleRoot, ModuleChoice, ModuleOutcome, parse_import_root,
+};
 use super::retained_python_prerequisites::{
     ImporterIdentity, ModulePrerequisites, importer_identity, qualify_prerequisites,
 };
@@ -76,21 +81,35 @@ enum ModuleProjection {
     Bases,
     Written,
     Prerequisites,
+    Cycles,
 }
 
 struct ModuleRequest {
     root: PathBuf,
     metadata_entries: usize,
     projection: ModuleProjection,
+    cycle_limits: Option<CycleLimits>,
 }
 
 impl ModuleRequest {
     fn from_env(projection: ModuleProjection) -> io::Result<Self> {
         let text = env::var("FDU_RETAINED_PYTHON_IMPORT_ROOT").map_err(io::Error::other)?;
+        let cycle_limits = if projection == ModuleProjection::Cycles {
+            Some(CycleLimits {
+                vertices: positive_limit("FDU_RETAINED_PYTHON_CYCLE_VERTICES")?,
+                occurrences: positive_limit("FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES")?,
+                edges: positive_limit("FDU_RETAINED_PYTHON_CYCLE_EDGES")?,
+                key_bytes: positive_limit("FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES")?,
+                traversal_words: positive_limit("FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS")?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             root: parse_import_root(&text)?,
             metadata_entries: positive_limit("FDU_RETAINED_PYTHON_METADATA_ENTRIES")?,
             projection,
+            cycle_limits,
         })
     }
 }
@@ -139,6 +158,22 @@ struct WrittenModuleLookup<'a> {
     exclusion: Option<MemberExclusion>,
 }
 
+impl WrittenModuleLookup<'_> {
+    fn possible_member(&self) -> bool {
+        matches!(self.role, LoadRole::PossibleFromMember)
+    }
+
+    fn has_unqualified_local_choice(&self) -> bool {
+        // An exact absent conditional source member may be an attribute. An
+        // external target is outside this inventory. Neither is a known edge.
+        matches!(self.exclusion, Some(MemberExclusion::Star))
+            || self.choice.as_ref().is_some_and(|choice| {
+                choice.outcome == ModuleOutcome::Unsupported
+                    || (!self.possible_member() && choice.outcome == ModuleOutcome::MissingLocal)
+            })
+    }
+}
+
 #[derive(Serialize)]
 struct PrerequisiteLookup<'row, 'facts> {
     #[serde(flatten)]
@@ -153,6 +188,12 @@ struct PrerequisiteSourceRow<'row, 'facts> {
     file: &'row str,
     importer: ImporterIdentity,
     lookups: Vec<PrerequisiteLookup<'row, 'facts>>,
+}
+
+#[derive(Serialize)]
+struct CycleRow {
+    record: &'static str,
+    graph: CycleGraph,
 }
 
 fn written_module_lookups<'a>(
@@ -213,9 +254,11 @@ fn write_import_modules(
 ) -> io::Result<()> {
     let index = Arc::new(index);
     let resolver = CapturedModuleRoot::new(&index, &request.root, request.metadata_entries)?;
-    let report = (request.projection == ModuleProjection::Prerequisites)
-        .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(&index)))
-        .transpose()?;
+    let report =
+        matches!(request.projection, ModuleProjection::Prerequisites | ModuleProjection::Cycles)
+            .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(&index)))
+            .transpose()?;
+    let mut cycles = request.cycle_limits.map(CycleGraphBuilder::new);
     let metadata = resolver.metadata();
     let metadata_entries = metadata.len();
     for row in metadata {
@@ -272,7 +315,29 @@ fn write_import_modules(
                         )?;
                         Ok(PrerequisiteLookup { lookup, prerequisites })
                     })
-                    .collect::<io::Result<_>>()?;
+                    .collect::<io::Result<Vec<_>>>()?;
+                if let Some(cycles) = &mut cycles {
+                    let from = importer.cycle_key();
+                    if let Some(key) = from {
+                        let coverage = if lookups
+                            .iter()
+                            .any(WrittenModuleLookup::has_unqualified_local_choice)
+                        {
+                            CycleCoverage::Incomplete
+                        } else {
+                            CycleCoverage::Qualified
+                        };
+                        cycles.add_importer(key, coverage)?;
+                    }
+                    for row in &rows {
+                        cycles.add_lookup(
+                            from,
+                            row.lookup.possible_member(),
+                            row.prerequisites.cycle_destination(),
+                            row.prerequisites.cycle_initializers(),
+                        )?;
+                    }
+                }
                 write_line(
                     output,
                     &PrerequisiteSourceRow { record: "source", file, importer, lookups: rows },
@@ -285,6 +350,9 @@ fn write_import_modules(
         lookup_count = lookup_count
             .checked_add(lookups)
             .ok_or_else(|| io::Error::other("Python lookup count overflow"))?;
+    }
+    if let Some(cycles) = cycles {
+        write_line(output, &CycleRow { record: "cycles", graph: cycles.finish()? })?;
     }
     write_line(
         output,
@@ -312,6 +380,7 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("import-prerequisites") => {
             Some(ModuleRequest::from_env(ModuleProjection::Prerequisites)?)
         }
+        Ok("import-cycles") => Some(ModuleRequest::from_env(ModuleProjection::Cycles)?),
         _ => None,
     };
     let (projection, producer) = match format.as_deref() {
@@ -319,7 +388,7 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("import-facts" | "import-modules") => {
             (WorkerProjection::ImportGraph, IMPORT_GRAPH_PRODUCER)
         }
-        Ok("import-dependencies" | "import-loads" | "import-prerequisites") => {
+        Ok("import-dependencies" | "import-loads" | "import-prerequisites" | "import-cycles") => {
             (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER)
         }
         Ok("capture") | Err(env::VarError::NotPresent) => {
@@ -327,7 +396,7 @@ fn retained_python_corpus() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, import-prerequisites, or import-dependencies",
+                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, import-prerequisites, import-cycles, or import-dependencies",
             ));
         }
     };

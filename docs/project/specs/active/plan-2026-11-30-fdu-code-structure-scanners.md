@@ -2127,7 +2127,16 @@ Two names can load the same file as distinct logical modules.
 The source projection labels implicit initializer occurrences for a qualified importer’s
 package ancestors and keeps explicit targets and failed-terminal prefixes.
 The linker needs to qualify bounded cycle outcomes and coverage before emitting imported
-class identities.
+class identities. For that qualification (`fdu-ubow`), keep two source adjacency
+relations. The primary relation retains explicit destinations and known initializer
+prerequisites. The possible relation also includes conditional member choices.
+Bound vertex keys, occurrence and edge witnesses, and traversal workspace independently.
+The candidate uses an iterative component walk.
+The independent oracle compares complete components and explicit self-loops via mutual
+reachability. Retain outgoing coverage alongside each module identity so an alternate
+name cannot silently borrow another name’s facts.
+A separate check will evaluate which imported class links can use this topology.
+[Module cycle qualification](../../guides/scanner-qa-runbook.md#python-module-cycles)
 [Module identity qualification](../../guides/scanner-qa-runbook.md#python-module-identity-and-prerequisites)
 [Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 The planned link describes an authored class identity.

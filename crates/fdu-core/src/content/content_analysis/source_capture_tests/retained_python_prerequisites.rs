@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::content::content_python_declarations::python_name_component;
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
+use super::retained_python_module_cycles::ModuleKey;
 use super::retained_python_modules::{CapturedModuleRoot, ModuleChoice, ModuleOutcome};
 use super::verified_source_replay::source_name;
 
@@ -33,6 +34,15 @@ pub(super) struct ImporterIdentity {
     kind: ModuleKind,
     file_key: String,
     coverage: ImporterCoverage,
+}
+
+impl ImporterIdentity {
+    pub(super) fn cycle_key(&self) -> Option<ModuleKey<'_>> {
+        if self.coverage != ImporterCoverage::Qualified {
+            return None;
+        }
+        Some(ModuleKey { name: self.name.as_deref()?, file_key: &self.file_key })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -70,6 +80,20 @@ struct Prerequisite<'a> {
 pub(super) struct ModulePrerequisites<'a> {
     destination: Option<Destination<'a>>,
     ordered_prerequisites: Vec<Prerequisite<'a>>,
+}
+
+impl ModulePrerequisites<'_> {
+    pub(super) fn cycle_destination(&self) -> Option<ModuleKey<'_>> {
+        let destination = self.destination.as_ref()?;
+        Some(ModuleKey { name: destination.name, file_key: destination.file_key.as_deref()? })
+    }
+
+    pub(super) fn cycle_initializers(&self) -> impl Iterator<Item = ModuleKey<'_>> {
+        self.ordered_prerequisites
+            .iter()
+            .filter(|row| row.role == PrerequisiteRole::Prerequisite)
+            .map(|row| ModuleKey { name: &row.name, file_key: &row.file_key })
+    }
 }
 
 fn module_spelling(path: &str) -> Option<(String, ModuleKind)> {

@@ -348,6 +348,49 @@ qualification limits, not production defaults.
 Preparation and worker launch remain test-only, with no public graph route.
 Keep production resource and performance qualification separate.
 
+### Python Module Cycles
+
+Set `FDU_RETAINED_PYTHON_FORMAT=import-cycles` for the same captured import roots and
+worker. This test mode keeps the original prerequisite rows and appends a cycle record
+before the summary. Source vertices are ordered by name and file key.
+A namespace has no source vertex.
+A source targeted under another name has its own vertex and receives unavailable
+outgoing coverage unless that exact name and file key have an importer record.
+An importer with no qualified name keeps its source row and contributes no edges.
+
+The primary relation keeps explicit source destinations and known initializer
+prerequisites after excluding implicit ancestor initializers.
+The possible relation also admits conditional source choices for from-import members.
+Both retain self-loops.
+An unsupported choice, a missing local primary choice, or a star exclusion makes that
+importer’s coverage incomplete.
+A conditional member may name an attribute, so an absent child source does not add an
+edge. These are static dependencies from the captured source inventory.
+Runtime loader behavior and imported class links have separate qualification.
+
+Use explicit positive caps for `FDU_RETAINED_PYTHON_CYCLE_VERTICES`,
+`FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES`, `FDU_RETAINED_PYTHON_CYCLE_EDGES`,
+`FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES` and `FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS`.
+The edge cap charges repeated witnesses before deduplication.
+Refusal leaves no published cycle capture.
+
+```shell
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_module_cycles.py \
+  --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --runner-output "$cycles_raw" --output "$cycles_result"
+```
+
+The independent oracle first qualifies the original lookup rows and then computes
+components by intersecting forward and reverse reachability.
+These are the pinned reference totals.
+The native workflow compares every vertex, ordered edge, and component, including
+acyclic singleton vertices.
+
+| Original import root | Vertices | Lookup occurrences | Primary edges | Possible edges | Vertices in primary cycles | Vertices in possible cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 4 | 260 | 10 | 10 | 3 | 3 |
+| Metabrowser source | 269 | 9,268 | 1,435 | 1,504 | 48 | 56 |
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.
