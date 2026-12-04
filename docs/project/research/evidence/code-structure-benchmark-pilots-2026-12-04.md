@@ -13,7 +13,7 @@ and the paired decision rule.
 | JavaScript named entities | 538 Metabrowser files, 15,260,935 bytes, 14,916 exact named entities | Native Oxc probe took 99.1 ms to parse and 111.9 ms to parse and project. Five paired medians. |
 | TypeScript named entities | 391 tbd files, 4,755,522 bytes, 2,260 exact named entities | The same native Oxc probe took 19.2 ms to parse and 22.8 ms to parse and project. Five paired medians. |
 | Rust function-record adapters | 149 FDU and eza files, 6,199,727 bytes, 5,195 exact records | Syn took 4.55 s and the rust-analyzer reference adapter took 27.75 s. One adjacent pair after warmup. |
-| Lean import headers | 508 original Init/Data files and 2,782 exact header records in the qualification | Timing is pending on a host with the pinned Lean toolchain. |
+| Lean import headers | 508 original Init/Data files and 2,782 exact header records in the qualification | The FDU observing classifier took 116.3 ms and the Lean 4.36.0 header command took 920.4 ms. Two paired medians on a hosted Linux runner. |
 | Graph export validation | 9,794,368 bytes, 16,766 records in the retained JavaScript JSON Lines export | JSON Schema structural validation took 2,367 ms and the graph integrity checker took 87.7 ms. Four paired medians. |
 
 The smaller Python pilot uses all four `crates/fdu-py/python` sources at
@@ -47,6 +47,13 @@ Both arms include Git blob reads.
 This is an adapter workload.
 A comparison of parser cores needs an in-process rust-analyzer adapter.
 
+The Lean smoke checked all 2,782 header records in 7,043,301 source bytes.
+The FDU classifier consumes each full file and writes TSV. The official Lean adapter
+loads its runtime, parses each header prefix, and writes header JSON. Each pair measures
+these complete adapters with different work and output formats.
+The shared runner timings are exploratory.
+[Hosted Lean smoke](https://github.com/jlevy/fdu/actions/runs/47428556161)
+
 The graph checks cover different properties of the same complete export.
 Structural validation uses jsonschema 4.26.0 and the record schema.
 The integrity checker verifies graph keys, parent links, edges, and the terminal summary
@@ -57,6 +64,7 @@ through EOF.
 - [Python declaration trials](code-structure-benchmark-pilots-2026-12-04/python-declaration-pilot.json)
 - [JavaScript and TypeScript entity trials](code-structure-benchmark-pilots-2026-12-04/javascript-typescript-entity-pilots.json)
 - [Rust function adapter trial](code-structure-benchmark-pilots-2026-12-04/rust-function-adapter-pilot.json)
+- [Lean header adapter trials](code-structure-benchmark-pilots-2026-12-04/lean-header-benchmark-smoke.json)
 - [Graph validation trials](code-structure-benchmark-pilots-2026-12-04/graph-validation-javascript-pilot.json)
 - [Installed FDU command trials](code-structure-benchmark-pilots-2026-12-04/fdu-0.7.0-ordinary-cli-pilot.json)
 

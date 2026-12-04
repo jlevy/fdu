@@ -10,8 +10,10 @@ import platform
 import re
 import resource
 import subprocess
+import sys
 import tempfile
 import time
+from importlib import import_module
 from pathlib import Path
 
 from test_lean_native_oracle import (
@@ -27,6 +29,9 @@ from test_lean_native_oracle import (
     require,
     scanner_rows,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+write_text_atomic = import_module("atomic_write").write_text_atomic
 
 
 def cpu_times():
@@ -97,7 +102,7 @@ def benchmark(lean, scanner, fdu_commit, work, rounds):
     with tempfile.TemporaryDirectory(dir=work, prefix="lean-header-benchmark-") as directory:
         manifest = Path(directory) / "manifest.txt"
         replay = Path(directory) / "scanner.tsv"
-        manifest.write_text("\n".join(sources) + "\n", encoding="utf-8")
+        write_text_atomic(manifest, "\n".join(sources) + "\n")
         env = {
             **os.environ,
             "FDU_LEAN_CORPUS_ROOT": str(root),

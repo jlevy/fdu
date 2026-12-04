@@ -136,6 +136,34 @@ test("ambient declarations and for-in/of bindings keep their interface facts", (
   `, "variables.ts").length, 1);
 });
 
+test("resource declarations refuse the whole file in explicit and inherited ambient scopes", () => {
+  const declaration = "interface I { good: Unknown }";
+  for (const [filename, source] of [
+    ["ambient.ts", "declare using resource = missing;"],
+    ["ambient.mts", "export declare await using resource = missing;"],
+    ["ambient.tsx", "declare namespace Outer.Inner { using resource = missing; }"],
+    ["ambient.cts", 'declare module "external" { using resource = missing; }'],
+    ["ambient.ts", "export {}; declare global { using resource = missing; }"],
+    ["ambient.ts", "declare namespace N { for (using value of missing) {} }"],
+    ["ambient.ts", "declare const wrapper = () => { using resource = missing; };"],
+    ["theme.d.css.ts", "using resource = missing;"],
+    ...["ts", "mts", "cts"].flatMap((suffix) => [
+      [`ambient.d.${suffix}`, "using resource = missing;"],
+      [`ambient.d.${suffix}`, "async function f() { await using resource = missing; }"],
+    ]),
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`${declaration} ${source}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+  }
+  for (const filename of ["ordinary.ts", "ordinary.d.tsx", "theme.d.css.mts", "nested/.d.ts", "path.d.css/ordinary.ts"]) {
+    assert.equal(check(`using resource = missing; for (using value of missing) {} ${declaration}`, filename).length, 1);
+  }
+  assert.equal(check(`declare namespace N { const using: Missing; } using resource = missing; ${declaration}`, "ordinary.ts").length, 1);
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",
