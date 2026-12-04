@@ -1,0 +1,75 @@
+{
+  "status": "prepared_native_not_run",
+  "expectations": "handwritten_original_byte_name_and_command_spans",
+  "lean_version": "4.36.0",
+  "lean_commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+  "name_columns": [
+    "kind",
+    "name",
+    "name_span",
+    "command_span"
+  ],
+  "cases": [
+    {
+      "file": "../expectations/Lean.lean",
+      "bytes": 293,
+      "blob": "60598010bac19e0110907114ce6f1280c0c0396a",
+      "sha256": "0c000d8aebf2b41ed1dde68fef09e45a8da320fd35d3e72aaa1b56c2b60b51be",
+      "mode": "module",
+      "origin": {
+        "repository": "jlevy/fdu",
+        "commit": "d395c2bdf501659e6116fe59ed03657bb20b38b9",
+        "path": "explorations/code-structure/fixtures/expectations/Lean.lean"
+      },
+      "names": [
+        ["namespace", "Fixtures", [92, 100], [82, 100]],
+        ["axiom", "Token", [116, 121], [110, 128]],
+        ["definition", "identity", [134, 142], [130, 175]],
+        ["theorem", "h'", [185, 187], [177, 226]]
+      ]
+    },
+    {
+      "file": "../expectations/LeanHazards.lean",
+      "bytes": 376,
+      "blob": "bca9e5d245364475d12d31789802bb0d4625cb5d",
+      "sha256": "65420741b1c2931cd7de41790120c8cb175a6ffa50e4a10eb7c4fadc6e18e0b5",
+      "mode": "module",
+      "origin": {
+        "repository": "jlevy/fdu",
+        "commit": "d395c2bdf501659e6116fe59ed03657bb20b38b9",
+        "path": "explorations/code-structure/fixtures/expectations/LeanHazards.lean"
+      },
+      "names": [
+        ["namespace", "Lexical", [89, 96], [79, 96]],
+        ["definition", "text", [205, 209], [201, 247]],
+        ["notation", "lexicalNat", [267, 277], [249, 298]],
+        ["theorem", "h'", [316, 318], [300, 362]]
+      ]
+    },
+    {
+      "file": "MathlibDefsHeader.lean",
+      "bytes": 345,
+      "blob": "717303928bde91c87d03fd990dfe3672c7b12bd1",
+      "sha256": "5aa2bafbcbb7535a498747a6fb5f9f866d5f481d5821350563e179f84fc3426b",
+      "mode": "header",
+      "origin": {
+        "repository": "leanprover-community/mathlib4",
+        "commit": "90d586a3d82a9821cf9b5c784a2743cbe1f65b0f",
+        "path": "Mathlib/GroupTheory/Congruence/Defs.lean",
+        "full_source_blob": "05b618cffde458e6c5f6d0ddb1408facd798d0a0",
+        "full_source_sha256": "c97c27728b2f7fc0c325c6ad6498d44e210df7af1a212df89213c9bfdfe480b7",
+        "prefix_byte_range": [
+          0,
+          345
+        ]
+      },
+      "names": [
+        ["import", "Mathlib.Algebra.Group.InjSurj", [182, 211], [168, 211]],
+        ["import", "Mathlib.Algebra.Group.Units.Defs", [226, 258], [212, 258]],
+        ["import", "Mathlib.Order.Setoid.Basic", [273, 299], [259, 299]],
+        ["import", "Mathlib.Order.GaloisConnection.Basic", [308, 344], [301, 344]]
+      ]
+    }
+  ],
+  "scope": "Built-in fixtures and Mathlib header syntax only; full Mathlib still requires v4.37.0-rc1"
+}
