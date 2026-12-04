@@ -5,7 +5,7 @@ title: Reach exact TypeScript and TSX entities and relationships
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,11 @@ parent_id: is-01m9040fcwfyqxw307b68kye3y
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:00.851Z
-updated_at: 2026-12-04T09:20:34.022Z
+updated_at: 2026-12-04T09:23:36.097Z
 started_at: 2026-12-04T09:20:34.021Z
 ---
 Preserve grouping and distinguish type/value space, cover generic arrows, signatures, JSX contexts and required source/edge properties. Verify tbd, compiler and TSX strata with independent frontend.
+
+## Notes
+
+The TypeScript 5.9.3 and Oxc 0.95.0 frontends agree on 1,491 top-level declaration records across all 391 original TS files. The bounded probe still misses 706. Keep TSX and JS dialect decisions explicit and qualify nested declarations, attributes and links independently.

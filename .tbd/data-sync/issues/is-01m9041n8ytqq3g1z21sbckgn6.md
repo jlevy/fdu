@@ -5,7 +5,7 @@ title: Reach exact JavaScript and JSX entities and relationships
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,11 @@ parent_id: is-01m9040fcwfyqxw307b68kye3y
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:00.413Z
-updated_at: 2026-12-04T09:20:33.957Z
+updated_at: 2026-12-04T09:23:35.676Z
 started_at: 2026-12-04T09:20:33.957Z
 ---
 Diagnose first stops in Metabrowser. Cover declarations, bindings, lexical contexts and import/reference facts for every included dialect on pinned originals. Add a JSX corpus and hold out a second codebase.
+
+## Notes
+
+The TypeScript 5.9.3 and Oxc 0.95.0 frontends agree on 4,957 top-level declaration records across all 538 original JS files. The bounded probe still misses 3,723. The next candidate needs independent reference coverage of JSX, nested declarations, attributes and links.

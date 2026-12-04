@@ -5,7 +5,7 @@ title: Rust structure scanner
 kind: task
 status: in_progress
 priority: 3
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -21,7 +21,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-01T15:19:59.946Z
-updated_at: 2026-12-04T09:20:33.923Z
+updated_at: 2026-12-04T09:20:39.920Z
 started_at: 2026-12-04T09:20:33.921Z
 ---
-Layer 7 of the plan (docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md). The Rust scanner in the framework from fdu-7osi, emitting the plan's entity model and relationships for Rust: mod, struct, enum and variants, union, trait, impl named by trait and type, fn and methods, fields, type, const, static, macro_rules and macro; ///, //!, /** */, and #[doc]; use trees, mod name;, and extern crate; supertraits, impl Trait for Type, derive lists, uses_type, and calls. The look-ahead buffer names `impl<T: A<B>> Trait for Type where ...` at its {. Hazards: raw strings, r# identifiers, where clauses, nested block comments, lifetimes against char literals, closures, macro bodies. Tier 1 fixtures under structure-project/rust with .entities goldens written first, including the crate/ multi-file project; accuracy through fdu-mxr2 on this repository, Rust library/, and ripgrep, with public items and docs checked against ra_ap_syntax. The tier 2 mod-reachability check needs the link pass and lands with fdu-qkpq.
+Implement layer 7 of the code-structure scanner plan in the shared framework from fdu-7osi. Emit modules, structs, enums and variants, unions, traits, impls, functions and methods, fields, type aliases, constants, statics, and source macros. Preserve supported Rust doc comments and doc attributes. Collect imports from use trees, external module declarations and extern crate. Collect supertrait, implementation, derive, and signature type occurrences. Call edges are later semantic work. Test raw strings, raw identifiers, nested generic where clauses, block comments, lifetime versus character tokens, closures, and macro bodies. Freeze syntax fixture and original-file evidence first. Resolve crate modules and dependency aliases under fdu-qkpq and fdu-rfl4.
