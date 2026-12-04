@@ -1,12 +1,14 @@
 //! Parallel streaming file reads and conditional analysis commits.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use crate::Index;
 use crate::classify::{ContentFamily, TypeRegistry, classify_with};
+use crate::{Fingerprint, Index};
 
 use super::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisRequest, AnalyzerOutcome,
@@ -14,6 +16,9 @@ use super::{
     CoverageReason, FileAnalysis, TextAdmission, WordMetrics,
     content_markdown_metrics::analyze_markdown,
 };
+
+#[cfg(test)]
+mod source_capture_tests;
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const CLASSIFICATION_PREFIX_BYTES: usize = 16 * 1024;
@@ -483,7 +488,13 @@ fn read_candidate(
             0,
         )
     } else {
-        analyze_open_file(types, candidate, request, limits)
+        analyze_open_file::<false, _>(
+            types,
+            candidate,
+            request,
+            limits,
+            SourceCapture::disabled(&mut None),
+        )
     }
 }
 
@@ -530,25 +541,121 @@ fn join_cached(
     if read.matches_profile(profile) { Joined::Record(read) } else { Joined::OtherBytes }
 }
 
-fn analyze_open_file(
+/// The handle's own metadata accompanies reads from that same handle.
+trait AnalysisFile: Read {
+    fn observation<const VERIFY_REGULAR: bool>(&self) -> io::Result<(Fingerprint, bool)>;
+}
+
+impl AnalysisFile for File {
+    fn observation<const VERIFY_REGULAR: bool>(&self) -> io::Result<(Fingerprint, bool)> {
+        let metadata = self.metadata()?;
+        let attrs = crate::scan::attrs_from_file(self, &metadata)?;
+        Ok((attrs.fingerprint(), VERIFY_REGULAR && metadata.is_file()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureUnavailable {
+    ByteLimit,
+    AllocationFailed,
+}
+
+/// A receiver for a whole, verified UTF-8 text file, including any original BOM.
+/// The slice lives only for the callback so the raw buffer stays with the worker.
+/// The worker stages the parser output until the index accepts the observation.
+struct SourceCapture<'worker, Parse, Output> {
+    limit: usize,
+    cancelled: Option<&'worker AtomicBool>,
+    parse: Parse,
+    staged: &'worker mut Option<Result<Output, CaptureUnavailable>>,
+}
+
+impl<'worker> SourceCapture<'worker, fn(&[u8]), ()> {
+    const fn disabled(staged: &'worker mut Option<Result<(), CaptureUnavailable>>) -> Self {
+        Self { limit: 0, cancelled: None, parse: |_| {}, staged }
+    }
+}
+
+impl<Output, Parse: FnOnce(&[u8]) -> Output> SourceCapture<'_, Parse, Output> {
+    fn finish(self, source: Result<&[u8], CaptureUnavailable>) {
+        let is_cancelled = || self.cancelled.is_some_and(|cancel| cancel.load(Ordering::Acquire));
+        if !is_cancelled() {
+            let parsed = source.map(self.parse);
+            if !is_cancelled() {
+                *self.staged = Some(parsed);
+            }
+        }
+    }
+}
+
+fn allocate_source(size: u64, limit: usize) -> Result<Vec<u8>, CaptureUnavailable> {
+    let size = usize::try_from(size).map_err(|_| CaptureUnavailable::ByteLimit)?;
+    if size > limit {
+        return Err(CaptureUnavailable::ByteLimit);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| CaptureUnavailable::AllocationFailed)?;
+    Ok(bytes)
+}
+
+fn open_capture_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A path replaced by a symlink or FIFO must not redirect or block this read.
+        File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+        File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        File::open(path)
+    }
+}
+
+fn analyze_open_file<const CAPTURE: bool, Output>(
     types: &TypeRegistry,
     candidate: &AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
 ) -> (FileAnalysis, u64) {
+    if CAPTURE {
+        *capture.staged = None;
+    }
     crate::counters::bump(|c| c.file_opens += 1);
-    let mut file = match File::open(&candidate.absolute_path) {
+    let opened = if CAPTURE {
+        open_capture_file(&candidate.absolute_path)
+    } else {
+        File::open(&candidate.absolute_path)
+    };
+    let mut file = match opened {
         Ok(file) => file,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
     };
-    let before = match file.metadata() {
-        Ok(metadata) => match crate::scan::attrs_from_file(&file, &metadata) {
-            Ok(attrs) => attrs.fingerprint(),
-            Err(error) => return (io_record(types, candidate, request, &error), 0),
-        },
+    analyze_file::<CAPTURE, _>(types, candidate, request, limits, &mut file, capture)
+}
+
+/// CAPTURE is fixed at each call site so the metrics reader has no source buffer,
+/// per-chunk capture, parser call, or extra check on the ordinary path.
+fn analyze_file<const CAPTURE: bool, Output>(
+    types: &TypeRegistry,
+    candidate: &AnalysisCandidate,
+    request: AnalysisRequest,
+    limits: AnalysisLimits,
+    file: &mut impl AnalysisFile,
+    capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
+) -> (FileAnalysis, u64) {
+    let (before, regular) = match file.observation::<CAPTURE>() {
+        Ok(observation) => observation,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
     };
-    if before != candidate.attrs.fingerprint() {
+    if before != candidate.attrs.fingerprint() || (CAPTURE && !regular) {
         return (
             record(
                 types,
@@ -562,6 +669,7 @@ fn analyze_open_file(
         );
     }
 
+    let mut source = CAPTURE.then(|| allocate_source(before.size, capture.limit));
     let mut accumulator = BasicAccumulator::with_logical_metrics(request.profile.includes_words());
     let mut code_accumulator = request
         .profile
@@ -601,6 +709,12 @@ fn analyze_open_file(
             Ok(count) => {
                 crate::counters::bump(|c| c.bytes_read += count as u64);
                 bytes_read = bytes_read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+                if CAPTURE
+                    && let Some(Ok(source)) = &mut source
+                    && bytes_read <= before.size
+                {
+                    source.extend_from_slice(&chunk[..count]);
+                }
                 if prefix.len() < CLASSIFICATION_PREFIX_BYTES {
                     let take = count.min(CLASSIFICATION_PREFIX_BYTES - prefix.len());
                     prefix.extend_from_slice(&chunk[..take]);
@@ -682,14 +796,11 @@ fn analyze_open_file(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(candidate.absolute_path.clone(), peak_retained);
 
-    let after = match file.metadata() {
-        Ok(metadata) => match crate::scan::attrs_from_file(&file, &metadata) {
-            Ok(attrs) => attrs.fingerprint(),
-            Err(error) => return (io_record(types, candidate, request, &error), bytes_read),
-        },
+    let (after, regular) = match file.observation::<CAPTURE>() {
+        Ok(observation) => observation,
         Err(error) => return (io_record(types, candidate, request, &error), bytes_read),
     };
-    if before != after {
+    if before != after || (CAPTURE && !regular) {
         return (
             record(
                 types,
@@ -742,6 +853,22 @@ fn analyze_open_file(
     }
     let analysis = match accumulator.finish() {
         TextAdmission::Accepted(mut metrics) => {
+            if CAPTURE && bytes_read != before.size {
+                return (
+                    record(
+                        types,
+                        candidate,
+                        request,
+                        classification,
+                        CoverageReason::ChangedDuringRead,
+                        None,
+                    ),
+                    bytes_read,
+                );
+            }
+            if CAPTURE && let Some(source) = &source {
+                capture.finish(source.as_deref().map_err(|&reason| reason));
+            }
             // Word volume is meaningful for any text, and the accumulator has already
             // counted it during the streaming read — zeroing it outside prose and markup
             // discarded finished work and, with it, the answer to "how much text is in
