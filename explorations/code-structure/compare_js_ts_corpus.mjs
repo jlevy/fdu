@@ -11,7 +11,7 @@ import { extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
-import { loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMembers } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys } from "./collect_typescript_declaration_oracle.mjs";
 import { difference } from "./native-frontends/record-comparison.mjs";
 
 const [packageDirectory, binary, corpusRoot, language, output, ...extraArguments] = process.argv.slice(2);
@@ -184,15 +184,19 @@ function nativeProbe(source, raw, mode = []) {
       complete: false,
       stop: { offset: 0, reason: "native probe refused source" },
       diagnostic: result.stderr.trim(),
-      declarations: [], templateRaw: [], imports: [], entities: [], members: [],
+      declarations: [], templateRaw: [], imports: [], entities: [], members: [], computedMembers: [],
     };
   }
   assert.equal(result.status, 0, `${source}: ${result.stderr || result.signal}`);
   const payload = JSON.parse(result.stdout);
   if (mode.length) {
-    const field = mode[0].slice(2);
-    assert.ok(Array.isArray(payload[field]), `${source}: missing native ${field} facts`);
-    return { complete: true, stop: null, [field]: payload[field] };
+    const fields = mode[0] === "--member-keys" ? ["members", "computedMembers"] : [mode[0].slice(2)];
+    const projected = { complete: true, stop: null };
+    for (const field of fields) {
+      assert.ok(Array.isArray(payload[field]), `${source}: missing native ${field} facts`);
+      projected[field] = payload[field];
+    }
+    return projected;
   }
   const { declarations, templateRaw, imports } = payload;
   assert.ok(Array.isArray(declarations) && Array.isArray(templateRaw), `${source}: missing probe facts`);
@@ -239,6 +243,8 @@ const entityTotals = options["authored-entities"] ? factSummary() : undefined;
 const entityKinds = options["authored-entities"] ? Object.create(null) : undefined;
 const memberTotals = options["class-members"] ? factSummary() : undefined;
 const memberKinds = options["class-members"] ? Object.create(null) : undefined;
+const computedMemberTotals = options["class-members"] ? factSummary() : undefined;
+const computedMemberKinds = options["class-members"] ? Object.create(null) : undefined;
 const crossCheck = typescript ? {
   oracle: { name: "typescript", version: typescript.version, diagnostics: "syntactic" },
   matchedFiles: 0, matchedDeclarations: 0, rejectedFiles: 0, differingFiles: 0,
@@ -290,12 +296,17 @@ for (const path of files) {
     if (actual.diagnostic) result.authoredEntityProbeDiagnostic = actual.diagnostic;
   }
   if (memberTotals) {
-    const expected = projectMembers(typescript, source, raw);
-    const actual = nativeProbe(source, raw, ["--members"]);
+    const expected = projectMemberKeys(typescript, source, raw);
+    const actual = nativeProbe(source, raw, ["--member-keys"]);
     if (expected.status === "accepted") {
       result.classMembers = difference(expected.members, actual.members, bytes, true);
+      result.computedClassMembers = difference(expected.computedMembers, actual.computedMembers, bytes, true);
       accumulate(memberTotals, result.classMembers, actual.complete);
+      accumulate(computedMemberTotals, result.computedClassMembers, actual.complete);
       for (const { kind } of expected.members) memberKinds[kind] = (memberKinds[kind] ?? 0) + 1;
+      for (const { kind } of expected.computedMembers) {
+        computedMemberKinds[kind] = (computedMemberKinds[kind] ?? 0) + 1;
+      }
     } else {
       result.classMemberOracleDiagnostics = expected.diagnostics;
     }
@@ -372,6 +383,11 @@ const report = {
     summary: memberTotals,
     nativeKinds: memberKinds,
   } : undefined,
+  computedClassMemberComparison: computedMemberTotals ? {
+    oracle: { name: "typescript", version: typescript.version },
+    summary: computedMemberTotals,
+    nativeKinds: computedMemberKinds,
+  } : undefined,
   sourceManifestSha256, summary, declarationCrossCheck: crossCheck, cases,
 };
 writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
@@ -388,7 +404,7 @@ if (importOracle) {
   }
 }
 if (entityTotals) console.log(JSON.stringify({ authoredEntities: entityTotals }, null, 2));
-if (memberTotals) console.log(JSON.stringify({ classMemberTotals: memberTotals }, null, 2));
+if (memberTotals) console.log(JSON.stringify({ classMemberTotals: memberTotals, computedMemberTotals }, null, 2));
 if (crossCheck) {
   console.log(JSON.stringify({ declarationCrossCheck: crossCheck }, null, 2));
   if (crossCheck.matchedFiles !== summary.files) {
@@ -400,7 +416,7 @@ if (crossCheck) {
 const requiredFacets = [summary.declarations, summary.templateRaw];
 if (importTotals) requiredFacets.push(importTotals);
 if (entityTotals) requiredFacets.push(entityTotals);
-if (memberTotals) requiredFacets.push(memberTotals);
+if (memberTotals) requiredFacets.push(memberTotals, computedMemberTotals);
 if (options["require-exact"] && requiredFacets.some(
   (facet) => facet.exactCompleteFiles !== summary.files,
 )) {
