@@ -354,8 +354,10 @@ fn scanner_layout_preserves_verified_module_boundaries_after_grammar_errors() {
         "../../../../../../../explorations/code-structure/fixtures/bounds/verified-dedent.py.in"
     );
     for (source, verified) in [(missing.as_slice(), false), (complete.as_slice(), true)] {
-        let after =
-            source.windows(b"def after".len()).position(|part| part == b"def after").unwrap();
+        let after = source
+            .windows(b"def after".len())
+            .position(|part| part == b"def after")
+            .expect("suffix declaration");
         for split in 0..=source.len() {
             let actual = replay(source, split, 1, true);
             let module_boundary =
@@ -402,16 +404,21 @@ fn scanner_preserves_combined_token_and_layout_order() {
             assert!(ordinary.iter().eq(layout_disabled), "split {split}, window {window}");
             assert!(events.windows(2).all(|pair| pair[0].span.start <= pair[1].span.start));
 
-            let indent = events.iter().position(|event| event.label == "INDENT").unwrap();
+            let indent =
+                events.iter().position(|event| event.label == "INDENT").expect("suite indentation");
             assert_eq!(events[indent - 1].label, "NEWLINE");
             assert_eq!(&source[events[indent - 1].span.clone()], b"\r\n");
             assert_eq!(events[indent + 1].label, "code.string");
 
-            let field = events.iter().position(|event| event.label == "NL").unwrap();
+            let field = events
+                .iter()
+                .position(|event| event.label == "NL")
+                .expect("replacement-field continuation");
             assert_eq!(events[field + 1].label, "expression.name");
             assert_eq!(&source[events[field + 1].span.clone()], b"value");
 
-            let dedent = events.iter().position(|event| event.label == "DEDENT").unwrap();
+            let dedent =
+                events.iter().position(|event| event.label == "DEDENT").expect("module dedent");
             assert_eq!(events[dedent - 1].label, "NEWLINE");
             assert_eq!(&source[events[dedent + 1].span.clone()], b"after");
         }
