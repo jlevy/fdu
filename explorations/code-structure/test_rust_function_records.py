@@ -358,7 +358,7 @@ def main():
     pins = json.loads((ROOT / "fixtures/rust-native/admission.expected.json").read_bytes())
     analyzer = args.rust_analyzer.resolve(strict=True)
     rustfmt = args.rustfmt.resolve(strict=True)
-    oracle.verify_version(analyzer, pins["rust_analyzer"])
+    oracle.verify_rust_analyzer(analyzer, pins)
     oracle.verify_version(rustfmt, pins["rustfmt"])
     controls = self_test(oracle, analyzer, rustfmt) if args.self_test else []
     if not args.output:

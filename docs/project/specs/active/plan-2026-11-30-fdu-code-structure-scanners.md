@@ -1991,12 +1991,17 @@ Each unfinished lane must rerun the same corpus with zero missing, extra and mis
 facts, then qualify the other kinds and relationships it exposes.
 [Baseline and tool pins](../../research/evidence/code-structure-corpus-2026-12-04.md)
 
-Hosted qualification now matches all 2,782 Lean import names and command spans.
-Import flags, targets and bodies still need evidence.
+Hosted qualification now matches all 2,782 Lean import names, command spans and written
+flags on 508 original Init/Data files.
+Import targets and bodies still need evidence.
 Python improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311
 missing and zero false or mismatched records.
-The Rust native function-record oracle supplies complete envelope and lexical-owner
-facts on the original corpus for the next scanner replay.
+The standalone Syn candidate matches the rust-analyzer reference on all 5,195 Rust
+function records in 149 original files.
+The comparison covers name, parameters, complete item, body or semicolon, and lexical
+owner ranges.
+Broader Rust declarations, import links and production admission still need
+separate evidence.
 [Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
 
 | Work | Acceptance | Beads |
