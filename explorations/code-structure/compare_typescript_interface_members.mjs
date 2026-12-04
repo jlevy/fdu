@@ -1,0 +1,363 @@
+// Authored interface members only. The Oxc rehearsal never receives compiler facts.
+import assert from "node:assert/strict";
+import { isUtf8 } from "node:buffer";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { writeFileAtomicSync } from "../../scripts/atomic-write.mjs";
+import { byteOffsets } from "./compare_javascript_commonjs_requires.mjs";
+import { loadTypeScript, parseSource } from "./collect_typescript_declaration_oracle.mjs";
+import { sourceFiles } from "./compare_typescript_alias_references.mjs";
+import { loadOxc } from "./compare_typescript_heritage.mjs";
+
+const extensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
+const memberKinds = ["property", "method", "call", "construct", "index"];
+// A whole compiler source can produce thousands of records in one response.
+const nativeMaxBuffer = 32 * 1024 * 1024;
+const nativeTimeoutMs = 30_000;
+const refused = (diagnostics, status = "native_rejected") => ({ status, diagnostics, interfaceMembers: [] });
+const reject = (message, status) => refused([{ message }], status);
+
+// Only coordinate conversion is shared. Selection, kinds, flags and ranges come
+// independently from each frontend. No declaration or member names are resolved.
+function materialize(source, records) {
+  const positions = [];
+  for (const record of records) {
+    positions.push(record.owner, ...record.span);
+    if (record.key) positions.push(...record.key.span);
+    if (record.typeSpan) positions.push(...record.typeSpan);
+  }
+  const bytes = byteOffsets(source, positions);
+  const span = (range) => range ? range.map((offset) => bytes.get(offset)) : null;
+  return records.sort((left, right) => left.span[0] - right.span[0]).map((record) => ({
+    ...record, owner: bytes.get(record.owner), span: span(record.span),
+    key: record.key ? { ...record.key, span: span(record.key.span), raw: source.slice(...record.key.span) } : null,
+    typeSpan: span(record.typeSpan),
+  }));
+}
+
+// The compiler defers these written-grammar errors to its checker. Do not use
+// semantic diagnostics: unresolved types and declaration merging are not errors
+// in this projection. Apply these checks to type literals too, because Oxc's
+// parser rejects a malformed nested type member before producing any file facts.
+function typeMemberGrammar(ts, member) {
+  const property = ts.isPropertySignature(member);
+  const index = ts.isIndexSignatureDeclaration(member);
+  const modifiers = ts.getModifiers(member) ?? [];
+  if (modifiers.length > 1 || modifiers.some(({ kind }) => kind !== ts.SyntaxKind.ReadonlyKeyword || !(property || index))) {
+    return "Only one readonly modifier on a property or index signature is supported";
+  }
+  if (ts.getDecorators(member)?.length || member.initializer || member.body) {
+    return "A type member cannot have decorators, an initializer or an implementation";
+  }
+  const parameters = member.parameters ?? [];
+  const hasThis = parameters.some(({ name }) => ts.isIdentifier(name) && name.text === "this");
+  if (ts.isConstructSignatureDeclaration(member) && hasThis) return "A construct signature cannot have a this parameter";
+  if ((ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) && member.typeParameters?.length) {
+    return "An accessor cannot have type parameters";
+  }
+  if (ts.isGetAccessorDeclaration(member) && parameters.length) return "A getter cannot have parameters";
+  if (ts.isSetAccessorDeclaration(member)) {
+    if (member.type) return "A setter cannot have a return annotation";
+    if (hasThis || parameters.length !== 1 || parameters[0].questionToken || parameters[0].dotDotDotToken) {
+      return "A setter requires one non-optional, non-rest parameter other than this";
+    }
+  }
+  if (index) {
+    if (parameters.length !== 1 || !member.type) return "An index signature requires one parameter and a type annotation";
+    if (parameters.hasTrailingComma) return "An index signature cannot have a trailing parameter comma";
+    const parameter = parameters[0];
+    if (!ts.isIdentifier(parameter.name) || !parameter.type || parameter.questionToken || parameter.dotDotDotToken ||
+      parameter.initializer || parameter.modifiers?.length) return "Unsupported index signature parameter syntax";
+  }
+  for (const [index, parameter] of parameters.entries()) {
+    if (parameter.modifiers?.length) return "A type member parameter cannot have modifiers or decorators";
+    if (index !== 0 && ts.isIdentifier(parameter.name) && parameter.name.text === "this") {
+      return "A this parameter must be first";
+    }
+    if (parameter.dotDotDotToken && (index !== parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
+      return "A rest parameter must be last and cannot be optional or initialized";
+    }
+    // Oxc permits a trailing rest comma in .d.ts files and declare contexts.
+    if (parameter.dotDotDotToken && parameters.hasTrailingComma && !(member.flags & ts.NodeFlags.Ambient)) {
+      return "A rest parameter cannot have a trailing comma outside an ambient context";
+    }
+  }
+  return null;
+}
+
+function invalidIndexParameterType(ts, type) {
+  if (!type) return false;
+  // Oxc 0.159.0 checks only the outer type, including on class index signatures;
+  // aliases, unions, templates and parentheses are not resolved or unwrapped.
+  return ts.isLiteralTypeNode(type) || [
+    ts.SyntaxKind.BigIntKeyword, ts.SyntaxKind.BooleanKeyword, ts.SyntaxKind.NeverKeyword,
+    ts.SyntaxKind.ObjectKeyword, ts.SyntaxKind.VoidKeyword, ts.SyntaxKind.IntrinsicKeyword,
+    ts.SyntaxKind.ThisType, ts.SyntaxKind.UndefinedKeyword, ts.SyntaxKind.UnknownKeyword,
+  ].includes(type.kind);
+}
+
+function typeScriptParameterOrder(node) {
+  let optional = false;
+  for (const parameter of node.parameters ?? []) {
+    if (parameter.dotDotDotToken) continue;
+    if (parameter.questionToken) {
+      if (parameter.initializer) return "An optional parameter cannot have an initializer";
+      optional = true;
+    } else if (optional && !parameter.initializer) return "A required parameter cannot follow an optional parameter";
+  }
+  return null;
+}
+
+function typeScriptVariance(ts, node) {
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)) return null;
+  if (node.typeParameters?.some((parameter) => parameter.modifiers?.some(({ kind }) =>
+    kind === ts.SyntaxKind.InKeyword || kind === ts.SyntaxKind.OutKeyword))) {
+    return "Variance modifiers require a class, interface or type alias type parameter";
+  }
+  return null;
+}
+
+// Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
+// them. Keep that explicit as a projection gate after parsing, not a parser claim.
+function oxcNativeGrammar(node, source) {
+  if (!["ClassDeclaration", "ClassExpression", "TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(node.type) &&
+    node.typeParameters?.params.some((parameter) => parameter.in || parameter.out)) {
+    return "Variance modifiers require a class, interface or type alias type parameter";
+  }
+  const members = node.type === "TSInterfaceBody" ? node.body : node.type === "TSTypeLiteral" ? node.members : [];
+  for (let index = 1; index < members.length; index++) {
+    const property = members[index - 1], accessor = members[index];
+    // Oxc can split `readonly\nget/set` into two signatures. A bare identifier
+    // has exactly its key's span; explicit separators, types and ? extend it.
+    // The parsed name also covers escaped spellings without treating strings as modifiers.
+    if (property.type === "TSPropertySignature" && property.key.type === "Identifier" && property.key.name === "readonly" &&
+      property.start === property.key.start && property.end === property.key.end &&
+      accessor.type === "TSMethodSignature" && accessor.kind !== "method") {
+      return "A bare readonly property before an accessor requires an explicit separator";
+    }
+  }
+  let optional = false;
+  for (const parameter of node.params ?? []) {
+    const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
+    if (binding.type === "RestElement") continue;
+    const initialized = binding.type === "AssignmentPattern";
+    const isOptional = initialized ? binding.left.optional : binding.optional;
+    if (isOptional) {
+      if (initialized) return "An optional parameter cannot have an initializer";
+      optional = true;
+    } else if (optional && !initialized) return "A required parameter cannot follow an optional parameter";
+  }
+  if (node.type === "TSIndexSignature") {
+    const type = node.parameters[0]?.typeAnnotation?.typeAnnotation?.type;
+    if (["TSLiteralType", "TSBigIntKeyword", "TSBooleanKeyword", "TSNeverKeyword", "TSNullKeyword",
+      "TSObjectKeyword", "TSVoidKeyword", "TSIntrinsicKeyword", "TSThisType", "TSUndefinedKeyword",
+      "TSUnknownKeyword"].includes(type)) return "Unsupported literal or keyword index parameter type";
+  }
+  if (node.type === "TSMethodSignature" && node.kind !== "method") {
+    // Both Oxc versions drop accessor modifiers, but the member span retains
+    // their first token. Testing there cannot match comments or accessor keys.
+    if (source.startsWith("readonly", node.start)) return "An accessor cannot have a readonly modifier";
+    if (node.kind === "get" && node.params.length) return "A getter cannot have parameters";
+    if (node.kind === "set" && (node.params.length !== 1 || node.params[0].optional ||
+      node.params[0].type === "RestElement" || node.params[0].name === "this")) {
+      return "A setter requires one non-optional, non-rest parameter other than this";
+    }
+  }
+  return null;
+}
+
+/**
+ * Independently collect immediate members of every named interface declaration.
+ * Owner is its identifier start; index is the written member ordinal. The member
+ * envelope includes a written delimiter. Keys preserve spelling (computed keys
+ * exclude brackets and edge trivia); typeSpan excludes the colon. Call, construct
+ * and index signatures have null keys. Overloads and merged declarations remain
+ * separate occurrences. Type-literal/class members and inherited or inferred
+ * members are not projected. Direct interface accessors refuse the whole result.
+ */
+export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
+  assert.ok(Buffer.isBuffer(raw), "Pass original UTF-8 bytes");
+  if (!extensions.has(extname(filename))) return reject("Interface member projection requires TypeScript");
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return refused(diagnostics);
+  const kinds = new Map([
+    [ts.SyntaxKind.PropertySignature, "property"], [ts.SyntaxKind.MethodSignature, "method"],
+    [ts.SyntaxKind.CallSignature, "call"], [ts.SyntaxKind.ConstructSignature, "construct"],
+    [ts.SyntaxKind.IndexSignature, "index"],
+  ]);
+  const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
+  const pending = [sourceFile];
+  const records = [];
+  let unsupported = false;
+  while (pending.length) {
+    const node = pending.pop();
+    const parameterError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node);
+    if (parameterError) return reject(parameterError);
+    if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
+      return reject("Unsupported literal or keyword index parameter type");
+    }
+    const isInterface = ts.isInterfaceDeclaration(node);
+    if (isInterface || ts.isTypeLiteralNode(node)) {
+      for (const [index, member] of node.members.entries()) {
+        const error = typeMemberGrammar(ts, member);
+        if (error) return reject(error);
+        if (!isInterface) continue;
+        const kind = kinds.get(member.kind);
+        if (!kind) {
+          unsupported = true;
+          continue;
+        }
+        const computed = member.name && ts.isComputedPropertyName(member.name);
+        const key = computed ? member.name.expression : member.name;
+        const keyKind = !key ? null : computed ? "computed" : ts.isIdentifier(key) ? "identifier"
+          : ts.isStringLiteral(key) ? "string" : ts.isNumericLiteral(key) ? "number" : null;
+        if (key && !keyKind) {
+          unsupported = true;
+          continue;
+        }
+        records.push({
+          kind, owner: node.name.getStart(sourceFile), index, span: range(member),
+          key: key ? { kind: keyKind, span: range(key) } : null,
+          optional: !!member.questionToken,
+          readonly: !!ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.ReadonlyKeyword),
+          typeSpan: range(member.type),
+        });
+      }
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+  if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
+  return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
+}
+
+/** Oxc-only rehearsal for the future native candidate, with the same finite wire shape. */
+export function projectOxcInterfaceMembers(oxc, filename, raw) {
+  assert.ok(Buffer.isBuffer(raw), "Pass original UTF-8 bytes");
+  if (!extensions.has(extname(filename))) return reject("Interface member projection requires TypeScript");
+  if (!isUtf8(raw)) return reject("Source is not valid UTF-8");
+  const source = raw.toString("utf8");
+  const parsed = oxc.parseSync(filename, source, { astType: "ts" });
+  if (parsed.errors.length) return refused(parsed.errors);
+  const kinds = new Map([
+    ["TSPropertySignature", "property"], ["TSMethodSignature", "method"],
+    ["TSCallSignatureDeclaration", "call"], ["TSConstructSignatureDeclaration", "construct"],
+    ["TSIndexSignature", "index"],
+  ]);
+  const range = (node) => node ? [node.start, node.end] : null;
+  const pending = [parsed.program];
+  const records = [];
+  let unsupported = false;
+  while (pending.length) {
+    const node = pending.pop();
+    const error = oxcNativeGrammar(node, source);
+    if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
+    if (node.type === "TSInterfaceDeclaration") {
+      for (const [index, member] of node.body.body.entries()) {
+        const kind = kinds.get(member.type);
+        if (!kind || (member.type === "TSMethodSignature" && member.kind !== "method")) {
+          unsupported = true;
+          continue;
+        }
+        const key = member.key;
+        const keyKind = !key ? null : member.computed ? "computed" : key.type === "Identifier" ? "identifier"
+          : key.type === "Literal" && typeof key.value === "string" ? "string"
+            : key.type === "Literal" && typeof key.value === "number" ? "number" : null;
+        if (key && !keyKind) {
+          unsupported = true;
+          continue;
+        }
+        records.push({
+          kind, owner: node.id.start, index, span: range(member),
+          key: key ? { kind: keyKind, span: range(key) } : null,
+          optional: !!member.optional, readonly: !!member.readonly,
+          typeSpan: range((member.typeAnnotation ?? member.returnType)?.typeAnnotation),
+        });
+      }
+    }
+    for (const key of oxc.visitorKeys[node.type] ?? []) {
+      const value = node[key];
+      if (Array.isArray(value)) pending.push(...value.filter(Boolean));
+      else if (value) pending.push(value);
+    }
+  }
+  if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
+  return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
+}
+
+/** Send unchanged original bytes to the native CLI; a refusal must have no stdout. */
+export function projectNativeInterfaceMembers(probe, filename, raw, execute = spawnSync) {
+  const result = execute(probe, ["--interface-members", "--stdin", filename], {
+    input: raw, encoding: "utf8", timeout: nativeTimeoutMs, maxBuffer: nativeMaxBuffer,
+  });
+  if (result.error) throw result.error;
+  if (result.status === 2) {
+    assert.equal(result.stdout, "", "Native refusal emitted partial interface-member facts");
+    assert.ok(result.stderr.trim(), "Native refusal has no diagnostic");
+    return reject(result.stderr.trim());
+  }
+  assert.equal(result.status, 0, result.stderr || `Native candidate terminated: ${result.signal}`);
+  assert.equal(result.stderr, "", "Native success emitted unexpected diagnostics");
+  return JSON.parse(result.stdout);
+}
+
+/** Compare each original file, preserving empty files, duplicate occurrences and order. */
+export function compareInterfaceMemberSources(ts, sources, pin, candidate) {
+  assert.ok(sources.length, "No TypeScript originals supplied");
+  const paths = sources.map(({ source }) => source);
+  assert.equal(new Set(paths).size, paths.length, "Duplicate source path");
+  assert.deepEqual(paths, [...paths].sort(), "Source inventory must be sorted");
+  const digest = createHash("sha256");
+  const summary = {
+    files: sources.length, exactFiles: 0, filesWithMembers: 0, members: 0, disagreements: 0,
+    byKind: Object.fromEntries(memberKinds.map((kind) => [kind, 0])),
+  };
+  const files = sources.map(({ source, raw }) => {
+    const sha256 = createHash("sha256").update(raw).digest("hex");
+    digest.update(`${JSON.stringify(source)}\t${sha256}\n`);
+    const reference = projectTypeScriptInterfaceMembers(ts, source, raw);
+    const observed = candidate(source, raw);
+    const file = { source, bytes: raw.length, sha256 };
+    // Count the reference denominator even when a candidate omits or changes it.
+    if (reference.interfaceMembers.length) summary.filesWithMembers++;
+    for (const { kind } of reference.interfaceMembers) {
+      summary.members++;
+      summary.byKind[kind]++;
+    }
+    if (reference.status !== "accepted" || !isDeepStrictEqual(reference, observed)) {
+      summary.disagreements++;
+      file.disagreement = { reference, candidate: observed };
+      return file;
+    }
+    summary.exactFiles++;
+    file.interfaceMembers = reference.interfaceMembers;
+    return file;
+  });
+  const sourceManifestSha256 = digest.digest("hex");
+  assert.equal(sourceManifestSha256, pin, "Source inventory differs from its registered digest");
+  return { schema: 1, projection: "typescript-interface-members", sourceManifestSha256,
+    oracle: { name: "typescript", version: ts.version }, summary, files };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [typescript, oxcDirectory, root, pin, output, flag, nativeProbe, ...extra] = process.argv.slice(2);
+  assert.ok(typescript && oxcDirectory && root && /^[a-f0-9]{64}$/u.test(pin) && output && !extra.length &&
+    ((!flag && !nativeProbe) || (flag === "--native-probe" && nativeProbe)),
+  "Usage: node compare_typescript_interface_members.mjs TYPESCRIPT_DIR OXC_DIR SOURCE_ROOT SOURCE_SHA256 OUTPUT_JSON [--native-probe JAVASCRIPT_PROBE]");
+  const oxc = nativeProbe ? null : await loadOxc(oxcDirectory);
+  const sources = sourceFiles(root).map((source) => ({ source, raw: readFileSync(join(root, source)) }));
+  const report = compareInterfaceMemberSources(loadTypeScript(typescript), sources, pin,
+    (source, raw) => nativeProbe ? projectNativeInterfaceMembers(resolve(nativeProbe), source, raw)
+      : projectOxcInterfaceMembers(oxc, source, raw));
+  report.candidate = nativeProbe ? {
+    name: "javascript-probe", oxcVersion: "0.159.0", mode: "native",
+    sha256: createHash("sha256").update(readFileSync(nativeProbe)).digest("hex"),
+  } : { name: "oxc-parser", version: "0.95.0", astType: "ts", mode: "rehearsal" };
+  writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n");
+  console.log(JSON.stringify(report.summary, null, 2));
+  if (!report.summary.members || report.summary.disagreements) process.exitCode = 1;
+}

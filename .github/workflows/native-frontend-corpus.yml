@@ -16,6 +16,7 @@ on:
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
+      - explorations/code-structure/*compare_typescript_interface_members.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
       - explorations/code-structure/*compare_typescript_direct_type_targets.mjs
@@ -137,6 +138,11 @@ jobs:
           cargo build --manifest-path "$tools/Cargo.toml" --locked --all-features --release
           node explorations/code-structure/test_typescript_declaration_oracle.mjs \
             "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS=1 \
+            node --test explorations/code-structure/test_compare_typescript_interface_members.mjs
       - name: Compare the original whole-file inputs
         id: original-corpora
         shell: bash

@@ -27,7 +27,8 @@ export function loadTypeScript(packageDirectory) {
   return ts;
 }
 
-function parseSource(ts, filename, raw) {
+/** Parse original bytes through the isolated compiler syntactic diagnostic gate. */
+export function parseSource(ts, filename, raw) {
   assert.ok(extensions.has(extname(filename)), `Unsupported source extension: ${filename}`);
   assert.ok(Buffer.isBuffer(raw), "Pass the original UTF-8 bytes");
   if (!isUtf8(raw)) {
