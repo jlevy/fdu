@@ -39,6 +39,8 @@ on:
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
+      - explorations/code-structure/qualify_retained_python_graph.py
+      - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -442,7 +444,13 @@ jobs:
               --cohort "$cohort" --repo "$repo" \
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
-              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json" \
+              --graph-output "$work/results/retained-python-$cohort-graph.jsonl"
+            jq -e --arg cohort "$cohort" '
+              .class_graph.files == .summary.files and
+              .class_graph.classes == ({fdu:483,metabrowser:927}[$cohort]) and
+              .class_graph.nodes == ({fdu:711,metabrowser:1220}[$cohort])' \
+              "$work/results/retained-python-$cohort.json"
           done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}

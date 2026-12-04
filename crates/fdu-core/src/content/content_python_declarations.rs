@@ -41,6 +41,13 @@ pub(crate) struct PythonPreparation {
     lease: Arc<()>,
 }
 
+#[cfg(test)]
+impl PythonPreparation {
+    pub(crate) fn producer(&self) -> PythonProducer {
+        self.producer
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PythonRefusal {
     NotPrepared,

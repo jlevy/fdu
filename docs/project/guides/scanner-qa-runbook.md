@@ -157,7 +157,8 @@ for cohort in fdu metabrowser; do
     --cohort "$cohort" --repo "$repo" \
     --qualification "$evidence/python-$cohort-declarations.json" \
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
-    --scratch "$qa" --output "$evidence/retained-python-$cohort.json"
+    --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
+    --graph-output "$evidence/retained-python-$cohort-graph.jsonl"
 done
 ```
 
@@ -168,6 +169,20 @@ request must use one worker process, and ordinary metrics must remain unchanged.
 A third request with a one-byte retention allowance must explicitly refuse admission and
 publish no capture. Executable hashes are checked before and after the replay and
 retained in its report.
+
+The writer also streams a `fdu.graph/1` JSON Lines fixture from an owned capture.
+Its scope covers retained classes whose lexical owner is the file.
+Each class uses its report file key as both `file` and `parent`. The half-open byte
+ranges are `start` through `end` and `name_start` through `name_end`. `header_end` gives
+the original header boundary.
+The comparator checks stream framing, directory ancestry, report membership, and class
+nodes against CPython and the original bytes.
+A separate one-byte request must leave the graph output unpublished.
+The declaration receipt still covers nested classes and functions.
+The fixture’s fixed revision label identifies its test scope.
+Public capture tokens have a separate design and acceptance gate.
+
+The original FDU and Metabrowser streams contain 483 and 927 class nodes respectively.
 
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.

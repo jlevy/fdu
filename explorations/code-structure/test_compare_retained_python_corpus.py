@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from compare_retained_python_corpus import (
     limits_for,
     qualify_capture,
 )
+from qualify_retained_python_graph import expected_nodes, qualify_graph
 
 
 class RetainedCorpusTest(unittest.TestCase):
@@ -208,6 +210,82 @@ class RetainedCorpusTest(unittest.TestCase):
         receipt["files"][1]["different"] = ["changed range"]
         with self.assertRaises(ValueError):
             check_receipt(receipt, self.cohort)
+
+    @patch("compare_retained_python_corpus.compare")
+    def test_class_graph_refuses_wrong_anchor_and_unfinished_stream(self, candidate):
+        candidate.side_effect = lambda _binary, _source, expected, *_args: {
+            "status": "exact",
+            "matched": len(expected),
+        }
+        files = self.qualify()["files"]
+        with tempfile.TemporaryDirectory(
+            prefix="fdu-retained-graph-control-"
+        ) as scratch:
+            root = Path(scratch)
+            (root / "src").mkdir()
+            for record in self.records:
+                (root / record["file"]).write_bytes(record["source"].encode())
+            nodes, classes = expected_nodes(files, root, PRODUCER)
+            self.assertEqual(classes, 1)
+            header = {
+                "record": "header",
+                "schema": "fdu.graph/1",
+                "inventory": {
+                    "roots": [{"key": "r0", "label": "python-corpus"}],
+                    "revision": "retained-class-proof",
+                    "scope": {"selection": "python-file-owned-classes"},
+                    "producers": [{"id": PRODUCER, "version": 1}],
+                },
+            }
+            summary = {
+                "record": "summary",
+                "summary": {
+                    "nodes": len(nodes),
+                    "edges": 0,
+                    "complete": True,
+                    "coverage": {
+                        f"{name}_files": 0
+                        for name in (
+                            "unread",
+                            "unsupported",
+                            "truncated",
+                            "capped",
+                            "unreliable",
+                        )
+                    },
+                },
+            }
+            rows = [
+                header,
+                *({"record": "node", "node": node} for node in nodes.values()),
+                summary,
+            ]
+
+            def stream(values):
+                return io.StringIO("".join(json.dumps(row) + "\n" for row in values))
+
+            self.assertEqual(
+                qualify_graph(stream(rows), files, root, PRODUCER)["classes"], 1
+            )
+            with self.assertRaisesRegex(ValueError, "terminal summary"):
+                qualify_graph(stream(rows[:-1]), files, root, PRODUCER)
+            mutated = copy.deepcopy(rows)
+            entity = next(
+                row["node"]
+                for row in mutated
+                if row.get("node", {}).get("kind") == "entity"
+            )
+            entity["name_start"] -= 1
+            with self.assertRaisesRegex(
+                ValueError, "differs from original source or report"
+            ):
+                qualify_graph(stream(mutated), files, root, PRODUCER)
+            source = root / self.records[1]["file"]
+            source.write_bytes(
+                source.read_bytes().replace("Café".encode(), "Cafè".encode())
+            )
+            with self.assertRaisesRegex(ValueError, "staged original bytes changed"):
+                qualify_graph(stream(rows), files, root, PRODUCER)
 
 
 if __name__ == "__main__":

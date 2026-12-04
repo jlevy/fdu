@@ -20,6 +20,7 @@ from compare_python_corpus import (
     write_text_atomic,
 )
 from compare_python_native_candidate import compare
+from qualify_retained_python_graph import qualify_graph
 from stage_verified_source_corpus import relative_path, validated_capture
 
 COHORTS = {
@@ -240,7 +241,7 @@ def stage_originals(repo, cohort, receipt, destination):
             raise ValueError("Git original-source read failed")
 
 
-def run_request(reader, probe, root, output, limits):
+def run_request(reader, probe, root, output, limits, *, format_name="capture"):
     env = os.environ | {
         "FDU_VERIFIED_SOURCE_ROOT": str(root),
         "FDU_VERIFIED_SOURCE_OUTPUT": str(output),
@@ -248,6 +249,7 @@ def run_request(reader, probe, root, output, limits):
         "FDU_RETAINED_PYTHON_BYTES": str(limits["retained_bytes"]),
         "FDU_RETAINED_PYTHON_FILES": str(limits["retained_files"]),
         "FDU_RETAINED_PYTHON_DECLARATIONS": str(limits["retained_declarations"]),
+        "FDU_RETAINED_PYTHON_FORMAT": format_name,
     }
     return subprocess.run(
         [str(reader), "--ignored", "--exact", TEST, "--nocapture"],
@@ -276,7 +278,10 @@ def main():
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--graph-output", type=Path)
     args = parser.parse_args()
+    if args.graph_output and args.graph_output.resolve() == args.output.resolve():
+        parser.error("graph and receipt outputs must use different paths")
     if (
         not __debug__
         or sys.implementation.name != "cpython"
@@ -315,22 +320,45 @@ def main():
             )
         with captures[0].open(encoding="utf-8", newline="") as stream:
             result = qualify_capture(stream, receipt, limits, args.probe)
-        refused = work / "refused.jsonl"
-        failure = run_request(
-            args.reader, args.probe, root, refused, limits | {"retained_bytes": 1}
+        graph = work / "class-graph.jsonl"
+        run = run_request(
+            args.reader, args.probe, root, graph, limits, format_name="graph-jsonl"
         )
-        if (
-            failure.returncode == 0
-            or refused.exists()
-            or "AppliedWithoutDeclarations(RetainedBytes)"
-            not in failure.stdout + failure.stderr
-            or f"test {TEST} ... FAILED" not in failure.stdout
-        ):
-            raise ValueError(
-                f"one-byte allowance failed to refuse atomically: {failure}"
+        if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
+            raise ValueError(f"retained class graph failed: {run.stdout}\n{run.stderr}")
+        with graph.open(encoding="utf-8", newline="") as stream:
+            result["class_graph"] = qualify_graph(
+                stream, result["files"], root, PRODUCER
             )
+        if not result["class_graph"]["classes"]:
+            raise ValueError(
+                "retained class graph has no positive declaration evidence"
+            )
+        result["class_graph"]["sha256"] = file_hash(graph)
+        for format_name in ("capture", "graph-jsonl"):
+            refused = work / f"refused-{format_name}.jsonl"
+            failure = run_request(
+                args.reader,
+                args.probe,
+                root,
+                refused,
+                limits | {"retained_bytes": 1},
+                format_name=format_name,
+            )
+            if (
+                failure.returncode == 0
+                or refused.exists()
+                or "AppliedWithoutDeclarations(RetainedBytes)"
+                not in failure.stdout + failure.stderr
+                or f"test {TEST} ... FAILED" not in failure.stdout
+            ):
+                raise ValueError(
+                    f"{format_name}: one-byte allowance failed to refuse atomically: {failure}"
+                )
         if hashes != {"reader": file_hash(args.reader), "probe": file_hash(args.probe)}:
             raise ValueError("executable bytes changed during qualification")
+        if args.graph_output:
+            write_bytes_atomic(args.graph_output, graph.read_bytes())
         result.update(
             {
                 "schema": 1,
