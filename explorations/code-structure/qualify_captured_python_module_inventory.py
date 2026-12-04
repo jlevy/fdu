@@ -290,36 +290,59 @@ def native_target(name, root):
     if not name or any(not part.isidentifier() for part in parts):
         return "unsupported", None
     for position, part in enumerate(parts):
-        package = directory / part
-        if package.is_symlink():
+        children = {entry.name: entry for entry in directory.iterdir()}
+        package = children.get(part)
+        if package is not None and package.is_symlink():
             return "unsupported", None
-        real_package = package.is_dir()
-        initializer = package / "__init__.py"
-        if real_package and (
-            initializer.is_symlink() or compiled_shadow(package, "__init__")
+        real_package = package is not None and package.is_dir()
+        initializer = None
+        if real_package:
+            initializer = next(
+                (child for child in package.iterdir() if child.name == "__init__.py"),
+                None,
+            )
+            if (
+                initializer is not None and initializer.is_symlink()
+            ) or compiled_shadow(package, "__init__"):
+                return "unsupported", None
+        source_package = initializer is not None and initializer.is_file()
+        module = children.get(f"{part}.py")
+        if not source_package and (
+            (module is not None and module.is_symlink())
+            or compiled_shadow(directory, part)
         ):
             return "unsupported", None
-        # FileFinder gives a real package initializer priority over sibling module
-        # loaders; a namespace directory alone has no such priority.
-        source_package = real_package and initializer.is_file()
-        if not source_package:
-            module = directory / f"{part}.py"
-            if module.is_symlink() or compiled_shadow(directory, part):
-                return "unsupported", None
         finder = importlib.machinery.FileFinder(
             str(directory), (importlib.machinery.SourceFileLoader, [".py"])
         )
         spec = finder.find_spec(part)
-        if spec is None:
+        final = position == len(parts) - 1
+        if spec is not None and spec.origin is not None:
+            expected_file = (
+                initializer if spec.submodule_search_locations is not None else module
+            )
+            if expected_file is not None and Path(spec.origin) == expected_file:
+                if final:
+                    return "source", expected_file.relative_to(root).as_posix()
+                if spec.submodule_search_locations is None:
+                    return "not_package", None
+                [directory] = map(Path, spec.submodule_search_locations)
+                continue
+            # FileFinder checks an initializer's path without consulting its
+            # exact child spelling. On case-insensitive filesystems it can see
+            # an alias the captured inventory cannot name. Restrict this case
+            # to the recorded sibling source or namespace.
+            if module is not None and module.is_file():
+                return (
+                    ("source", module.relative_to(root).as_posix())
+                    if final
+                    else ("not_package", None)
+                )
+        if spec is None or not real_package:
             return ("external" if position == 0 else "missing_local"), None
-        if position == len(parts) - 1:
-            if spec.origin is None:
-                [namespace] = spec.submodule_search_locations
-                return "namespace", Path(namespace).relative_to(root).as_posix()
-            return "source", Path(spec.origin).relative_to(root).as_posix()
-        if spec.submodule_search_locations is None:
-            return "not_package", None
-        [directory] = map(Path, spec.submodule_search_locations)
+        if final:
+            return "namespace", package.relative_to(root).as_posix()
+        directory = package
     raise ValueError("empty module lookup")
 
 

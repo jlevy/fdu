@@ -150,6 +150,27 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                     self.assertEqual(native_target(name, root / "src"), expected)
             verify_capture(root, manifest)
 
+    def test_loader_guards_use_the_captured_child_spelling(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            manifest = fixture(
+                root,
+                {
+                    "Pkg/__init__.abi3.so": b"",
+                    "pkg.py": b"class Base: pass\n",
+                    "Loud/__init__.py": b"pass\n",
+                    "loud.so": b"",
+                    "case_init/__INIT__.py": b"pass\n",
+                    "case_init.py": b"class Base: pass\n",
+                },
+            )
+            staged = verify_capture(root, manifest)
+            self.assertEqual(native_target("pkg", staged), ("source", "pkg.py"))
+            self.assertEqual(native_target("loud", staged), ("unsupported", None))
+            self.assertEqual(
+                native_target("case_init", staged), ("source", "case_init.py")
+            )
+
     def test_original_queries_relative_imports_unicode_and_zero_files(self):
         source = (
             "# café\r\nfrom .base import B\r\nfrom .. import C\r\n"
