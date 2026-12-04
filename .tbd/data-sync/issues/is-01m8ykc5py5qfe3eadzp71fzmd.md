@@ -5,7 +5,7 @@ title: Qualify scanner performance against code-only and native frontend baselin
 kind: task
 status: in_progress
 priority: 2
-version: 9
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,10 +17,14 @@ parent_id: is-01m8q1w3b40gpyej8z0r9htgzd
 child_order_hints:
   - is-01m8z2v6e25rznw0cfyvqk9naf
   - is-01m91hzsznydzs0zp1paytv6py
+  - is-01m91j4y1ec0m12wzevj700dqz
+  - is-01m91j4yf9w2yf1trcrmb5d6dk
+  - is-01m91j4ywcz6djdjaj2rac8288
+  - is-01m91j4z98vgkc0mc7x7dbjjay
 hold: null
 hold_until: null
 created_at: 2026-12-03T18:41:24.701Z
-updated_at: 2026-12-04T22:14:54.196Z
+updated_at: 2026-12-04T22:17:43.463Z
 started_at: 2026-12-04T20:59:50.374Z
 ---
 Measure each language on the same pinned bytes and projected work. Compare FDU lexer and scanner stage CPU, throughput, allocations, memory and storage to code-only and a comparable native frontend. Use the standard paired FDU performance loop, register comparable measurements and margins first, and publish positive, negative and inconclusive evidence. Keep the +3% unrequested-path gate separate from provisional 2x cold code-only CPU and the comparable-frontend screen. Report warm-cache reuse, edit and rewrite costs, and protective limits. Start with Python and extend as each scanner becomes runnable.
