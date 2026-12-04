@@ -368,6 +368,211 @@ class CapturedModuleInventoryTests(unittest.TestCase):
                         stream(corrupt), manifest, sources, written_imports=True
                     )
 
+    def test_module_prerequisites_classify_importers_destinations_and_initializers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            manifest = fixture(
+                root,
+                {
+                    "__init__.py": b"import __init__\n",
+                    "class.py": b"",
+                    "café.py": b"",
+                    "invalid-name/reader.py": b"import pkg\n",
+                    "pkg.py": b"import pkg, pkg.__init__\n",
+                    "pkg/__init__.py": b"import pkg, pkg.__init__, pkg.ns\n",
+                    "pkg/ns/deep/__init__.py": b"",
+                    "pkg/ns/deep/blocked.so": b"",
+                    "pkg/ns/deep/reader.py": (
+                        "import pkg, pkg.ns.deep, pkg.ns.deep.reader, pkg.ns.deep.blocked\n"
+                        "from pkg import *\n"
+                        "import café\n"
+                    ).encode(),
+                },
+            )
+            sources = expected_sources(root, manifest, module_prerequisites=True)
+            root_init = sources["src/__init__.py"]
+            self.assertEqual(root_init["importer"]["name"], "__init__")
+            self.assertEqual(root_init["importer"]["kind"], "module")
+            self.assertEqual(root_init["lookups"][0]["destination"]["kind"], "module")
+            self.assertEqual(sources["src/class.py"]["importer"]["coverage"], "qualified")
+
+            package = sources["src/pkg/__init__.py"]
+            package_key = "f:r0:u:" + b"src/pkg/__init__.py".hex()
+            self.assertEqual(
+                package["importer"],
+                {
+                    "name": "pkg",
+                    "kind": "package",
+                    "file_key": package_key,
+                    "coverage": "qualified",
+                },
+            )
+            direct, alternate, namespace = package["lookups"]
+            self.assertEqual(
+                direct["destination"],
+                {
+                    "name": "pkg",
+                    "path": "pkg/__init__.py",
+                    "kind": "package",
+                    "file_key": package_key,
+                    "identity": "canonical",
+                },
+            )
+            self.assertEqual(
+                alternate["destination"],
+                direct["destination"]
+                | {
+                    "name": "pkg.__init__",
+                    "kind": "module",
+                    "identity": "alternate_source",
+                },
+            )
+            self.assertEqual(
+                namespace["destination"],
+                {
+                    "name": "pkg.ns",
+                    "path": "pkg/ns",
+                    "kind": "namespace",
+                    "file_key": None,
+                    "identity": "canonical",
+                },
+            )
+            introduced = {
+                "name": "pkg",
+                "path": "pkg/__init__.py",
+                "file_key": package_key,
+                "role": "already_introduced_ancestor",
+            }
+            for lookup in package["lookups"]:
+                self.assertEqual(lookup["ordered_prerequisites"], [introduced])
+
+            shadow = sources["src/pkg.py"]
+            self.assertEqual(shadow["importer"]["name"], "pkg")
+            self.assertEqual(shadow["importer"]["coverage"], "unselected")
+            invalid = sources["src/invalid-name/reader.py"]
+            self.assertIsNone(invalid["importer"]["name"])
+            self.assertEqual(invalid["importer"]["coverage"], "unsupported_name")
+            prerequisite = introduced | {"role": "prerequisite"}
+            for lookup in [*shadow["lookups"], *invalid["lookups"]]:
+                self.assertEqual(lookup["ordered_prerequisites"], [prerequisite])
+
+            reader = sources["src/pkg/ns/deep/reader.py"]
+            ancestor, deep, self_lookup, blocked, _, star, unicode_lookup = reader[
+                "lookups"
+            ]
+            self.assertEqual(ancestor["destination"], direct["destination"])
+            self.assertEqual(ancestor["ordered_prerequisites"], [introduced])
+            self.assertEqual(
+                self_lookup["destination"]["file_key"], reader["importer"]["file_key"]
+            )
+            self.assertEqual(blocked["choice"]["outcome"], "unsupported")
+            self.assertIsNone(blocked["destination"])
+            deep_initializer = {
+                "name": "pkg.ns.deep",
+                "path": "pkg/ns/deep/__init__.py",
+                "file_key": "f:r0:u:" + b"src/pkg/ns/deep/__init__.py".hex(),
+                "role": "already_introduced_ancestor",
+            }
+            for lookup in (deep, self_lookup, blocked):
+                self.assertEqual(
+                    lookup["ordered_prerequisites"], [introduced, deep_initializer]
+                )
+            self.assertIsNone(star["choice"])
+            self.assertIsNone(star["destination"])
+            self.assertEqual(star["ordered_prerequisites"], [])
+            self.assertEqual(
+                sources["src/café.py"]["importer"]["coverage"], "unsupported_name"
+            )
+            self.assertEqual(unicode_lookup["destination"]["identity"], "canonical")
+
+            legacy = expected_sources(root, manifest, written_imports=True)
+            for path, row in sources.items():
+                stripped = row.copy()
+                del stripped["importer"]
+                stripped["lookups"] = [
+                    {
+                        key: value
+                        for key, value in lookup.items()
+                        if key not in {"destination", "ordered_prerequisites"}
+                    }
+                    for lookup in row["lookups"]
+                ]
+                self.assertEqual(canonical(stripped), canonical(legacy[path]))
+            qualified = qualify_stream(
+                stream(runner_rows(manifest, sources)),
+                manifest,
+                sources,
+                module_prerequisites=True,
+            )
+            legacy_report = qualify_stream(
+                stream(runner_rows(manifest, legacy)),
+                manifest,
+                legacy,
+                written_imports=True,
+            )
+            self.assertEqual(
+                qualified,
+                legacy_report
+                | {
+                    "importer_coverage": {
+                        "qualified": 5,
+                        "unselected": 1,
+                        "unsupported_name": 2,
+                    },
+                    "initializer_roles": {
+                        "already_introduced_ancestor": 11,
+                        "prerequisite": 3,
+                    },
+                    "destination_identities": {"alternate_source": 2, "canonical": 10},
+                },
+            )
+
+    def test_module_prerequisite_stream_rejects_identity_and_sequence_corruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "capture"
+            manifest = fixture(
+                root,
+                {
+                    "reader.py": b"import pkg.deep\n",
+                    "pkg/__init__.py": b"",
+                    "pkg/deep/__init__.py": b"",
+                },
+            )
+            sources = expected_sources(root, manifest, module_prerequisites=True)
+            records = runner_rows(manifest, sources)
+            reader_index = next(
+                index
+                for index, row in enumerate(records)
+                if row.get("file") == "src/reader.py"
+            )
+            for part, key, value in [
+                ("importer", "file_key", "f:r0:u:00"),
+                ("importer", "coverage", "unselected"),
+                ("destination", "identity", "alternate_source"),
+                ("destination", "kind", "module"),
+                ("initializer", "role", "already_introduced_ancestor"),
+                ("initializer", "file_key", None),
+            ]:
+                corrupt = copy.deepcopy(records)
+                row = corrupt[reader_index]
+                lookup = row["lookups"][0]
+                fields = {
+                    "importer": row["importer"],
+                    "destination": lookup["destination"],
+                    "initializer": lookup["ordered_prerequisites"][0],
+                }[part]
+                fields[key] = value
+                with self.subTest(part=part, key=key), self.assertRaises(ValueError):
+                    qualify_stream(
+                        stream(corrupt), manifest, sources, module_prerequisites=True
+                    )
+            corrupt = copy.deepcopy(records)
+            corrupt[reader_index]["lookups"][0]["ordered_prerequisites"].reverse()
+            with self.assertRaises(ValueError):
+                qualify_stream(
+                    stream(corrupt), manifest, sources, module_prerequisites=True
+                )
+
     def test_stream_rejects_forgery_omissions_duplicates_and_partial_terminal(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "capture"

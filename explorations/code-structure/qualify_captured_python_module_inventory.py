@@ -465,26 +465,128 @@ def expected_written_lookups(source, original, relative, root):
     return lookups
 
 
-def expected_sources(capture_root, manifest, *, written_imports=False):
+def source_module_parts(relative):
+    parent = relative.parent.parts
+    if parent and relative.name == "__init__.py":
+        return parent, "package"
+    return (*parent, relative.stem), "module"
+
+
+def file_key(original):
+    return "f:r0:u:" + os.fsencode(Path(*original.parts)).hex()
+
+
+def source_importer(original, relative, root):
+    parts, kind = source_module_parts(relative)
+    name = None
+    coverage = "unsupported_name"
+    if all(package_component(part) for part in parts):
+        name = ".".join(parts)
+        selected = native_target(name, root) == ("source", relative.as_posix())
+        coverage = "qualified" if selected else "unselected"
+    return {
+        "name": name,
+        "kind": kind,
+        "file_key": file_key(original),
+        "coverage": coverage,
+    }
+
+
+def lookup_destination(choice, import_root):
+    outcome = choice["outcome"]
+    if outcome not in {"source", "namespace"}:
+        return None
+    name = choice["module"]
+    path = choice["target"]
+    if outcome == "namespace":
+        return {
+            "name": name,
+            "path": path,
+            "kind": "namespace",
+            "file_key": None,
+            "identity": "canonical",
+        }
+    relative = PurePosixPath(path)
+    parts, _ = source_module_parts(relative)
+    return {
+        "name": name,
+        "path": path,
+        "kind": (
+            "package" if path == name.replace(".", "/") + "/__init__.py" else "module"
+        ),
+        "file_key": file_key(import_root / relative),
+        "identity": "canonical" if name == ".".join(parts) else "alternate_source",
+    }
+
+
+def module_prerequisite_lookup(lookup, importer, import_root):
+    choice = lookup["choice"]
+    if choice is None:
+        return lookup | {"destination": None, "ordered_prerequisites": []}
+    ordered = []
+    importer_name = importer["name"] if importer["coverage"] == "qualified" else None
+    for path in choice["initializers"]:
+        relative = PurePosixPath(path)
+        name = ".".join(relative.parent.parts)
+        already_introduced = importer_name is not None and (
+            importer_name.startswith(name + ".")
+            or (name == importer_name and importer["kind"] == "package")
+        )
+        ordered.append(
+            {
+                "name": name,
+                "path": path,
+                "file_key": file_key(import_root / relative),
+                "role": (
+                    "already_introduced_ancestor" if already_introduced else "prerequisite"
+                ),
+            }
+        )
+    return lookup | {
+        "destination": lookup_destination(choice, import_root),
+        "ordered_prerequisites": ordered,
+    }
+
+
+def expected_sources(
+    capture_root, manifest, *, written_imports=False, module_prerequisites=False
+):
     root = verify_capture(capture_root, manifest)
-    expectation = expected_written_lookups if written_imports else expected_base_lookups
+    expectation = (
+        expected_written_lookups
+        if written_imports or module_prerequisites
+        else expected_base_lookups
+    )
+    import_root = PurePosixPath(manifest["import_root"])
     result = {}
     for entry in manifest["entries"]:
         relative = PurePosixPath(entry["path"])
         if entry["kind"] != "file" or relative.suffix != ".py":
             continue
-        original = PurePosixPath(manifest["import_root"]) / relative
+        original = import_root / relative
         source = (root / relative).read_bytes()
-        result[original.as_posix()] = {
+        lookups = expectation(source, original, relative, root)
+        row = {
             "record": "source",
             "file": original.as_posix(),
-            "lookups": expectation(source, original, relative, root),
+            "lookups": lookups,
         }
+        if module_prerequisites:
+            importer = source_importer(original, relative, root)
+            row["importer"] = importer
+            row["lookups"] = [
+                module_prerequisite_lookup(lookup, importer, import_root)
+                for lookup in lookups
+            ]
+        result[original.as_posix()] = row
     verify_capture(capture_root, manifest)
     return result
 
 
-def qualify_stream(raw, manifest, sources, *, written_imports=False):
+def qualify_stream(
+    raw, manifest, sources, *, written_imports=False, module_prerequisites=False
+):
+    written_imports = written_imports or module_prerequisites
     if not raw or not raw.endswith(b"\n"):
         raise ValueError("runner output must end with a complete newline")
     metadata = {entry["path"]: entry["kind"] for entry in manifest["entries"]}
@@ -563,6 +665,21 @@ def qualify_stream(raw, manifest, sources, *, written_imports=False):
         result["exclusions"] = dict(
             sorted(Counter(lookup["exclusion"] for lookup in lookups if lookup["exclusion"]).items())
         )
+    if module_prerequisites:
+        coverage = Counter(row["importer"]["coverage"] for row in sources.values())
+        roles = Counter(
+            item["role"]
+            for lookup in lookups
+            for item in lookup["ordered_prerequisites"]
+        )
+        identities = Counter(
+            lookup["destination"]["identity"]
+            for lookup in lookups
+            if lookup["destination"] is not None
+        )
+        result["importer_coverage"] = dict(sorted(coverage.items()))
+        result["initializer_roles"] = dict(sorted(roles.items()))
+        result["destination_identities"] = dict(sorted(identities.items()))
     return result
 
 
@@ -576,6 +693,7 @@ def main():
     parser.add_argument("--runner-output", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--written-imports", action="store_true")
+    parser.add_argument("--module-prerequisites", action="store_true")
     args = parser.parse_args()
     if sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("qualification requires pinned CPython 3.12.13")
@@ -601,18 +719,29 @@ def main():
             "staging manifest differs from independently pinned Git originals"
         )
     sources = expected_sources(
-        args.capture_root, manifest, written_imports=args.written_imports
+        args.capture_root,
+        manifest,
+        written_imports=args.written_imports,
+        module_prerequisites=args.module_prerequisites,
     )
     raw = args.runner_output.read_bytes()
-    result = qualify_stream(raw, manifest, sources, written_imports=args.written_imports)
+    result = qualify_stream(
+        raw,
+        manifest,
+        sources,
+        written_imports=args.written_imports,
+        module_prerequisites=args.module_prerequisites,
+    )
     verify_capture(args.capture_root, manifest)
+    if args.module_prerequisites:
+        schema = "fdu-captured-python-module-prerequisite-qualification/1"
+    elif args.written_imports:
+        schema = "fdu-captured-python-written-load-qualification/1"
+    else:
+        schema = "fdu-captured-python-module-qualification/1"
     result.update(
         {
-            "schema": (
-                "fdu-captured-python-written-load-qualification/1"
-                if args.written_imports
-                else "fdu-captured-python-module-qualification/1"
-            ),
+            "schema": schema,
             "cohort": args.cohort,
             "commit": manifest["commit"],
             "leaf_manifest_sha256": manifest["leaf_manifest_sha256"],
