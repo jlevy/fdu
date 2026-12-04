@@ -6,10 +6,11 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::content::AnalysisApplyOutcome;
+use crate::content::{AnalysisApplyOutcome, ContentIndex};
 use crate::content::content_python_declarations::{
     PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
 };
+use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_tests::PRODUCER;
 use super::verified_parser_client::{
@@ -23,6 +24,7 @@ type Row<'a> = (&'static str, &'a str, Option<u32>, u32, u32, u32, u32, u32);
 struct CaptureRecord<'a> {
     record: &'static str,
     file: &'a str,
+    file_key: &'a str,
     status: &'static str,
     bytes: usize,
     source: &'a str,
@@ -80,9 +82,12 @@ fn retained_python_corpus() -> io::Result<()> {
     if worker.starts() != 1 {
         return Err(io::Error::other("corpus worker did not remain in one process"));
     }
-    let content = index.content().ok_or_else(|| io::Error::other("content disappeared"))?;
-    let (files, declarations, retained_bytes) =
-        content.python_usage().ok_or_else(|| io::Error::other("producer store disappeared"))?;
+    let mut join = RetainedPythonReportJoin::new(index)?;
+    let (files, declarations, retained_bytes) = join
+        .index()
+        .content()
+        .and_then(ContentIndex::python_usage)
+        .ok_or_else(|| io::Error::other("producer store disappeared"))?;
     if files != candidates.len() {
         return Err(io::Error::other("producer store lost a file"));
     }
@@ -90,6 +95,9 @@ fn retained_python_corpus() -> io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))?;
     let mut output = BufWriter::new(temporary.as_file_mut());
     for (file, candidate) in &candidates {
+        let file_key = join.take_file_key(&candidate.relative_path)?;
+        let content =
+            join.index().content().ok_or_else(|| io::Error::other("content disappeared"))?;
         let retained =
             content.python_file(&candidate.relative_path, &prepared).map_err(|reason| {
                 io::Error::other(format!("{file}: no retained result: {reason:?}"))
@@ -123,6 +131,7 @@ fn retained_python_corpus() -> io::Result<()> {
             &CaptureRecord {
                 record: "source",
                 file,
+                file_key: &file_key,
                 status: "committed",
                 bytes: source.len(),
                 source,
@@ -130,6 +139,7 @@ fn retained_python_corpus() -> io::Result<()> {
             },
         )?;
     }
+    join.finish()?;
     write_line(
         &mut output,
         &serde_json::json!({

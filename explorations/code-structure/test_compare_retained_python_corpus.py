@@ -36,6 +36,7 @@ class RetainedCorpusTest(unittest.TestCase):
                 {
                     "record": "source",
                     "file": name,
+                    "file_key": "f:r0:u:" + str(Path(name)).encode().hex(),
                     "status": "committed",
                     "source": text,
                     "bytes": len(source),
@@ -131,6 +132,7 @@ class RetainedCorpusTest(unittest.TestCase):
         self.assertEqual(result["summary"], self.summary)
         self.assertEqual(candidate.call_count, 2)
         self.assertEqual(result["files"][0]["retained_declarations"], 0)
+        self.assertEqual(result["files"][1]["file_key"], self.records[1]["file_key"])
         self.assertEqual(
             self.records[1]["declarations"][1][2], 3
         )  # BOM-adjusted class owner.
@@ -146,6 +148,7 @@ class RetainedCorpusTest(unittest.TestCase):
             ("status", "stale"),
             ("source", "pass\n"),
             ("declarations", []),
+            ("file_key", self.records[0]["file_key"]),
         ]:
             records = copy.deepcopy(self.records)
             records[1][field] = value
