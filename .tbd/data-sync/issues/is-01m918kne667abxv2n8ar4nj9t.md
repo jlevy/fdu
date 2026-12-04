@@ -3,16 +3,20 @@ type: is
 id: is-01m918kne667abxv2n8ar4nj9t
 title: Qualify JavaScript module-statement arrow bindings
 kind: task
-status: open
+status: in_progress
 priority: 1
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies: []
 parent_id: is-01m9041n8ytqq3g1z21sbckgn6
+hold: null
+hold_until: null
 created_at: 2026-12-04T19:30:59.141Z
-updated_at: 2026-12-04T19:30:59.141Z
+updated_at: 2026-12-04T19:32:52.144Z
+started_at: 2026-12-04T19:32:52.143Z
 ---
 Add a finite record for an authored arrow that directly initializes a simple identifier in a module-level variable statement, including named export wrappers and explicitly agreed transparent parentheses. Keep declaration kind, binding identity, original byte ranges and written async status. Define JSX and module admission before promoting the projection. Keep nested closures, destructured bindings, callback arguments and assignment-created bindings outside this scope and visible in the qualification census.
 
