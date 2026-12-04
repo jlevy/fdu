@@ -1,0 +1,23 @@
+---
+type: is
+id: is-01m9041phk58x1x33e3jsq9bfd
+title: Eliminate supported Lean header omissions on the pinned corpus
+kind: task
+status: in_progress
+priority: 1
+version: 3
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
+labels:
+  - structure
+dependencies:
+  - type: blocks
+    target: is-01m9041py4wz2r8j3f43ncngbp
+parent_id: is-01m9040fcwfyqxw307b68kye3y
+hold: null
+hold_until: null
+created_at: 2026-12-04T08:52:01.714Z
+updated_at: 2026-12-04T08:52:06.512Z
+started_at: 2026-12-04T08:52:06.512Z
+---
+Check import all, public/meta modifier forms and qualified identifier boundaries on original Lean Core files. Match all native facts in the declared header projection before expanding into bodies. Preserve import occurrence vs resolution.
