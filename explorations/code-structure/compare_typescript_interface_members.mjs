@@ -120,10 +120,15 @@ function typeScriptVariableGrammar(ts, sourceFile, node) {
     : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
   if (!list || !ts.isVariableDeclarationList(list)) return null;
   if (!list.declarations.length) {
-    // A classic for initializer can use the contextual identifier `let`.
-    // The TypeScript tree represents that spelling as an empty declaration list.
-    if (ts.isForStatement(node) && list.getText(sourceFile) === "let") return null;
+    // The compiler can represent a contextual `let` expression as an empty
+    // declaration list in a classic for initializer or for-in left side.
+    if ((ts.isForStatement(node) || ts.isForInStatement(node)) && list.getText(sourceFile) === "let") {
+      return null;
+    }
     return "A variable declaration list cannot be empty";
+  }
+  if (ts.isForInStatement(node) && (list.flags & ts.NodeFlags.Using)) {
+    return "A for-in left side cannot declare a using binding";
   }
   if (forEach || (list.flags & ts.NodeFlags.Ambient)) return null;
   const requiresInitializer = list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using);
@@ -148,6 +153,11 @@ function typeScriptVariance(ts, node) {
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, source) {
+  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" &&
+    ["using", "await using"].includes(node.init.kind) &&
+    node.init.declarations.some((declaration) => !declaration.init)) {
+    return "A using declaration requires an initializer";
+  }
   if (!["ClassDeclaration", "ClassExpression", "TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(node.type) &&
     node.typeParameters?.params.some((parameter) => parameter.in || parameter.out)) {
     return "Variance modifiers require a class, interface or type alias type parameter";
