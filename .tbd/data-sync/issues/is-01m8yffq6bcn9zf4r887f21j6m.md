@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 14
+version: 15
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -16,7 +16,7 @@ parent_id: is-01m8x2g7xndnecanw9j1yazjq7
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-04T02:18:30.204Z
+updated_at: 2026-12-04T02:40:13.583Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -42,3 +42,5 @@ Quiet-host retry on December 3 began after steady intervals of 18.74% and 20.37%
 The next session checked the host after the earlier attempt. Steady intervals remained above the registered 25% threshold: approximately 28%, 38%, then 47%, 39%, and 55% across two preflights. The walks were not sampled again. The frozen artifacts remain available for a retry.
 
 Final retry this session: four steady external preflight samples were 18.32%, 18.70%, 16.37%, and 17.80% busy. The registered harness refused to begin timed samples because its own start check then measured 50.2% busy against the 25% ceiling. Both checkouts restored to their original branches. The frozen probes and corpus remain ready; this session has no qualifying timing result.
+
+Follow-up used the harness's own Mach CPU sampler rather than top. The first sets had samples above 25%, including 36.49% and 35.98%. The frozen timing cell did not start. This leaves the isolated timing protocol and its previously registered probes unchanged.
