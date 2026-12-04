@@ -3,11 +3,16 @@
 import argparse
 import codecs
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from collect_python_binding_oracle import class_base_loads
-from compare_python_base_lookups import compare_rows, compare_source
+from compare_python_base_lookups import (
+    compare_rows,
+    compare_source,
+    qualification_passed,
+)
 from test_python_binding_oracle import SCOPE_SOURCE
 
 EXTRA_SCOPES = b"""
@@ -157,6 +162,25 @@ def check_compound_bases(candidate):
             raise AssertionError(result)
 
 
+def check_qualification(candidate):
+    for source, accepted in (
+        (b"class Child(pkg.Base): pass\n", True),
+        (b"class Child(Base[int]): pass\n", True),
+        (b"class Child(factory()): pass\n", False),
+        (
+            (
+                b"class Exact(Base): pass\n"
+                b"if False:\n    class WithoutCompilerEvidence(Base[int]): pass\n"
+            ),
+            False,
+        ),
+    ):
+        oracle = class_base_loads(source, "qualification.py")
+        rows = compare_source(candidate, source, oracle)
+        if qualification_passed(Counter(row["status"] for row in rows)) != accepted:
+            raise AssertionError(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -205,6 +229,7 @@ def main():
         raise AssertionError(row)
 
     check_compound_bases(candidate)
+    check_qualification(candidate)
     print(
         "Python binding controls passed: lexical slots, class scopes, dotted bases and brackets"
     )

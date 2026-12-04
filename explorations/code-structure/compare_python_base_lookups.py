@@ -17,6 +17,14 @@ from collect_python_binding_oracle import class_base_loads
 from compare_python_corpus import read_blob
 from compare_python_source_resolution import source_inventory
 
+EXACT_OUTCOMES = {"exact", "exact_attribute", "exact_subscript"}
+
+
+def qualification_passed(counts):
+    return bool(counts.keys() & EXACT_OUTCOMES) and counts.keys() <= (
+        EXACT_OUTCOMES | {"unsupported_expression"}
+    )
+
 
 def expected_lookup(oracle):
     if oracle["outcome"] == "unsupported_expression":
@@ -195,7 +203,7 @@ def main():
     }
     write_text_atomic(args.output, json.dumps(report, indent=2) + "\n")
     print(json.dumps(summary, sort_keys=True))
-    return int(counts["mismatch"] > 0 or counts["exact"] == 0)
+    return int(not qualification_passed(counts))
 
 
 if __name__ == "__main__":
