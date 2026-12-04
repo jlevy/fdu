@@ -17,6 +17,7 @@ export const cohorts = {
   metabrowser: { commit: "0047ed0abd7037421d2295b3165a7b24de5b912f", pin: "8f17fc6ca1b6897258b773af1e62f93307732e3f84f9d7500a6b7f8bd3aa4f41", files: 538, arrows: 318, totalArrows: 16370, directBindings: 1689 },
   eslint: { commit: "e2772811a8595d161870835ff04822b25a2cdf45", pin: "83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428", files: 392, arrows: 0, totalArrows: 1010, directBindings: 1 },
   preact: { commit: "05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295", pin: "3bde28d86894d1623e66cefb309df4d76ea844bc6efad0c5f4b01b80df2e694b", files: 12, arrows: 0, totalArrows: 315, directBindings: 35 },
+  "preact-demo": { commit: "05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295", pin: "855f359d7d543dc25856e2586735c6bfcd6708ce486cd4959b90692e0f679bce", files: 1, arrows: 1, totalArrows: 5, directBindings: 1 },
   node: { commit: "20da4aeadabc5b0a01e3fcf520f91df8285c68a2", pin: "bebfc2f2595cef0a410228d947b847726919d438fc8a9c35504fdc408fb60362", files: 3, arrows: 1, totalArrows: 51, directBindings: 4 },
 };
 
@@ -141,7 +142,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
       diagnostics: "parser diagnostics plus scoped await, yield, using and module-placement checks; general early-error equivalence is unqualified",
       admission: "immediate identifier and arrow initializer children of a direct source variable statement, optionally named-exported",
       parentheses: "initializer wrappers excluded; expression-body parentheses retained",
-      jsx: "labelled positive controls; pinned Preact originals have zero module-binding witnesses",
+      jsx: "labelled positive controls; the 12 pinned Preact test originals have zero module bindings; the separate pinned demo original has one",
       exclusions: "nested, block, loop, callback, property, assignment, destructuring and default-export arrows; type inference and runtime values",
     },
     summary, expected, files,
