@@ -447,6 +447,32 @@ Retain a short witness for JSON and JSON Lines equivalence on the same capture b
 testing a large export.
 [Draft graph schema and coverage contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
 
+### Diagnostic Graph from Qualified Native Facts
+
+Use the diagnostic writer to exercise the graph contract before the engine exposes graph
+export. It joins exact named entities and written imports to each qualified source file.
+The graph keeps original byte anchors and marks written import targets unresolved.
+Its header identifies the qualification receipts.
+Production capture identity, class member graphs, and target resolution remain separate
+checks.
+
+```shell
+python3.12 -I -B "$tool_dir/replay_native_graph_qa.py" \
+  --probe "$qa/native-target/release/javascript-probe" \
+  --source "$METABROWSER_JAVASCRIPT_ARCHIVE" \
+  --qualification "$evidence/javascript.json" \
+  --output "$evidence/javascript-graph.jsonl"
+python3.12 -I -B "$tool_dir/graph_verify.py" jsonl "$evidence/javascript-graph.jsonl"
+```
+
+For Python, use the declaration receipt with `--qualification` and its corresponding
+written-import receipt with `--imports`. The source directory must contain the original
+paths in the receipts, or the byte-identical tree staged by the verified reader.
+The writer checks the source bytes, the probe identity and both denominators before
+publishing a complete framed stream.
+Run the structural schema check above on the saved export as well as the cross-record
+verifier.
+
 | Graph Evidence | Manual Check |
 | --- | --- |
 | File identity and report join | Compare root-relative file keys, capture token and effective scope. Try the same relative path under two roots and an ignored directory. Confirm per-file tally equality where both projections cover the same population. |
