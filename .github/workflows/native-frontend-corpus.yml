@@ -50,6 +50,7 @@ on:
       - explorations/code-structure/*compare_retained_python_corpus.py
       - explorations/code-structure/*qualify_captured_python_module_inventory.py
       - explorations/code-structure/*qualify_captured_python_module_cycles.py
+      - explorations/code-structure/*qualify_captured_python_authored_base_targets.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
@@ -524,6 +525,7 @@ jobs:
           "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_inventory.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_authored_base_targets.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -655,6 +657,21 @@ jobs:
                 ({fdu:3,metabrowser:48}[$cohort]) and
               ([.graph.possible.components[] | select(.cyclic) | .members | length] | add) ==
                 ({fdu:3,metabrowser:56}[$cohort])' "$cycles_result"
+            authored_raw="$work/results/python-authored-targets-$cohort-capture.jsonl"
+            authored_result="$work/results/python-authored-targets-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=authored-base-targets FDU_VERIFIED_SOURCE_OUTPUT="$authored_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_authored_base_targets.py \
+              qualify --cohort "$cohort" --repo "$repo" --capture-root "$captured" \
+              --manifest "$manifest" --runner-output "$authored_raw" --output "$authored_result"
+            jq -e --arg cohort "$cohort" '
+              .native_exact and
+              .authored_base_targets.semantics == "authored_declaration" and
+              .authored_base_targets.runtime_availability == "unassessed" and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.bases == ({fdu:52,metabrowser:450}[$cohort]) and
+              .summary.declared_targets == ({fdu:180,metabrowser:927}[$cohort]) and
+              .summary.outcomes.linked == ({fdu:1,metabrowser:21}[$cohort])' "$authored_result"
             if [[ "$cohort" == fdu ]]; then
               refused_cycle="$work/refused-python-cycle-vertices.jsonl"
               if FDU_RETAINED_PYTHON_FORMAT=import-cycles FDU_RETAINED_PYTHON_CYCLE_VERTICES=1 \
@@ -706,5 +723,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-prerequisites-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-cycles-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore

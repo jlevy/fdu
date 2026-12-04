@@ -20,7 +20,7 @@ enum ModuleKind {
     Namespace,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ImporterCoverage {
     Qualified,
@@ -28,7 +28,7 @@ enum ImporterCoverage {
     UnsupportedName,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct ImporterIdentity {
     name: Option<String>,
     kind: ModuleKind,

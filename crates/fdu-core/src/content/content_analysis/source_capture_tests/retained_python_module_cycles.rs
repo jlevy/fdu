@@ -39,6 +39,24 @@ pub(super) struct CycleGraph {
     possible: Relation,
 }
 
+impl CycleGraph {
+    pub(super) fn primary_edge_indices(
+        &self,
+        from: ModuleKey<'_>,
+        to: ModuleKey<'_>,
+    ) -> Option<[usize; 2]> {
+        let index = |key: ModuleKey<'_>| {
+            self.vertices
+                .binary_search_by(|vertex| {
+                    (vertex.name.as_str(), vertex.file_key.as_str()).cmp(&(key.name, key.file_key))
+                })
+                .ok()
+        };
+        let edge = [index(from)?, index(to)?];
+        self.primary.edges.binary_search(&edge).ok().map(|_| edge)
+    }
+}
+
 #[derive(Serialize)]
 struct Vertex {
     name: String,
