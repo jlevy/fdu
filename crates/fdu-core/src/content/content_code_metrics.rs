@@ -52,6 +52,9 @@ trait ClassifierSink {
     /// decisions and metric semantics are unchanged by the announcement.
     fn javascript_dialect(&mut self, _dialect: Option<javascript::Dialect>) {}
 
+    #[cfg(test)]
+    fn lean_header_boundary(&mut self, _boundary: lean_declarations::HeaderBoundary) {}
+
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
     /// Zero width marks a line or input boundary or a point where context becomes
@@ -502,6 +505,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
         {
             self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
         }
+        #[cfg(test)]
+        if S::ENABLED
+            && self.syntax.language == Language::Lean
+            && matches!(self.state, State::BlockComment { .. })
+        {
+            self.sink.lean_header_boundary(lean_declarations::HeaderBoundary::UnfinishedComment);
+        }
     }
 
     fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
@@ -855,6 +865,12 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 line.comment = true;
                 let block = syntax.block.expect("block state requires block syntax");
                 if syntax.nested_blocks && rest.starts_with(block.open) {
+                    #[cfg(test)]
+                    if S::ENABLED && LEAN && depth == u16::MAX {
+                        // The counting depth saturates, so a later close cannot
+                        // establish where this comment actually ends.
+                        sink.context_lost();
+                    }
                     depth = depth.saturating_add(1);
                     *state = State::BlockComment { depth };
                     index += block.open.len();
@@ -1206,6 +1222,15 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                         // stepping over a line end would lose a line.
                         if LEAN && short(index, block.open.len() + 1) {
                             break;
+                        }
+                        #[cfg(test)]
+                        if S::ENABLED
+                            && LEAN
+                            && matches!(rest.get(block.open.len()), Some(b'-' | b'!'))
+                        {
+                            sink.lean_header_boundary(
+                                lean_declarations::HeaderBoundary::DocComment,
+                            );
                         }
                         let skipped =
                             LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!' | b'/'));
