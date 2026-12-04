@@ -904,6 +904,12 @@ node --experimental-vm-modules --experimental-import-meta-resolve \
 
 #### TypeScript Interface Members
 
+The interface and enum references qualify the entire file before emitting members.
+Their held-out controls check decorator and declaration order, quoted external modules
+within ambient scope, and the parser’s await context for resource declarations.
+The controls include ordinary and async bodies, CommonJS filenames and ambient
+declarations. A refused file emits no member records.
+
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.
