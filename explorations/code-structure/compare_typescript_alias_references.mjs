@@ -189,7 +189,7 @@ export function projectOxcAliasReferences(oxc, filename, raw) {
   return { status: "accepted", diagnostics: [], aliases, references: materialize(source, occurrences), excluded };
 }
 
-function sourceFiles(root) {
+export function sourceFiles(root) {
   const files = [];
   const pending = [""];
   while (pending.length) {

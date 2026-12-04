@@ -14,6 +14,7 @@ on:
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
+      - explorations/code-structure/*typescript_alias_binding_oracle.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
@@ -34,6 +35,7 @@ on:
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
+      - explorations/code-structure/*compare_retained_python_corpus.py
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -105,7 +107,8 @@ jobs:
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
             node --test explorations/code-structure/test_compare_typescript_heritage.mjs \
-              explorations/code-structure/test_compare_typescript_alias_references.mjs
+              explorations/code-structure/test_compare_typescript_alias_references.mjs \
+              explorations/code-structure/test_typescript_alias_binding_oracle.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
@@ -265,6 +268,17 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{exact:7718,exact_attribute:4534,exact_subscript:263,unsupported_expression:72}
           }' "$stdlib_receipt"
+          stdlib_links="$work/results/python-cpython-lib-module-class-links.json"
+          "$PYTHON312" -I -B explorations/code-structure/collect_python_module_class_links.py \
+            --candidate "$python_probe" --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 --import-root . --inventory-prefix Lib \
+            --source-manifest-sha256 7d8db72f5206cc9f4e4e22172afe8f1dc0cf5ce04402a328d1fe31b62548cf44 \
+            --refusal-baseline "$refusals" --output "$stdlib_links"
+          jq -e '.summary == {
+            files:1807, bases:12587, mismatched_files:0,
+            file_refusals:{compiler_refused:17,unsupported_encoding:3},
+            outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
+          }' "$stdlib_links"
       - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -387,6 +401,7 @@ jobs:
           PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
           export PYTHON312
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
+          "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -402,6 +417,15 @@ jobs:
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
             "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
             "$work/metabrowser.git" "$work/tbd.git"
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$PYTHON312" -I -B explorations/code-structure/compare_retained_python_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+          done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

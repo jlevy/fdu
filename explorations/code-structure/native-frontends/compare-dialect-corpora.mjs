@@ -52,6 +52,32 @@ const aliasExpectations = {
     excluded: { typeQuery: 0, importType: 2, typeofImportType: 2 },
   },
 };
+const aliasBindingExpectations = {
+  "radix-tsx": {
+    segments: 78,
+    bindings: { in_file_declaration: 12, alias_type_parameter: 3, source_import_binding: 3, unavailable: 30 },
+    segmentBindings: { in_file_declaration: 12, alias_type_parameter: 3, source_import_binding: 33, unavailable: 30 },
+    unavailableReasons: { qualified_import_target_out_of_scope: 30 },
+  },
+  "typescript-enums": {
+    segments: 1862,
+    bindings: { in_file_declaration: 1445, alias_type_parameter: 31, source_import_binding: 2, unavailable: 10 },
+    segmentBindings: { in_file_declaration: 1819, alias_type_parameter: 31, source_import_binding: 2, unavailable: 10 },
+    unavailableReasons: { no_authored_symbol: 10 },
+  },
+  "vscode-computed-members": {
+    segments: 0,
+    bindings: { in_file_declaration: 0, alias_type_parameter: 0, source_import_binding: 0, unavailable: 0 },
+    segmentBindings: { in_file_declaration: 0, alias_type_parameter: 0, source_import_binding: 0, unavailable: 0 },
+    unavailableReasons: {},
+  },
+  "typescript-alias-import-types": {
+    segments: 1,
+    bindings: { in_file_declaration: 0, alias_type_parameter: 1, source_import_binding: 0, unavailable: 0 },
+    segmentBindings: { in_file_declaration: 0, alias_type_parameter: 1, source_import_binding: 0, unavailable: 0 },
+    unavailableReasons: {},
+  },
+};
 
 function upstreamBytes(cohort, file) {
   const path = file.path.split("/").map(encodeURIComponent).join("/");
@@ -127,6 +153,15 @@ function compareAliasReferences(cohort, root, work) {
   assert.equal(summary.disagreements, 0);
   const { filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded } = summary;
   assert.deepEqual({ filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded }, expected);
+  const bindingsReceipt = resolve(reports, `${cohort.name}-alias-bindings.json`);
+  assert.ok(replayNode("collect_typescript_alias_binding_oracle.mjs",
+    [typescriptPath, root, cohort.sourceManifestSha256, receipt, bindingsReceipt], work), `${cohort.name}: alias binding evidence differs`);
+  const bindings = JSON.parse(readFileSync(bindingsReceipt));
+  assert.equal(bindings.expectation, expectation);
+  assert.deepEqual(bindings.summary, {
+    files: cohort.files.length, observedFiles: cohort.files.length, aliases, references, qualified,
+    ...aliasBindingExpectations[cohort.name],
+  });
 }
 
 function compare(cohort, work) {

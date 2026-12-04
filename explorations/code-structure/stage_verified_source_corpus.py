@@ -27,17 +27,22 @@ def source_inventory(receipt):
 
 def relative_path(name):
     path = PurePosixPath(name)
-    if not path.parts or path.is_absolute() or path.as_posix() != name or ".." in path.parts:
+    if (
+        not path.parts
+        or path.is_absolute()
+        or path.as_posix() != name
+        or ".." in path.parts
+    ):
         raise ValueError(f"invalid root-relative path: {name!r}")
     return path
 
 
-def stage(capture, receipt, destination):
+def validated_capture(capture, receipt, *, summary_fields=frozenset()):
+    """Yield validated sources and the final summary; callers must exhaust the stream."""
     inventory = source_inventory(receipt)
     totals = {"record": "summary", "files": 0, "bytes": 0}
     pending = inventory.copy()
     summary = None
-    destination.mkdir(parents=True, exist_ok=False)
     for line in capture:
         if not line.endswith("\n"):
             raise ValueError("capture contains an incomplete JSON Lines record")
@@ -50,20 +55,38 @@ def stage(capture, receipt, destination):
         if record["record"] != "source" or record["status"] != "committed":
             raise ValueError("expected revision-checked source records")
         name = record["file"]
-        path = relative_path(name)
+        relative_path(name)
         source = record["source"].encode("utf-8")
         expected = pending.pop(name, None)
         actual = (len(source), hashlib.sha256(source).hexdigest())
         if expected != actual or record["bytes"] != len(source):
-            raise ValueError(f"unexpected, duplicate, or different captured source: {name}")
-        target = destination.joinpath(*path.parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        write_bytes_atomic(target, source)
+            raise ValueError(
+                f"unexpected, duplicate, or different captured source: {name}"
+            )
         totals["files"] += 1
         totals["bytes"] += len(source)
-    if pending or summary != totals:
-        raise ValueError("incomplete verified-source capture or mismatched terminal summary")
-    return totals
+        yield record
+    if (
+        pending
+        or summary is None
+        or set(summary) != set(totals) | set(summary_fields)
+        or any(summary[key] != value for key, value in totals.items())
+    ):
+        raise ValueError(
+            "incomplete verified-source capture or mismatched terminal summary"
+        )
+    yield summary
+
+
+def stage(capture, receipt, destination):
+    destination.mkdir(parents=True, exist_ok=False)
+    for record in validated_capture(capture, receipt):
+        if record["record"] == "summary":
+            return record
+        path = relative_path(record["file"])
+        target = destination.joinpath(*path.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(target, record["source"].encode("utf-8"))
 
 
 def main():
@@ -99,7 +122,9 @@ def main():
         "files": summary["files"],
         "bytes": summary["bytes"],
     }
-    write_text_atomic(args.report, json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(
+        args.report, json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
     print(json.dumps(summary))
 
 
