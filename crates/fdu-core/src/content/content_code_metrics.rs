@@ -6,6 +6,8 @@ use super::MetricValues;
 
 mod javascript;
 mod python;
+#[cfg(test)]
+mod rust_tokens;
 
 /// Bytes of the current line the accumulator holds before it classifies them piecewise.
 ///
