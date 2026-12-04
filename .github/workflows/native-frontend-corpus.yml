@@ -379,6 +379,9 @@ jobs:
           node explorations/code-structure/compare_javascript_class_expressions.mjs \
             "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
             "$work/results/javascript-eslint-class-expressions.json"
+          node explorations/code-structure/compare_javascript_function_expressions.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-function-expressions.json"
           node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
           exports="$work/results/javascript-eslint-commonjs-exports.json"
           node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
@@ -428,6 +431,9 @@ jobs:
           node explorations/code-structure/compare_javascript_class_expressions.mjs \
             "$references/typescript" "$references/oxc-parser" "$CARGO_TARGET_DIR/release/javascript-probe" \
             node "$root" "$work/results/javascript-node-class-expressions.json"
+          node explorations/code-structure/compare_javascript_function_expressions.mjs \
+            "$references/typescript" "$references/oxc-parser" "$CARGO_TARGET_DIR/release/javascript-probe" \
+            node "$root" "$work/results/javascript-node-function-expressions.json"
           node explorations/code-structure/compare_javascript_class_extends.mjs \
             "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
           jq -e '.summary == {

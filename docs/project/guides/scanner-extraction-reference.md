@@ -94,6 +94,20 @@ Class expression members, broader binding resolution and public graph integratio
 separate qualification work.
 [Class expression replay](scanner-qa-runbook.md#javascript-class-expressions)
 
+### JavaScript Function Expressions
+
+The authored occurrence record carries the expression, body, and `function` keyword
+ranges, plus async and generator flags.
+The internal name, direct identifier binding, and nearest enclosing named declaration
+retain separate byte anchors.
+Parentheses and other wrappers remain distinct from direct initializers.
+Method syntax and arrows have their own counts.
+
+Independent references agree on 10,806 authored expressions across 945 originals.
+The projection describes written forms and lexical containment.
+Binding resolution and public graph entities have separate qualification work.
+[Function expression replay](scanner-qa-runbook.md#javascript-function-expressions)
+
 ### Written Class Members
 
 The class member comparison follows authored occurrences.

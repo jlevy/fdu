@@ -78,6 +78,12 @@ compare_javascript() {
         node "$scripts/compare_javascript_class_expressions.mjs" \
             "$references/typescript" "$oxc" "$binaries/javascript-probe" metabrowser "$root" \
             "$reports/javascript-class-expressions.json" || return
+        TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
+            JAVASCRIPT_PROBE="$binaries/javascript-probe" \
+            node --test "$scripts/test_javascript_function_expressions.mjs" || return
+        node "$scripts/compare_javascript_function_expressions.mjs" \
+            "$references/typescript" "$oxc" "$binaries/javascript-probe" metabrowser "$root" \
+            "$reports/javascript-function-expressions.json" || return
     fi
     if [[ "$language" == typescript && -z "$verified_test" ]]; then
         local interface_members="$reports/tbd-typescript-interface-members.json"

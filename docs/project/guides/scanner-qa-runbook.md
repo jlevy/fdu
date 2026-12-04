@@ -820,6 +820,36 @@ The full workflow checks Metabrowser, ESLint, Preact, and the pinned Node fixtur
 separately. Require `status: exact` on each native receipt.
 The reference-only command accepts `-` as the probe and reports `reference_exact`.
 
+#### JavaScript Function Expressions
+
+This projection records every explicitly written function expression, including
+anonymous callbacks and named function expressions.
+Keep the expression, body, and `function` keyword byte ranges, the authored `async` and
+generator flags, and any written internal name.
+A direct identifier binding requires the expression to be the immediate initializer in a
+`var`, `let`, or `const` declaration.
+The owner is the nearest enclosing named function or class declaration.
+
+The two independent parsers match 10,806 expressions across 945 original Metabrowser,
+ESLint, Preact, and Node files.
+The 832 zero-occurrence files remain part of the denominator.
+The references separately count 8,862 method functions and 17,746 arrows.
+An authored expression nested inside a method body still counts.
+The originals include 30 async expressions and five generators.
+The tests supply positive async-generator and JSX child witnesses.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_function_expressions.mjs
+node explorations/code-structure/compare_javascript_function_expressions.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-function-expressions.json"
+```
+
+Use `-` for the probe to check reference agreement alone.
+Native qualification requires `status: exact` with the same original bytes and complete
+occurrence records.
+
 #### JavaScript ESM Declaration Targets
 
 A relative import path identifies a file.
