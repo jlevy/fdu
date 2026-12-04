@@ -1,4 +1,4 @@
-use super::{Context, Kind, Token, TokenSink};
+use super::{Context, Kind, Token, TokenSink, layout::LayoutKind};
 use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES, UTF8_BOM};
 use std::ops::Range;
 
@@ -22,6 +22,16 @@ fn observed(token: Token<'_>) -> Observed {
         Kind::String(_) => "string",
         Kind::FormattedStart(_) => "formatted_start",
         Kind::FormattedEnd => "formatted_end",
+        Kind::Layout(kind) => {
+            let label = match kind {
+                LayoutKind::Newline => "NEWLINE",
+                LayoutKind::NonLogicalNewline => "NL",
+                LayoutKind::Indent => "INDENT",
+                LayoutKind::Dedent => "DEDENT",
+                LayoutKind::End => "ENDMARKER",
+            };
+            return Observed { label: label.to_owned(), span: token.span };
+        }
         Kind::ContextLost => "context_lost",
     };
     let label = if matches!(token.kind, Kind::FormattedEnd | Kind::ContextLost) {
@@ -32,23 +42,24 @@ fn observed(token: Token<'_>) -> Observed {
     Observed { label, span: token.span }
 }
 
-fn replay(source: &[u8], split: usize, window: usize) -> Vec<Observed> {
+fn replay(source: &[u8], split: usize, window: usize, layout: bool) -> Vec<Observed> {
     let mut actual = Vec::new();
-    let mut machine = CodeMachine::new(
-        "python",
-        window,
-        TokenSink::new(|token: Token<'_>| {
-            let original = &source[token.span.clone()];
-            if let Kind::Name(Some(spelling)) = token.kind {
-                assert_eq!(spelling.as_bytes(), original);
-            }
-            if let Kind::Operator(operator) = &token.kind {
-                assert_eq!(operator.as_bytes(), original);
-            }
+    let observe = |token: Token<'_>| {
+        let original = &source[token.span.clone()];
+        if let Kind::Name(Some(spelling)) = token.kind {
+            assert_eq!(spelling.as_bytes(), original);
+        }
+        if let Kind::Operator(operator) = &token.kind {
+            assert_eq!(operator.as_bytes(), original);
+        }
+        if matches!(token.kind, Kind::Layout(_)) == layout
+            || matches!(token.kind, Kind::ContextLost)
+        {
             actual.push(observed(token));
-        }),
-    )
-    .expect("Python classifier");
+        }
+    };
+    let sink = if layout { TokenSink::with_layout(observe) } else { TokenSink::new(observe) };
+    let mut machine = CodeMachine::new("python", window, sink).expect("Python classifier");
     let mut control = CodeMachine::new("python", window, EmptySink).expect("count-only classifier");
     for chunk in [&source[..split], &source[split..]] {
         machine.push(chunk);
@@ -103,7 +114,7 @@ fn scanner_tokens_match_native_original_bytes_across_every_split() {
             for split in 0..=source.len() {
                 for window in [1, 3, LINE_WINDOW_BYTES] {
                     assert_eq!(
-                        replay(&source, split, window),
+                        replay(&source, split, window, false),
                         expected,
                         "ending {ending:?}, BOM {bom:?}, split {split}, window {window}"
                     );
@@ -123,7 +134,11 @@ fn scanner_tokens_match_the_pinned_fdu_rollup_adapter() {
     let expected = parse_reference(reference);
     for split in [0, 1, source.len() / 2, source.len() - 1, source.len()] {
         for window in [1, 3, LINE_WINDOW_BYTES] {
-            assert_eq!(replay(source, split, window), expected, "split {split}, window {window}");
+            assert_eq!(
+                replay(source, split, window, false),
+                expected,
+                "split {split}, window {window}"
+            );
         }
     }
 }
@@ -134,7 +149,7 @@ fn name_cap_keeps_the_full_span_and_the_next_complete_token() {
     let source = format!("{name}\"text\"; match");
     let source = source.as_bytes();
     for split in [0, 1, 255, 256, 257, name.len() - 1, name.len(), name.len() + 1, source.len()] {
-        let result = replay(source, split, 3);
+        let result = replay(source, split, 3, false);
         assert_eq!(result[0].label, "code.incomplete_name");
         assert_eq!(result[0].span, 0..name.len());
         assert_eq!(result[1].label, "code.string");
@@ -167,7 +182,7 @@ fn ambiguous_dots_and_exponents_keep_native_token_boundaries() {
         ("code.operator", b")"),
     ];
     for split in 0..=source.len() {
-        let actual = replay(source, split, 1);
+        let actual = replay(source, split, 1, false);
         let text: Vec<_> =
             actual.iter().map(|item| (item.label.as_str(), &source[item.span.clone()])).collect();
         assert_eq!(text, expected);
@@ -190,7 +205,7 @@ fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
         "kept = \u{088f}\nclass Fake: pass".as_bytes(),
     ] {
         for split in 0..=source.len() {
-            let result = replay(source, split, 3);
+            let result = replay(source, split, 3, false);
             assert_eq!(result.first().expect("trusted prefix").span, 0..4);
             assert_eq!(result.last().expect("context loss").label, "context_lost");
             assert!(!result.iter().any(|item| &source[item.span.clone()] == b"Fake"));
@@ -203,10 +218,121 @@ fn explicit_joins_require_an_adjacent_physical_newline() {
     for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
         let source = [b"x = 1 + \\".as_slice(), ending, b"  2"].concat();
         for split in 0..=source.len() {
-            let actual = replay(&source, split, 1);
+            let actual = replay(&source, split, 1, false);
             assert_eq!(actual[4].label, "code.continuation");
             assert_eq!(&source[actual[4].span.clone()], b"\\");
             assert_eq!(actual[5].label, "code.number");
+        }
+    }
+}
+
+#[test]
+fn scanner_layout_matches_native_original_bytes_across_every_split() {
+    let canonical = include_bytes!("../../../../../tests/fixtures/python-layout.py");
+    let expected = parse_reference(include_str!("../../../../../tests/fixtures/python-layout.tsv"));
+
+    for ending in [b"\n".as_slice(), b"\r\n", b"\r"] {
+        for bom in [b"".as_slice(), UTF8_BOM] {
+            let mut source = bom.to_vec();
+            let mut offsets = vec![bom.len()];
+            for &byte in canonical {
+                if byte == b'\n' {
+                    source.extend_from_slice(ending);
+                } else {
+                    source.push(byte);
+                }
+                offsets.push(source.len());
+            }
+            let mut expected: Vec<_> = expected
+                .iter()
+                .map(|item| Observed {
+                    label: item.label.clone(),
+                    span: offsets[item.span.start]..offsets[item.span.end],
+                })
+                .collect();
+            let original_eof = source.len();
+            for terminated in [false, true] {
+                if terminated {
+                    source.extend_from_slice(ending);
+                    for item in expected.iter_mut().filter(|item| item.span.start == original_eof) {
+                        item.span.end = source.len();
+                        if item.label != "NEWLINE" {
+                            item.span.start = source.len();
+                        }
+                    }
+                }
+                for split in 0..=source.len() {
+                    for window in [1, 3, LINE_WINDOW_BYTES] {
+                        assert_eq!(
+                            replay(&source, split, window, true),
+                            expected,
+                            "ending {ending:?}, BOM {bom:?}, terminated {terminated}, split {split}, window {window}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scanner_layout_handles_joined_indentation_and_format_text() {
+    // CPython 3.12 uses the first nonzero indentation before a join, and
+    // returns the raw span on the line that supplies the first code token.
+    let cases = [
+        (
+            b"if 1:\n  \\\n    pass\n  pass\n".as_slice(),
+            "NEWLINE\t5\t6\nINDENT\t10\t14\nNEWLINE\t18\t19\nNEWLINE\t25\t26\nDEDENT\t26\t26\nENDMARKER\t26\t26",
+        ),
+        (
+            b"f\"{x:fmt\n# comment\n}\"\n",
+            "NL\t8\t9\nNL\t18\t19\nNEWLINE\t21\t22\nENDMARKER\t22\t22",
+        ),
+        (b"f\"\"\"{x:\n>{w}\n}\"\"\"\n", "NEWLINE\t17\t18\nENDMARKER\t18\t18"),
+        (b"x = 1\\\n# comment", "NEWLINE\t16\t16\nENDMARKER\t16\t16"),
+        (b"\\\n ", "NL\t3\t3\nENDMARKER\t3\t3"),
+        (b"x\n  ", "NEWLINE\t1\t2\nNL\t4\t4\nENDMARKER\t4\t4"),
+    ];
+    for (source, expected) in cases {
+        let expected = parse_reference(expected);
+        for split in 0..=source.len() {
+            assert_eq!(replay(source, split, 1, true), expected, "{source:?}, split {split}");
+        }
+    }
+}
+
+#[test]
+fn scanner_layout_stops_at_unverified_indentation_or_grouping() {
+    for source in [
+        b"x = (]\nclass Fake: pass".as_slice(),
+        b"if True:\n    pass\n  class Fake: pass",
+        b"if True:\n\tpass\n        class Fake: pass",
+        b"x = (1\n",
+        b"x = 1 + \\\n",
+    ] {
+        for split in 0..=source.len() {
+            let actual = replay(source, split, 1, true);
+            assert_eq!(actual.last().expect("context loss").label, "context_lost");
+            assert!(
+                !actual.iter().any(|event| matches!(event.label.as_str(), "DEDENT" | "ENDMARKER"))
+            );
+        }
+    }
+}
+
+#[test]
+fn scanner_layout_matches_the_pinned_fdu_rollup_adapter() {
+    let source = include_bytes!("../../../../../tests/fixtures/python-scanner-fdu-rollup.py");
+    let reference =
+        include_str!("../../../../../tests/fixtures/python-scanner-fdu-rollup.layout.tsv");
+    let expected = parse_reference(reference);
+    for split in [0, 1, source.len() / 2, source.len() - 1, source.len()] {
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            assert_eq!(
+                replay(source, split, window, true),
+                expected,
+                "split {split}, window {window}"
+            );
         }
     }
 }
