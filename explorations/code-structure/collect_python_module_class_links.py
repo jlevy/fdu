@@ -7,10 +7,11 @@ import ast
 import codecs
 import hashlib
 import json
+import keyword
 import subprocess
 import symtable
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -108,6 +109,57 @@ class ModuleWrites(ast.NodeVisitor):
         self.visit(node.name)
 
 
+class AuthoredGlobals(ast.NodeVisitor):
+    """Find global statements and let CPython spell their effective bindings."""
+
+    def __init__(self):
+        self.owner = None
+        self.names = defaultdict(set)
+
+    def visit_ClassDef(self, node):
+        outer, self.owner = self.owner, node.name
+        for statement in node.body:
+            self.visit(statement)
+        self.owner = outer
+
+    def visit_Global(self, node):
+        self.names[self.owner].update(node.names)
+
+    def compiler_names(self):
+        result = set(self.names.get(None, ()))
+        # The real symbol table also marks comprehension-generated bindings as
+        # declared global. Probe only the authored statements in their class scopes.
+        for owner, names in self.names.items():
+            if owner is None:
+                continue
+            declarations = ", ".join(map(identifier_spelling, sorted(names)))
+            scope = symtable.symtable(
+                f"class {identifier_spelling(owner)}:\n    global {declarations}\n",
+                "<class-globals>",
+                "exec",
+            )
+            result.update(declared_globals(scope))
+        return result
+
+
+def identifier_spelling(name):
+    # CPython accepts non-ASCII spellings that normalize to a reserved word. Restore
+    # such a spelling before putting the normalized identifier in synthetic source.
+    return (
+        "".join(chr(ord(char) + 0xFEE0) for char in name)
+        if keyword.iskeyword(name)
+        else name
+    )
+
+
+def declared_globals(scope):
+    return {
+        symbol.get_name()
+        for symbol in scope.get_symbols()
+        if symbol.is_declared_global()
+    }
+
+
 def class_links(source, filename, *, bases=None):
     """Return one decision per authored class base, including unqualified cases."""
     if bases is None:
@@ -119,14 +171,13 @@ def class_links(source, filename, *, bases=None):
     bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
     writes = ModuleWrites()
     writes.visit(tree)
-    # The compiler records explicit globals from nested scopes in the module's
-    # symbol table, using the actual name after class-private mangling.
-    module_symbols = symtable.symtable(source, filename, "exec")
-    explicit_globals = {
-        symbol.get_name()
-        for symbol in module_symbols.get_symbols()
-        if symbol.is_declared_global()
-    }
+    globals_ = AuthoredGlobals()
+    globals_.visit(tree)
+    explicit_globals = globals_.compiler_names()
+    if explicit_globals and not explicit_globals <= declared_globals(
+        symtable.symtable(source, filename, "exec")
+    ):
+        raise ValueError(f"{filename}: compiler omitted authored global declarations")
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     direct_classes = {
         source_span(node, starts, bom)[0] for node in classes if not node.type_params

@@ -73,6 +73,22 @@ class Child(_Holder__Base, __Base, _Holder__Method, _Inner__Nested,
             _Holder__Nested, __Unchanged, __dunder__, _K__Normalized): pass
 """.encode()
 
+COMPREHENSION_WRITES = b"""
+class ListBase: pass
+class GeneratorBase: pass
+[(ListBase := item) for item in ()]
+((GeneratorBase := item) for item in ())
+class Child(ListBase, GeneratorBase): pass
+"""
+
+NORMALIZED_KEYWORDS = """
+class _class__Private: pass
+class ｄｅｆ: pass
+class ｃｌａｓｓ:
+    global __Private, ｄｅｆ
+class Child(_class__Private, ｄｅｆ): pass
+""".encode()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -128,6 +144,19 @@ def main():
         "opaque_module_binding",
     ]
     assert candidate_links(candidate, PRIVATE_GLOBALS, "private-globals.py") == private
+    comprehension = class_links(COMPREHENSION_WRITES, "comprehensions.py")
+    assert [row["outcome"] for row in comprehension] == [
+        "multiple_writes",
+        "multiple_writes",
+    ]
+    assert candidate_links(candidate, COMPREHENSION_WRITES, "comprehensions.py") == (
+        comprehension
+    )
+    normalized = class_links(NORMALIZED_KEYWORDS, "normalized.py")
+    assert [row["outcome"] for row in normalized] == ["opaque_module_binding"] * 2
+    assert (
+        candidate_links(candidate, NORMALIZED_KEYWORDS, "normalized.py") == normalized
+    )
     print("Python module class-link controls passed")
 
 
