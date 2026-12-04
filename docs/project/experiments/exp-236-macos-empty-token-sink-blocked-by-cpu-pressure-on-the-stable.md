@@ -936,7 +936,7 @@ experiment:
     primary_job: default-tree-first
     primary_metric: wall_ns
     change_pct: -1.024
-    reason: "The registered metadata fingerprint was stable, while 26 of 280 timed samples exceeded the quiet-host CPU budget. All seven jobs were run in the original schedule. The retained pairs do not establish ordinary-scan noninferiority."
+    reason: "The registered metadata fingerprint was stable, while 26 of 280 timed samples exceeded the quiet-host CPU budget. All seven jobs were run in the original schedule. This cell does not decide noninferiority."
     commit: null
     kept: neither
 ---
