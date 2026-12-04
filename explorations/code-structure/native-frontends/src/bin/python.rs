@@ -654,6 +654,33 @@ fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
     })
 }
 
+#[derive(Serialize)]
+struct ClassGraphRecords<'source> {
+    declarations: Records<'source>,
+    bases: Vec<class_base_scope::ModuleBase>,
+}
+
+fn project_class_graph(source: &str) -> Result<ClassGraphRecords<'_>, String> {
+    let parsed = parse_source(source)?;
+    let Mod::Module(module) = parsed.syntax() else {
+        return Err("expected a Python module".into());
+    };
+    Ok(ClassGraphRecords {
+        declarations: project(source, &parsed, Projection::Declarations)?,
+        bases: class_base_scope::module_class_links(source, &module.body, parsed.tokens())
+            .map_err(str::to_owned)?,
+    })
+}
+
+fn serve_class_graph(input: impl Read, output: impl Write) -> io::Result<()> {
+    worker_protocol::serve(input, output, |request, response| {
+        match project_class_graph(&request.source) {
+            Ok(records) => response.complete(&records),
+            Err(error) => response.refuse(&error),
+        }
+    })
+}
+
 fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let rounds = args
         .next()
@@ -753,12 +780,17 @@ fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), S
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
-    if args.next_if(|arg| arg == "--worker").is_some() {
+    if let Some(mode) = args.next_if(|arg| arg == "--worker" || arg == "--class-graph-worker") {
         if args.next().is_some() {
-            eprintln!("usage: python-probe --worker");
+            eprintln!("usage: python-probe --worker | --class-graph-worker");
             return ExitCode::FAILURE;
         }
-        return match serve_declarations(io::stdin().lock(), io::stdout().lock()) {
+        let outcome = if mode == "--class-graph-worker" {
+            serve_class_graph(io::stdin().lock(), io::stdout().lock())
+        } else {
+            serve_declarations(io::stdin().lock(), io::stdout().lock())
+        };
+        return match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Python worker: {error}");
@@ -809,7 +841,7 @@ fn main() -> ExitCode {
                 "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
-            eprintln!("       python-probe --worker");
+            eprintln!("       python-probe --worker | --class-graph-worker");
             return ExitCode::FAILURE;
         }
     };

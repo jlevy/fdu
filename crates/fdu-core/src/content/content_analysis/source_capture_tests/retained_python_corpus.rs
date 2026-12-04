@@ -7,18 +7,23 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::content::content_python_declarations::{
-    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
+    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind, PythonProducer,
 };
-use crate::content::{AnalysisApplyOutcome, ContentIndex};
+use crate::content::{AnalysisApplyOutcome, AnalyzerId, ContentIndex};
 use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_tests::PRODUCER;
 use super::verified_parser_client::{
-    MAX_FACTS, REQUEST_BYTES, observe_retained_python, worker_from,
+    MAX_FACTS, REQUEST_BYTES, class_graph_worker_from, observe_retained_python, worker_from,
 };
 use super::verified_source_replay::{Corpus, required_path, scan_corpus};
 
 type Row<'a> = (&'static str, &'a str, Option<u32>, u32, u32, u32, u32, u32);
+
+const GRAPH_PRODUCER: PythonProducer = PythonProducer {
+    analyzer: AnalyzerId("ruff-python-parser-0.0.23/py312/class-graph"),
+    ..PRODUCER
+};
 
 #[derive(Serialize)]
 struct CaptureRecord<'a> {
@@ -49,6 +54,11 @@ fn write_line(output: &mut dyn io::Write, record: &impl Serialize) -> io::Result
 fn retained_python_corpus() -> io::Result<()> {
     let root = required_path("FDU_VERIFIED_SOURCE_ROOT")?;
     let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
+    let graph = match env::var("FDU_RETAINED_PYTHON_FORMAT").as_deref() {
+        Ok("graph-jsonl") => true,
+        Ok("capture") | Err(env::VarError::NotPresent) => false,
+        _ => return Err(io::Error::other("expected capture or graph-jsonl")),
+    };
     let limits = PythonAdmissionLimits {
         source_bytes: REQUEST_BYTES,
         declarations: MAX_FACTS,
@@ -57,8 +67,13 @@ fn retained_python_corpus() -> io::Result<()> {
         retained_declarations: positive_limit("FDU_RETAINED_PYTHON_DECLARATIONS")?,
     };
     let Corpus { mut index, candidates } = scan_corpus(&root, &["py"])?;
-    let prepared = index.prepare_python_declarations(PRODUCER, limits);
-    let mut worker = worker_from("FDU_VERIFIED_PYTHON_PROBE")?;
+    let producer = if graph { GRAPH_PRODUCER } else { PRODUCER };
+    let prepared = index.prepare_python_declarations(producer, limits);
+    let mut worker = if graph {
+        class_graph_worker_from("FDU_VERIFIED_PYTHON_PROBE")?
+    } else {
+        worker_from("FDU_VERIFIED_PYTHON_PROBE")?
+    };
     let mut bytes = 0_u64;
     // Finish the whole request before exporting any rows. Reading the store below
     // therefore proves that earlier files survived subsequent content commits.
@@ -94,67 +109,71 @@ fn retained_python_corpus() -> io::Result<()> {
     let parent = destination.parent().filter(|path| !path.as_os_str().is_empty());
     let mut temporary = tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))?;
     let mut output = BufWriter::new(temporary.as_file_mut());
-    for (file, candidate) in &candidates {
-        let file_key = join.take_file_key(&candidate.relative_path)?;
-        let content =
-            join.index().content().ok_or_else(|| io::Error::other("content disappeared"))?;
-        let retained =
-            content.python_file(&candidate.relative_path, &prepared).map_err(|reason| {
-                io::Error::other(format!("{file}: no retained result: {reason:?}"))
-            })?;
-        let source = std::str::from_utf8(retained.source()).map_err(io::Error::other)?;
-        let rows = retained
-            .declarations()
-            .iter()
-            .map(|row| {
-                let kind = match row.kind {
-                    PythonDeclarationKind::Class => "class",
-                    PythonDeclarationKind::Function => "function",
-                    PythonDeclarationKind::AsyncFunction => "async_function",
-                };
-                // Admission checked these UTF-8 boundaries against this exact source.
-                let name = &source[row.name_start as usize..row.name_end as usize];
-                (
-                    kind,
-                    name,
-                    row.owner,
-                    row.start,
-                    row.end,
-                    row.name_start,
-                    row.name_end,
-                    row.header_end,
-                )
-            })
-            .collect();
+    if graph {
+        join.write_class_graph(&prepared, &mut output)?;
+    } else {
+        for (file, candidate) in &candidates {
+            let file_key = join.take_file_key(&candidate.relative_path)?;
+            let content =
+                join.index().content().ok_or_else(|| io::Error::other("content disappeared"))?;
+            let retained =
+                content.python_file(&candidate.relative_path, &prepared).map_err(|reason| {
+                    io::Error::other(format!("{file}: no retained result: {reason:?}"))
+                })?;
+            let source = std::str::from_utf8(retained.source()).map_err(io::Error::other)?;
+            let rows = retained
+                .declarations()
+                .iter()
+                .map(|row| {
+                    let kind = match row.kind {
+                        PythonDeclarationKind::Class => "class",
+                        PythonDeclarationKind::Function => "function",
+                        PythonDeclarationKind::AsyncFunction => "async_function",
+                    };
+                    // Admission checked these UTF-8 boundaries against this exact source.
+                    let name = &source[row.name_start as usize..row.name_end as usize];
+                    (
+                        kind,
+                        name,
+                        row.owner,
+                        row.start,
+                        row.end,
+                        row.name_start,
+                        row.name_end,
+                        row.header_end,
+                    )
+                })
+                .collect();
+            write_line(
+                &mut output,
+                &CaptureRecord {
+                    record: "source",
+                    file,
+                    file_key: &file_key,
+                    status: "committed",
+                    bytes: source.len(),
+                    source,
+                    declarations: rows,
+                },
+            )?;
+        }
+        join.finish()?;
         write_line(
             &mut output,
-            &CaptureRecord {
-                record: "source",
-                file,
-                file_key: &file_key,
-                status: "committed",
-                bytes: source.len(),
-                source,
-                declarations: rows,
-            },
+            &serde_json::json!({
+                "record": "summary", "files": files, "bytes": bytes,
+                "declarations": declarations, "retained_bytes": retained_bytes,
+                "row_bytes": std::mem::size_of::<PythonDeclaration>(),
+                "worker_starts": worker.starts(), "metrics_preserved": true,
+                "producer": PRODUCER.analyzer.0, "version": PRODUCER.version.0,
+                "options": PRODUCER.options.0,
+                "limits": {"source_bytes": limits.source_bytes,
+                    "declarations": limits.declarations, "retained_bytes": limits.retained_bytes,
+                    "retained_files": limits.retained_files,
+                    "retained_declarations": limits.retained_declarations},
+            }),
         )?;
     }
-    join.finish()?;
-    write_line(
-        &mut output,
-        &serde_json::json!({
-            "record": "summary", "files": files, "bytes": bytes,
-            "declarations": declarations, "retained_bytes": retained_bytes,
-            "row_bytes": std::mem::size_of::<PythonDeclaration>(),
-            "worker_starts": worker.starts(), "metrics_preserved": true,
-            "producer": PRODUCER.analyzer.0, "version": PRODUCER.version.0,
-            "options": PRODUCER.options.0,
-            "limits": {"source_bytes": limits.source_bytes,
-                "declarations": limits.declarations, "retained_bytes": limits.retained_bytes,
-                "retained_files": limits.retained_files,
-                "retained_declarations": limits.retained_declarations},
-        }),
-    )?;
     output.flush()?;
     drop(output);
     temporary.as_file().sync_all()?;

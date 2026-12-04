@@ -11,6 +11,7 @@ on:
       - explorations/code-structure/*compare_javascript_esm_declaration_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
+      - explorations/code-structure/*compare_javascript_commonjs_exports.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
@@ -40,6 +41,8 @@ on:
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
+      - explorations/code-structure/qualify_retained_python_graph.py
+      - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -299,7 +302,7 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
           }' "$stdlib_links"
-      - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
+      - name: Compare CommonJS calls, bindings, relative targets, and export writes on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -351,6 +354,20 @@ jobs:
             exclusions:{builtin:39, outside_inventory:14, bare_specifier:99, request_expression:3},
             via:{implicit_extension:633, directory_index:20, exact:11}
           }' "$targets"
+          export OXC_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/oxc-parser"
+          node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+          exports="$work/results/javascript-eslint-commonjs-exports.json"
+          node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$work/eslint-originals/lib" "$source_pin" "$exports"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithAssignments:391, zeroAssignmentFiles:1,
+            assignments:394, wrapperDeclarations:0, objectMembers:799,
+            forms:{module_replacement:386, named_export_property:8},
+            outcomes:{object_literal:342, opaque_value:32, linked:20},
+            memberKinds:{shorthand:152, method:328, property:319},
+            memberOutcomes:{linked:155, opaque_value:316},
+            targetKinds:{variable:43, function:99, class:33}, failures:{}
+          }' "$exports"
       - name: Compare Rust function and written use records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -444,7 +461,16 @@ jobs:
               --cohort "$cohort" --repo "$repo" \
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
-              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json" \
+              --graph-output "$work/results/retained-python-$cohort-graph.jsonl"
+            jq -e --arg cohort "$cohort" '
+              .deterministic_graph_bytes and
+              .class_graph.files == .summary.files and
+              .class_graph.classes == ({fdu:483,metabrowser:927}[$cohort]) and
+              .class_graph.nodes == ({fdu:711,metabrowser:1220}[$cohort]) and
+              .class_graph.edges == ({fdu:262,metabrowser:450}[$cohort]) and
+              .class_graph.resolved_edges == ({fdu:36,metabrowser:113}[$cohort])' \
+              "$work/results/retained-python-$cohort.json"
           done
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}

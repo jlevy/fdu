@@ -6,12 +6,15 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from atomic_write import open_atomic
 from compare_python_corpus import (
     entries,
     native,
@@ -20,6 +23,7 @@ from compare_python_corpus import (
     write_text_atomic,
 )
 from compare_python_native_candidate import compare
+from qualify_retained_python_graph import qualify_graph
 from stage_verified_source_corpus import relative_path, validated_capture
 
 COHORTS = {
@@ -42,6 +46,7 @@ COHORTS = {
 }
 TEST = "content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus"
 PRODUCER = "ruff-python-parser-0.0.23/py312/declarations"
+GRAPH_PRODUCER = "ruff-python-parser-0.0.23/py312/class-graph"
 SUMMARY_FIELDS = frozenset(
     {
         "declarations",
@@ -240,7 +245,7 @@ def stage_originals(repo, cohort, receipt, destination):
             raise ValueError("Git original-source read failed")
 
 
-def run_request(reader, probe, root, output, limits):
+def run_request(reader, probe, root, output, limits, *, format_name="capture"):
     env = os.environ | {
         "FDU_VERIFIED_SOURCE_ROOT": str(root),
         "FDU_VERIFIED_SOURCE_OUTPUT": str(output),
@@ -248,6 +253,7 @@ def run_request(reader, probe, root, output, limits):
         "FDU_RETAINED_PYTHON_BYTES": str(limits["retained_bytes"]),
         "FDU_RETAINED_PYTHON_FILES": str(limits["retained_files"]),
         "FDU_RETAINED_PYTHON_DECLARATIONS": str(limits["retained_declarations"]),
+        "FDU_RETAINED_PYTHON_FORMAT": format_name,
     }
     return subprocess.run(
         [str(reader), "--ignored", "--exact", TEST, "--nocapture"],
@@ -267,6 +273,21 @@ def same_bytes(left, right):
         return not second.read(1)
 
 
+def repeat_request(reader, probe, root, work, limits, format_name):
+    outputs = [work / f"{format_name}-{index}.jsonl" for index in range(2)]
+    for output in outputs:
+        run = run_request(reader, probe, root, output, limits, format_name=format_name)
+        if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
+            raise ValueError(
+                f"retained {format_name} request failed: {run.stdout}\n{run.stderr}"
+            )
+    if not same_bytes(*outputs):
+        raise ValueError(
+            f"fresh retained {format_name} requests did not produce identical bytes"
+        )
+    return outputs[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cohort", choices=COHORTS, required=True)
@@ -276,7 +297,10 @@ def main():
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--graph-output", type=Path)
     args = parser.parse_args()
+    if args.graph_output and args.graph_output.resolve() == args.output.resolve():
+        parser.error("graph and receipt outputs must use different paths")
     if (
         not __debug__
         or sys.implementation.name != "cpython"
@@ -304,33 +328,49 @@ def main():
         work = Path(temporary)
         root = work / "originals"
         stage_originals(args.repo, cohort, receipt, root)
-        captures = [work / f"request-{index}.jsonl" for index in range(2)]
-        for capture in captures:
-            run = run_request(args.reader, args.probe, root, capture, limits)
-            if run.returncode != 0 or f"test {TEST} ... ok" not in run.stdout:
-                raise ValueError(f"retained request failed: {run.stdout}\n{run.stderr}")
-        if not same_bytes(*captures):
-            raise ValueError(
-                "fresh retained requests did not produce byte-identical captures"
-            )
-        with captures[0].open(encoding="utf-8", newline="") as stream:
+        capture = repeat_request(args.reader, args.probe, root, work, limits, "capture")
+        with capture.open(encoding="utf-8", newline="") as stream:
             result = qualify_capture(stream, receipt, limits, args.probe)
-        refused = work / "refused.jsonl"
-        failure = run_request(
-            args.reader, args.probe, root, refused, limits | {"retained_bytes": 1}
+        graph = repeat_request(
+            args.reader, args.probe, root, work, limits, "graph-jsonl"
         )
-        if (
-            failure.returncode == 0
-            or refused.exists()
-            or "AppliedWithoutDeclarations(RetainedBytes)"
-            not in failure.stdout + failure.stderr
-            or f"test {TEST} ... FAILED" not in failure.stdout
-        ):
-            raise ValueError(
-                f"one-byte allowance failed to refuse atomically: {failure}"
+        with graph.open(encoding="utf-8", newline="") as stream:
+            result["class_graph"] = qualify_graph(
+                stream, result["files"], root, GRAPH_PRODUCER
             )
+        if not result["class_graph"]["resolved_edges"]:
+            raise ValueError(
+                "retained class graph has no positively verified inheritance anchors"
+            )
+        result["class_graph"]["sha256"] = file_hash(graph)
+        for format_name in ("capture", "graph-jsonl"):
+            refused = work / f"refused-{format_name}.jsonl"
+            failure = run_request(
+                args.reader,
+                args.probe,
+                root,
+                refused,
+                limits | {"retained_bytes": 1},
+                format_name=format_name,
+            )
+            if (
+                failure.returncode == 0
+                or refused.exists()
+                or "AppliedWithoutDeclarations(RetainedBytes)"
+                not in failure.stdout + failure.stderr
+                or f"test {TEST} ... FAILED" not in failure.stdout
+            ):
+                raise ValueError(
+                    f"{format_name}: one-byte allowance failed to refuse atomically: {failure}"
+                )
         if hashes != {"reader": file_hash(args.reader), "probe": file_hash(args.probe)}:
             raise ValueError("executable bytes changed during qualification")
+        if args.graph_output:
+            with (
+                graph.open("rb") as source,
+                open_atomic(args.graph_output, "wb") as dest,
+            ):
+                shutil.copyfileobj(source, dest, length=65536)
         result.update(
             {
                 "schema": 1,
@@ -342,8 +382,9 @@ def main():
                 "executable_sha256": hashes,
                 "oracle": receipt["oracle"],
                 "fresh_requests": 2,
-                "capture_sha256": file_hash(captures[0]),
+                "capture_sha256": file_hash(capture),
                 "deterministic_capture_bytes": True,
+                "deterministic_graph_bytes": True,
                 "one_byte_refusal": {
                     "reason": "RetainedBytes",
                     "output_published": False,

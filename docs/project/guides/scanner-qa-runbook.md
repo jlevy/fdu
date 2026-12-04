@@ -157,7 +157,8 @@ for cohort in fdu metabrowser; do
     --cohort "$cohort" --repo "$repo" \
     --qualification "$evidence/python-$cohort-declarations.json" \
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
-    --scratch "$qa" --output "$evidence/retained-python-$cohort.json"
+    --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
+    --graph-output "$evidence/retained-python-$cohort-graph.jsonl"
 done
 ```
 
@@ -168,6 +169,34 @@ request must use one worker process, and ordinary metrics must remain unchanged.
 A third request with a one-byte retention allowance must explicitly refuse admission and
 publish no capture. Executable hashes are checked before and after the replay and
 retained in its report.
+
+The writer also streams a `fdu.graph/1` JSON Lines fixture from an owned capture.
+Its scope covers retained classes whose lexical owner is the file and every authored
+base of those classes.
+Each class uses its report file key as both `file` and `parent`. The half-open byte
+ranges are `start` through `end` and `name_start` through `name_end`. `header_end` gives
+the original header boundary.
+
+The writer streams all nodes before it walks the retained inventory again to emit
+`inherits` edges. Each edge carries the original expression text, half-open byte span,
+and zero-based `base_ordinal`. It uses an earlier same-file class as `to` when that
+binding is unique and supported by the source.
+Multiple writes are `ambiguous`. Compound expressions, opaque module bindings, and bases
+without a prior same-file class stay `unresolved`. The `binding_outcome` records the
+specific reason. Imported targets are qualified separately.
+
+Two fresh graph requests must produce identical bytes.
+The comparator checks stream framing, directory ancestry, report membership, class
+nodes, and every inheritance occurrence against CPython and the original bytes.
+A separate one-byte request must leave the graph output unpublished.
+The declaration receipt still covers nested classes and functions.
+The fixture’s fixed revision label identifies its test scope.
+Public capture tokens have a separate design and acceptance gate.
+
+| Original cohort | Class nodes | Base occurrences | Same-file targets |
+| --- | ---: | ---: | ---: |
+| FDU | 483 | 262 | 36 |
+| Metabrowser | 927 | 450 | 113 |
 
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
@@ -932,6 +961,65 @@ node explorations/code-structure/compare_javascript_commonjs_relative_targets.mj
   e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0 \
   "$qa/results/eslint-commonjs-requires.json" "$qa/results/eslint-commonjs-bindings.json" \
   "$qa/results/eslint-commonjs-relative-targets.json"
+```
+
+#### CommonJS Export Assignments
+
+Replay the same 392-file ESLint source inventory.
+Node compiles each file in CommonJS wrapper grammar without running the body.
+TypeScript and Oxc then independently compare writes rooted at the authored
+`module.exports` and `exports` spellings.
+[Node CommonJS wrapper](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#the-module-wrapper)
+
+A direct simple assignment such as `module.exports = Handler` or `exports.run = run`
+links the written right-hand identifier when the wrapper scope gives it one authored
+top-level function, class, or variable declaration.
+Competing direct declarations and wrapper-scoped `var` declarations in nested statements
+yield `multiple_declarations` because there is no unique name range.
+A property write on a function or variable preserves its lexical declaration anchor.
+
+An ordinary function declaration in a sloppy block, labelled statement, or conditional
+can also introduce an outer binding through Annex B. The replay retains written
+assignments and marks same-name receivers or values `annex_b_binding_unqualified`. This
+boundary includes potential lexical barriers whose full Annex B behavior the replay does
+not model. Strict-mode blocks and declarations inside other functions or classes leave
+the wrapper’s anchors eligible.
+[ECMAScript Annex B block functions](https://tc39.es/ecma262/multipage/additional-ecmascript-features-for-web-browsers.html#sec-block-level-function-declarations-web-legacy-compatibility-semantics)
+
+An object literal on the right preserves its first-level property, shorthand, method,
+accessor, spread, and prototype-setter occurrences.
+Identifier values may point to a local declaration.
+Dynamic keys keep their written range, and repeated keys keep their separate
+occurrences. The comparison records embedded assignments, compound writes, optional
+receivers, and direct occurrences of wrapper rebinding separately.
+The assignment span retains the written envelope.
+The left range begins at the target inside any enclosing parentheses and preserves its
+interior trivia. The receipt describes authored syntax and lexical anchors.
+The runtime identity of the receiver and the module’s final exports require separate
+analysis. Node initializes `exports` from `module.exports`, and later assignments can
+change either reference independently.
+[Node exports shortcut](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#exports-shortcut)
+
+The original inventory has 386 whole-value assignments and eight named property writes.
+One file has no assignment in this projection.
+The 342 object literals expose 799 authored members.
+The direct assignments supply 20 unique lexical anchors, and their object members supply
+another 155. The originals contain no wrapper declarations or out-of-scope assignment
+forms in this census.
+Held-out cases cover those forms, shadowing, duplicate declarations, and malformed
+inputs.
+Node and Oxc accept Annex B HTML comment tokens in the controls, while TypeScript
+refuses them.
+Those inputs produce a visible disagreement and fail a whole-corpus gate if
+present in its inventory.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-exports.json"
 ```
 
 ### Lean Import Headers
