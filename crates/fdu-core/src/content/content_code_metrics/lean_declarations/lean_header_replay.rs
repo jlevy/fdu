@@ -1,4 +1,6 @@
-use super::{DeclarationSink, Event, Kind, LINE_TOKENS, NAME_BYTES, Stop};
+use std::ops::Range;
+
+use super::{DeclarationSink, Event, ImportFlags, Kind, LINE_TOKENS, NAME_BYTES, Stop};
 use crate::content::content_code_metrics::{
     ClassifierSink, CodeMachine, EmptySink, LINE_WINDOW_BYTES, LexicalContext,
 };
@@ -9,12 +11,28 @@ const HEADER: &[u8] = include_bytes!(
 const IMPORTS: &str = include_str!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/import-spans.tsv"
 );
+const WRITTEN_FLAGS: &[u8] = include_bytes!(
+    "../../../../../../explorations/code-structure/fixtures/lean-native/WrittenImportFlags.lean"
+);
 const MODULE: &[u8] = include_bytes!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/InitModulePilot.lean"
 );
 const MODULE_SPANS: &str = include_str!(
     "../../../../../../explorations/code-structure/fixtures/lean-native/module-pilot.tsv"
 );
+
+fn import(name: Range<usize>, command: Range<usize>, written: &[&str]) -> Event {
+    assert!(written.iter().all(|flag| matches!(*flag, "public" | "meta" | "all")));
+    Event::Import {
+        name,
+        command,
+        flags: ImportFlags {
+            public: written.contains(&"public"),
+            meta: written.contains(&"meta"),
+            all: written.contains(&"all"),
+        },
+    }
+}
 
 fn replay(chunks: &[&[u8]], window: usize) -> (Vec<Event>, bool) {
     replay_with_mode(chunks, window, false)
@@ -83,10 +101,16 @@ fn lean_large_header_corpus() {
         writeln!(rows, "file\t{name}\t{}\t{complete}", source.len()).expect("write file row");
         for event in events {
             match event {
-                Event::Import { name, command } => writeln!(
+                Event::Import { name, command, flags } => writeln!(
                     rows,
-                    "import\t{}\t{}\t{}\t{}",
-                    name.start, name.end, command.start, command.end
+                    "import\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    name.start,
+                    name.end,
+                    command.start,
+                    command.end,
+                    flags.public,
+                    flags.meta,
+                    flags.all
                 )
                 .expect("write import row"),
                 Event::Stopped { offset, reason } => {
@@ -113,11 +137,12 @@ fn fixed_init_module_replays_the_first_public_definition() {
             let name = start.parse().expect("name start")..end.parse().expect("name end");
             assert_eq!(&MODULE[name.clone()], spelling.as_bytes());
             match *kind {
-                "import" => Event::Import {
+                "import" => import(
                     name,
-                    command: command_start.parse().expect("command start")
+                    command_start.parse().expect("command start")
                         ..command_end.parse().expect("command end"),
-                },
+                    &["public"],
+                ),
                 "definition" => Event::Declaration { kind: Kind::Definition, name },
                 _ => panic!("unknown native Lean module kind"),
             }
@@ -155,7 +180,7 @@ fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
         );
     }
 
-    let import = Event::Import { name: 29..33, command: 15..33 };
+    let import = import(29..33, 15..33, &["public"]);
     for (suffix, stopped_at, reason) in [
         (b"  + 2\n".as_slice(), MODULE.len() + 2, Stop::UnsupportedCommand),
         (b"public def later : Nat := 2\n", MODULE.len(), Stop::UnsupportedCommand),
@@ -175,7 +200,8 @@ fn module_tail_refuses_foreign_grammar_and_unconfirmed_definitions() {
 fn native_mathlib_import_spans_survive_every_split() {
     let expected: Vec<_> = IMPORTS
         .lines()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let fields: Vec<_> = row.split('\t').collect();
             let [spelling, name_start, name_end, command_start, command_end] = fields.as_slice()
             else {
@@ -185,7 +211,7 @@ fn native_mathlib_import_spans_survive_every_split() {
             let command = command_start.parse().expect("command start")
                 ..command_end.parse().expect("command end");
             assert_eq!(&HEADER[name.clone()], spelling.as_bytes());
-            Event::Import { name, command }
+            import(name, command, if index < 3 { &["public"] } else { &[] })
         })
         .collect();
     assert_eq!(expected.len(), 4);
@@ -196,10 +222,7 @@ fn native_mathlib_import_spans_survive_every_split() {
 fn prelude_and_eof_keep_exact_import_boundaries() {
     check_splits(
         b"module\nprelude\npublic import Demo.Core\nimport Demo.Last",
-        &[
-            Event::Import { name: 29..38, command: 15..38 },
-            Event::Import { name: 46..55, command: 39..55 },
-        ],
+        &[import(29..38, 15..38, &["public"]), import(46..55, 39..55, &[])],
         true,
     );
 }
@@ -207,20 +230,14 @@ fn prelude_and_eof_keep_exact_import_boundaries() {
 #[test]
 fn module_import_modifiers_and_qualified_keywords_keep_original_ranges() {
     check_splits(
-        b"module\nprelude\n\
-          import all Demo.Private -- private names\n\
-          meta import Demo.Runtime\n\
-          meta import all Demo.More\n\
-          public meta import Demo.Public\n\
-          public import Demo.Sort.Basic\n\
-          import Demo.Sort",
+        WRITTEN_FLAGS,
         &[
-            Event::Import { name: 26..38, command: 15..38 },
-            Event::Import { name: 68..80, command: 56..80 },
-            Event::Import { name: 97..106, command: 81..106 },
-            Event::Import { name: 126..137, command: 107..137 },
-            Event::Import { name: 152..167, command: 138..167 },
-            Event::Import { name: 175..184, command: 168..184 },
+            import(26..38, 15..38, &["all"]),
+            import(68..80, 56..80, &["meta"]),
+            import(97..106, 81..106, &["meta", "all"]),
+            import(126..137, 107..137, &["public", "meta"]),
+            import(152..167, 138..167, &["public"]),
+            import(175..184, 168..184, &[]),
         ],
         true,
     );
@@ -234,9 +251,9 @@ fn qualified_keyword_roots_are_names_not_modifiers() {
     check_splits(
         source,
         &[
-            Event::Import { name: 22..32, command: 15..32 },
-            Event::Import { name: 47..55, command: 33..55 },
-            Event::Import { name: 72..81, command: 56..81 },
+            import(22..32, 15..32, &[]),
+            import(47..55, 33..55, &["public"]),
+            import(72..81, 56..81, &["meta", "all"]),
         ],
         true,
     );
@@ -258,7 +275,7 @@ fn invalid_import_modifiers_stop_before_later_imports() {
         check_splits(
             &source,
             &[
-                Event::Import { name: 14..24, command: 7..24 },
+                import(14..24, 7..24, &[]),
                 Event::Stopped { offset: 25, reason: Stop::UnsupportedCommand },
             ],
             false,
@@ -270,15 +287,12 @@ fn invalid_import_modifiers_stop_before_later_imports() {
 fn trailing_line_comments_preserve_import_ranges_and_mask_their_contents() {
     check_splits(
         b"import Demo.Core -- import Fake /- \"\nimport Demo.Last-- EOF",
-        &[
-            Event::Import { name: 7..16, command: 0..16 },
-            Event::Import { name: 44..53, command: 37..53 },
-        ],
+        &[import(7..16, 0..16, &[]), import(44..53, 37..53, &[])],
         true,
     );
     check_splits(
         "module\npublic import Init-- λ\n".as_bytes(),
-        &[Event::Import { name: 21..25, command: 7..25 }],
+        &[import(21..25, 7..25, &["public"])],
         true,
     );
 }
@@ -321,7 +335,7 @@ fn comments_do_not_complete_malformed_imports_or_other_commands() {
     check_splits_with_mode(
         b"module\nimport Init\npublic def hidden : Nat := 1 -- unsupported tail\n",
         &[
-            Event::Import { name: 14..18, command: 7..18 },
+            import(14..18, 7..18, &[]),
             Event::Stopped { offset: 19, reason: Stop::UnsupportedCommand },
         ],
         false,
@@ -332,7 +346,7 @@ fn comments_do_not_complete_malformed_imports_or_other_commands() {
 #[test]
 fn unsupported_and_malformed_headers_never_resume() {
     let prefix = b"import Demo.Core\n";
-    let expected = Event::Import { name: 7..16, command: 0..16 };
+    let expected = import(7..16, 0..16, &[]);
     for invalid in [
         b"public import MissingModule\n".as_slice(),
         b"import\tTabbed\n",
@@ -391,7 +405,7 @@ fn long_header_words_and_token_sequences_keep_only_the_confirmed_prefix() {
         let (events, complete) = replay(&[&source], 1);
         assert!(!complete);
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0], Event::Import { name: 7..16, command: 0..16 });
+        assert_eq!(events[0], import(7..16, 0..16, &[]));
         assert!(matches!(events[1], Event::Stopped { reason: actual, .. } if actual == reason));
     }
 }
@@ -415,7 +429,7 @@ fn saturated_comment_depth_cannot_confirm_a_masked_import() {
             assert_eq!(
                 events,
                 [
-                    Event::Import { name: 7..16, command: 0..16 },
+                    import(7..16, 0..16, &[]),
                     Event::Stopped { offset: overflow_at, reason: Stop::ContextLost },
                 ]
             );
