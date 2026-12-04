@@ -610,8 +610,13 @@ pub(super) fn module_class_links(
     tokens: &Tokens,
 ) -> Result<Vec<ModuleBase>, &'static str> {
     let bindings = ModuleBindings::collect(body, tokens)?;
-    Ok(collect_base_lookups(source, body, tokens, true)?
-        .into_iter()
+    let lookups = collect_base_lookups(source, body, tokens, true)?;
+    Ok(module_base_rows(&bindings, &lookups))
+}
+
+fn module_base_rows(bindings: &ModuleBindings<'_>, lookups: &[BaseLookup<'_>]) -> Vec<ModuleBase> {
+    lookups
+        .iter()
         .map(|base| {
             let owner = base.class_start.expect("class anchors requested");
             let link = match base.reference.name.as_deref() {
@@ -637,7 +642,7 @@ pub(super) fn module_class_links(
                 link,
             }
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -677,6 +682,15 @@ pub(super) fn imported_class_links(
     tokens: &Tokens,
 ) -> Result<ImportedClassEvidence, &'static str> {
     let bindings = ModuleBindings::collect(body, tokens)?;
+    let lookups = collect_base_lookups(source, body, tokens, true)?;
+    Ok(imported_class_rows(body, &bindings, &lookups))
+}
+
+fn imported_class_rows(
+    body: &[Stmt],
+    bindings: &ModuleBindings<'_>,
+    lookups: &[BaseLookup<'_>],
+) -> ImportedClassEvidence {
     let mut imports = BTreeMap::new();
     for statement in body {
         let Stmt::ImportFrom(declaration) = statement else { continue };
@@ -692,8 +706,8 @@ pub(super) fn imported_class_links(
             }
         }
     }
-    let bases = collect_base_lookups(source, body, tokens, true)?
-        .into_iter()
+    let bases = lookups
+        .iter()
         .map(|base| {
             let owner = base.class_start.expect("class anchors requested");
             let link = match base.reference.name.as_deref() {
@@ -735,5 +749,29 @@ pub(super) fn imported_class_links(
         .filter(|(name, _)| !bindings.opaque(name))
         .map(|(&name, &start)| (name.to_owned(), start))
         .collect();
-    Ok(ImportedClassEvidence { classes, bases })
+    ImportedClassEvidence { classes, bases }
+}
+
+#[derive(Serialize)]
+pub(super) struct RetainedImportFacts {
+    classes: Vec<(String, u32)>,
+    bases: Vec<ImportBase>,
+}
+
+pub(super) fn retained_import_facts(
+    source: &str,
+    body: &[Stmt],
+    tokens: &Tokens,
+) -> Result<(Vec<ModuleBase>, RetainedImportFacts), &'static str> {
+    let bindings = ModuleBindings::collect(body, tokens)?;
+    let lookups = collect_base_lookups(source, body, tokens, true)?;
+    let bases = module_base_rows(&bindings, &lookups);
+    let imported = imported_class_rows(body, &bindings, &lookups);
+    Ok((
+        bases,
+        RetainedImportFacts {
+            classes: imported.classes.into_iter().collect(),
+            bases: imported.bases,
+        },
+    ))
 }

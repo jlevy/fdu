@@ -158,7 +158,8 @@ for cohort in fdu metabrowser; do
     --qualification "$evidence/python-$cohort-declarations.json" \
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
     --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
-    --graph-output "$evidence/retained-python-$cohort-graph.jsonl"
+    --graph-output "$evidence/retained-python-$cohort-graph.jsonl" \
+    --import-facts
 done
 ```
 
@@ -197,6 +198,32 @@ Public capture tokens have a separate design and acceptance gate.
 | --- | ---: | ---: | ---: |
 | FDU | 483 | 262 | 36 |
 | Metabrowser | 927 | 450 | 113 |
+
+Pass `--import-facts` to qualify the separate import worker.
+In one native parse it supplies the declarations, same-file base decisions, direct
+imported-base witnesses and eligible direct class declarations.
+The witness stores the normalized binding, imported name and module, relative level, and
+original import item range.
+It provides the inputs needed to resolve an authored import without rerunning the parser
+or reopening a source file.
+
+The comparator checks every retained record and charges the original paths, row storage
+and normalized UTF-8 strings against the request allowance.
+A one-byte allowance must refuse the whole result and publish no file.
+Two fresh import-fact captures must produce identical bytes.
+The original corpora include the following retained records.
+The base totals include nested declarations so the standalone capture can account for
+its full source population.
+
+| Original cohort | Base records | Eligible class declarations | Direct import witnesses |
+| --- | ---: | ---: | ---: |
+| FDU | 266 | 479 | 44 |
+| Metabrowser | 450 | 927 | 213 |
+
+Cross-file target resolution must also qualify the import root, metadata inventory and
+target class in the same capture.
+These witness counts describe authored source facts.
+Resolved cross-file graph edges have their own evidence requirement.
 
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.

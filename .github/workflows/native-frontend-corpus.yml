@@ -499,14 +499,20 @@ jobs:
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
               --scratch "$work" --output "$work/results/retained-python-$cohort.json" \
-              --graph-output "$work/results/retained-python-$cohort-graph.jsonl"
+              --graph-output "$work/results/retained-python-$cohort-graph.jsonl" --import-facts
             jq -e --arg cohort "$cohort" '
               .deterministic_graph_bytes and
               .class_graph.files == .summary.files and
               .class_graph.classes == ({fdu:483,metabrowser:927}[$cohort]) and
               .class_graph.nodes == ({fdu:711,metabrowser:1220}[$cohort]) and
               .class_graph.edges == ({fdu:262,metabrowser:450}[$cohort]) and
-              .class_graph.resolved_edges == ({fdu:36,metabrowser:113}[$cohort])' \
+              .class_graph.resolved_edges == ({fdu:36,metabrowser:113}[$cohort]) and
+              .import_facts.deterministic and
+              .import_facts.summary.files == .summary.files and
+              .import_facts.counts.class_base == ({fdu:266,metabrowser:450}[$cohort]) and
+              .import_facts.counts.import_base == .import_facts.counts.class_base and
+              .import_facts.counts.class_export == ({fdu:479,metabrowser:927}[$cohort]) and
+              .import_facts.counts.direct_imports == ({fdu:44,metabrowser:213}[$cohort])' \
               "$work/results/retained-python-$cohort.json"
           done
       - name: Preserve original-file comparison reports
