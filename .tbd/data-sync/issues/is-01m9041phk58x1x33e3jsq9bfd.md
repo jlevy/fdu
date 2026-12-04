@@ -5,7 +5,7 @@ title: Eliminate supported Lean header omissions on the pinned corpus
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -17,7 +17,11 @@ parent_id: is-01m9040fcwfyqxw307b68kye3y
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:01.714Z
-updated_at: 2026-12-04T08:52:06.512Z
+updated_at: 2026-12-04T09:09:22.098Z
 started_at: 2026-12-04T08:52:06.512Z
 ---
 Check import all, public/meta modifier forms and qualified identifier boundaries on original Lean Core files. Match all native facts in the declared header projection before expanding into bodies. Preserve import occurrence vs resolution.
+
+## Notes
+
+Hosted strict header run 47302824521 at draft head ffcb28ef matched 2,782/2,782 name and command spans in all 508 Init/Data files, zero missing or extra. Keep modifier values, target resolution, and module bodies in the later facets. Follow-up adds tests for reserved roots in adjacent qualified names.
