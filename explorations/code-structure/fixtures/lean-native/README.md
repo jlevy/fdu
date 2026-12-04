@@ -1,8 +1,5 @@
 # Lean Native Syntax Acceptance
 
-**Native execution is pending the first hosted run.** The Python preflight checks source
-identity and handwritten expectations; it does not establish Lean acceptance.
-
 The optional tier uses final Lean `4.36.0`, commit
 `611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9`. It checks four declaration/namespace names
 from each existing `Lean.lean` and `LeanHazards.lean` fixture, plus four imports from
@@ -24,7 +21,8 @@ The [path-filtered PR workflow](../../../../.github/workflows/lean-native.yml) r
 repository provenance gate before downloading the final release registered in
 `supply-chain-policy.json`. It checks the archive digest before extraction, uses hosted
 temporary storage, and requires every native case to run.
-The runner installs nothing and rejects a wrong Lean version/commit, changed name spans,
+The Python preflight checks source identity and handwritten expectations. The native
+run also rejects a wrong Lean version or commit, changed name spans,
 malformed Lean, and a body passed to header-only mode.
 
 The adapter uses the pinned native
