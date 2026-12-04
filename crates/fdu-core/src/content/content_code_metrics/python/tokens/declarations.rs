@@ -1,9 +1,9 @@
 //! Pre-integration proof of declaration recognition over `TokenSink::with_layout`.
 //!
-//! Only plain named classes and functions with distinct ASCII simple-name parameters are
-//! recognized. Decorator attachment, bases, annotations, defaults and type parameters
-//! are outside this proof. Unsupported headers stop it; this is not a public scanner,
-//! a grammar validator, an analyzer registration, or an accuracy qualification.
+//! Recognizes plain named classes and functions with distinct ASCII parameter names.
+//! Function headers can use simple qualified annotations, return unions and empty-call
+//! defaults. Broader header syntax stops the proof. The production scanner still needs
+//! the declaration, decorator, binding and recovery contracts.
 
 use std::ops::Range;
 
@@ -54,11 +54,39 @@ impl Default for Limits {
 }
 
 #[derive(Clone, Copy)]
+enum NamePath {
+    Start,
+    Member,
+    Complete,
+}
+
+impl NamePath {
+    fn accept(self, kind: &Kind<'_>) -> Result<Self, Stop> {
+        match (self, kind) {
+            (Self::Start | Self::Member, Kind::Name(Some(name))) if !keyword(name) => {
+                Ok(Self::Complete)
+            }
+            (Self::Complete, Kind::Operator(operator)) if operator.as_bytes() == b"." => {
+                Ok(Self::Member)
+            }
+            _ => Err(Stop::UnsupportedHeader),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Phase {
     Name,
     Open,
     Parameter,
-    Separator,
+    AfterParameter,
+    ParameterType(NamePath),
+    Default(NamePath),
+    EmptyDefaultCall,
+    AfterDefault,
+    AfterParameters,
+    ReturnType(NamePath),
+    ReturnNone,
     Colon,
 }
 
@@ -68,42 +96,81 @@ struct Header {
     name: Option<(String, Range<usize>)>,
     parameters: Vec<String>,
     phase: Phase,
+    saw_default: bool,
 }
 
 impl Header {
     fn accept(&mut self, token: &Token<'_>) -> Result<bool, Stop> {
-        match (&self.phase, &token.kind) {
-            (Phase::Name, Kind::Name(Some(name))) if !keyword(name) => {
-                self.name = Some(((*name).to_owned(), token.span.clone()));
-                self.phase =
-                    if self.kind == DeclarationKind::Class { Phase::Colon } else { Phase::Open };
+        let operator =
+            if let Kind::Operator(operator) = &token.kind { operator.as_bytes() } else { b"" };
+        self.phase = match (self.phase, operator) {
+            (Phase::Name, _) => {
+                let Kind::Name(Some(name)) = token.kind else {
+                    return Err(Stop::UnsupportedHeader);
+                };
+                if keyword(name) {
+                    return Err(Stop::UnsupportedHeader);
+                }
+                self.name = Some((name.to_owned(), token.span.clone()));
+                if self.kind == DeclarationKind::Class { Phase::Colon } else { Phase::Open }
             }
-            (Phase::Open, Kind::Operator(operator)) if operator.as_bytes() == b"(" => {
-                self.phase = Phase::Parameter;
+            (Phase::Open, b"(") => Phase::Parameter,
+            (Phase::Parameter, b")") => Phase::AfterParameters,
+            (Phase::Parameter, _) => {
+                let Kind::Name(Some(name)) = token.kind else {
+                    return Err(Stop::UnsupportedHeader);
+                };
+                if !name.is_ascii()
+                    || keyword(name)
+                    || self.parameters.iter().any(|prior| prior.as_str() == name)
+                {
+                    return Err(Stop::UnsupportedHeader);
+                }
+                self.parameters.push(name.to_owned());
+                Phase::AfterParameter
             }
-            (Phase::Parameter, Kind::Name(Some(name)))
-                if name.is_ascii()
-                    && !keyword(name)
-                    && !self.parameters.iter().any(|prior| prior.as_str() == *name) =>
+            (Phase::AfterParameter, b":") => Phase::ParameterType(NamePath::Start),
+            (Phase::AfterParameter | Phase::ParameterType(NamePath::Complete), b"=") => {
+                self.saw_default = true;
+                Phase::Default(NamePath::Start)
+            }
+            (Phase::AfterParameter | Phase::ParameterType(NamePath::Complete), b"," | b")")
+                if !self.saw_default =>
             {
-                self.parameters.push((*name).to_owned());
-                self.phase = Phase::Separator;
+                parameter_end(operator)
             }
-            (Phase::Parameter | Phase::Separator, Kind::Operator(operator))
-                if operator.as_bytes() == b")" =>
+            (Phase::ParameterType(path), _) => Phase::ParameterType(path.accept(&token.kind)?),
+            (Phase::Default(NamePath::Complete), b"(") => Phase::EmptyDefaultCall,
+            (Phase::EmptyDefaultCall, b")") => Phase::AfterDefault,
+            (Phase::Default(NamePath::Complete) | Phase::AfterDefault, b"," | b")") => {
+                parameter_end(operator)
+            }
+            (Phase::Default(path), _) => Phase::Default(path.accept(&token.kind)?),
+            (Phase::AfterParameters, b"->") => Phase::ReturnType(NamePath::Start),
+            (Phase::ReturnType(NamePath::Start), _)
+                if matches!(token.kind, Kind::Name(Some("None"))) =>
             {
-                self.phase = Phase::Colon;
+                Phase::ReturnNone
             }
-            (Phase::Separator, Kind::Operator(operator)) if operator.as_bytes() == b"," => {
-                self.phase = Phase::Parameter;
+            (Phase::ReturnType(NamePath::Complete) | Phase::ReturnNone, b"|") => {
+                Phase::ReturnType(NamePath::Start)
             }
-            (Phase::Colon, Kind::Operator(operator)) if operator.as_bytes() == b":" => {
-                return Ok(true);
-            }
+            (
+                Phase::Colon
+                | Phase::AfterParameters
+                | Phase::ReturnType(NamePath::Complete)
+                | Phase::ReturnNone,
+                b":",
+            ) => return Ok(true),
+            (Phase::ReturnType(path), _) => Phase::ReturnType(path.accept(&token.kind)?),
             _ => return Err(Stop::UnsupportedHeader),
-        }
+        };
         Ok(false)
     }
+}
+
+fn parameter_end(operator: &[u8]) -> Phase {
+    if operator == b"," { Phase::Parameter } else { Phase::AfterParameters }
 }
 
 fn keyword(name: &str) -> bool {
@@ -352,8 +419,14 @@ impl Proof {
     }
 
     fn begin_header(&mut self, kind: DeclarationKind, start: usize) {
-        self.header =
-            Some(Header { kind, start, name: None, parameters: Vec::new(), phase: Phase::Name });
+        self.header = Some(Header {
+            kind,
+            start,
+            name: None,
+            parameters: Vec::new(),
+            phase: Phase::Name,
+            saw_default: false,
+        });
     }
 
     fn close(&mut self, index: usize) {

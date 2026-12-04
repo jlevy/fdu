@@ -119,17 +119,27 @@ fn original_byte_spans_survive_bom_and_each_physical_line_ending() {
 }
 
 #[test]
-fn real_fdu_source_keeps_only_the_confirmed_supported_prefix() {
+fn real_fdu_source_matches_all_native_declarations() {
     let source = include_bytes!("../../../../../../tests/fixtures/python-scanner-fdu-rollup.py");
-    let (actual, stop) = replay(source, source.len() / 2, 1, Limits::default(), None);
-    assert_eq!(stop, Some(Stop::UnsupportedHeader));
-    assert_eq!(actual, expected("real").into_iter().take(1).collect::<Vec<_>>());
+    let wanted = expected("real");
+    for split in 0..=source.len() {
+        for window in [1, 3, LINE_WINDOW_BYTES] {
+            let (actual, stop) = replay(source, split, window, Limits::default(), None);
+            assert_eq!(stop, None, "split {split}, window {window}");
+            assert_eq!(actual, wanted, "split {split}, window {window}");
+        }
+    }
 }
 
 #[test]
 fn unsupported_or_malformed_headers_never_resume_at_later_keywords() {
     for source in [
-        "def bad(x: int): pass\nclass After: pass\n",
+        "def bad(x: list[int]): pass\nclass After: pass\n",
+        "def bad(x: ): pass\nclass After: pass\n",
+        "def bad(x: pkg.): pass\nclass After: pass\n",
+        "def bad(x = Path(1)): pass\nclass After: pass\n",
+        "def bad(x = Path(), y): pass\nclass After: pass\n",
+        "def bad() -> T | : pass\nclass After: pass\n",
         "class Bad(Base): pass\nclass After: pass\n",
         "def bad(f, 𝒇): pass\nclass After: pass\n",
         "def bad(x, x): pass\nclass After: pass\n",
