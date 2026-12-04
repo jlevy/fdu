@@ -685,6 +685,40 @@ Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
 
+#### JavaScript Module Arrow Bindings
+
+Compare the full arrow census as well as the admitted records.
+An admitted arrow immediately initializes one identifier in a variable statement in the
+source file’s statement list.
+A named export wrapper keeps that statement eligible.
+Parentheses around the initializer keep it outside the projection.
+Parentheses within the arrow body remain in the reported body range.
+
+| Original cohort | Files | Written arrows | Direct identifier bindings | Admitted module bindings |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser | 538 | 16,370 | 1,689 | 318 |
+| ESLint | 392 | 1,010 | 1 | 0 |
+| Preact JSX tests | 12 | 315 | 35 | 0 |
+| Preact JSX demo | 1 | 5 | 1 | 1 |
+| Node | 3 | 51 | 4 | 1 |
+
+Replay with the pinned TypeScript and Oxc packages, the compiled native probe and the
+exact staged cohort root.
+The driver checks the pinned source manifest.
+
+```shell
+node explorations/code-structure/compare_javascript_module_arrows.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/native-target/release/javascript-probe" \
+  metabrowser "$qa/metabrowser-js" "$qa/results/metabrowser-module-arrows.json"
+```
+
+Use the corresponding `eslint`, `preact`, `preact-demo` and `node` cohort names for the
+other roots. The Preact browser tests have 35 identifier-bound arrows inside callbacks
+and zero admitted module bindings.
+The separately pinned Preact demo contributes the module-level `HookView` arrow with a
+JSX body.
+[Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
+
 #### JavaScript ESM Declaration Targets
 
 A relative import path identifies a file.

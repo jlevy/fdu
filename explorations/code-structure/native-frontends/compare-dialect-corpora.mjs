@@ -247,6 +247,23 @@ function compare(cohort, work) {
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
   if (cohort.name === "preact-jsx") {
+    const arrows = resolve(reports, `${cohort.name}-module-arrows.json`);
+    assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root, arrows,
+    ], work), `${cohort.name}: module-arrow zero witness or excluded binding census differs`);
+    const demo = {
+      path: "demo/mobx.jsx", bytes: 1373,
+      gitBlobSha1: "035717ebe7888eddc15e1f3ac6328811a053c3c0",
+      sha256: "f91bc036d32958ca26b88542f47d91312b9c6d809fe4d433a0fbb4495ae0ccc5",
+    };
+    const demoRoot = join(work, "preact-module-arrow-demo");
+    const demoFile = join(demoRoot, demo.path);
+    mkdirSync(dirname(demoFile), { recursive: true });
+    writeFileAtomicSync(demoFile, upstreamBytes(cohort, demo));
+    assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"),
+      "preact-demo", demoRoot, resolve(reports, "preact-demo-module-arrows.json"),
+    ], work), "Preact demo module-arrow positive witness differs");
     const heritage = resolve(reports, `${cohort.name}-class-extends.json`);
     assert.ok(replayNode("compare_javascript_class_extends.mjs", [
       typescriptPath, oxcPath, "jsx", root, cohort.sourceManifestSha256, heritage,

@@ -33,6 +33,9 @@ use serde_json::value::RawValue;
 #[path = "javascript/commonjs.rs"]
 mod commonjs;
 
+#[path = "javascript/module_arrows.rs"]
+mod module_arrows;
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum FunctionRole {
@@ -879,6 +882,7 @@ enum ProbeProjection {
     Members { include_computed: bool },
     ParameterProperties,
     CommonJsRequires,
+    ModuleArrows,
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -919,6 +923,7 @@ fn run() -> io::Result<()> {
         }
         Some("--parameter-properties") => (ProbeProjection::ParameterProperties, arguments.next()),
         Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
+        Some("--module-arrows") => (ProbeProjection::ModuleArrows, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -936,7 +941,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --commonjs-requires] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --commonjs-requires | --module-arrows] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -954,6 +959,9 @@ fn run() -> io::Result<()> {
         }
         ProbeProjection::CommonJsRequires => {
             serde_json::to_writer(&mut output, &commonjs::project(&source, path)?)
+        }
+        ProbeProjection::ModuleArrows => {
+            serde_json::to_writer(&mut output, &module_arrows::project(&source, path)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }
