@@ -3,18 +3,22 @@ type: is
 id: is-01m91be6kw8hpswnsz27wszzxg
 title: Qualify canonical Python module identities and prerequisite roles
 kind: task
-status: open
+status: in_progress
 priority: 1
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: codex@spud10
 labels:
   - structure
 dependencies:
   - type: blocks
     target: is-01m91bfa7py5kb8cdqqzkxtydw
 parent_id: is-01m9175v31y4931a3apfs975m5
+hold: null
+hold_until: null
 created_at: 2026-12-04T20:20:25.851Z
-updated_at: 2026-12-04T20:21:02.325Z
+updated_at: 2026-12-04T20:22:51.044Z
+started_at: 2026-12-04T20:22:51.043Z
 ---
 Build the private module graph input from the exact #368 written-load records. Identify each vertex by qualified module name and verified captured source key. An initializer loaded under pkg and the same bytes loaded under pkg.__init__ have distinct identities. Preserve the written lookup anchor, explicit target, known initializer prefixes and conditional from-member choices before deduplicating adjacency.
 
