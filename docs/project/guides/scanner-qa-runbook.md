@@ -271,6 +271,25 @@ It establishes Cargo’s targets for these cases.
 FDU’s linker needs its own comparison against those targets, including refusal when the
 inventory or configuration is incomplete.
 
+### Python Source Module Targets
+
+Run the boundary controls with pinned CPython 3.12.13. The comparison parses original
+Git blobs and queries CPython’s source-file finder with their directory and path names.
+It never imports the project.
+Use an explicit import root and a SHA-256 pin of the complete comparison inventory.
+Compare runtime target decisions independently from the recorded graph stub candidates.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_source_resolution.py
+```
+
+The native corpus workflow replays the configured FDU, Metabrowser and Pydantic package
+inventories. Its receipt includes each module query, exact target outcome and stub
+candidate separately.
+These tests qualify module lookup in one registered source root.
+Imported member resolution, several source roots and compiled module precedence have
+separate acceptance.
+
 ### JavaScript and TypeScript
 
 Set `OXC_PACKAGE_DIR` to an existing `oxc-parser` 0.95.0 package directory, and use the
