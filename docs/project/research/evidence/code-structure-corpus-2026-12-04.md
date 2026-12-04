@@ -182,6 +182,22 @@ The diagnostic producer only exercises file ownership, declaration containment a
 source ranges. It does not supply production capture tokens, imports, calls or other
 edges.
 
+## Rust Function Records
+
+The same pinned rust-analyzer and rustfmt runs supplied complete native records for
+5,195 function items across the original 149 files.
+Each record includes declaration, identifier and parameter-list byte ranges, and a body
+or semicolon range. The lexical owner is the nearest source file, module, impl, trait or
+enclosing function syntax node.
+The Rust corpus includes 5,098 bodies and 97 semicolon declarations.
+The syntax owners distinguish 2,210 methods from 2,985 other functions, including 31
+nested functions whose closest owner is another function.
+The historical FDU name receipt agrees on all 5,195 original name records.
+
+The native receipt establishes the denominator for a subsequent scanner replay.
+Full-item, ownership and relationship parity each need their own comparison.
+[Replay procedure](../../guides/scanner-qa-runbook.md#rust-function-names-and-records)
+
 ## Native JavaScript and TypeScript Import Occurrences
 
 Oxc accepted every file in the two pinned snapshots.
@@ -231,6 +247,34 @@ body stop in the other 440. No import occurrence was missing or extra.
 The comparison covers source names and spans.
 Modifier flags, resolved targets and module bodies have separate projections.
 [Hosted Lean comparison](https://github.com/jlevy/fdu/actions/runs/47302824521)
+
+### Python Callable Follow-up
+
+Draft head 36a22da5, tested in stack merge b4fd828f, added supported Callable annotation
+argument lists and checked compiler-rejected parameter bindings.
+The same original manifests produced 5,335 exact declarations out of 9,646. All
+schedules and empty-sink metrics agreed.
+The emitted facts matched their native identities, spans and parents.
+There were 154 partial files and 4,311 missing records.
+
+| Python Corpus | Exact Files | Exact Declarations | Missing |
+| --- | ---: | ---: | ---: |
+| FDU | 127 / 181 | 1,800 / 3,901 | 2,101 |
+| Metabrowser | 169 / 269 | 3,535 / 5,745 | 2,210 |
+| Both | 296 / 450 | 5,335 / 9,646 | 4,311 |
+
+Of the remaining first stops, 55 are string or bytes defaults, 38 are numeric defaults,
+20 are Python 3.12 type-parameter lists, 18 are tuples and 15 are quoted annotation or
+class-base arguments.
+Seven have other unsupported forms.
+One file hit the 128-declaration observer limit.
+Ten files contain over 128 native records.
+Keep capacity controls separate from full-source qualification.
+[Hosted CPython follow-up](https://github.com/jlevy/fdu/actions/runs/47305149036)
+
+The same draft retained all 2,782 exact Lean header records and added a native fixture
+for adjacent qualified keyword names.
+[Hosted Lean follow-up](https://github.com/jlevy/fdu/actions/runs/47305149043)
 
 ## Source and Tool Pins
 

@@ -125,7 +125,7 @@ and agreement across read schedules.
 It also pins both inventory digests.
 Incomplete coverage still needs the strict test in step 4.
 
-### Rust Function Names
+### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
 fixture projection checks native function names and the smaller set of complete function
@@ -160,6 +160,23 @@ The whole-source baseline measures names and name spans on unexpanded Rust synta
 Include methods, nested items, and conditionally compiled items.
 Keep macro token-tree contents and expansions outside that denominator.
 Body and parameter ranges are a separate projection.
+Build the native denominator for complete function items with the same explicit frontend
+pins. Use the saved name receipt to check that the fuller projection preserves every
+previous name and input byte range.
+
+```shell
+python3 -I -B explorations/code-structure/test_rust_function_records.py \
+  --self-test --repo "$fdu_repo" \
+  --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
+  --eza-repo "$EZA_REPO" --name-receipt "$evidence/rust-corpus.json" \
+  --output "$evidence/rust-function-records.json"
+```
+
+The receipt includes complete item, name, and parameter ranges, plus either a body or a
+semicolon range. Its lexical owner is the nearest source file, module, impl, trait, or
+enclosing function syntax node.
+The comparison to the previous FDU receipt covers names.
+Use the remaining facts to qualify the next scanner projection.
 
 ### JavaScript and TypeScript
 
