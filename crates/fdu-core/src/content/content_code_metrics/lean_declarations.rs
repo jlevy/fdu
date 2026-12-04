@@ -1,4 +1,4 @@
-//! Test-only Lean declarations from a deliberately small command grammar.
+//! Test-only Lean declarations and module headers from deliberately small grammars.
 //!
 //! The classifier owns comments, strings and escaped identifiers. Commands must begin
 //! at column zero and fit one physical line. Unsupported syntax stops the observer;
@@ -37,7 +37,13 @@ pub(super) enum Stop {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     Declaration { kind: Kind, name: Range<usize> },
+    Import { name: Range<usize>, command: Range<usize> },
     Stopped { offset: usize, reason: Stop },
+}
+
+pub(super) enum HeaderBoundary {
+    DocComment,
+    UnfinishedComment,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +90,46 @@ enum PendingLiteral {
     Declaration(Event),
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum HeaderPhase {
+    #[default]
+    Module,
+    Prelude,
+    Imports,
+}
+
+#[derive(Default)]
+struct Header {
+    phase: HeaderPhase,
+    has_module: bool,
+}
+
+impl Header {
+    fn parse(&mut self, tokens: &[Token]) -> Result<Option<Event>, Stop> {
+        let mut cursor = Cursor { tokens, index: 0 };
+        if self.phase == HeaderPhase::Module && tokens.len() == 1 && cursor.word(b"module") {
+            self.phase = HeaderPhase::Prelude;
+            self.has_module = true;
+            return Ok(None);
+        }
+        if self.phase != HeaderPhase::Imports && tokens.len() == 1 && cursor.word(b"prelude") {
+            self.phase = HeaderPhase::Imports;
+            return Ok(None);
+        }
+        let public = cursor.word(b"public");
+        if (public && !self.has_module) || !cursor.word(b"import") || cursor.word(b"all") {
+            return Err(Stop::UnsupportedCommand);
+        }
+        let name = cursor.qualified_name().ok_or(Stop::UnsupportedCommand)?;
+        if cursor.index != tokens.len() {
+            return Err(Stop::UnsupportedCommand);
+        }
+        self.phase = HeaderPhase::Imports;
+        let command = tokens[0].start..name.end;
+        Ok(Some(Event::Import { name, command }))
+    }
+}
+
 /// All retained state is fixed-size. The caller owns any accumulated output.
 pub(super) struct DeclarationSink<F> {
     output: F,
@@ -97,6 +143,7 @@ pub(super) struct DeclarationSink<F> {
     previous_cr: bool,
     literal: bool,
     pending_literal: PendingLiteral,
+    header: Option<Header>,
     lost: bool,
 }
 
@@ -114,8 +161,15 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
             previous_cr: false,
             literal: false,
             pending_literal: PendingLiteral::None,
+            header: None,
             lost: false,
         }
+    }
+
+    /// A header-only proof for LF input with ASCII qualified module names. Exact
+    /// supported commands fit one line. A body or unsupported directive stops replay.
+    pub(super) fn with_header(output: F) -> Self {
+        Self { header: Some(Header::default()), ..Self::new(output) }
     }
 
     pub(super) fn finish(&mut self) -> bool {
@@ -201,6 +255,17 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
             self.stop(self.tokens[0].start, Stop::UnsupportedCommand);
             return;
         }
+        if let Some(header) = &mut self.header {
+            let start = self.tokens[0].start;
+            let result = header.parse(&self.tokens[..self.count]);
+            self.count = 0;
+            match result {
+                Ok(Some(event)) => (self.output)(event),
+                Ok(None) => {}
+                Err(reason) => self.stop(start, reason),
+            }
+            return;
+        }
         let Some(command) = parse_command(&self.tokens[..self.count]) else {
             self.stop(self.tokens[0].start, Stop::UnsupportedCommand);
             return;
@@ -257,6 +322,21 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
         if context != LexicalContext::LineEnding {
             self.previous_cr = false;
         }
+        if self.header.is_some() {
+            // Raw CR is invalid with the native oracle's normalization disabled.
+            // Header commands with inline comments or literals are outside this replay.
+            let rejected = match context {
+                LexicalContext::LineEnding => bytes.iter().position(|&byte| byte != b'\n'),
+                LexicalContext::Whitespace => bytes.iter().position(|&byte| byte != b' '),
+                LexicalContext::Comment if self.count != 0 || self.word.is_some() => Some(0),
+                LexicalContext::String | LexicalContext::Bom => Some(0),
+                _ => None,
+            };
+            if let Some(at) = rejected {
+                self.stop(start + at, Stop::UnsupportedCommand);
+                return;
+            }
+        }
         match context {
             LexicalContext::Code | LexicalContext::Whitespace | LexicalContext::Comment => {
                 if context == LexicalContext::Whitespace
@@ -311,6 +391,16 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
     fn context_lost(&mut self) {
         self.stop(self.offset, Stop::ContextLost);
     }
+
+    fn lean_header_boundary(&mut self, boundary: HeaderBoundary) {
+        if self.header.is_some() {
+            let reason = match boundary {
+                HeaderBoundary::DocComment => Stop::UnsupportedCommand,
+                HeaderBoundary::UnfinishedComment => Stop::Unfinished,
+            };
+            self.stop(self.offset, reason);
+        }
+    }
 }
 
 struct Cursor<'a> {
@@ -352,6 +442,20 @@ impl Cursor<'_> {
         }
         self.index += 1;
         Some(token)
+    }
+
+    fn qualified_name(&mut self) -> Option<Range<usize>> {
+        let first = self.name()?;
+        let mut end = first.end;
+        while self.symbol(b'.') {
+            let dot = self.tokens[self.index - 1];
+            let part = self.name()?;
+            if dot.start != end || dot.end != part.start {
+                return None;
+            }
+            end = part.end;
+        }
+        Some(first.start..end)
     }
 
     fn simple_type(&mut self) -> Option<()> {
@@ -458,3 +562,5 @@ fn reserved(word: &[u8]) -> bool {
 
 #[cfg(test)]
 mod lean_declaration_replay;
+#[cfg(test)]
+mod lean_header_replay;

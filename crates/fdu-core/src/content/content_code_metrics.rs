@@ -52,6 +52,9 @@ trait ClassifierSink {
     /// decisions and metric semantics are unchanged by the announcement.
     fn javascript_dialect(&mut self, _dialect: Option<javascript::Dialect>) {}
 
+    #[cfg(test)]
+    fn lean_header_boundary(&mut self, _boundary: lean_declarations::HeaderBoundary) {}
+
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
     /// Zero width marks a line or input boundary or a point where context becomes
@@ -501,6 +504,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
             && matches!(self.state, State::Quoted { .. } | State::TripleQuoted { .. })
         {
             self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
+        }
+        #[cfg(test)]
+        if S::ENABLED
+            && self.syntax.language == Language::Lean
+            && matches!(self.state, State::BlockComment { .. })
+        {
+            self.sink.lean_header_boundary(lean_declarations::HeaderBoundary::UnfinishedComment);
         }
     }
 
@@ -1206,6 +1216,15 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                         // stepping over a line end would lose a line.
                         if LEAN && short(index, block.open.len() + 1) {
                             break;
+                        }
+                        #[cfg(test)]
+                        if S::ENABLED
+                            && LEAN
+                            && matches!(rest.get(block.open.len()), Some(b'-' | b'!'))
+                        {
+                            sink.lean_header_boundary(
+                                lean_declarations::HeaderBoundary::DocComment,
+                            );
                         }
                         let skipped =
                             LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!' | b'/'));

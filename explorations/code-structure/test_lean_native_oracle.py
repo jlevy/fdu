@@ -142,6 +142,15 @@ def compare_names(actual: list, expected: list) -> None:
     require(actual == expected, f"Native name or command spans changed: {actual}")
 
 
+def verify_import_spans(actual: list) -> None:
+    rows = []
+    for kind, name, (start, end), (command_start, command_end) in actual:
+        require(kind == "import", f"Unexpected header projection: {kind}")
+        rows.append(f"{name}\t{start}\t{end}\t{command_start}\t{command_end}")
+    expected = FIXTURE.with_name("import-spans.tsv").read_text(encoding="utf-8")
+    require(rows == expected.splitlines(), "Lean consumer native import spans changed")
+
+
 def verify_release_sources(lean: Path, cases: list) -> None:
     result = invoke(lean, "--print-prefix")
     require(result.returncode == 0 and not result.stderr, "Cannot query Lean release prefix")
@@ -187,6 +196,9 @@ def main() -> None:
     sources = [source_for(case) for case in fixture["cases"]]
     require(len(sources) == 3, "Expected both Lean fixtures and the Mathlib header")
     if args.check_fixtures:
+        verify_import_spans(
+            next(case["names"] for case in fixture["cases"] if case["mode"] == "header")
+        )
         print("3 source identities and 12 handwritten name spans checked; native Lean was NOT run")
         return
     lean = args.lean.resolve(strict=True)
@@ -219,6 +231,8 @@ def main() -> None:
         result = native(lean, case["mode"], case["file"], source)
         actual = projection(result, source)
         compare_names(actual, case["names"])
+        if case["mode"] == "header":
+            verify_import_spans(actual)
         for kind, name, (start, end), _ in actual:
             if kind == "notation":
                 break
@@ -253,6 +267,16 @@ def main() -> None:
         lean, "--run", str(ADAPTER), "header", "body.lean", source=b"module\n\ndef body := 1\n"
     )
     require(suffix.returncode != 0, "Header mode accepted a body")
+    for invalid in (
+        b"public import Demo.Core\n",
+        b"import Demo.Core\r\n",
+        b"import Demo.Core\r",
+        b"import\tDemo.Core\n",
+        b"/-! doc comment -/\nimport Demo.Core\n",
+        b"import Demo.Core\n/- unterminated\n",
+    ):
+        malformed = invoke(lean, "--run", str(ADAPTER), "header", "invalid.lean", source=invalid)
+        require(malformed.returncode != 0, f"Malformed Lean header was accepted: {invalid!r}")
     release_cases = fixture["release_cases"]
     require(len(release_cases) == 2, "Expected two full Lean release sources")
     verify_release_sources(lean, release_cases)
