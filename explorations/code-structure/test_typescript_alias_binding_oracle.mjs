@@ -137,6 +137,31 @@ test("symbol observations retain mixed type/value declarations and do not assert
     [["TypeAliasDeclaration", source.indexOf("Duplicate")]]);
 });
 
+test("mixed import and local namespace symbols keep later qualified segments out of scope", () => {
+  // These declarations conflict semantically but pass syntax admission. A local
+  // declaration returned by the checker must not erase the source import boundary.
+  for (const imported of [
+    'import * as N from "absent";',
+    'import { N } from "absent";',
+    'import N = require("absent");',
+  ]) {
+    const source = `${imported}
+namespace N { export interface X {} export namespace Nested { export interface Y {} } }
+type Ref = N.X | N.Nested.Y;`;
+    const report = projectAliasBindings(ts, "mixed-import.ts", Buffer.from(source));
+    assert.equal(report.status, "observed");
+    assert.deepEqual(report.references.map(({ name, bindings }) => [
+      name.text, bindings.map(({ outcome, reason }) => reason ?? outcome),
+    ]), [
+      ["N.X", ["mixed_source_bindings", "qualified_import_target_out_of_scope"]],
+      ["N.Nested.Y", ["mixed_source_bindings", "qualified_import_target_out_of_scope", "qualified_import_target_out_of_scope"]],
+    ], imported);
+    for (const { bindings } of report.references) {
+      assert.ok(bindings.every((binding) => !Object.hasOwn(binding, "containsImport")));
+    }
+  }
+});
+
 test("merged declarations, escaped names and alias type-parameter ownership retain original byte anchors", () => {
   const source = String.raw`// 🦀
 interface \u0054arget { a: number }

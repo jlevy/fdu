@@ -125,17 +125,20 @@ export function projectAliasBindings(ts, filename, raw) {
         ...(aliasParameter ? { aliasOwner: span(declaration.parent.name).start } : {}),
       });
     }
-    if (kinds.size !== 1) return unavailable("mixed_source_bindings");
+    const containsImport = kinds.has("source_import_binding");
+    if (kinds.size !== 1) return { ...unavailable("mixed_source_bindings"), containsImport };
     records.sort((left, right) => left.start - right.start || left.end - right.end);
-    return { outcome: [...kinds][0], declarations: records };
+    return { outcome: [...kinds][0], declarations: records, containsImport };
   };
   const observations = written.references.map((reference) => {
     const node = byStart.get(reference.start);
     assert.ok(node, `${filename}: no TypeReference at qualified original anchor ${reference.start}`);
     let crossedImport = false;
     const bindings = nameParts(ts, node.typeName).map((part) => {
-      const binding = crossedImport ? unavailable("qualified_import_target_out_of_scope") : bindingAt(part);
-      crossedImport ||= binding.outcome === "source_import_binding";
+      const { containsImport = false, ...binding } = crossedImport
+        ? unavailable("qualified_import_target_out_of_scope") : bindingAt(part);
+      // An unavailable mixed symbol can still cross a source import boundary.
+      crossedImport ||= containsImport;
       return { ...span(part), ...binding };
     });
     return { reference, bindings };
