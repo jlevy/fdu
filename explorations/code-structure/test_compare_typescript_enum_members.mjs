@@ -100,6 +100,7 @@ test("ambient resource declarations refuse before publishing enum members", () =
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],
+    ["ordinary.ts", "abstract declare class {}"],
     ["ordinary.ts", "export default @dec declare class C {}"],
     ["ordinary.ts", "declare @dec class C {}"],
     ["ordinary.ts", 'module "external" {}'],
@@ -116,6 +117,7 @@ test("inherited native declaration grammar refuses before publishing enum member
   }
   assert.equal(check("enum E { A } @dec declare abstract class C {} declare /*\n*/ @dec class D {}").length, 1);
   assert.equal(check('enum E { A } declare module "external" {}', "ordinary.ts").length, 1);
+  assert.equal(check("enum E { A } declare abstract class {}").length, 1);
   assert.equal(check("enum E { A } module Normal {} async function f() { await using x = y; }", "ordinary.cts").length, 1);
 });
 

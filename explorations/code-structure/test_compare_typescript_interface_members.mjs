@@ -218,6 +218,7 @@ test("native class modifier order and decorator statement boundaries refuse ever
   const member = "interface I { good: Unknown }";
   for (const declaration of [
     "abstract declare class C {}", "@dec abstract declare class C {}",
+    "abstract declare class {}", "@dec abstract /* order */ declare class {}",
     "export @dec abstract /* order */ declare class C {}",
     "export default @dec declare class C {}", "export default @dec declare abstract class C {}",
     "declare @dec class C {}", "declare /* same line */ @dec class C {}",
@@ -233,6 +234,8 @@ test("native class modifier order and decorator statement boundaries refuse ever
   }
   for (const declaration of [
     "declare abstract class C {}", "@dec declare abstract class C {}",
+    "declare abstract class {}", "@dec declare /* class name is optional */ abstract class {}",
+    "declare abstract class<T> {}", "declare abstract class extends Base {}",
     "@dec('abstract declare') declare /* abstract declare */ abstract class C {}",
     "export @dec declare abstract class C {}", "export default @dec abstract class C {}",
     "@dec export default abstract class C {}", "declare; @dec class C {}",
@@ -241,6 +244,7 @@ test("native class modifier order and decorator statement boundaries refuse ever
   ]) {
     const source = `${member} ${declaration}`;
     assert.equal(check(source, "ordinary.ts").length, 1);
+    checkNativeSyntax("ordinary.ts", source, "accepted");
   }
 });
 

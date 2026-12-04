@@ -211,7 +211,8 @@ function oxcNativeGrammar(node, source, comments, ambient, awaitAllowed) {
     // ESTree keeps the modifier flags but drops their order. Read only the
     // parsed header after all decorators, excluding frontend-owned comments.
     const start = node.decorators.at(-1)?.end ?? node.start;
-    const end = node.id.start;
+    // Declaration syntax can omit its name, including on an ambient class.
+    const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ?? node.body.start;
     let header = "", cursor = start;
     for (const comment of comments) {
       if (comment.end <= start) continue;
