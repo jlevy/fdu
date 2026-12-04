@@ -5,7 +5,7 @@ title: Qualify shared JavaScript template context and root lexical goals
 kind: task
 status: in_progress
 priority: 2
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -15,7 +15,13 @@ parent_id: is-01m8s31xnyv4k0d8tybz9ytyk4
 hold: null
 hold_until: null
 created_at: 2026-12-04T01:08:26.020Z
-updated_at: 2026-12-04T01:09:07.081Z
+updated_at: 2026-12-04T01:09:10.660Z
 started_at: 2026-12-04T01:09:07.080Z
 ---
 A local shared-classifier candidate handles bounded nested templates and confirmed replacement comment/string/regex context. The Rust harness passed 70 tests, including 13 and 32 native facts from pinned Oxc fixture projections. The four-line witness changes from four code lines to three code and one comment. Retain the candidate outside the published stack until it handles or fences root JSX and slash lexical goals, passes corpus/count/timing checks, and records the analyzer identity decision. Oxc reports zero templates for raw backticks in root JSX text and a regex after a block, while the existing root classifier can misidentify them.
+
+## Notes
+
+Local branch codex/javascript-shared-template-candidate at 27508563a902263b72b5f7ead1536fe99be22bdc. The shared Rust harness passed 70 tests and workspace Clippy flags. Two source witnesses replay 13 and 32 Oxc facts over fragmented input. The replaced comment-only line changes the fixture counts from four code, zero comments to three code, one comment. The candidate is not in stack #240.
+
+Oxc reports zero templates in a root JSX element whose text contains backticks and in a backtick-containing regex just after a block. The current root lexical goals can still supply false quote starts for these cases. Subsequent work needs explicit JSX/slash fences or complete lexical handling, selected real-corpus comparisons, ordinary-path timing, and an analyzer identity review before a count change is eligible to merge.
