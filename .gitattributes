@@ -18,3 +18,4 @@ explorations/code-structure/fixtures/expectations/python*.py text eol=lf
 crates/fdu-core/tests/fixtures/javascript-template-rejected.* text eol=lf
 crates/fdu-core/tests/fixtures/javascript-template-root-* text eol=lf
 crates/fdu-core/tests/fixtures/rust-scanner-functions.* text eol=lf
+crates/fdu-core/tests/fixtures/rust-function-envelopes.* text eol=lf

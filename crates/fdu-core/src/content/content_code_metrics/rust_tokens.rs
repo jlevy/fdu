@@ -18,6 +18,7 @@ pub(super) enum Stop {
     NonAsciiCode,
     NameLimit,
     GroupLimit,
+    ItemLimit,
     UnsupportedSyntax,
     ContextLost,
     Unfinished,
@@ -363,3 +364,6 @@ fn is_keyword(word: &[u8]) -> bool {
 
 #[cfg(test)]
 mod function_replay;
+
+#[cfg(test)]
+mod function_envelope;
