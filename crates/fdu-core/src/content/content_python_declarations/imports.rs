@@ -26,11 +26,11 @@ pub(crate) enum ImportBaseBinding {
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct PythonImportBase {
-    class_start: u32,
-    base_ordinal: u32,
+    pub class_start: u32,
+    pub base_ordinal: u32,
     span: (u32, u32),
     #[serde(flatten)]
-    binding: ImportBaseBinding,
+    pub binding: ImportBaseBinding,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -65,7 +65,7 @@ impl PythonImportFacts {
             if row.kind != PythonDeclarationKind::Class
                 || row.owner.is_some()
                 || !class_starts.insert(*start)
-                || !name_component(name)
+                || !python_name_component(name)
                 || !written.is_some_and(|written| agrees_with_ascii_spelling(written, name))
             {
                 return Err(PythonRefusal::InvalidImportFacts);
@@ -126,18 +126,18 @@ impl PythonImportBase {
                     && end <= self.class_start
                     && source.get(start as usize..end as usize).is_some()
                     && written_base.is_some_and(|name| agrees_with_ascii_spelling(name, binding))
-                    && name_component(binding)
-                    && name_component(member)
+                    && python_name_component(binding)
+                    && python_name_component(member)
                     && module
                         .as_deref()
-                        .map_or(*level != 0, |module| module.split('.').all(name_component))
+                        .map_or(*level != 0, |module| module.split('.').all(python_name_component))
             }
             _ => false,
         }
     }
 }
 
-fn name_component(name: &str) -> bool {
+pub(crate) fn python_name_component(name: &str) -> bool {
     // The native parser and independent oracle own Python's Unicode identifier
     // rules. Admission here rejects empty or path-like components structurally.
     let mut chars = name.chars();

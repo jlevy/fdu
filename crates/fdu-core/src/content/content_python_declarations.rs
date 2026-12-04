@@ -14,7 +14,9 @@ use crate::{EntryId, Fingerprint};
 #[cfg(test)]
 mod imports;
 #[cfg(test)]
-pub(crate) use imports::{PythonImportBase, PythonImportFacts};
+pub(crate) use imports::{
+    ImportBaseBinding, PythonImportBase, PythonImportFacts, python_name_component,
+};
 
 /// Identifies a fixed Python projection. Declaration capture records class, def,
 /// and async def facts. The test graph producer also records class bases and

@@ -33,7 +33,7 @@ fn selected_extensions() -> io::Result<&'static [&'static str]> {
     }
 }
 
-fn source_name(path: &Path) -> io::Result<String> {
+pub(super) fn source_name(path: &Path) -> io::Result<String> {
     // Components retain their original spelling. In particular, a backslash inside a
     // POSIX path component must never become a separator in the corpus inventory.
     path.iter()
