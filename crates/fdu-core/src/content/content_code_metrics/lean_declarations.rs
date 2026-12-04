@@ -75,6 +75,12 @@ impl Token {
             && (self.bytes[0].is_ascii_alphabetic() || self.bytes[0] == b'_')
             && !reserved(&self.bytes[..self.len])
     }
+
+    fn decimal(self) -> bool {
+        self.atom == Atom::Word
+            && self.len != 0
+            && self.bytes[..self.len].iter().all(u8::is_ascii_digit)
+    }
 }
 
 enum Command {
@@ -99,13 +105,35 @@ enum HeaderPhase {
 }
 
 #[derive(Default)]
+enum ModuleTail {
+    #[default]
+    HeaderOnly,
+    AwaitingImport,
+    InitImported,
+    OtherImports,
+    PendingDefinition(Event),
+}
+
+#[derive(Default)]
 struct Header {
     phase: HeaderPhase,
     has_module: bool,
+    tail: ModuleTail,
 }
 
 impl Header {
     fn parse(&mut self, tokens: &[Token]) -> Result<Option<Event>, Stop> {
+        if matches!(self.tail, ModuleTail::PendingDefinition(_)) {
+            return Err(Stop::UnsupportedCommand);
+        }
+        if self.has_module
+            && matches!(self.tail, ModuleTail::InitImported)
+            && let Some(declaration) = module_definition(tokens)
+        {
+            // A following line could continue the term, so commit only at EOF.
+            self.tail = ModuleTail::PendingDefinition(declaration);
+            return Ok(None);
+        }
         let mut cursor = Cursor { tokens, index: 0 };
         if self.phase == HeaderPhase::Module && tokens.len() == 1 && cursor.word(b"module") {
             self.phase = HeaderPhase::Prelude;
@@ -120,10 +148,16 @@ impl Header {
         if (public && !self.has_module) || !cursor.word(b"import") || cursor.word(b"all") {
             return Err(Stop::UnsupportedCommand);
         }
+        let is_init = matches!(&tokens[cursor.index..], [token] if token.word(b"Init"));
         let name = cursor.qualified_name().ok_or(Stop::UnsupportedCommand)?;
         if cursor.index != tokens.len() {
             return Err(Stop::UnsupportedCommand);
         }
+        self.tail = match (&self.tail, is_init) {
+            (ModuleTail::HeaderOnly, _) => ModuleTail::HeaderOnly,
+            (ModuleTail::AwaitingImport, true) => ModuleTail::InitImported,
+            _ => ModuleTail::OtherImports,
+        };
         self.phase = HeaderPhase::Imports;
         let command = tokens[0].start..name.end;
         Ok(Some(Event::Import { name, command }))
@@ -172,12 +206,27 @@ impl<F: FnMut(Event)> DeclarationSink<F> {
         Self { header: Some(Header::default()), ..Self::new(output) }
     }
 
+    /// A single public definition after a module header with exactly one `Init`
+    /// import. Other imports can introduce grammar the fixed native oracle lacks.
+    pub(super) fn with_init_module(output: F) -> Self {
+        Self {
+            header: Some(Header { tail: ModuleTail::AwaitingImport, ..Header::default() }),
+            ..Self::new(output)
+        }
+    }
+
     pub(super) fn finish(&mut self) -> bool {
         if !self.lost {
             self.finish_line(self.offset);
             if !matches!(self.pending_literal, PendingLiteral::None) || self.depth != 0 {
                 self.stop(self.offset, Stop::Unfinished);
             }
+        }
+        if !self.lost
+            && let Some(header) = &mut self.header
+            && let ModuleTail::PendingDefinition(event) = std::mem::take(&mut header.tail)
+        {
+            (self.output)(event);
         }
         !self.lost
     }
@@ -324,7 +373,7 @@ impl<F: FnMut(Event)> ClassifierSink for DeclarationSink<F> {
         }
         if self.header.is_some() {
             // Raw CR is invalid with the native oracle's normalization disabled.
-            // Header commands with inline comments or literals are outside this replay.
+            // Module commands with inline comments or literals are outside this replay.
             let rejected = match context {
                 LexicalContext::LineEnding => bytes.iter().position(|&byte| byte != b'\n'),
                 LexicalContext::Whitespace => bytes.iter().position(|&byte| byte != b' '),
@@ -472,9 +521,7 @@ impl Cursor<'_> {
         if token.atom == Atom::Literal
             || token.word(b"rfl")
             || binders.iter().any(|binder| token.word(&binder.bytes[..binder.len]))
-            || (token.atom == Atom::Word
-                && token.len != 0
-                && token.bytes[..token.len].iter().all(u8::is_ascii_digit))
+            || token.decimal()
         {
             self.index += 1;
             Some(())
@@ -513,6 +560,22 @@ impl Cursor<'_> {
         }
         Some(())
     }
+}
+
+fn module_definition(tokens: &[Token]) -> Option<Event> {
+    let mut cursor = Cursor { tokens, index: 0 };
+    if !(cursor.word(b"public") && cursor.word(b"def")) {
+        return None;
+    }
+    let name = cursor.name()?;
+    if !(cursor.symbol(b':') && cursor.word(b"Nat")) {
+        return None;
+    }
+    cursor.operator(b':', b'=')?;
+    let [number] = &tokens[cursor.index..] else { return None };
+    number
+        .decimal()
+        .then_some(Event::Declaration { kind: Kind::Definition, name: name.start..name.end })
 }
 
 fn parse_command(tokens: &[Token]) -> Option<Command> {
