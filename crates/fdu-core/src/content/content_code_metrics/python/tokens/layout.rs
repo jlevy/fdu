@@ -127,9 +127,11 @@ impl Layout {
         }
         if context == Context::Replacement {
             self.awaiting_joined_line = false;
-            return Ok(());
+        } else {
+            self.begin(offset, output)?;
         }
-        self.begin(offset, output)?;
+        // Field braces and expression delimiters share the same global depth
+        // as the brackets surrounding a formatted string.
         if let Kind::Operator(operator) = kind {
             match operator.as_bytes() {
                 b"(" | b"[" | b"{" if self.groups.len() == GROUPING_LEVELS => return Err(offset),

@@ -360,3 +360,25 @@ fn scanner_layout_preserves_verified_module_boundaries_after_grammar_errors() {
         }
     }
 }
+
+#[test]
+fn scanner_layout_applies_native_grouping_limit_across_formatted_fields() {
+    for (outer, literal, fits) in [
+        (198, "f\"{(x)}\"", true),
+        (199, "f\"{(x)}\"", false),
+        (199, "f\"{x}\"", true),
+        (200, "f\"{x}\"", false),
+        (198, "f\"{f'{x}'}\"", true),
+        (199, "f\"{f'{x}'}\"", false),
+    ] {
+        let source = format!("{}{literal}{}\n", "(".repeat(outer), ")".repeat(outer));
+        for split in 0..=source.len() {
+            let actual = replay(source.as_bytes(), split, 3, true);
+            assert_eq!(
+                actual.last().expect("terminal event").label,
+                if fits { "ENDMARKER" } else { "context_lost" },
+                "outer {outer}, literal {literal}, split {split}"
+            );
+        }
+    }
+}
