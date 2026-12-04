@@ -118,6 +118,7 @@ test("inherited native declaration grammar refuses before publishing enum member
   assert.equal(check("enum E { A } @dec declare abstract class C {} declare /*\n*/ @dec class D {}").length, 1);
   assert.equal(check('enum E { A } declare module "external" {}', "ordinary.ts").length, 1);
   assert.equal(check("enum E { A } declare abstract class {}").length, 1);
+  assert.equal(check('enum E { A } declare abstract class implements Base<"abstract declare"> {}').length, 1);
   assert.equal(check("enum E { A } module Normal {} async function f() { await using x = y; }", "ordinary.cts").length, 1);
 });
 
