@@ -803,9 +803,17 @@ TypeScript and Oxc then independently compare writes rooted at the authored
 A direct simple assignment such as `module.exports = Handler` or `exports.run = run`
 links the written right-hand identifier when the wrapper scope gives it one authored
 top-level function, class, or variable declaration.
-Duplicate declarations keep their own outcome because there is no single name range to
-link. A property write on a function or variable preserves its lexical declaration
-anchor.
+Competing direct declarations and wrapper-scoped `var` declarations in nested statements
+yield `multiple_declarations` because there is no unique name range.
+A property write on a function or variable preserves its lexical declaration anchor.
+
+An ordinary function declaration in a sloppy block, labelled statement, or conditional
+can also introduce an outer binding through Annex B. The replay retains written
+assignments and marks same-name receivers or values `annex_b_binding_unqualified`. This
+boundary includes potential lexical barriers whose full Annex B behavior the replay does
+not model. Strict-mode blocks and declarations inside other functions or classes leave
+the wrapper’s anchors eligible.
+[ECMAScript Annex B block functions](https://tc39.es/ecma262/multipage/additional-ecmascript-features-for-web-browsers.html#sec-block-level-function-declarations-web-legacy-compatibility-semantics)
 
 An object literal on the right preserves its first-level property, shorthand, method,
 accessor, spread, and prototype-setter occurrences.
@@ -813,7 +821,9 @@ Identifier values may point to a local declaration.
 Dynamic keys keep their written range, and repeated keys keep their separate
 occurrences. The comparison records embedded assignments, compound writes, optional
 receivers, and direct occurrences of wrapper rebinding separately.
-The receipt describes authored syntax and lexical anchors.
+The assignment span retains the written envelope.
+The left range begins at the target inside any enclosing parentheses and preserves its
+interior trivia. The receipt describes authored syntax and lexical anchors.
 The runtime identity of the receiver and the module’s final exports require separate
 analysis. Node initializes `exports` from `module.exports`, and later assignments can
 change either reference independently.
@@ -825,8 +835,12 @@ The 342 object literals expose 799 authored members.
 The direct assignments supply 20 unique lexical anchors, and their object members supply
 another 155. The originals contain no wrapper declarations or out-of-scope assignment
 forms in this census.
-The held-out cases cover those forms, shadowing, duplicate declarations, and malformed
+Held-out cases cover those forms, shadowing, duplicate declarations, and malformed
 inputs.
+Node and Oxc accept Annex B HTML comment tokens in the controls, while TypeScript
+refuses them.
+Those inputs produce a visible disagreement and fail a whole-corpus gate if
+present in its inventory.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \

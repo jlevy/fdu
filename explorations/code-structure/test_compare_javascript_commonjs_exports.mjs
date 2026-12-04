@@ -163,20 +163,28 @@ if (gate) { var repeat; var branchOnly; }
 var unique = 1;
 function shadow() { var unique; }
 { let unique = 2; }
+function branchDuplicate() {}
+if (gate) { var branchDuplicate; }
 const expando = () => {};
 expando.metadata = 1;
 const [destructured] = values;
 exports.repeated = repeat;
 exports.unique = unique;
+exports.branchDuplicate = branchDuplicate;
 exports.expando = expando;
 exports.missing = unknown;
 exports.branch = branchOnly;
 exports.pattern = destructured;
 `;
   assert.deepEqual(project(source).assignments.map(({ outcome }) => [outcome.status, outcome.declaration?.name ?? null]), [
-    ["multiple_declarations", null], ["linked", "unique"], ["linked", "expando"],
+    ["multiple_declarations", null], ["linked", "unique"], ["multiple_declarations", null], ["linked", "expando"],
     ["unavailable_declaration", null], ["outside_direct_declaration", null], ["linked", "destructured"],
   ]);
+  for (const repeated of ["function X() {} var X;", "var X; function X() {}", "function X() {} if (flag) { var X; }"]) {
+    const source = `${repeated} module.exports = X;`;
+    assert.deepEqual(project(source).assignments[0].outcome, { status: "multiple_declarations", name: "X",
+      span: locate(source, "X", "module.exports = X") }, repeated);
+  }
   for (const text of ['"use strict"; const exports = {}; module.exports = exports;', 'export const x = 1;', 'module.exports = ;']) {
     const refused = compareCommonJsExportSource(ts, oxc, "bad.js", Buffer.from(text));
     assert.equal(refused.status, "source_refused");
@@ -184,6 +192,77 @@ exports.pattern = destructured;
   }
   assert.equal(compareCommonJsExportSource(ts, oxc, "non.cjs", Buffer.from([0xff])).status, "source_refused");
   assert.equal(compareCommonJsExportSource(ts, oxc, "non.mjs", Buffer.from("module.exports = 1;")).status, "source_refused");
+});
+
+test("sloppy block-function candidates qualify only unaffected declarations", () => {
+  for (const spellings of [
+    "function 例() {} if (flag) { function 例() {} }",
+    "if (flag) { function 例() {} } function 例() {}",
+    "if (flag) { function 例() {} }",
+    "if (flag) function 例() {}",
+    "inside: function 例() {}",
+    "switch (flag) { case 1: function 例() {} }",
+    "let 例 = 1; { function 例() {} }",
+    "function 例() {} { let 例 = 1; { function 例() {} } }",
+  ]) {
+    const source = `// 🦊\n${spellings}\nconst independent = 1;\nmodule.exports = 例;\nexports.object = {例, independent};`;
+    const [replacement, object] = project(source).assignments;
+    assert.deepEqual(replacement.outcome, { status: "annex_b_binding_unqualified", name: "例",
+      span: locate(source, "例", "module.exports = 例") }, spellings);
+    const [qualified, independent] = object.outcome.members;
+    assert.deepEqual(qualified.value, { status: "annex_b_binding_unqualified", name: "例",
+      span: locate(source, "例", "{例, independent}") }, spellings);
+    assert.deepEqual(independent.value.declaration, { kind: "variable", name: "independent",
+      span: locate(source, "independent", "const independent") }, spellings);
+  }
+  const wrapper = "if (flag) { function exports() {} } const X = 1; exports.one = X; module.exports = exports;";
+  assert.deepEqual(project(wrapper).assignments.map(({ outcome }) => outcome.status),
+    ["annex_b_binding_unqualified", "annex_b_binding_unqualified"]);
+});
+
+test("strict directives and nested function boundaries preserve unique outer anchors", () => {
+  for (const [prefix, declarations] of [
+    ['"other"; "use strict"; ', "if (flag) { function 例() {} }"],
+    ["'use strict'\n", "if (flag) { function 例() {} }"],
+    ["", "function nested() { if (flag) { function 例() {} } }"],
+    ["", "var nested = () => { if (flag) { function 例() {} } };"],
+    ["", "const obj = { method() { if (flag) { function 例() {} } } };"],
+    ["", "class C { static { if (flag) { function 例() {} } } }"],
+    ["", "if (flag) { async function 例() {} }"],
+    ["", "if (flag) { function* 例() {} }"],
+  ]) {
+    const source = `${prefix}${declarations}\nconst 例 = 1; module.exports = 例;`;
+    const [{ outcome }] = project(source).assignments;
+    assert.deepEqual(outcome, { status: "linked", name: "例", span: locate(source, "例", "module.exports = 例"),
+      declaration: { kind: "variable", name: "例", span: locate(source, "例", "const 例") } }, source);
+  }
+  for (const prefix of [String.raw`'\x75se strict'; `, '("use strict"); ', 'void 0; "use strict"; ']) {
+    const source = `${prefix}if (flag) { function 例() {} } module.exports = 例;`;
+    assert.equal(project(source).assignments[0].outcome.status, "annex_b_binding_unqualified", source);
+  }
+});
+
+test("parenthesized targets keep original assignment and normalized left byte ranges", () => {
+  const source = "// 🦊\r\nconst 例 = 1;\r\n(( /* before */ module /* internal */ .exports /* after */ )) = (例);\r\n";
+  const [{ span, left, receiver, keys, right, outcome }] = project(source).assignments;
+  const lhs = "module /* internal */ .exports";
+  assert.deepEqual(span, locate(source, "(( /* before */ module /* internal */ .exports /* after */ )) = (例)"));
+  assert.deepEqual(left, locate(source, lhs));
+  assert.deepEqual(receiver, { name: "module", span: locate(source, "module", lhs) });
+  assert.deepEqual(keys, [{ name: "exports", span: locate(source, "exports", lhs) }]);
+  assert.deepEqual(right, locate(source, "(例)"));
+  assert.deepEqual(outcome, { status: "linked", name: "例", span: locate(source, "例", "(例)"),
+    declaration: { kind: "variable", name: "例", span: locate(source, "例", "const 例") } });
+});
+
+test("Node-admitted legacy HTML comments surface TypeScript grammar refusals", () => {
+  for (const source of ["<!-- comment\nconst X = 1; exports.x = X;", "const X = 1;\n--> comment\nexports.x = X;"]) {
+    const result = compareCommonJsExportSource(ts, oxc, "legacy.cjs", Buffer.from(source));
+    assert.equal(result.status, "disagreement", source);
+    assert.deepEqual(result.reference, { status: "oracle_refused", diagnostics: [1109] });
+    assert.equal(result.candidate.status, "projected");
+    assert.equal(result.assignments, undefined);
+  }
 });
 
 test("the CLI pins all original CommonJS inputs and records zero-assignment files", (t) => {

@@ -53,6 +53,7 @@ function writtenAssignment({ receiver, keys, direct, optional, operator, span, l
   if (operator !== "=") return { ...written, outcome: outcome("non_simple_assignment") };
   if (optional) return { ...written, outcome: outcome("optional_receiver") };
   if (form !== "module_replacement" && form !== "named_export_property") return { ...written, outcome: outcome(form) };
+  if (target === "annex_b_binding_unqualified") return { ...written, outcome: outcome(target) };
   if (target !== "wrapper_parameter") return { ...written, outcome: outcome("receiver_unavailable") };
   return { ...written, outcome: projectValue() };
 }
@@ -79,8 +80,29 @@ function tsNames(ts, binding, output) {
   else for (const child of binding.elements) if (ts.isBindingElement(child)) tsNames(ts, child.name, output);
 }
 
-function tsLexicalDeclaration(ts, node) {
-  return ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isClassDeclaration(node) || ts.isFunctionDeclaration(node);
+function tsNestedDeclarations(ts, tree, body) {
+  let strict = false;
+  for (const node of body.statements) {
+    if (!ts.isExpressionStatement(node) || !ts.isStringLiteral(node.expression)) break;
+    if (['"use strict"', "'use strict'"].includes(node.expression.getText(tree))) { strict = true; break; }
+  }
+  const annexB = new Set();
+  const nestedVars = new Map();
+  const pending = [...body.statements];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!strict && ts.isFunctionDeclaration(node) && node.parent !== body && node.name && !node.asteriskToken &&
+      !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) annexB.add(node.name.text);
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) continue;
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped) &&
+      !(ts.isVariableStatement(node.parent) && node.parent.parent === body)) {
+      const names = [];
+      for (const declaration of node.declarations) tsNames(ts, declaration.name, names);
+      for (const { text } of names) nestedVars.set(text, (nestedVars.get(text) ?? 0) + 1);
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+  return { annexB, nestedVars };
 }
 
 function typeScriptProjection(ts, text, span) {
@@ -92,6 +114,7 @@ function typeScriptProjection(ts, text, span) {
   assert.ok(tree.statements.length === 1 && ts.isExpressionStatement(statement) && ts.isParenthesizedExpression(statement.expression));
   const fn = statement.expression.expression;
   assert.ok(ts.isFunctionExpression(fn));
+  const { annexB, nestedVars } = tsNestedDeclarations(ts, tree, fn.body);
   const checker = typeScriptChecker(ts, tree, text);
   // CommonJS property accesses can expose TypeScript's inferred export table
   // through getSymbolAtLocation. Resolve the authored identifier lexically.
@@ -116,7 +139,9 @@ function typeScriptProjection(ts, text, span) {
   const wrapperDeclarations = [];
   function addName(name, kind) {
     const fact = { kind, ...token(name) };
-    declarations.set(name, fact);
+    const occurrences = declarations.get(name.text) ?? [];
+    occurrences.push(fact);
+    declarations.set(name.text, occurrences);
     if (receivers.has(fact.name)) wrapperDeclarations.push(fact);
   }
   for (const node of fn.body.statements) {
@@ -132,14 +157,16 @@ function typeScriptProjection(ts, text, span) {
   function value(node) {
     const expression = unwrap(node);
     if (!ts.isIdentifier(expression)) return { status: "opaque_value", span: range(expression) };
-    const symbol = binding(expression);
     const name = token(expression);
+    if (annexB.has(name.name)) return { status: "annex_b_binding_unqualified", ...name };
+    const symbol = binding(expression);
     if (wrapper.has(symbol)) return { status: "wrapper_parameter_value", ...name };
-    const authored = (symbol?.declarations ?? []).filter((declaration) => tsLexicalDeclaration(ts, declaration));
-    if (authored.length > 1) return { status: "multiple_declarations", ...name };
-    const declaration = declarations.get(authored[0]?.name);
-    if (declaration) return { status: "linked", ...name, declaration };
-    return { status: authored.length ? "outside_direct_declaration" : "unavailable_declaration", ...name };
+    // The checker can omit var declarations when a function wins the symbol.
+    // Count original statements and bindings before choosing a unique anchor.
+    const local = declarations.get(name.name) ?? [];
+    if (local.length + (nestedVars.get(name.name) ?? 0) > 1) return { status: "multiple_declarations", ...name };
+    if (local.length) return { status: "linked", ...name, declaration: local[0] };
+    return { status: nestedVars.has(name.name) ? "outside_direct_declaration" : "unavailable_declaration", ...name };
   }
   function objectMember(node) {
     const span = range(node);
@@ -172,10 +199,12 @@ function typeScriptProjection(ts, text, span) {
     }
     if (!ts.isIdentifier(lhs) || !receivers.has(lhs.text)) continue;
     const receiver = token(lhs);
+    const target = annexB.has(lhs.text) ? "annex_b_binding_unqualified"
+      : wrapper.has(binding(lhs)) ? "wrapper_parameter" : "unavailable";
     const assignment = writtenAssignment({
       receiver, keys: keys.reverse(), direct: direct.has(node), optional, operator: node.operatorToken.getText(tree),
-      span: range(node), left: range(node.left), right: range(node.right),
-    }, wrapper.has(binding(lhs)) ? "wrapper_parameter" : "unavailable", () => {
+      span: range(node), left: range(unwrap(node.left)), right: range(node.right),
+    }, target, () => {
       const right = unwrap(node.right);
       if (ts.isObjectLiteralExpression(right)) return { status: "object_literal", members: right.properties.map(objectMember) };
       return value(right);
@@ -224,6 +253,7 @@ function oxcProjection(oxc, text, span) {
     return { name, span: range(expression) };
   };
   const direct = new Set();
+  const directStatements = new Set(fn.body.body);
   const declarations = new Map();
   const wrapperDeclarations = [];
   function addName(name, kind) {
@@ -243,16 +273,21 @@ function oxcProjection(oxc, text, span) {
       addName(node.id, node.type === "FunctionDeclaration" ? "function" : "class");
     }
   }
-  const vars = Object.create(null);
+  const strict = fn.body.body.some((node) => node.directive === "use strict");
+  const annexB = new Set();
+  const nestedVars = Object.create(null);
   const scope = [...fn.body.body];
   while (scope.length) {
     const node = scope.pop();
+    if (!strict && node.type === "FunctionDeclaration" && !directStatements.has(node) && !node.generator && !node.async) {
+      annexB.add(node.id.name);
+    }
     if (["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ClassDeclaration", "ClassExpression"].includes(node.type)) continue;
     if (node.type === "VariableDeclaration") {
-      if (node.kind === "var") {
+      if (node.kind === "var" && !directStatements.has(node)) {
         const names = [];
         for (const declaration of node.declarations) oxcNames(declaration.id, names);
-        for (const name of names) tally(vars, name.name);
+        for (const name of names) tally(nestedVars, name.name);
       }
       continue;
     }
@@ -263,11 +298,12 @@ function oxcProjection(oxc, text, span) {
     const expression = unwrap(node);
     if (expression.type !== "Identifier") return { status: "opaque_value", span: range(expression) };
     const name = token(expression);
+    if (annexB.has(name.name)) return { status: "annex_b_binding_unqualified", ...name };
     if (parameters.includes(name.name)) return { status: "wrapper_parameter_value", ...name };
     const local = declarations.get(name.name) ?? [];
-    if (Math.max(local.length, vars[name.name] ?? 0) > 1) return { status: "multiple_declarations", ...name };
+    if (local.length + (nestedVars[name.name] ?? 0) > 1) return { status: "multiple_declarations", ...name };
     if (local.length) return { status: "linked", ...name, declaration: local[0] };
-    return { status: vars[name.name] ? "outside_direct_declaration" : "unavailable_declaration", ...name };
+    return { status: nestedVars[name.name] ? "outside_direct_declaration" : "unavailable_declaration", ...name };
   }
   function objectMember(node) {
     const span = range(node);
@@ -299,13 +335,13 @@ function oxcProjection(oxc, text, span) {
       }
     }
     if (lhs.type !== "Identifier" || !receivers.has(lhs.name)) continue;
-    // In a direct wrapper statement these names share the parameter binding.
-    // Node admission excludes conflicting lexical redeclarations, and an
-    // embedded statement is recorded without attributing its receiver.
+    // Node admission excludes conflicting lexical redeclarations. For direct
+    // writes, also withhold receiver attribution on potential Annex B bindings.
+    const target = annexB.has(lhs.name) ? "annex_b_binding_unqualified" : "wrapper_parameter";
     const assignment = writtenAssignment({
       receiver: token(lhs), keys: keys.reverse(), direct: direct.has(node), optional, operator: node.operator,
-      span: range(node), left: range(node.left), right: range(node.right),
-    }, "wrapper_parameter", () => {
+      span: range(node), left: range(unwrap(node.left)), right: range(node.right),
+    }, target, () => {
       const right = unwrap(node.right);
       if (right.type === "ObjectExpression") return { status: "object_literal", members: right.properties.map(objectMember) };
       return value(right);
@@ -376,9 +412,10 @@ function compareCorpus(ts, oxc, root, pin) {
     scope: {
       occurrences: "written assignments rooted at module.exports or exports, plus assignments and direct declarations of the two wrapper parameter names",
       anchors: "direct simple exports with unique direct same-file function, class and variable identifiers; first-level object members kept as written",
+      annexB: "ordinary sloppy nested statements with same-name function declarations leave potential wrapper-scope bindings unqualified",
       excluded: "embedded or non-simple assignments, optional receivers, dynamic or deeper keys, destructuring targets, spread expansion, update/delete expressions, mutation calls and aliases of the receiver",
       runtime: "authored syntax and lexical anchors only, with no runtime export-object identity or final export values",
-      ranges: "half-open UTF-8 byte offsets in the original CommonJS file",
+      ranges: "half-open UTF-8 byte offsets in the original CommonJS file; left excludes enclosing target parentheses, span retains the assignment envelope",
     },
     summary, files,
   };
