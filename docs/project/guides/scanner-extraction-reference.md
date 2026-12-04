@@ -129,6 +129,23 @@ A computed key spelled `["constructor"]` remains a written method.
 The two pinned positive originals require an independently observed key in JavaScript
 and in TypeScript.
 
+### TypeScript Constructor Parameter Properties
+
+The native candidate emits a record for each written parameter property in an
+implemented constructor of a named class declaration, including a nested declaration.
+The record identifies the owning class and keeps the parameter identifier and its
+original UTF-8 byte range.
+It preserves the written accessibility and the presence of `readonly`, `override`, and
+the optional marker.
+A written type annotation or default expression carries its byte range.
+
+Oxc and TypeScript agree on all 37 properties across 400 original TypeScript and TSX
+files from the pinned tbd, VS Code, Radix, and TypeScript compiler cohorts.
+The same parser comparison exercises a labelled TSX fixture and refuses malformed
+property syntax before returning any rows.
+Constructor overload signatures and class expressions are outside this projection.
+Emit-time fields and resolved override targets require separate comparisons.
+
 ### Python Function Signatures
 
 The native candidate emits one record per written `def` or `async def`, including
@@ -138,9 +155,33 @@ Each parameter keeps its written name, byte range and one of the five Python par
 roles. Annotations, defaults and the return annotation carry the expression range
 reported by the parser.
 The comparison matches these facts against CPython 3.12.13 on 12,016 signatures across
-629 original files.
-Type parameter lists, lambdas, inferred types and resolved references
-have separate qualification work.
+629 original files. Lambdas, inferred types and resolved references have separate
+qualification work.
+
+### Python Type Parameter Declarations
+
+The Python 3.12 candidate separately projects PEP 695 type parameters on written
+`class`, `def`, `async def` and `type` declarations.
+Each ordered record contains
+`[owner_kind, owner_start, index, kind, name, name_span, bound_span, constraints_span, constraint_element_spans]`.
+The owner starts at its defining keyword, including `async`; the zero-based index is its
+position in that owner’s type parameter list.
+Kinds are `type_var`, `type_var_tuple` and `param_spec`.
+
+Names retain their original spelling and UTF-8 byte range, even when CPython normalizes
+the identifier with NFKC. A bound carries its expression range.
+Constraints carry both the tuple expression range and ordered element expression ranges;
+a parenthesized single bound remains a bound.
+Absent bounds and constraint tuples are `null`, and absent constraint elements are an
+empty list. These are parser-reported original byte ranges, not inferred types or
+resolved names.
+
+Python 3.13 type parameter defaults are refused.
+The comparison matches 118 declarations across five original CPython 3.12.13 files,
+including all three parameter kinds and all four owner forms.
+The ordinary declaration and function-signature projections keep their existing shapes.
+This separate projection does not change the production reader or framed worker
+protocol.
 
 ### Rust
 

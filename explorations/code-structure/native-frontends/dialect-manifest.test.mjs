@@ -18,6 +18,17 @@ test("computed member cohorts require the two pinned whole-file paths", () => {
   }
 });
 
+test("the VS Code witness requires independently counted parameter properties", () => {
+  const missingWitness = structuredClone(manifest);
+  const cohort = missingWitness.cohorts.find(({ name }) => name === "vscode-computed-members");
+  delete cohort.additionalWitnesses;
+  assert.throws(() => validateDialectManifest(missingWitness), /wrong additional coverage markers/u);
+  assert.throws(() => requireDialectWitness(cohort, 0, "parameter_properties"), /missing parameter_properties syntax witness/u);
+  cohort.additionalWitnesses = { parameter_properties: 3 };
+  assert.throws(() => requireDialectWitness(cohort, 2, "parameter_properties"), /wrong parameter_properties count/u);
+  requireDialectWitness(cohort, 3, "parameter_properties");
+});
+
 test("an empty manifest or missing required cohort cannot pass", () => {
   assert.throws(() => validateDialectManifest({ schema: 1, cohorts: [] }), /Missing required dialect cohort/u);
   for (const cohort of manifest.cohorts) {

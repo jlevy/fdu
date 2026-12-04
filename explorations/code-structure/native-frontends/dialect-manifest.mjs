@@ -11,7 +11,7 @@ const requiredCohorts = new Map([
   }],
   ["vscode-computed-members", {
     repository: "microsoft/vscode", language: "typescript", witness: "computed_members",
-    extension: ".ts", wholeFile: "src/vs/base/common/history.ts",
+    extension: ".ts", wholeFile: "src/vs/base/common/history.ts", additionalWitnesses: { parameter_properties: 3 },
   }],
 ]);
 
@@ -28,6 +28,7 @@ export function validateDialectManifest(manifest) {
     assert.equal(cohort.repository, required.repository, `${name}: wrong upstream repository`);
     assert.equal(cohort.language, required.language, `${name}: wrong parser language`);
     assert.equal(cohort.witness, required.witness, `${name}: required ${required.witness} coverage marker`);
+    assert.deepEqual(cohort.additionalWitnesses ?? {}, required.additionalWitnesses ?? {}, `${name}: wrong additional coverage markers`);
     assert.match(cohort.commit, /^[a-f0-9]{40}$/u, `${name}: expected a pinned Git commit`);
     assert.match(cohort.sourceManifestSha256, /^[a-f0-9]{64}$/u, `${name}: expected a pinned inventory digest`);
     assert.ok(Array.isArray(files) && files.length > 0, `${name}: required nonempty source inventory`);
@@ -49,6 +50,8 @@ export function validateDialectManifest(manifest) {
   }
 }
 
-export function requireDialectWitness(cohort, count) {
-  assert.ok(Number.isSafeInteger(count) && count > 0, `${cohort.name}: missing ${cohort.witness} syntax witness`);
+export function requireDialectWitness(cohort, count, witness = cohort.witness) {
+  assert.ok(Number.isSafeInteger(count) && count > 0, `${cohort.name}: missing ${witness} syntax witness`);
+  const expected = cohort.additionalWitnesses?.[witness];
+  if (expected !== undefined) assert.equal(count, expected, `${cohort.name}: wrong ${witness} count`);
 }

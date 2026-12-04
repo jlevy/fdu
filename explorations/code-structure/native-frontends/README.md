@@ -11,6 +11,7 @@ FDU’s ordinary scan.
 | Python written declaration attributes | Ruff parser 0.0.23 | CPython 3.12.13 AST and original bytes |
 | Python direct class members | Ruff parser 0.0.23 | CPython 3.12.13 AST and tokenizer |
 | Python authored function signatures | Ruff parser 0.0.23 | CPython 3.12.13 AST and original identifier bytes |
+| Python PEP 695 type parameter declarations | Ruff parser 0.0.23 | CPython 3.12.13 AST and original identifier bytes |
 | JavaScript and TypeScript top-level declarations and written imports | Oxc 0.159.0 | TypeScript 5.9.3 and the Oxc 0.95.0 corpus reference |
 | JavaScript and TypeScript named lexical entities | Oxc 0.159.0 | TypeScript 5.9.3 |
 | JavaScript and TypeScript written class members | Oxc 0.159.0 | TypeScript 5.9.3 |
@@ -86,6 +87,24 @@ and `unittest` files from CPython 3.12.13 and the Pydantic 2.11.7 package source
 These cohorts exercise standard-library and typed-library signatures.
 The workflow pins the source revisions and inventory digests.
 [Class member fields and scope](../../../docs/project/guides/scanner-extraction-reference.md#written-class-members)
+
+The separate type-parameter proof uses five positive whole files from the same pinned
+CPython revision, including `test_type_params.py`, `test_type_aliases.py` and
+`inspect_stringized_annotations_pep695.py`. It distinguishes declarations from PEP 695
+snippets inside strings and fails a corpus with no positive declaration witness.
+Run its labelled controls and original-source comparison with:
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_native_type_parameters.py \
+  "$binaries/python-probe" --repo "$cpython_repo" --output "$reports/python-type-parameters.json"
+```
+
+The proof pins the revision and complete source inventory.
+Its
+[record fields and limits](../../../docs/project/guides/scanner-extraction-reference.md#python-type-parameter-declarations)
+keep bound and constraint syntax separate from type inference and resolution.
+The hosted native corpus workflow runs the same labelled controls and requires all 118
+records from the five pinned originals.
 
 ## Measure Parser and Projection Cost
 
