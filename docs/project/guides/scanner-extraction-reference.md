@@ -152,8 +152,9 @@ Separate leaf records preserve repeated occurrences of the same path.
 Syn and rust-analyzer agree on all 2,713 records across 149 original FDU and eza files.
 The candidate refuses a whole file when Syn cannot represent a written form, such as an
 absolute path nested inside a group.
-Macro expansion, target resolution and production graph admission require separate
-evidence.
+The pinned rust-analyzer refuses a leading UTF-8 BOM, which keeps BOM inputs outside the
+native comparison. Macro expansion, target resolution and production graph admission
+require separate evidence.
 [Whole-source comparison](../../../explorations/code-structure/test_rust_use_records.py)
 
 ### Lean 4
