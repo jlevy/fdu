@@ -620,9 +620,10 @@ a path that would leave and re-enter the mirror.
 Package and `node_modules` lookup require their own evidence.
 
 ```shell
-node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_relative_targets.mjs
 node explorations/code-structure/compare_javascript_commonjs_relative_targets.mjs \
-  "$TYPESCRIPT_DIR" "$qa/eslint/lib" \
+  "$TYPESCRIPT_PACKAGE_DIR" "$qa/eslint/lib" \
   83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
   e67fe0306f93d0a713e7d19045574e944fecbcc15d14857ab4483fe4f4b856d0 \
   "$qa/results/eslint-commonjs-requires.json" "$qa/results/eslint-commonjs-bindings.json" \
