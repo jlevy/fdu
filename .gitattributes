@@ -11,3 +11,5 @@ crates/fdu-core/tests/fixtures/python-*.py text eol=lf
 
 # Native scanner fixtures use original byte coordinates.
 explorations/code-structure/fixtures/rust-native/admission.rs text eol=lf
+explorations/code-structure/fixtures/expectations/Lean*.lean text eol=lf
+explorations/code-structure/fixtures/lean-native/MathlibDefsHeader.lean text eol=lf

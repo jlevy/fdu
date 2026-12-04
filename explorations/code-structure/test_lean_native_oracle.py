@@ -1,0 +1,189 @@
+"""Prepared optional Lean syntax acceptance tier; native execution is still pending.
+
+An explicit existing Lean executable is required for native checks. --check-fixtures
+only checks source identities and handwritten name spans, and reports that limitation.
+The selected native tier installs nothing, writes no compiler outputs, and never loads
+Mathlib imports or elaborates the input fixtures.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).parent
+FIXTURE = ROOT / "fixtures" / "lean-native" / "cases.json"
+ADAPTER = ROOT / "lean-native-oracle.lean"
+COMMAND = "Lean.Parser.Command."
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def source_for(case: dict) -> bytes:
+    source = (FIXTURE.parent / case["file"]).read_bytes()
+    source.decode("utf-8")
+    require(len(source) == case["bytes"], f"Source length changed: {case['file']}")
+    require(hashlib.sha256(source).hexdigest() == case["sha256"], "Source SHA-256 changed")
+    blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+    require(
+        hashlib.sha1(blob, usedforsecurity=False).hexdigest() == case["blob"],
+        "Source Git blob changed",
+    )
+    for kind, name, name_span, syntax_span in case["names"]:
+        start, end = name_span
+        require(source[start:end].decode("utf-8") == name, f"Handwritten name span: {kind} {name}")
+        require(syntax_span[0] <= start < end <= syntax_span[1], "Name outside command span")
+    return source
+
+
+def descendants(node: dict):
+    yield node
+    for child in node.get("children", []):
+        yield from descendants(child)
+
+
+def only_ident(node: dict, source: bytes) -> tuple[str, list[int]]:
+    names = [child for child in descendants(node) if child["type"] == "ident"]
+    require(len(names) == 1, "Selected native name node must contain one identifier")
+    name = names[0]
+    require(name["span"] is not None, "Selected name lacks original source information")
+    start, end = name["span"]
+    require(
+        source[start:end].decode("utf-8") == name["text"], "Native identifier byte span changed"
+    )
+    return name["text"], name["span"]
+
+
+def selected(node: dict, kind: str) -> dict:
+    matches = [child for child in descendants(node) if child.get("kind") == kind]
+    require(len(matches) == 1, f"Expected one native {kind} node")
+    return matches[0]
+
+
+def span(node: dict) -> list[int]:
+    ranges = [child["span"] for child in descendants(node) if child.get("span") is not None]
+    require(bool(ranges), "Native command lacks original token spans")
+    return [min(value[0] for value in ranges), max(value[1] for value in ranges)]
+
+
+def projection(result: dict, source: bytes) -> list:
+    require(result["bytes"] == len(source), "Native byte length changed")
+    names = []
+    if result["mode"] == "header":
+        for node in descendants(result["header"]):
+            if node.get("kind") == "Lean.Parser.Module.import":
+                name, name_span = only_ident(node, source)
+                names.append(["import", name, name_span, span(node)])
+        return names
+    require(result["mode"] == "module", "Unknown native mode")
+    for command in result["commands"]:
+        kind = command.get("kind")
+        if kind == COMMAND + "namespace":
+            name, name_span = only_ident(command, source)
+            names.append(["namespace", name, name_span, span(command)])
+        elif kind == COMMAND + "notation":
+            name, name_span = only_ident(selected(command, COMMAND + "namedName"), source)
+            names.append(["notation", name, name_span, span(command)])
+        elif kind == COMMAND + "declaration":
+            choices = [
+                node
+                for node in descendants(command)
+                if node.get("kind")
+                in {COMMAND + "axiom", COMMAND + "definition", COMMAND + "theorem"}
+            ]
+            if choices:
+                require(len(choices) == 1, "Ambiguous supported declaration")
+                declaration = choices[0]
+                name, name_span = only_ident(selected(declaration, COMMAND + "declId"), source)
+                names.append(
+                    [declaration["kind"].removeprefix(COMMAND), name, name_span, span(command)]
+                )
+    return names
+
+
+def invoke(lean: Path, *arguments: str, source: bytes = b"") -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    # The explicit release executable must use its own shipped library environment.
+    for key in ("LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT"):
+        env.pop(key, None)
+    return subprocess.run(
+        [str(lean), *arguments],
+        input=source,
+        capture_output=True,
+        cwd=ROOT,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+
+def native(lean: Path, mode: str, filename: str, source: bytes) -> dict:
+    result = invoke(lean, "--run", str(ADAPTER), mode, filename, source=source)
+    require(
+        result.returncode == 0 and not result.stderr,
+        f"Native Lean rejected {filename}: {result.stdout!r} {result.stderr!r}",
+    )
+    return json.loads(result.stdout)
+
+
+def compare_names(actual: list, expected: list) -> None:
+    require(actual == expected, f"Native name or command spans changed: {actual}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--lean", type=Path, help="Already provisioned v4.36.0 executable")
+    mode.add_argument(
+        "--check-fixtures", action="store_true", help="Source preflight only; no Lean"
+    )
+    args = parser.parse_args()
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    sources = [source_for(case) for case in fixture["cases"]]
+    require(len(sources) == 3, "Expected both Lean fixtures and the Mathlib header")
+    if args.check_fixtures:
+        print("3 source identities and 12 handwritten name spans checked; native Lean was NOT run")
+        return
+    lean = args.lean.resolve(strict=True)
+    for flag, expected in (
+        ("--short-version", fixture["lean_version"]),
+        ("--githash", fixture["lean_commit"]),
+    ):
+        result = invoke(lean, flag)
+        require(result.returncode == 0 and not result.stderr, f"Cannot query Lean {flag}")
+        require(result.stdout.decode().strip() == expected, f"Lean pin mismatch: {flag}")
+    for case, source in zip(fixture["cases"], sources, strict=True):
+        result = native(lean, case["mode"], case["file"], source)
+        actual = projection(result, source)
+        compare_names(actual, case["names"])
+        changed = [row.copy() for row in actual]
+        changed[0] = [*changed[0][:2], [0, 1], changed[0][3]]
+        try:
+            compare_names(changed, case["names"])
+        except ValueError as error:
+            require("Native name or command spans changed" in str(error), "Wrong mutation failure")
+        else:
+            raise ValueError("Changed native name span was accepted")
+        print(f"{case['file']}: matched {len(actual)} native names and command spans")
+    malformed = invoke(
+        lean, "--run", str(ADAPTER), "module", "invalid.lean", source=b"def broken := (\n"
+    )
+    require(malformed.returncode != 0, "Malformed Lean was accepted")
+    suffix = invoke(
+        lean, "--run", str(ADAPTER), "header", "body.lean", source=b"module\n\ndef body := 1\n"
+    )
+    require(suffix.returncode != 0, "Header mode accepted a body")
+    print(
+        "Native scope: two built-in-syntax fixtures and four Mathlib import names; no elaboration or FDU parity"
+    )
+
+
+if __name__ == "__main__":
+    main()
