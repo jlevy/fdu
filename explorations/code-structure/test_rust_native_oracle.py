@@ -1,0 +1,237 @@
+"""Replay one pinned Rust source against an explicitly selected native oracle.
+
+Usage: python3.12 -I -B test_rust_native_oracle.py RUST_ANALYZER RUSTFMT [--self-test]
+Both executables must already exist. This optional tier installs and builds nothing.
+
+The fixture records raw syntax, including cfg-disabled items and a nested static.
+Its ordered native token kinds and half-open byte spans are pinned by a JSON digest;
+declaration kinds, names, spans and containing declarations are recorded explicitly.
+Syntax-node spans can include attributes and doc comments. No macro expansion, name
+resolution, FDU comparison, corpus accuracy or performance is established here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path
+
+FIXTURE = Path(__file__).parent / "fixtures" / "rust-native" / "admission.expected.json"
+NAMED_KINDS = {
+    "CONST",
+    "ENUM",
+    "FN",
+    "MACRO_DEF",
+    "MACRO_RULES",
+    "MODULE",
+    "RECORD_FIELD",
+    "STATIC",
+    "STRUCT",
+    "TRAIT",
+    "TRAIT_ALIAS",
+    "TYPE_ALIAS",
+    "UNION",
+    "VARIANT",
+}
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(value: object) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_source(source: bytes, expected: dict) -> None:
+    source.decode("utf-8")
+    identity = expected["source"]
+    require(len(source) == identity["bytes"], "Source byte count changed")
+    blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+    require(
+        hashlib.sha1(blob, usedforsecurity=False).hexdigest() == identity["blob"],
+        "Source Git blob changed",
+    )
+    require(hashlib.sha256(source).hexdigest() == identity["sha256"], "Source SHA-256 changed")
+
+
+def invoke(binary: Path, *arguments: str, source: bytes = b"") -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [str(binary), *arguments],
+        input=source,
+        capture_output=True,
+        cwd=FIXTURE.parent,
+        timeout=30,
+        check=False,
+    )
+
+
+def verify_version(binary: Path, expected: str) -> None:
+    result = invoke(binary, "--version")
+    require(
+        result.returncode == 0 and not result.stderr, f"Cannot query {binary}: {result.stderr!r}"
+    )
+    actual = result.stdout.decode("utf-8").strip()
+    require(actual == expected, f"Native version mismatch: {actual!r}; expected {expected!r}")
+
+
+def syntax_guard(rustfmt: Path, source: bytes) -> None:
+    # `rust-analyzer parse` recovers malformed syntax without exposing diagnostics.
+    # rustfmt's exit status supplies a separate parser-only validity guard.
+    result = invoke(rustfmt, "--emit", "stdout", "--edition", "2024", source=source)
+    require(
+        result.returncode == 0 and not result.stderr,
+        f"Rust syntax guard rejected input: {result.stderr.decode('utf-8', errors='replace')}",
+    )
+
+
+def project(tree: dict, source: bytes) -> dict:
+    """Keep raw syntax facts; offsets come from native nodes, never name searches."""
+    tokens = []
+    declarations = []
+    offset = 0
+    require(tree["kind"] == "SOURCE_FILE", "Native root is not SOURCE_FILE")
+    require([tree["start"][0], tree["end"][0]] == [0, len(source)], "Native root span changed")
+
+    def visit(node: dict, parent: list | None = None) -> None:
+        nonlocal offset
+        kind = node["kind"]
+        start, end = node["start"][0], node["end"][0]
+        require(0 <= start <= end <= len(source), f"Invalid native {kind} span: {start}:{end}")
+        require(kind != "ERROR", f"Native ERROR node at {start}:{end}")
+        children = node.get("children", [])
+        if node["type"] == "Token":
+            require(start == offset, f"Native token gap or overlap at {offset}:{start}")
+            require(
+                source[start:end] == node["text"].encode("utf-8"), f"Native token text at {start}"
+            )
+            tokens.append([kind, start, end])
+            offset = end
+        else:
+            require(node["type"] == "Node", f"Unknown native node type: {node['type']}")
+        if kind in NAMED_KINDS:
+            names = [child for child in children if child["kind"] == "NAME"]
+            require(len(names) == 1, f"Expected one declaration name for {kind} at {start}")
+            name_start, name_end = names[0]["start"][0], names[0]["end"][0]
+            require(start <= name_start < name_end <= end, f"Name outside {kind} at {start}")
+            name = source[name_start:name_end].decode("utf-8")
+            declarations.append([kind, name, [name_start, name_end], [start, end], parent])
+            parent = [kind, start, end]
+        elif kind == "IMPL":
+            # Impl blocks have no NAME child, but they contain the method declarations.
+            parent = [kind, start, end]
+        for child in children:
+            visit(child, parent)
+
+    visit(tree)
+    require(offset == len(source), "Native tokens do not cover the complete source")
+    return {"tokens": tokens, "declarations": declarations}
+
+
+def native_projection(binary: Path, source: bytes) -> dict:
+    result = invoke(binary, "parse", "--json", source=source)
+    require(result.returncode == 0 and not result.stderr, f"Native parse failed: {result.stderr!r}")
+    return project(json.loads(result.stdout), source)
+
+
+def compare(actual: dict, expected: dict) -> None:
+    require(len(actual["tokens"]) == expected["tokens"]["count"], "Native token count changed")
+    actual_digest = digest(actual["tokens"])
+    require(
+        actual_digest == expected["tokens"]["sha256"],
+        f"Native token kinds or byte spans changed: {actual_digest}",
+    )
+    require(actual["declarations"] == expected["declarations"], "Native declarations changed")
+
+
+def rejected(label: str, action: Callable[[], None], message: str) -> None:
+    try:
+        action()
+    except ValueError as error:
+        require(message in str(error), f"{label} failed for an unexpected reason: {error}")
+        return
+    raise ValueError(f"Negative probe was accepted: {label}")
+
+
+def negative_probes(
+    source: bytes, expected: dict, actual: dict, binary: Path, rustfmt: Path
+) -> None:
+    changed_source = source.replace(b"fn decide(", b"fn revise(", 1)
+    require(changed_source != source, "Source mutation did not hit its declaration")
+    rejected("source identity", lambda: verify_source(changed_source, expected), "Git blob changed")
+    # This valid, equal-length rename preserves token kinds and offsets. Native name
+    # comparison must still fail even when source-identity checking is bypassed.
+    syntax_guard(rustfmt, changed_source)
+    changed_native = native_projection(binary, changed_source)
+    rejected(
+        "native declaration rename",
+        lambda: compare(changed_native, expected),
+        "declarations changed",
+    )
+    for label in (
+        "token kind",
+        "token span",
+        "declaration name span",
+        "declaration parent",
+        "missing declaration",
+    ):
+        changed = deepcopy(actual)
+        message = "declarations changed"
+        if label == "token kind":
+            changed["tokens"][0][0] = "COMMENT"
+            message = "token kinds"
+        elif label == "token span":
+            changed["tokens"][0][2] -= 1
+            message = "token kinds"
+        elif label == "declaration name span":
+            changed["declarations"][0][2][0] += 1
+        elif label == "declaration parent":
+            method = next(row for row in changed["declarations"] if row[1] == "keep_all")
+            method[4] = None
+        else:
+            changed["declarations"].pop()
+        rejected(label, lambda changed=changed: compare(changed, expected), message)
+    rejected("malformed Rust", lambda: syntax_guard(rustfmt, b"fn {"), "syntax guard rejected")
+    print(
+        "8 negative probes rejected: source identity, native rename, token kind/span, "
+        "name span, parent, missing declaration, malformed Rust"
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust_analyzer", type=Path, help="Existing pinned rust-analyzer executable")
+    parser.add_argument("rustfmt", type=Path, help="Existing pinned rustfmt executable")
+    parser.add_argument("--self-test", action="store_true", help="Also reject deliberate mutations")
+    args = parser.parse_args()
+    expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    require(expected["status"] == "pending_production_scanner", "Unexpected evidence status")
+    source = (FIXTURE.parent / expected["source"]["file"]).read_bytes()
+    verify_source(source, expected)
+    binary, rustfmt = args.rust_analyzer.resolve(strict=True), args.rustfmt.resolve(strict=True)
+    verify_version(binary, expected["rust_analyzer"])
+    verify_version(rustfmt, expected["rustfmt"])
+    syntax_guard(rustfmt, source)
+    actual = native_projection(binary, source)
+    compare(actual, expected)
+    if args.self_test:
+        negative_probes(source, expected, actual, binary, rustfmt)
+    print(
+        f"Matched {len(actual['tokens'])} native token spans "
+        f"and {len(actual['declarations'])} named declarations"
+    )
+    print(f"Source Git blob {expected['source']['blob']}; SHA-256 {expected['source']['sha256']}")
+    print(
+        "Scope: one pinned file's raw Rust syntax; "
+        "production FDU parity and corpus accuracy remain unmeasured"
+    )
+
+
+if __name__ == "__main__":
+    main()
