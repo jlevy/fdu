@@ -8,6 +8,7 @@ on:
       - scripts/check-supply-chain*
       - explorations/code-structure/lean-native-oracle.lean
       - explorations/code-structure/test_lean_native_oracle.py
+      - explorations/code-structure/benchmark_lean_headers.py
       - explorations/code-structure/fixtures/lean-native/**
       - explorations/code-structure/fixtures/expectations/Lean.lean
       - explorations/code-structure/fixtures/expectations/LeanHazards.lean
@@ -74,6 +75,17 @@ jobs:
             --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
             --corpus-work-dir "$RUNNER_TEMP/fdu-lean-corpus" --require-exact-headers \
             --body-corpus-report "$RUNNER_TEMP/fdu-lean-corpus/lean-body-corpus-report.json"
+          scanner="$(
+            cargo test --locked --release -p fdu-core --lib --no-default-features \
+              --no-run --message-format=json |
+              jq -ser '[.[] | select(.reason == "compiler-artifact" and
+                .target.name == "fdu_core" and .profile.test and .executable != null) |
+                .executable] | if length == 1 then .[0] else error("expected one fdu-core test") end'
+          )"
+          python3 -B explorations/code-structure/benchmark_lean_headers.py \
+            --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
+            --fdu-test "$scanner" --work "$lean_tmp" --rounds 2 \
+            > "$RUNNER_TEMP/fdu-lean-corpus/lean-header-benchmark-smoke.json"
       - name: Preserve the whole-file comparison
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -82,6 +94,7 @@ jobs:
           path: |
             ${{ runner.temp }}/fdu-lean-corpus/lean-corpus-report.json
             ${{ runner.temp }}/fdu-lean-corpus/lean-corpus-scanner.tsv
+            ${{ runner.temp }}/fdu-lean-corpus/lean-header-benchmark-smoke.json
           if-no-files-found: ignore
       - name: Preserve the direct declaration comparison
         if: ${{ !cancelled() }}

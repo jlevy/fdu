@@ -1,0 +1,58 @@
+# Code Structure Benchmark Pilots
+
+These pilots establish initial timings for the existing parser and validation adapters
+on an arm64 Mac. They used pinned original sources or retained exports.
+Use the [language benchmark matrix](../../guides/scanner-performance-benchmarks.md) for
+commands and scope. The host was uncontrolled for these runs.
+A release performance decision requires the exact candidate, a registered host regime
+and the paired decision rule.
+
+| Language or workload | Input | Observed time |
+| --- | --- | --- |
+| Python declarations | 273 original FDU and Metabrowser files, 5,391,350 bytes, 6,102 identical declarations | Ruff parser 0.0.23 and CPython 3.12.13 respectively took 35.5 ms and 494.1 ms for parsing, 37.2 ms and 2,180.3 ms for parsing and projection, and 94.9 ms and 2,142.8 ms through the framed worker. Eight paired medians. |
+| JavaScript named entities | 538 Metabrowser files, 15,260,935 bytes, 14,916 exact named entities | Native Oxc probe took 99.1 ms to parse and 111.9 ms to parse and project. Five paired medians. |
+| TypeScript named entities | 391 tbd files, 4,755,522 bytes, 2,260 exact named entities | The same native Oxc probe took 19.2 ms to parse and 22.8 ms to parse and project. Five paired medians. |
+| Rust function-record adapters | 149 FDU and eza files, 6,199,727 bytes, 5,195 exact records | Syn took 4.55 s and the rust-analyzer reference adapter took 27.75 s. One adjacent pair after warmup. |
+| Lean import headers | 508 original Init/Data files and 2,782 exact header records in the qualification | Timing is pending on a host with the pinned Lean toolchain. |
+| Graph export validation | 9,794,368 bytes, 16,766 records in the retained JavaScript JSON Lines export | JSON Schema structural validation took 2,367 ms and the graph integrity checker took 87.7 ms. Four paired medians. |
+
+The Python worker used preloaded source and timed startup, framing, projection and
+shutdown.
+Its CPython reference includes the AST and tokenizer work needed to recover the
+same ranges. The Ruff in-process timer stops before AST destruction.
+The JavaScript and TypeScript timers use the earlier qualified named-entity probe and
+exclude source reads and serialization.
+The JavaScript parse-only arm retained a 232.6 ms sample.
+The new class-expression and enum projections need their own native timing receipts.
+
+The Rust reference elapsed time includes 5.30 s for the rustfmt syntax guard and 20.12 s
+for rust-analyzer syntax tree output and Python validation and projection.
+Both arms include Git blob reads.
+This is an adapter workload.
+A comparison of parser cores needs an in-process rust-analyzer adapter.
+
+The graph checks cover different properties of the same complete export.
+Structural validation uses jsonschema 4.26.0 and the record schema.
+The integrity checker verifies graph keys, parent links, edges, and the terminal summary
+through EOF.
+
+## Installed FDU Command Baseline
+
+The installed FDU 0.7.0 command ran seven alternating pairs with the FDU cache off and
+the filesystem warm.
+Each pair used the summary and code views on the same frozen input.
+The reported content and diagnostics matched each view’s warmup after removing only
+wall-clock provenance timestamps.
+
+| Source | Summary median | Code median |
+| --- | ---: | ---: |
+| Metabrowser JavaScript, 538 files | 29.5 ms | 93.4 ms |
+| tbd TypeScript, 391 files | 28.7 ms | 43.4 ms |
+| Metabrowser Python, 269 files | 27.7 ms | 42.8 ms |
+
+These workloads leave the public graph request, ordinary-request non-regression, warm
+reuse, edit latency, and linked graph export as separate performance work.
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->

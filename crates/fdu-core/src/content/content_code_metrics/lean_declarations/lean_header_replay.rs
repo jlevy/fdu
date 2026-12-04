@@ -86,6 +86,7 @@ fn lean_large_header_corpus() {
     let root = PathBuf::from(std::env::var_os("FDU_LEAN_CORPUS_ROOT").expect("source root"));
     let manifest = std::env::var_os("FDU_LEAN_CORPUS_MANIFEST").expect("path manifest");
     let output = std::env::var_os("FDU_LEAN_CORPUS_OUTPUT").expect("replay output");
+    let single_schedule = std::env::var_os("FDU_LEAN_BENCHMARK_SINGLE_SCHEDULE").is_some();
     let paths = std::fs::read_to_string(manifest).expect("read path manifest");
     assert!(!paths.is_empty(), "empty Lean corpus");
     let mut rows = String::new();
@@ -93,9 +94,11 @@ fn lean_large_header_corpus() {
         let source =
             std::fs::read(root.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
         let expected = replay(&[&source], LINE_WINDOW_BYTES);
-        for (chunk_size, window) in [(13, 1), (257, 3)] {
-            let chunks: Vec<_> = source.chunks(chunk_size).collect();
-            assert_eq!(replay(&chunks, window), expected, "{name}, chunk {chunk_size}");
+        if !single_schedule {
+            for (chunk_size, window) in [(13, 1), (257, 3)] {
+                let chunks: Vec<_> = source.chunks(chunk_size).collect();
+                assert_eq!(replay(&chunks, window), expected, "{name}, chunk {chunk_size}");
+            }
         }
         let (events, complete) = expected;
         writeln!(rows, "file\t{name}\t{}\t{complete}", source.len()).expect("write file row");

@@ -1913,9 +1913,11 @@ The current sidecar implementation needs paired evidence (`fdu-j5jh`).
 
 #### Comparable Frontend Baselines and the Performance Loop
 
-Run the existing FDU loop for every language as it comes online (`fdu-fsan`). Register
-the pinned file set, byte count, source dialect, build and frontend identities, metric
-projection, requested analyzer units, and host and cache regimes before timing.
+Run the existing FDU loop for every language as it comes online (`fdu-fsan`). The
+[language benchmark matrix](../../guides/scanner-performance-benchmarks.md) pins the
+reference tools, original corpora, and the stages to time for each language.
+Register the pinned file set, byte count, source dialect, build and frontend identities,
+metric projection, requested analyzer units, and host and cache regimes before timing.
 Require equal projected answers for a registered same-work comparison.
 In the structure-to-code-only comparison, structure’s additional output is the work
 being measured. Keep the full registered corpus in the timing evidence, including
