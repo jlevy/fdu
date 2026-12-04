@@ -30,6 +30,9 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+#[path = "javascript/commonjs.rs"]
+mod commonjs;
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum FunctionRole {
@@ -390,6 +393,14 @@ fn parse<'source>(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let source_type =
         if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type };
+    parse_as(allocator, source, source_type)
+}
+
+fn parse_as<'source>(
+    allocator: &'source Allocator,
+    source: &'source str,
+    source_type: SourceType,
+) -> io::Result<Program<'source>> {
     let parsed = Parser::new(allocator, source, source_type).parse();
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         return Err(io::Error::new(
@@ -867,6 +878,7 @@ enum ProbeProjection {
     Entities,
     Members { include_computed: bool },
     ParameterProperties,
+    CommonJsRequires,
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -906,6 +918,7 @@ fn run() -> io::Result<()> {
             (ProbeProjection::Members { include_computed: true }, arguments.next())
         }
         Some("--parameter-properties") => (ProbeProjection::ParameterProperties, arguments.next()),
+        Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -923,7 +936,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --commonjs-requires] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -938,6 +951,9 @@ fn run() -> io::Result<()> {
         }
         ProbeProjection::ParameterProperties => {
             serde_json::to_writer(&mut output, &project_parameter_properties(&source, path)?)
+        }
+        ProbeProjection::CommonJsRequires => {
+            serde_json::to_writer(&mut output, &commonjs::project(&source, path)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }
