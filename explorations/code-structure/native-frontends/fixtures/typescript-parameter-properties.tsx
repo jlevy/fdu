@@ -18,12 +18,23 @@ class Holder extends Base {
       constructor(private readonly nested: Map<string, string> = new Map()) {}
     }
   }
-  static constructor(readonly = 0) {}
+  static ["constructor"](readonly = 0) {}
+  ["constructor"](@decorateParameter readonly: number) { return readonly; }
+  *read(override: number) { yield override; }
 }
 
 class WithOverloads {
   constructor(value: Promise<string>);
   constructor(public value: Promise<string>) {}
+}
+
+@decorateClass
+class PrivateConstructor {
+  private "constructor"(@decorateParameter public quoted: number[] = [1], fallback: string) {}
+}
+
+class ProtectedConstructor {
+  protected constructor(readonly nullable?: boolean, fallback = true) {}
 }
 
 const expression = class NamedExpression {

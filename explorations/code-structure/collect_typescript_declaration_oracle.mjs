@@ -322,35 +322,65 @@ export function projectParameterProperties(ts, filename, raw) {
   const occurrences = [];
   while (pending.length) {
     const node = pending.pop();
-    if (ts.isClassDeclaration(node) && node.name) {
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      const owner = ts.isClassDeclaration(node) ? node.name?.getStart(sourceFile) : undefined;
       for (const declaration of node.members) {
+        if (ts.isMethodDeclaration(declaration)) {
+          // The pinned checker reports TS2369 for these written modifiers on a method parameter.
+          const parameter = declaration.parameters.find((parameter) => ts.getModifiers(parameter)?.some(({ kind }) => (
+            accessKinds.has(kind) || kind === ts.SyntaxKind.ReadonlyKeyword || kind === ts.SyntaxKind.OverrideKeyword
+          )));
+          if (parameter) return rejected("Parameter property requires a constructor implementation", parameter);
+          continue;
+        }
         if (!ts.isConstructorDeclaration(declaration)) continue;
-        const isStatic = ts.getModifiers(declaration)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword);
-        for (const parameter of declaration.parameters) {
+        // TypeScript's syntactic diagnostics defer this grammar to the checker.
+        // Use only written syntax here and leave binder and type diagnostics separate.
+        const modifiers = ts.getModifiers(declaration) ?? [];
+        if (modifiers.length > 1 || modifiers.some(({ kind }) => !accessKinds.has(kind))) {
+          return rejected("Only one accessibility modifier is allowed on a constructor declaration", declaration);
+        }
+        if (ts.getDecorators(declaration)?.length || declaration.typeParameters?.length || declaration.type) {
+          return rejected("A constructor declaration cannot have decorators, type parameters, or a return type", declaration);
+        }
+        if (declaration.body && (declaration.flags & ts.NodeFlags.Ambient)) {
+          return rejected("An ambient constructor cannot have an implementation", declaration);
+        }
+        let seenOptional = false;
+        for (const [index, parameter] of declaration.parameters.entries()) {
+          if (ts.isIdentifier(parameter.name) && parameter.name.text === "this") {
+            return rejected("A constructor cannot have a this parameter", parameter);
+          }
+          if (parameter.dotDotDotToken) {
+            if (index !== declaration.parameters.length - 1 || parameter.questionToken || parameter.initializer) {
+              return rejected("A rest parameter must be last and cannot have an optional marker or a default", parameter);
+            }
+          } else if (parameter.questionToken) {
+            if (parameter.initializer) return rejected("An optional parameter cannot have an initializer", parameter);
+            seenOptional = true;
+          } else if (seenOptional && !parameter.initializer) {
+            return rejected("A required parameter cannot follow an optional parameter", parameter);
+          }
           if (!ts.isParameterPropertyDeclaration(parameter, declaration)) continue;
-          // The syntactic diagnostic API defers some parameter-property grammar checks.
-          if (!declaration.body || isStatic) {
-            return rejected("Parameter property requires a non-static constructor implementation", parameter);
+          if (!declaration.body) {
+            return rejected("Parameter property requires a constructor implementation", parameter);
           }
           if (parameter.dotDotDotToken || !ts.isIdentifier(parameter.name) || parameter.name.text === "constructor") {
             return rejected("Parameter property requires a non-rest binding identifier", parameter);
           }
-          if (parameter.questionToken && parameter.initializer) {
-            return rejected("Optional parameter property cannot have an initializer", parameter);
-          }
-          const modifiers = (ts.getModifiers(parameter) ?? []).map(({ kind }) => kind);
-          const access = modifiers.filter((kind) => accessKinds.has(kind));
-          const readonly = modifiers.includes(ts.SyntaxKind.ReadonlyKeyword);
-          const override = modifiers.includes(ts.SyntaxKind.OverrideKeyword);
+          const propertyModifiers = (ts.getModifiers(parameter) ?? []).map(({ kind }) => kind);
+          const access = propertyModifiers.filter((kind) => accessKinds.has(kind));
+          const readonly = propertyModifiers.includes(ts.SyntaxKind.ReadonlyKeyword);
+          const override = propertyModifiers.includes(ts.SyntaxKind.OverrideKeyword);
           const ordered = [
             access[0], override ? ts.SyntaxKind.OverrideKeyword : undefined,
             readonly ? ts.SyntaxKind.ReadonlyKeyword : undefined,
           ].filter((kind) => kind !== undefined);
-          if (modifiers.length !== ordered.length || modifiers.some((kind, index) => kind !== ordered[index])) {
+          if (propertyModifiers.length !== ordered.length || propertyModifiers.some((kind, index) => kind !== ordered[index])) {
             return rejected("Unsupported, repeated or out-of-order parameter property modifier", parameter);
           }
+          if (owner === undefined) continue;
           const [start, end] = range(parameter.name);
-          const owner = node.name.getStart(sourceFile);
           positions.add(owner);
           occurrences.push({
             kind: "parameter_property", name: source.slice(start, end), start, end, owner,
