@@ -55,7 +55,8 @@ def read_refusal_baseline(path, revision, inventory_digest, inventory):
         if (
             name in refusals
             or name.suffix != ".py"
-            or inventory.get(name) != record["git_blob"]
+            or name not in inventory
+            or inventory[name] != record["git_blob"]
             or record["reason"] not in {"compiler_refused", "unsupported_encoding"}
         ):
             raise ValueError(f"invalid refusal baseline record for {name}")

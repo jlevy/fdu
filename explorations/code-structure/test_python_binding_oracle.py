@@ -162,6 +162,14 @@ class BindingCompilerOracle(unittest.TestCase):
                 read_refusal_baseline(
                     path, "fixture-commit", "fixture-manifest", {name: "fixture-blob"}
                 )
+            baseline["refusals"] = [
+                {"path": "missing.py", "git_blob": None, "reason": "compiler_refused"}
+            ]
+            path.write_text(json.dumps(baseline))
+            with self.assertRaisesRegex(ValueError, "invalid refusal baseline record"):
+                read_refusal_baseline(
+                    path, "fixture-commit", "fixture-manifest", {name: "fixture-blob"}
+                )
 
 
 if __name__ == "__main__":
