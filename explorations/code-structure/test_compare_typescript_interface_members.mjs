@@ -94,6 +94,48 @@ test("written unresolved types and parser-admitted signatures do not invoke sema
   assert.equal(rows.length, 4);
 });
 
+test("malformed surrounding declarations refuse the complete interface projection", () => {
+  for (const declaration of [
+    "const value;", "const first = value, second;", "var;", "declare const;",
+    "const\nexport\nenum E { A }", "let { value };", "using resource;",
+    "async function f() { await using resource; }",
+    "function nested() { const value; }", "for (const value; ; ) {}",
+    "for (let [value]; ; ) {}", "namespace Local { const value; }",
+    "for (const; ; ) {}", "for (var; ; ) {}",
+    "for (using value; ; ) {}", "for (using first = resource, second; ; ) {}",
+    "async function f() { for (await using value; ; ) {} }", "for (using value in source) {}",
+  ]) {
+    const raw = Buffer.from(`interface I { good: T }
+${declaration}`);
+    for (const project of projectors) {
+      const result = project("variables.ts", raw);
+      assert.equal(result.status, "native_rejected", `${declaration}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.interfaceMembers, []);
+    }
+  }
+});
+
+test("ambient declarations and for-in/of bindings keep their interface facts", () => {
+  const declaration = "interface I { good: Unknown }";
+  const invalidAmbientUsing = Buffer.from(`for (using resource; ; ) {} ${declaration}`);
+  for (const project of projectors) {
+    assert.equal(project("resource.d.ts", invalidAmbientUsing).status, "native_rejected");
+  }
+  for (const suffix of ["ts", "tsx", "mts", "cts"]) {
+    assert.equal(check(`for (let; ; ) {} ${declaration}`, `variables.${suffix}`).length, 1);
+    assert.equal(check(`for (let in source) {} ${declaration}`, `variables.${suffix}`).length, 1);
+    assert.equal(check(`for (using value of source) {} ${declaration}`, `variables.${suffix}`).length, 1);
+  }
+  assert.equal(check(`const value: Missing; ${declaration}`, "variables.d.ts").length, 1);
+  assert.equal(check(`export declare const value: Missing; declare namespace Scope {
+    const nested: Missing; ${declaration}
+  }`, "variables.ts").length, 1);
+  assert.equal(check(`const [normal] = missing; let uninitialized: Missing;
+    for (const key in missing) {} for (const [value] of missing) {}
+    for (const initial = missing; ; ) {} ${declaration}
+  `, "variables.ts").length, 1);
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",

@@ -112,6 +112,35 @@ function typeScriptParameterOrder(node) {
   return null;
 }
 
+// The compiler can expose an empty declaration list or a missing initializer
+// only to its checker. Recognize these grammar errors without resolving names.
+function typeScriptVariableGrammar(ts, sourceFile, node) {
+  const forEach = ts.isForInStatement(node) || ts.isForOfStatement(node);
+  const list = ts.isVariableStatement(node) ? node.declarationList
+    : (ts.isForStatement(node) || forEach) ? node.initializer : undefined;
+  if (!list || !ts.isVariableDeclarationList(list)) return null;
+  if (!list.declarations.length) {
+    // The compiler can represent a contextual `let` expression as an empty
+    // declaration list in a classic for initializer or for-in left side.
+    if ((ts.isForStatement(node) || ts.isForInStatement(node)) && list.getText(sourceFile) === "let") {
+      return null;
+    }
+    return "A variable declaration list cannot be empty";
+  }
+  const using = list.flags & ts.NodeFlags.Using;
+  if (ts.isForInStatement(node) && using) {
+    return "A for-in left side cannot declare a using binding";
+  }
+  if (forEach || (!using && (list.flags & ts.NodeFlags.Ambient))) return null;
+  const requiresInitializer = using || (list.flags & ts.NodeFlags.Const);
+  for (const declaration of list.declarations) {
+    if (declaration.initializer) continue;
+    if (!ts.isIdentifier(declaration.name)) return "A destructuring declaration requires an initializer";
+    if (requiresInitializer) return "A const or using declaration requires an initializer";
+  }
+  return null;
+}
+
 function typeScriptVariance(ts, node) {
   if (ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isInterfaceDeclaration(node) ||
     ts.isTypeAliasDeclaration(node)) return null;
@@ -125,6 +154,11 @@ function typeScriptVariance(ts, node) {
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, source) {
+  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" &&
+    ["using", "await using"].includes(node.init.kind) &&
+    node.init.declarations.some((declaration) => !declaration.init)) {
+    return "A using declaration requires an initializer";
+  }
   if (!["ClassDeclaration", "ClassExpression", "TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(node.type) &&
     node.typeParameters?.params.some((parameter) => parameter.in || parameter.out)) {
     return "Variance modifiers require a class, interface or type alias type parameter";
@@ -196,8 +230,9 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const node = pending.pop();
-    const parameterError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node);
-    if (parameterError) return reject(parameterError);
+    const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
+      typeScriptVariableGrammar(ts, sourceFile, node);
+    if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
       return reject("Unsupported literal or keyword index parameter type");
     }
