@@ -209,6 +209,7 @@ function memberOccurrence(ts, member, sourceFile, owner) {
   const isStatic = ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword) ?? false;
   let key = member.name;
   let kind;
+  const computed = !!key && ts.isComputedPropertyName(key);
   if (ts.isConstructorDeclaration(member)) {
     // The compiler gives constructors no `name` node, including quoted names.
     // A static member named constructor is an ordinary method.
@@ -218,7 +219,8 @@ function memberOccurrence(ts, member, sourceFile, owner) {
     assert.ok(key, "Constructor must have a source name token");
     kind = isStatic ? "method" : "constructor";
   } else {
-    if (!key || !(ts.isIdentifier(key) || ts.isPrivateIdentifier(key) || ts.isStringLiteral(key)
+    if (computed) key = key.expression;
+    else if (!key || !(ts.isIdentifier(key) || ts.isPrivateIdentifier(key) || ts.isStringLiteral(key)
       || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key))) return undefined;
     if (ts.isMethodDeclaration(member)) kind = "method";
     else if (ts.isGetAccessorDeclaration(member)) kind = "getter";
@@ -226,13 +228,31 @@ function memberOccurrence(ts, member, sourceFile, owner) {
     else if (ts.isPropertyDeclaration(member)) kind = "field";
     else return undefined;
   }
-  return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic };
+  return { kind, start: key.getStart(sourceFile), end: key.end, owner, static: isStatic, computed };
+}
+
+function utf8OffsetMap(source, offsets) {
+  const byteOffsets = new Map();
+  let previousOffset = 0;
+  let previousByte = 0;
+  for (const offset of [...offsets].sort((left, right) => left - right)) {
+    previousByte += Buffer.byteLength(source.slice(previousOffset, offset));
+    byteOffsets.set(offset, previousByte);
+    previousOffset = offset;
+  }
+  return byteOffsets;
 }
 
 /** Project supported immediate members of named class declarations at any depth. */
 export function projectMembers(ts, filename, raw) {
+  const { status, diagnostics, members } = projectMemberKeys(ts, filename, raw);
+  return { status, diagnostics, members };
+}
+
+/** Include the original expression inside a computed key's brackets, excluding edge trivia. */
+export function projectMemberKeys(ts, filename, raw) {
   const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
-  if (diagnostics.length) return { status: "native_rejected", diagnostics, members: [] };
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, members: [], computedMembers: [] };
 
   const occurrences = [];
   const pending = [sourceFile];
@@ -257,19 +277,101 @@ export function projectMembers(ts, filename, raw) {
     offsets.add(end);
     offsets.add(owner);
   }
-  const byteOffsets = new Map();
-  let previousOffset = 0;
-  let previousByte = 0;
-  for (const offset of [...offsets].sort((left, right) => left - right)) {
-    previousByte += Buffer.byteLength(source.slice(previousOffset, offset));
-    byteOffsets.set(offset, previousByte);
-    previousOffset = offset;
+  const byteOffsets = utf8OffsetMap(source, offsets);
+  const members = [];
+  const computedMembers = [];
+  for (const { kind, start, end, owner, static: isStatic, computed } of occurrences) {
+    const facts = computed ? computedMembers : members;
+    facts.push({
+      kind, name: source.slice(start, end), start: byteOffsets.get(start), end: byteOffsets.get(end),
+      owner: byteOffsets.get(owner), static: isStatic,
+    });
   }
-  const members = occurrences.map(({ kind, start, end, owner, static: isStatic }) => ({
-    kind, name: source.slice(start, end), start: byteOffsets.get(start), end: byteOffsets.get(end),
-    owner: byteOffsets.get(owner), static: isStatic,
+  return { status: "accepted", diagnostics: [], members, computedMembers };
+}
+
+/** Project explicitly modified parameters of immediate constructors in named class declarations. */
+export function projectParameterProperties(ts, filename, raw) {
+  const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
+  if (diagnostics.length) return { status: "native_rejected", diagnostics, parameterProperties: [] };
+  const rejected = (message, node) => ({
+    status: "native_rejected", parameterProperties: [],
+    diagnostics: [{
+      code: "unsupported_parameter_property", message,
+      start: node ? Buffer.byteLength(source.slice(0, node.getStart(sourceFile))) : null,
+      end: node ? Buffer.byteLength(source.slice(0, node.end)) : null,
+    }],
+  });
+  if (sourceFile.scriptKind !== ts.ScriptKind.TS && sourceFile.scriptKind !== ts.ScriptKind.TSX) {
+    return rejected("Parameter property projection requires TypeScript");
+  }
+
+  const accessKinds = new Map([
+    [ts.SyntaxKind.PublicKeyword, "public"], [ts.SyntaxKind.ProtectedKeyword, "protected"],
+    [ts.SyntaxKind.PrivateKeyword, "private"],
+  ]);
+  const positions = new Set();
+  const range = (node) => {
+    if (!node) return null;
+    const start = node.getStart(sourceFile);
+    positions.add(start);
+    positions.add(node.end);
+    return [start, node.end];
+  };
+  const pending = [sourceFile];
+  const occurrences = [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (ts.isClassDeclaration(node) && node.name) {
+      for (const declaration of node.members) {
+        if (!ts.isConstructorDeclaration(declaration)) continue;
+        const isStatic = ts.getModifiers(declaration)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword);
+        for (const parameter of declaration.parameters) {
+          if (!ts.isParameterPropertyDeclaration(parameter, declaration)) continue;
+          // The syntactic diagnostic API defers some parameter-property grammar checks.
+          if (!declaration.body || isStatic) {
+            return rejected("Parameter property requires a non-static constructor implementation", parameter);
+          }
+          if (parameter.dotDotDotToken || !ts.isIdentifier(parameter.name) || parameter.name.text === "constructor") {
+            return rejected("Parameter property requires a non-rest binding identifier", parameter);
+          }
+          if (parameter.questionToken && parameter.initializer) {
+            return rejected("Optional parameter property cannot have an initializer", parameter);
+          }
+          const modifiers = (ts.getModifiers(parameter) ?? []).map(({ kind }) => kind);
+          const access = modifiers.filter((kind) => accessKinds.has(kind));
+          const readonly = modifiers.includes(ts.SyntaxKind.ReadonlyKeyword);
+          const override = modifiers.includes(ts.SyntaxKind.OverrideKeyword);
+          const ordered = [
+            access[0], override ? ts.SyntaxKind.OverrideKeyword : undefined,
+            readonly ? ts.SyntaxKind.ReadonlyKeyword : undefined,
+          ].filter((kind) => kind !== undefined);
+          if (modifiers.length !== ordered.length || modifiers.some((kind, index) => kind !== ordered[index])) {
+            return rejected("Unsupported, repeated or out-of-order parameter property modifier", parameter);
+          }
+          const [start, end] = range(parameter.name);
+          const owner = node.name.getStart(sourceFile);
+          positions.add(owner);
+          occurrences.push({
+            kind: "parameter_property", name: source.slice(start, end), start, end, owner,
+            accessibility: accessKinds.get(access[0]) ?? null, readonly, override,
+            optional: !!parameter.questionToken, typeSpan: range(parameter.type),
+            defaultSpan: range(parameter.initializer),
+          });
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => { pending.push(child); });
+  }
+  const offsets = utf8OffsetMap(source, positions);
+  const byteSpan = (span) => span?.map((position) => offsets.get(position)) ?? null;
+  occurrences.sort((left, right) => left.start - right.start);
+  const parameterProperties = occurrences.map((occurrence) => ({
+    ...occurrence, start: offsets.get(occurrence.start), end: offsets.get(occurrence.end),
+    owner: offsets.get(occurrence.owner), typeSpan: byteSpan(occurrence.typeSpan),
+    defaultSpan: byteSpan(occurrence.defaultSpan),
   }));
-  return { status: "accepted", diagnostics: [], members };
+  return { status: "accepted", diagnostics: [], parameterProperties };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

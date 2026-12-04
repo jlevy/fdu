@@ -1,4 +1,4 @@
-// Strict replay of the additional pinned JSX, TSX and TypeScript enum cohorts.
+// Strict replay of pinned JSX, TSX, enum, class member key and parameter property witnesses.
 import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
@@ -70,13 +70,14 @@ function replayNode(script, args, scratchDir) {
 function compare(cohort, work) {
   const root = join(work, cohort.name);
   mkdirSync(root);
+  const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
   const presence = [];
   for (const file of cohort.files) {
     const raw = upstreamBytes(cohort, file);
     const destination = join(root, file.path);
     mkdirSync(dirname(destination), { recursive: true });
     writeFileAtomicSync(destination, raw);
-    if (cohort.witness !== "enum") presence.push({ source: file.path, ...jsxPresence(file.path, raw) });
+    if (measureJsx) presence.push({ source: file.path, ...jsxPresence(file.path, raw) });
   }
 
   const importName = `${cohort.name}-import-oracle.json`;
@@ -102,18 +103,31 @@ function compare(cohort, work) {
     fragment: counts.fragment + file.fragment,
   }), { element: 0, selfClosingElement: 0, fragment: 0 });
   const authoredKinds = report.authoredEntityComparison.nativeKinds;
-  const witnessCount = cohort.witness === "enum"
-    ? authoredKinds.enum ?? 0
-    : jsx.element + jsx.selfClosingElement + jsx.fragment;
+  const computed = report.computedClassMemberComparison.summary;
+  const parameterProperties = report.parameterPropertyComparison?.summary;
+  const jsxCount = jsx.element + jsx.selfClosingElement + jsx.fragment;
+  const enums = authoredKinds.enum ?? 0;
+  const witnessCounts = {
+    jsx: jsxCount, tsx: jsxCount, enum: enums, computed_members: computed.nativeFacts,
+    parameter_properties: parameterProperties?.nativeFacts ?? 0,
+  };
   const witnesses = {
     schema: 1, cohort: cohort.name, repository: cohort.repository, commit: cohort.commit,
     sourceManifestSha256: report.sourceManifestSha256, files: report.summary.files, bytes: report.summary.bytes,
     exact, authoredKinds, witness: cohort.witness,
-    ...(cohort.witness === "enum" ? { enums: witnessCount } : { jsx, jsxFiles: presence }),
+    computedMembers: { referenceFacts: computed.nativeFacts, matched: computed.matched },
+    ...(parameterProperties ? {
+      parameterProperties: { referenceFacts: parameterProperties.nativeFacts, matched: parameterProperties.matched },
+    } : {}),
+    ...(cohort.witness === "enum" ? { enums } : {}),
+    ...(measureJsx ? { jsx, jsxFiles: presence } : {}),
   };
   writeFileAtomicSync(resolve(reports, `${cohort.name}-witnesses.json`), `${JSON.stringify(witnesses, null, 2)}\n`);
   console.log(JSON.stringify({ ...witnesses, jsxFiles: undefined }));
-  requireDialectWitness(cohort, witnessCount);
+  requireDialectWitness(cohort, witnessCounts[cohort.witness]);
+  for (const witness of Object.keys(cohort.additionalWitnesses ?? {})) {
+    requireDialectWitness(cohort, witnessCounts[witness], witness);
+  }
   return exact;
 }
 

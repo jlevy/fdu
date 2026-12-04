@@ -20,9 +20,9 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::{
     BindingIdentifier, BindingPattern, Class, ClassElement, ClassType, Declaration,
     ExportAllDeclaration, ExportDefaultDeclarationKind, ExportFromDeclaration, Expression,
-    Function, FunctionType, ImportDeclaration, ImportExpression, ImportOrExportKind,
-    MethodDefinitionKind, Program, PropertyKey, Statement, StringLiteral, TemplateElement,
-    VariableDeclaration,
+    FormalParameter, Function, FunctionType, ImportDeclaration, ImportExpression,
+    ImportOrExportKind, MethodDefinitionKind, Program, PropertyKey, Statement, StringLiteral,
+    TSAccessibility, TemplateElement, VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -148,6 +148,8 @@ struct MemberFact<'source> {
 #[derive(Debug, Serialize)]
 struct MemberProjection<'source> {
     members: Vec<MemberFact<'source>>,
+    #[serde(rename = "computedMembers", skip_serializing_if = "Option::is_none")]
+    computed_members: Option<Vec<MemberFact<'source>>>,
 }
 
 enum TopLevel<'ast, 'source> {
@@ -433,39 +435,42 @@ struct MemberAnchor {
     span: Span,
     owner: u32,
     r#static: bool,
+    computed: bool,
 }
 
 impl MemberAnchor {
     fn from_element(element: &ClassElement<'_>, owner: u32) -> Option<Self> {
-        let (kind, key, r#static) = match element {
-            ClassElement::MethodDefinition(method) if !method.computed => {
+        let (kind, key, r#static, computed) = match element {
+            ClassElement::MethodDefinition(method) => {
                 let kind = match method.kind {
                     MethodDefinitionKind::Constructor => MemberKind::Constructor,
                     MethodDefinitionKind::Method => MemberKind::Method,
                     MethodDefinitionKind::Get => MemberKind::Getter,
                     MethodDefinitionKind::Set => MemberKind::Setter,
                 };
-                (kind, &method.key, method.r#static)
+                (kind, &method.key, method.r#static, method.computed)
             }
-            ClassElement::PropertyDefinition(field) if !field.computed => {
-                (MemberKind::Field, &field.key, field.r#static)
+            ClassElement::PropertyDefinition(field) => {
+                (MemberKind::Field, &field.key, field.r#static, field.computed)
             }
-            ClassElement::AccessorProperty(accessor) if !accessor.computed => {
-                (MemberKind::Field, &accessor.key, accessor.r#static)
+            ClassElement::AccessorProperty(accessor) => {
+                (MemberKind::Field, &accessor.key, accessor.r#static, accessor.computed)
             }
             _ => return None,
         };
-        if !matches!(
-            key,
-            PropertyKey::StaticIdentifier(_)
-                | PropertyKey::PrivateIdentifier(_)
-                | PropertyKey::StringLiteral(_)
-                | PropertyKey::NumericLiteral(_)
-                | PropertyKey::BigIntLiteral(_)
-        ) {
+        if !computed
+            && !matches!(
+                key,
+                PropertyKey::StaticIdentifier(_)
+                    | PropertyKey::PrivateIdentifier(_)
+                    | PropertyKey::StringLiteral(_)
+                    | PropertyKey::NumericLiteral(_)
+                    | PropertyKey::BigIntLiteral(_)
+            )
+        {
             return None;
         }
-        Some(Self { kind, span: key.span(), owner, r#static })
+        Some(Self { kind, span: key.span(), owner, r#static, computed })
     }
 
     fn into_fact(self, source: &str) -> io::Result<MemberFact<'_>> {
@@ -507,18 +512,154 @@ impl<'source> Visit<'source> for Members {
 fn project_members<'source>(
     source: &'source str,
     path: &Path,
+    include_computed: bool,
 ) -> io::Result<MemberProjection<'source>> {
     let allocator = Allocator::default();
     let program = parse(&allocator, source, path)?;
     let mut visitor = Members::default();
     visitor.visit_program(&program);
     visitor.anchors.sort_unstable_by_key(|anchor| anchor.span.start);
-    let members = visitor
-        .anchors
-        .into_iter()
-        .map(|anchor| anchor.into_fact(source))
-        .collect::<io::Result<_>>()?;
-    Ok(MemberProjection { members })
+    let mut members = Vec::new();
+    let mut computed_members = include_computed.then(Vec::new);
+    for anchor in visitor.anchors {
+        if anchor.computed {
+            if let Some(computed_members) = &mut computed_members {
+                computed_members.push(anchor.into_fact(source)?);
+            }
+        } else {
+            members.push(anchor.into_fact(source)?);
+        }
+    }
+    Ok(MemberProjection { members, computed_members })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParameterProperty<'source> {
+    kind: &'static str,
+    name: &'source str,
+    start: u32,
+    end: u32,
+    owner: u32,
+    accessibility: Option<&'static str>,
+    readonly: bool,
+    r#override: bool,
+    optional: bool,
+    type_span: Option<[u32; 2]>,
+    default_span: Option<[u32; 2]>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParameterPropertyProjection<'source> {
+    parameter_properties: Vec<ParameterProperty<'source>>,
+}
+
+struct ParameterProperties<'source> {
+    source: &'source str,
+    facts: Vec<ParameterProperty<'source>>,
+    error: Option<io::Error>,
+}
+
+impl ParameterProperties<'_> {
+    fn collect(&mut self, class: &Class<'_>, owner: u32) -> io::Result<()> {
+        for element in &class.body.body {
+            let ClassElement::MethodDefinition(constructor) = element else { continue };
+            if constructor.kind != MethodDefinitionKind::Constructor {
+                continue;
+            }
+            for parameter in &constructor.value.params.items {
+                if !is_parameter_property(parameter) {
+                    continue;
+                }
+                if constructor.value.body.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Parameter property requires a constructor implementation",
+                    ));
+                }
+                let ident = parameter.pattern.get_binding_identifier().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Parameter property requires a binding identifier",
+                    )
+                })?;
+                let Span { start, end, .. } = ident.span;
+                let name = self.source.get(start as usize..end as usize).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Parameter property name span is outside the original UTF-8",
+                    )
+                })?;
+                let accessibility =
+                    parameter.accessibility.map(|accessibility| match accessibility {
+                        TSAccessibility::Public => "public",
+                        TSAccessibility::Protected => "protected",
+                        TSAccessibility::Private => "private",
+                    });
+                let range = |span: Span| [span.start, span.end];
+                self.facts.push(ParameterProperty {
+                    kind: "parameter_property",
+                    name,
+                    start,
+                    end,
+                    owner,
+                    accessibility,
+                    readonly: parameter.readonly,
+                    r#override: parameter.r#override,
+                    optional: parameter.optional,
+                    type_span: parameter
+                        .type_annotation
+                        .as_ref()
+                        .map(|annotation| range(annotation.type_annotation.span())),
+                    default_span: parameter
+                        .initializer
+                        .as_ref()
+                        .map(|initializer| range(initializer.span())),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_parameter_property(parameter: &FormalParameter<'_>) -> bool {
+    parameter.accessibility.is_some() || parameter.readonly || parameter.r#override
+}
+
+impl<'ast> Visit<'ast> for ParameterProperties<'_> {
+    fn visit_class(&mut self, class: &Class<'ast>) {
+        if self.error.is_some() {
+            return;
+        }
+        if class.r#type == ClassType::ClassDeclaration
+            && let Some(identifier) = &class.id
+        {
+            self.error = self.collect(class, identifier.span.start).err();
+        }
+        walk::walk_class(self, class);
+    }
+}
+
+fn project_parameter_properties<'source>(
+    source: &'source str,
+    path: &Path,
+) -> io::Result<ParameterPropertyProjection<'source>> {
+    let allocator = Allocator::default();
+    let program = parse(&allocator, source, path)?;
+    if !program.source_type.is_typescript() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Parameter property projection requires TypeScript",
+        ));
+    }
+    let mut visitor = ParameterProperties { source, facts: Vec::new(), error: None };
+    visitor.visit_program(&program);
+    if let Some(error) = visitor.error {
+        return Err(error);
+    }
+    visitor.facts.sort_unstable_by_key(|fact| fact.start);
+    Ok(ParameterPropertyProjection { parameter_properties: visitor.facts })
 }
 
 struct BenchmarkInput {
@@ -704,7 +845,8 @@ fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()
 enum ProbeProjection {
     Original,
     Entities,
-    Members,
+    Members { include_computed: bool },
+    ParameterProperties,
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -737,7 +879,13 @@ fn run() -> io::Result<()> {
     }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),
-        Some("--members") => (ProbeProjection::Members, arguments.next()),
+        Some("--members") => {
+            (ProbeProjection::Members { include_computed: false }, arguments.next())
+        }
+        Some("--member-keys") => {
+            (ProbeProjection::Members { include_computed: true }, arguments.next())
+        }
+        Some("--parameter-properties") => (ProbeProjection::ParameterProperties, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -755,7 +903,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -765,8 +913,11 @@ fn run() -> io::Result<()> {
         ProbeProjection::Entities => {
             serde_json::to_writer(&mut output, &project_entities(&source, path)?)
         }
-        ProbeProjection::Members => {
-            serde_json::to_writer(&mut output, &project_members(&source, path)?)
+        ProbeProjection::Members { include_computed } => {
+            serde_json::to_writer(&mut output, &project_members(&source, path, include_computed)?)
+        }
+        ProbeProjection::ParameterProperties => {
+            serde_json::to_writer(&mut output, &project_parameter_properties(&source, path)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }

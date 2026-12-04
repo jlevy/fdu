@@ -119,10 +119,32 @@ bindings.
 | Language | Kinds and source evidence | Scope |
 | --- | --- | --- |
 | Python | `method`, `constructor`, `field`, source-spelled identifier, original identifier range, class declaration start and an async flag. `__init__` uses CPython’s normalized identifier for constructor classification. | Immediate class suite. Direct assignments and annotations to individual names count, including chained assignment targets. Instance mutation, unpacking, augmented assignment and nested control-flow suites do not contribute fields. |
-| JavaScript and TypeScript | `method`, `constructor`, `getter`, `setter`, `field`, written property key range and text, owning class identifier start and `static` flag. An auto-accessor contributes a written field. | Immediate members of named class declarations, including nested declarations. Property keys can be identifiers, private names or literals. Computed keys, static blocks, class expressions, interface signatures and parameter properties require other projections. |
+| JavaScript and TypeScript | `method`, `constructor`, `getter`, `setter`, `field`, written property key range and text, owning class identifier start and `static` flag. An auto-accessor contributes a written field. | Immediate members of named class declarations, including nested declarations. Property keys can be identifiers, private names, literals or computed expressions. Static blocks, class expressions, interface signatures and parameter properties require other projections. |
 
 The JavaScript and TypeScript record identifies the special constructor declaration.
 A static method spelled `constructor` remains a method.
+Computed keys keep the original expression text and range inside the brackets.
+Leading and trailing trivia are outside that range.
+A computed key spelled `["constructor"]` remains a written method.
+The two pinned positive originals require an independently observed key in JavaScript
+and in TypeScript.
+
+### TypeScript Constructor Parameter Properties
+
+The native candidate emits a record for each written parameter property in an
+implemented constructor of a named class declaration, including a nested declaration.
+The record identifies the owning class and keeps the parameter identifier and its
+original UTF-8 byte range.
+It preserves the written accessibility and the presence of `readonly`, `override`, and
+the optional marker.
+A written type annotation or default expression carries its byte range.
+
+Oxc and TypeScript agree on all 37 properties across 400 original TypeScript and TSX
+files from the pinned tbd, VS Code, Radix, and TypeScript compiler cohorts.
+The same parser comparison exercises a labelled TSX fixture and refuses malformed
+property syntax before returning any rows.
+Constructor overload signatures and class expressions are outside this projection.
+Emit-time fields and resolved override targets require separate comparisons.
 
 ### Python Function Signatures
 
@@ -177,6 +199,22 @@ expressions. Whole-corpus qualification currently covers names and their ranges.
 [Rust name observer](../../../crates/fdu-core/src/content/content_code_metrics/rust_tokens.rs)
 ·
 [Complete-item fixture](../../../crates/fdu-core/src/content/content_code_metrics/rust_tokens/function_envelope.rs)
+
+#### Written Use Leaves
+
+The native comparison emits a record for each written name, glob or `self` leaf in a
+Rust `use` tree. Each record keeps the containing use item and leaf byte ranges, written
+visibility, aliases and original ranges of path segments, including inherited prefixes
+from surrounding brace groups.
+Separate leaf records preserve repeated occurrences of the same path.
+
+Syn and rust-analyzer agree on all 2,713 records across 149 original FDU and eza files.
+The candidate refuses a whole file when Syn cannot represent a written form, such as an
+absolute path nested inside a group.
+The pinned rust-analyzer refuses a leading UTF-8 BOM, which keeps BOM inputs outside the
+native comparison. Macro expansion, target resolution and production graph admission
+require separate evidence.
+[Whole-source comparison](../../../explorations/code-structure/test_rust_use_records.py)
 
 ### Lean 4
 
