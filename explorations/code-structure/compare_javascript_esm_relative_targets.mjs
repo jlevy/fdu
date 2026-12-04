@@ -54,7 +54,8 @@ export function resolveEsmInventoryTarget(inventory, source, specifier) {
   if (exclusion) return excluded(exclusion);
 
   const segments = source.split("/").slice(0, -1).map((segment) => encodeURIComponent(segment));
-  const specifierSegments = specifier.split("/");
+  // URL input replaces lone surrogates before any percent escapes are decoded.
+  const specifierSegments = specifier.toWellFormed().split("/");
   for (const segment of specifierSegments) {
     if (currentSegment.test(segment)) continue;
     if (parentSegment.test(segment)) {
@@ -99,8 +100,14 @@ export function resolveNodeEsmTarget(root, source, specifier) {
   const exclusion = specifierExclusion(specifier);
   if (exclusion) return excluded(exclusion);
   const parent = pathToFileURL(join(root, source));
-  const requested = new URL(specifier, parent);
   const protocolRoot = pathToFileURL(`${root}${sep}`).href;
+  // A path that leaves the snapshot cannot re-enter via the mirror's on-disk name.
+  let prefix = new URL("./", parent);
+  for (const segment of specifier.split("/")) {
+    prefix = new URL(`./${segment}/`, prefix);
+    if (!prefix.href.startsWith(protocolRoot)) return excluded("outside_inventory");
+  }
+  const requested = new URL(specifier, parent);
   if (!requested.href.startsWith(protocolRoot)) return excluded("outside_inventory");
 
   let resolved;
@@ -248,6 +255,8 @@ function compareCorpus(ts, sourceRoot, pin, written, writtenSha256) {
       source: "ESM lookup applied to .js and .mjs without JSX under the supplied inventory",
       specifiers: "relative written static imports, source re-exports, and literal dynamic imports",
       lookup: "exact case and file identity with directories implied by kept files. No extension or index fallback",
+      boundary: "a path that leaves the source inventory is excluded even if later segments would re-enter it",
+      urlSpelling: "lone surrogates become U+FFFD before percent escapes are decoded",
       exclusions: "CJS and JSX source or target formats, nonrelative requests, escapes, query and fragment identity, and nonportable spelling",
       projectInputs: "the file-only mirror contains no symlinks or package and config files, and supplies no aliases or loaders",
     },
