@@ -202,6 +202,11 @@ for (const path of files) {
   manifest.update(`${JSON.stringify(source)}\t${sha256}\n`);
   const observed = probe(path, bytes);
   const result = { source, bytes, sha256, complete: observed.complete, stop: observed.stop };
+  const second = crossCheck ? projectDeclarations(typescript, source, raw) : null;
+  if (second?.status === "native_rejected") {
+    crossCheck.rejectedFiles++;
+    result.declarationCrossCheck = second;
+  }
   cases.push(result);
   summary.bytes += bytes;
   summary.consumedBytes += observed.stop?.offset ?? bytes;
@@ -214,6 +219,7 @@ for (const path of files) {
   const text = raw.toString("utf8");
   const native = isUtf8(raw) ? parseSync(source, text, { astType: "ts" }) : undefined;
   if (!native || native.errors.length) {
+    if (second?.status === "accepted") result.declarationCrossCheck = second;
     summary.nativeRejectedFiles++;
     result.nativeErrors = native?.errors ?? [{ message: "source is not valid UTF-8" }];
     result.observedOnNativeRejectedFile = {
@@ -230,14 +236,11 @@ for (const path of files) {
   } catch (error) {
     summary.projectionErrorFiles++;
     result.projectionError = String(error);
+    if (second?.status === "accepted") result.declarationCrossCheck = second;
     continue;
   }
-  if (crossCheck) {
-    const second = projectDeclarations(typescript, source, raw);
-    if (second.status !== "accepted") {
-      crossCheck.rejectedFiles++;
-      result.declarationCrossCheck = second;
-    } else if (isDeepStrictEqual(wanted.declarations, second.declarations)) {
+  if (second?.status === "accepted") {
+    if (isDeepStrictEqual(wanted.declarations, second.declarations)) {
       crossCheck.matchedFiles++;
       crossCheck.matchedDeclarations += second.declarations.length;
       result.declarationCrossCheck = { status: "matched", count: second.declarations.length };
