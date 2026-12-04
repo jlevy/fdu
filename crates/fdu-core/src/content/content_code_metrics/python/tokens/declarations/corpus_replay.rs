@@ -3,6 +3,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use super::{Declaration, DeclarationKind, Limits, Proof, Stop, Token};
@@ -17,8 +18,8 @@ struct Outcome {
     control: MetricValues,
 }
 
-fn replay(source: &[u8], chunk: usize, window: usize) -> Outcome {
-    let mut proof = Proof::new(Limits::default());
+fn replay(source: &[u8], chunk: usize, window: usize, limits: Limits) -> Outcome {
+    let mut proof = Proof::new(limits);
     let mut stop_offset = None;
     let sink = TokenSink::with_layout(|token: Token<'_>| {
         let previous = proof.stop;
@@ -63,14 +64,26 @@ fn python_declaration_corpus() -> io::Result<()> {
         .expect("corpus source count")
         .parse()
         .expect("decimal corpus source count");
+    let mut limits = Limits::default();
+    match env::var("FDU_PYTHON_CORPUS_DECLARATION_LIMIT") {
+        Ok(limit) => {
+            limits.declarations = limit
+                .parse::<NonZeroUsize>()
+                .expect("positive decimal corpus declaration limit")
+                .get();
+        }
+        Err(env::VarError::NotPresent) => {}
+        Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+    }
     let results = env::var_os("FDU_PYTHON_CORPUS_OUTPUT").expect("corpus result path");
     let mut output = BufWriter::new(fs::File::create(results)?);
+    writeln!(output, "LIMIT\t{}", limits.declarations)?;
     for index in 0..count {
         let source = fs::read(inputs.join(format!("{index:05}.py")))?;
         for (schedule, (chunk, window)) in
             [(137, 1), (64 * 1024, LINE_WINDOW_BYTES)].into_iter().enumerate()
         {
-            let outcome = replay(&source, chunk, window);
+            let outcome = replay(&source, chunk, window, limits);
             let (reason, offset) = outcome.stop.map_or_else(
                 || ("-".to_string(), source.len()),
                 |(reason, offset)| (format!("{reason:?}"), offset),

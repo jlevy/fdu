@@ -123,6 +123,12 @@ The default run writes evidence for diagnosis even when records differ.
 Hosted CI uses `--check-observed` to require native verification of emitted declarations
 and agreement across read schedules.
 It also pins both inventory digests.
+Hosted CI also passes `--declaration-limit 256` for these pinned corpora.
+The largest native file has 210 declarations.
+The observer attests the effective limit in its receipt, and the driver rejects a
+missing or different attestation for an explicit limit.
+Leave the option out to reproduce the historical 128-record run.
+The low-cap library fixture checks explicit incomplete behavior separately.
 Incomplete coverage still needs the strict test in step 4.
 
 ### Rust Function Names and Records
