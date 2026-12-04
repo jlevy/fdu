@@ -11,7 +11,7 @@ import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { javascriptExtensions } from "./collect_javascript_module_arrow_oracle.mjs";
 import { classifyNativeRun, cohorts, projectOxcModuleArrows } from "./compare_javascript_module_arrows.mjs";
-import { projectClassExpressions } from "./collect_javascript_class_expression_oracle.mjs";
+import { convertClassExpressionSpansToBytes, projectClassExpressions } from "./collect_javascript_class_expression_oracle.mjs";
 
 // The source pins are the already registered whole-file populations. These counts
 // qualify a separate projection and include all zero-occurrence files.
@@ -29,8 +29,7 @@ export function projectOxcClassExpressions(oxc, filename, raw) {
   const { program } = oxc.parseSync(filename, source, {
     lang: "jsx", sourceType: extname(filename) === ".cjs" ? "script" : "module",
   });
-  const byte = (position) => Buffer.byteLength(source.slice(0, position));
-  const span = (node) => [byte(node.start), byte(node.end)];
+  const span = (node) => [node.start, node.end];
   const name = (node) => ({ name: node.name, span: span(node) });
   const kinds = new Set(["var", "let", "const"]);
   const expressions = [];
@@ -55,6 +54,7 @@ export function projectOxcClassExpressions(oxc, filename, raw) {
     }
   }
   expressions.sort((left, right) => left.span[0] - right.span[0]);
+  convertClassExpressionSpansToBytes(source, expressions);
   const census = { expressions: 0, named: 0, directIdentifierBindings: 0, withOwner: 0 };
   for (const expression of expressions) {
     census.expressions++;
