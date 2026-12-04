@@ -164,6 +164,18 @@ test("resource declarations refuse the whole file in explicit and inherited ambi
   assert.equal(check(`declare namespace N { const using: Missing; } using resource = missing; ${declaration}`, "ordinary.ts").length, 1);
 });
 
+test("decorators precede a declaration's own ambient context", () => {
+  const member = "interface I { good: Unknown }";
+  const decorator = "@decorate(() => { using resource = missing; })";
+  assert.equal(check(`${member} ${decorator} declare class C {}`).length, 1);
+  assert.equal(check(`${member} class C { ${decorator} declare p: T; }`).length, 1);
+  assert.equal(check(`${member} @decorate(async () => { await using value = missing; }) declare class C {}`).length, 1);
+  for (const project of projectors) {
+    const nested = Buffer.from(`${member} declare namespace N { ${decorator} class C {} }`);
+    assert.equal(project("ambient.ts", nested).status, "native_rejected");
+  }
+});
+
 test("malformed member grammar and broken file tails refuse every row", () => {
   const members = [
     "static x: T;", "private x: T;", "public f(): T;", "protected x: T;", "abstract f(): T;",

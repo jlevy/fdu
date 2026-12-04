@@ -279,7 +279,11 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
         });
       }
     }
-    ts.forEachChild(node, (child) => { pending.push([child, ambient]); });
+    // Decorator expressions are parsed before this declaration enters its
+    // own ambient scope. A surrounding ambient scope still applies.
+    ts.forEachChild(node, (child) => {
+      pending.push([child, ts.isDecorator(child) ? enclosingAmbient : ambient]);
+    });
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
   return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
@@ -333,9 +337,11 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     for (const key of oxc.visitorKeys[node.type] ?? []) {
       const value = node[key];
       if (Array.isArray(value)) {
-        for (const child of value) if (child) pending.push([child, ambient]);
+        for (const child of value) if (child) {
+          pending.push([child, child.type === "Decorator" ? enclosingAmbient : ambient]);
+        }
       } else if (value) {
-        pending.push([value, ambient]);
+        pending.push([value, value.type === "Decorator" ? enclosingAmbient : ambient]);
       }
     }
   }
