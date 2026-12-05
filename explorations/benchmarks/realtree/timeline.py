@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from benchmarks.atomic_write import write_text_atomic
+from benchmarks.realtree import summary
 from benchmarks.realtree.experiment import compares_two_builds, kept_arm
 from benchmarks.realtree.history import check_cells
 from benchmarks.realtree.perf_index import (
@@ -56,7 +57,6 @@ from benchmarks.realtree.summary import (
     BASELINE_COMMIT,
     EXPERIMENTS_DIR,
     SummaryError,
-    load_experiments,
 )
 
 #: Where history cells live: one summary per cell, each timing a series of fdu releases
@@ -236,7 +236,11 @@ def _metric(entry: Mapping[str, Any], name: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def project(experiments: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def project(
+    experiments: Sequence[Mapping[str, Any]],
+    *,
+    native_components: Sequence[Mapping[str, Any]] = (),
+) -> Dict[str, Any]:
     """Build the whole dataset from validated artifacts."""
     records: List[Dict[str, Any]] = []
     subjects: Dict[str, Dict[str, Any]] = {}
@@ -349,6 +353,12 @@ def project(experiments: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     dataset["anchors"] = _anchors(records)
     dataset["calibration"] = _calibration(records)
     dataset["totals"] = _totals(records)
+    if native_components:
+        dataset["native_components"] = []
+        for component in sorted(native_components, key=lambda record: record["id"]):
+            row = dict(component)
+            row["path"] = Path(row.pop("_path")).name
+            dataset["native_components"].append(row)
     return dataset
 
 
@@ -575,14 +585,14 @@ def main(argv: Sequence[str]) -> int:
     arguments = parser.parse_args(list(argv))
 
     try:
-        experiments = load_experiments(arguments.experiments)
+        experiments, native_components = summary.load_experiment_corpus(arguments.experiments)
     except SummaryError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if not experiments:
+    if not experiments and not native_components:
         print("no experiment artifacts found", file=sys.stderr)
         return 1
-    dataset = project(experiments)
+    dataset = project(experiments, native_components=native_components)
     # A committed cell must still say what its own stored run says: its figures are
     # derived again from the run artifact, and the projection refuses a cell that drifted
     # (a hand edit, or a summarizer change that was not re-run).
@@ -617,9 +627,12 @@ def main(argv: Sequence[str]) -> int:
         return _check(arguments.out, rendered)
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(arguments.out, rendered, encoding="utf-8")
+    native_count = (
+        f", plus {len(native_components)} native component experiments" if native_components else ""
+    )
     print(
         f"wrote {arguments.out} from {len(experiments)} experiments "
-        f"across {len(dataset['subjects'])} subjects",
+        f"across {len(dataset['subjects'])} subjects{native_count}",
         file=sys.stderr,
     )
     return 0
