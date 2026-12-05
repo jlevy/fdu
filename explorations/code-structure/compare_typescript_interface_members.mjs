@@ -98,6 +98,8 @@ function invalidIndexParameterType(ts, type) {
 
 const restParameterCommaError = "A rest parameter or binding pattern may not have a trailing comma";
 const restParameterPropertyError = "A parameter property cannot be declared as a rest parameter";
+const restParameterOptionalError = "A rest parameter cannot be optional";
+const restParameterInitializerError = "A rest parameter cannot have an initializer";
 
 function typeScriptParameterGrammar(ts, node, ambient) {
   if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
@@ -107,6 +109,8 @@ function typeScriptParameterGrammar(ts, node, ambient) {
   for (const parameter of node.parameters ?? []) {
     if (parameter.dotDotDotToken) {
       if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
+      if (parameter.questionToken) return restParameterOptionalError;
+      if (parameter.initializer) return restParameterInitializerError;
       continue;
     }
     if (parameter.questionToken) {
@@ -500,6 +504,8 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
     if (binding.type === "RestElement") {
       if (parameter.type === "TSParameterProperty") return restParameterPropertyError;
+      if (binding.optional || binding.argument.optional) return restParameterOptionalError;
+      if (binding.argument.type === "AssignmentPattern" || binding.value) return restParameterInitializerError;
       continue;
     }
     const initialized = binding.type === "AssignmentPattern";

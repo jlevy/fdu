@@ -620,6 +620,22 @@ test("constructor parameter properties cannot be rest parameters", () => {
   assert.equal(check(`${member} declare class C { constructor(readonly value: T, ...args: T[],); }`).length, 1);
 });
 
+test("native formal rest parameters refuse optionality and initializers", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["function f(...x?: T[]): T;", "function f(...x: T[] = []): T;",
+    "function f(...x = []) {}", "class C { m(...x?: T[]): T; }",
+    "const o = { m(...x = []) {} };", "const f = (...x?: T[]) => 1;",
+    "type F = (...x?: T[]) => T;"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  checkAdmissionRefusal(`${member} declare function f(...x?: T[]): T;`, "ordinary.ts");
+  checkAdmissionRefusal(`${member} function f(...x: T[] = []): T;`, "named.d.mts");
+  for (const declaration of ["function f(x?: T, ...tail: T[]): T;", "function f(x = [], ...tail: T[]): T;",
+    "function f(...[first]: T[]): T;", "function f(...tail: [value?: T]): T;"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

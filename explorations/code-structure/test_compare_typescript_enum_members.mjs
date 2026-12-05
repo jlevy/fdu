@@ -199,6 +199,17 @@ test("rest parameter properties refuse before publishing enum members", () => {
   assert.equal(check("enum E { A } class C { constructor(public x: T, ...args: T[]) {} }").length, 1);
 });
 
+test("optional and initialized rest parameters refuse before publishing enum members", () => {
+  for (const params of ["...x?: T[]", "...x = []"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } function f(${params}) {}`));
+      assert.equal(result.status, "native_rejected", params);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } function f(...x: [value?: T]) {}").length, 1);
+});
+
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],
