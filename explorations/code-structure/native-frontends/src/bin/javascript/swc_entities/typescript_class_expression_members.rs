@@ -144,7 +144,7 @@ pub(crate) fn project<'source>(
     let allocator = Allocator::new();
     let parsed = super::parse(&allocator, source, path)?;
     let anchors = super::with_ast(&parsed.ast, |ast| {
-        super::compiler_profile::admit(ast, &parsed.diagnostics)?;
+        super::compiler_profile::admit(ast, &parsed.diagnostics, path)?;
         let mut collector = Collector { ast, expressions: Vec::new() };
         collector.visit_program(ast.root_program());
         Ok::<_, io::Error>(collector.expressions)
