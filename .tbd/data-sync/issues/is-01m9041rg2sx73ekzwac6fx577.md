@@ -5,7 +5,7 @@ title: Verify ordinary-path and graph performance on the exact implementation
 kind: task
 status: open
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
@@ -15,7 +15,8 @@ dependencies:
 parent_id: is-01m9040fcwfyqxw307b68kye3y
 child_order_hints:
   - is-01m90ar591mkgf51hz7f1syx9x
+  - is-01m92q45b2jm26yjbt08ra78sm
 created_at: 2026-12-04T08:52:03.712Z
-updated_at: 2026-12-04T10:49:09.152Z
+updated_at: 2026-12-05T09:03:54.207Z
 ---
 Replay paired noninferiority for ordinary metadata, code and words, measure cold/warm structure and streaming export at scale, and verify platform, memory, cache and artifact compatibility on the exact candidate.
