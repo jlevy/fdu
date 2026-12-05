@@ -128,6 +128,47 @@ fn equivalent(
 }
 
 #[test]
+#[ignore = "requires FDU_PYTHON_GRAPH_QA pointing to a fresh output directory"]
+fn emit_prepared_python_graph_qa() {
+    let destination =
+        PathBuf::from(std::env::var_os("FDU_PYTHON_GRAPH_QA").expect("set FDU_PYTHON_GRAPH_QA"));
+    fs::create_dir(&destination).expect("fresh graph output directory");
+    fs::write(destination.join("source.py"), NESTED).expect("original qualification bytes");
+    let temp = tempfile::tempdir().expect("fixture");
+    for (name, limits) in [
+        ("complete", LIMITS),
+        ("capped", PythonAdmissionLimits { source_bytes: 1, ..LIMITS }),
+        ("unread", LIMITS),
+    ] {
+        let root = temp.path().join(name);
+        fs::create_dir(&root).expect("fixture root");
+        let source = root.join("source.py");
+        fs::write(&source, NESTED).expect("fixture Python source");
+        fs::write(root.join("notes.txt"), b"notes\n").expect("inapplicable source");
+        let capture = one_root(&root);
+        if name == "unread" {
+            fs::remove_file(source).expect("remove source after capturing inventory");
+        }
+        let output = destination.join(name);
+        fs::create_dir(&output).expect("graph phase directory");
+        let mut metadata =
+            fs::File::create(output.join("metadata.json")).expect("metadata-only graph output");
+        capture
+            .write_metadata_graph(GraphEncoding::Document, &mut metadata)
+            .expect("metadata-only output from the same capture");
+        for (filename, encoding) in
+            [("graph.json", GraphEncoding::Document), ("graph.jsonl", GraphEncoding::JsonLines)]
+        {
+            let mut target = fs::File::create(output.join(filename)).expect("Python graph output");
+            let mut provider = Provider::new(nested());
+            capture
+                .write_python_graph(&mut provider, limits, encoding, &mut target)
+                .expect("public Python graph output");
+        }
+    }
+}
+
+#[test]
 fn admitted_original_byte_declarations_keep_lexical_parents_and_shared_entity_kinds() {
     let temp = tempfile::tempdir().expect("fixture");
     fs::create_dir(temp.path().join("pkg")).expect("directory");

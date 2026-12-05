@@ -132,6 +132,30 @@ Supply the existing native tools directly.
 The version checks in the drivers keep a tool upgrade from being mistaken for a scanner
 change. Run from the FDU checkout with the shell variables from step 1 still set.
 
+### Prepared Python Graph Export
+
+Replay both public Rust encodings after changing the prepared writer, capture identity
+or declaration wire contract.
+The fixture pairs every path and captured size with a metadata graph from the same
+prepared capture. It preserves the original BOM and CRLF bytes for a separate comparison
+of every declaration, span and owner with CPython.
+The source-byte cap and unread file controls retain file identities and end with partial
+summaries and no declarations.
+
+```shell
+FDU_PYTHON_GRAPH_QA="$evidence/prepared-python-graph" "$FDU_VERIFIED_SOURCE_TEST" \
+  --ignored --exact graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_prepared_python_graph.py \
+  "$evidence/prepared-python-graph" "$evidence/prepared-python-graph-qualification.json"
+```
+
+Use a fresh output directory for each capture.
+The fixture checks serialization and typed coverage of the public Rust writer.
+The original-repository replay through the selected Ruff provider separately checks
+extraction with a metadata capture and with a ready metric cache.
+
 ### Retained Python Declaration Handoff
 
 After changes to private producer admission or retained access, run the same original

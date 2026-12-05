@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Any, NoReturn, TextIO
 SCHEMA = "fdu.graph/1"
 PARTIAL_OUTCOMES = ("unread", "truncated", "capped", "unreliable")
 COVERAGE_OUTCOMES = (*PARTIAL_OUTCOMES, "unsupported")
+PYTHON_PROJECTION = "retained-directories-and-regular-files-with-python-declarations"
+PYTHON_UNIT = "python-declarations"
 
 
 class GraphError(ValueError):
@@ -41,6 +44,168 @@ def unique_keys(rows: Iterable[dict[str, Any]], field: str, label: str) -> set[s
     return keys
 
 
+class PythonGraphFacts:
+    """Check cross-record evidence specific to the prepared Python projection."""
+
+    def __init__(self, inventory: dict[str, Any]):
+        scope, roots, producers = (
+            inventory["scope"],
+            inventory["roots"],
+            inventory["producers"],
+        )
+        if inventory.get("snapshot") != inventory["revision"] or scope.get("roots") != len(roots):
+            raise GraphError("Python capture identity or root count differs")
+        if len(producers) != 1 or scope.get("analyze") != [PYTHON_UNIT] or scope.get("links") != []:
+            raise GraphError("Python projection needs one declared producer and declaration unit")
+        self.producer = producers[0]["id"]
+        self.limits = scope["admission_limits"]
+        self.files: dict[str, tuple[str, int]] = {}
+        self.entities: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.inventory_complete = all(root["status"]["complete"] for root in roots)
+        self.controls_complete = all(
+            root["ignore_rules"] is None or root["ignore_rules"]["refused"] == 0 for root in roots
+        )
+
+    def add_node(self, node: dict[str, Any]) -> None:
+        match node["kind"]:
+            case "dir":
+                if "attrs" not in node:
+                    raise GraphError(f"directory {node['key']!r} needs captured attributes")
+            case "entity":
+                if not isinstance(node.get("name"), str) or not node["name"]:
+                    raise GraphError(f"invalid Python declaration name at {node['key']!r}")
+                self.entities[node["file"]].append(node)
+            case "file":
+                coverage = node.get("coverage", [])
+                if (
+                    len(coverage) != 1
+                    or coverage[0].get("unit") != PYTHON_UNIT
+                    or coverage[0].get("producer") != self.producer
+                ):
+                    raise GraphError(f"file {node['key']!r} needs one Python unit outcome")
+                outcome = coverage[0]["outcome"]
+                if outcome not in (
+                    "complete",
+                    "inapplicable",
+                    "unread",
+                    "unsupported",
+                    "capped",
+                    "unreliable",
+                ):
+                    raise GraphError(f"invalid Python file outcome {outcome!r}")
+                size = node["attrs"]["size"]
+                if type(size) is not int or size < 0:
+                    raise GraphError(f"invalid captured size for file {node['key']!r}")
+                self.files[node["key"]] = (outcome, size)
+            case _:
+                raise GraphError(f"invalid Python graph node kind {node['kind']!r}")
+
+    def check_entities(self) -> int:
+        count = 0
+        for file, rows in self.entities.items():
+            outcome, size = self.files[file]
+            if outcome != "complete" or len(rows) > self.limits["declarations"]:
+                raise GraphError(f"file {file!r} cannot publish these Python declarations")
+            enclosing: list[dict[str, Any]] = []
+            previous = -1
+            for row in rows:
+                start, end = row["start"], row["end"]
+                if (
+                    any(
+                        type(row[field]) is not int
+                        for field in (
+                            "start",
+                            "end",
+                            "name_start",
+                            "name_end",
+                            "header_end",
+                        )
+                    )
+                    or not previous
+                    < start
+                    < row["name_start"]
+                    < row["name_end"]
+                    < row["header_end"]
+                    <= end
+                    <= size
+                    or row["key"] != f"e:{file}:{start}"
+                ):
+                    raise GraphError(f"invalid Python declaration range or key at {row['key']!r}")
+                previous = start
+                while enclosing and enclosing[-1]["end"] <= start:
+                    enclosing.pop()
+                parent = enclosing[-1] if enclosing else None
+                if row["parent"] != (parent["key"] if parent else file) or (
+                    parent is not None and end > parent["end"]
+                ):
+                    raise GraphError(f"invalid Python lexical owner at {row['key']!r}")
+                kind = row["entity_kind"]
+                if kind == "class":
+                    if row["async"] is not False:
+                        raise GraphError(f"Python class cannot be async at {row['key']!r}")
+                else:
+                    method = parent is not None and parent["entity_kind"] == "class"
+                    expected = "function"
+                    if method:
+                        expected = "constructor" if row["name"] == "__init__" else "method"
+                    if kind != expected or not isinstance(row["async"], bool):
+                        raise GraphError(f"invalid Python declaration kind at {row['key']!r}")
+                enclosing.append(row)
+            count += len(rows)
+        return count
+
+    def check_summary(self, summary: dict[str, Any]) -> None:
+        coverage = summary["coverage"]
+        units = coverage.get("units", [])
+        if len(units) != 1 or coverage.get("links") != []:
+            raise GraphError("summary needs one Python declaration unit and no links")
+        declarations = self.check_entities()
+        accepted = [size for outcome, size in self.files.values() if outcome == "complete"]
+        inapplicable = sum(outcome == "inapplicable" for outcome, _ in self.files.values())
+        refused = len(self.files) - len(accepted) - inapplicable
+        expected_outcomes = {
+            "unit": PYTHON_UNIT,
+            "producer": self.producer,
+            "complete": refused == 0,
+            "files": len(self.files),
+            "prepared": len(accepted),
+            "inapplicable": inapplicable,
+            "refused": refused,
+            "declarations": declarations,
+        }
+        if any(
+            type(units[0].get(field)) is not type(value) or units[0][field] != value
+            for field, value in expected_outcomes.items()
+        ):
+            raise GraphError("Python unit outcomes differ from its file and declaration records")
+        unseen = coverage["unseen_files"]
+        expected_unseen = 0 if self.inventory_complete else None
+        if (
+            coverage.get("inventory_complete") is not self.inventory_complete
+            or coverage.get("controls_complete") is not self.controls_complete
+            or type(unseen) is not type(expected_unseen)
+            or unseen != expected_unseen
+            or summary["complete"]
+            is not (self.inventory_complete and self.controls_complete and refused == 0)
+        ):
+            raise GraphError("Python summary completeness differs from captured evidence")
+        source_bytes = sum(accepted)
+        admitted_bytes = units[0]["admitted_bytes"]
+        bytes_read = units[0]["bytes_read"]
+        if (
+            type(admitted_bytes) is not int
+            or type(bytes_read) is not int
+            or len(accepted) > self.limits["retained_files"]
+            or max(accepted, default=0) > self.limits["source_bytes"]
+            or declarations > self.limits["retained_declarations"]
+            or not source_bytes <= admitted_bytes <= self.limits["retained_bytes"]
+            or not source_bytes
+            <= bytes_read
+            <= sum(size + 1 for outcome, size in self.files.values() if outcome != "inapplicable")
+        ):
+            raise GraphError("Python source totals exceed the admitted inputs or limits")
+
+
 class GraphVerifier:
     def __init__(self, schema: str, inventory: dict[str, Any]):
         if schema != SCHEMA:
@@ -51,6 +216,11 @@ class GraphVerifier:
         self.edge_count = 0
         self.budget_exhausted = False
         self.coverage_counts: dict[str, int] = dict.fromkeys(COVERAGE_OUTCOMES, 0)
+        self.python = (
+            PythonGraphFacts(inventory)
+            if inventory["scope"].get("projection") == PYTHON_PROJECTION
+            else None
+        )
 
     def check_producer(self, producer: str, subject: str) -> None:
         if producer not in self.producers:
@@ -60,6 +230,8 @@ class GraphVerifier:
         key, kind, parent = node["key"], node["kind"], node["parent"]
         if key in self.nodes:
             raise GraphError(f"duplicate node key {key!r}")
+        if self.python is not None:
+            self.python.add_node(node)
         if kind == "entity":
             self.check_producer(node["producer"], f"node {key!r}")
             self.nodes[key] = NodeInfo(kind, node["file"], parent)
@@ -134,6 +306,8 @@ class GraphVerifier:
                 raise GraphError(f"node {key!r} and its parent must belong to the same root")
 
     def add_edge(self, edge: dict[str, Any]) -> None:
+        if self.python is not None:
+            raise GraphError("the prepared Python projection does not declare relationship edges")
         source = edge["from"]
         resolution = edge["resolution"]
         omitted = edge.get("target_omitted") is True
@@ -172,6 +346,8 @@ class GraphVerifier:
             or any(self.coverage_counts[outcome] for outcome in PARTIAL_OUTCOMES)
         ):
             raise GraphError("summary claims complete coverage despite partial results")
+        if self.python is not None:
+            self.python.check_summary(summary)
         return complete
 
 
