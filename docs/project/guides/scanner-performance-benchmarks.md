@@ -117,6 +117,10 @@ The report retains every original, including files with no entities.
 A disagreement retains the evidence and fails qualification.
 Comparative declaration timing requires complete equality first.
 
+The hosted dialect replay also uses this check on the registered original JSX, TSX,
+compiler enum, computed-member and constructor-parameter-property witnesses.
+Each cohort keeps its own file and entity denominator.
+
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
 Each pass starts one worker and includes framed request and reply transport, the
