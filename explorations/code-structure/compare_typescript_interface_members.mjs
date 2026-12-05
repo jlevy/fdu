@@ -100,22 +100,45 @@ const restParameterCommaError = "A rest parameter or binding pattern may not hav
 const restParameterPropertyError = "A parameter property cannot be declared as a rest parameter";
 const restParameterOptionalError = "A rest parameter cannot be optional";
 const restParameterInitializerError = "A rest parameter cannot have an initializer";
+const misplacedThisError = "Identifier expected. 'this' is a reserved word that cannot be used here";
+const arrowThisError = "An arrow function cannot have a `this` parameter";
+
+function parameterPropertyBindingGrammar(identifier, name) {
+  if (!identifier) return "A parameter property may not be declared using a binding pattern";
+  return name === "constructor" ? "'constructor' cannot be used as a parameter property name" : null;
+}
 
 function typeScriptParameterGrammar(ts, node, parent, ambient) {
-  if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
-    return restParameterCommaError;
-  }
+  const parameters = node.parameters;
+  if (!parameters || ts.isIndexSignatureDeclaration(node)) return null;
+  if (!ambient && parameters.hasTrailingComma && parameters.at(-1)?.dotDotDotToken) return restParameterCommaError;
+  const classMethod = parent && ts.isClassLike(parent) && (ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
+  // TypeScript also uses ConstructorDeclaration for the ordinary static method
+  // named constructor. Native parses its formals as method parameters.
+  const constructor = classMethod && ts.isConstructorDeclaration(node) &&
+    !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static);
   let optional = false;
-  for (const parameter of node.parameters ?? []) {
-    // Native formal parameter parsing admits decorators on TypeScript class methods
-    // and constructors, including rest parameters and class accessors.
-    if (ts.getDecorators(parameter)?.length && (!parent || !ts.isClassLike(parent) ||
-      !(ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)))) {
-      return "Decorators are not valid here";
+  for (const [index, parameter] of parameters.entries()) {
+    const decorated = ts.getDecorators(parameter)?.length;
+    const modifiers = ts.getModifiers(parameter);
+    if (decorated && !classMethod) return "Decorators are not valid here";
+    if (typeScriptThisParameter(ts, parameter)) {
+      if (index || decorated || modifiers?.length || parameter.dotDotDotToken ||
+        parameter.questionToken || parameter.initializer) return misplacedThisError;
+      if (ts.isArrowFunction(node)) return arrowThisError;
+      continue;
+    }
+    if (modifiers?.length) {
+      if (parameter.dotDotDotToken) return restParameterPropertyError;
+      const allowed = [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
+        ts.SyntaxKind.OverrideKeyword, ts.SyntaxKind.ReadonlyKeyword];
+      const invalid = modifiers.find(({ kind }) => !constructor || !allowed.includes(kind));
+      if (invalid) return `'${ts.tokenToString(invalid.kind)}' modifier cannot appear on a parameter`;
+      const error = parameterPropertyBindingGrammar(ts.isIdentifier(parameter.name), parameter.name.text);
+      if (error) return error;
     }
     if (parameter.dotDotDotToken) {
-      if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
       if (parameter.questionToken) return restParameterOptionalError;
       if (parameter.initializer) return restParameterInitializerError;
       continue;
@@ -607,16 +630,31 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   if (!ambient && lastParameter?.type === "RestElement" &&
     nextOxcSourceCharacter(source, comments, lastParameter.end) === ",") return restParameterCommaError;
   let optional = false;
-  for (const parameter of node.params ?? []) {
-    const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
+  for (const [index, parameter] of (node.params ?? []).entries()) {
+    const property = parameter.type === "TSParameterProperty";
+    const binding = property ? parameter.parameter : parameter;
     if (binding.type === "RestElement") {
-      if (parameter.type === "TSParameterProperty") return restParameterPropertyError;
+      if (property) return restParameterPropertyError;
       if (binding.optional || binding.argument.optional) return restParameterOptionalError;
       if (binding.argument.type === "AssignmentPattern" || binding.value) return restParameterInitializerError;
       continue;
     }
     const initialized = binding.type === "AssignmentPattern";
-    const isOptional = initialized ? binding.left.optional : binding.optional;
+    const pattern = initialized ? binding.left : binding;
+    if (pattern.type === "Identifier" && pattern.name === "this") {
+      if (index || property || pattern.decorators?.length || pattern.optional || initialized) return misplacedThisError;
+      if (node.type === "ArrowFunctionExpression") return arrowThisError;
+      continue;
+    }
+    if (property) {
+      if (parent?.kind !== "constructor" || parent.static ||
+        (parent.type !== "MethodDefinition" && parent.type !== "TSAbstractMethodDefinition")) {
+        return "A parameter property requires a constructor";
+      }
+      const error = parameterPropertyBindingGrammar(pattern.type === "Identifier", pattern.name);
+      if (error) return error;
+    }
+    const isOptional = pattern.optional;
     if (isOptional) {
       if (initialized) return "An optional parameter cannot have an initializer";
       optional = true;

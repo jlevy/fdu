@@ -258,6 +258,18 @@ test("parameter decorators outside class methods refuse before publishing enum m
   assert.equal(check("enum E { A } class C { constructor(@dec public value:T) {} }").length, 1);
 });
 
+test("invalid explicit this and constructor properties refuse before publishing enum members", () => {
+  for (const declaration of ["class C { m(@dec public value:T) {} }", "class C { set x(this:C,this:T) {} }",
+    "class C { constructor(public {x}:T) {} }", "function f(value:T,this:C) {}"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } class C { constructor(@dec public value:T) {} m(this:C, v:T) {} }").length, 1);
+});
+
 test("optional and initialized rest parameters refuse before publishing enum members", () => {
   for (const params of ["...x?: T[]", "...x = []"]) {
     for (const project of projectors) {

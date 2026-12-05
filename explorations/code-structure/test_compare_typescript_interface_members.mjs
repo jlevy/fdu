@@ -732,6 +732,44 @@ test("native parameter decorators are limited to class methods and constructors"
   }
 });
 
+test("the explicit this parameter occupies only the leading formal position", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["function f(value: T, this: C) {}", "class C { m(this: C, this: T) {} }",
+    "class C { set value(this: C, this: T) {} }", "const o = { m(value: T, this: C) {} };",
+    "const f = function(value: T, this: C) {};", "const f = (this: C, value: T) => value;",
+    "class C { m(@dec this: C) {} }", "function f(...this: C[]) {}"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ["function f(this: C, value: T) {}", "function f(this) {}",
+    "class C { static constructor(this: C) {} m(this: C, {this: label}: T) {} }",
+    "const o = { m(this: C, value: T) {}, set value(this: C, v: T) {} };"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
+test("ordinary parameter properties require the native constructor dispatch", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const modifier of ["public", "private", "protected", "readonly", "override"]) {
+    for (const source of [`class C { m(${modifier} value:T) {} }`,
+      `class C { m(@dec ${modifier} value:T) {} }`, `class C { static m(@dec ${modifier} value:T) {} }`,
+      `class C { set x(@dec ${modifier} value:T) {} }`, `const C = class { m(${modifier} value:T) {} };`,
+      `function f(${modifier} value:T) {}`]) {
+      checkAdmissionRefusal(`${member} ${source}`, "ordinary.ts");
+    }
+  }
+  for (const declaration of ['class C { ["constructor"](public x:T) {} }',
+    "class C { static constructor(@dec public x:T) {} }", "class C { constructor(public {x}:T) {} }",
+    "class C { constructor(public [x]:T) {} }", "class C { constructor(public constructor:T) {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ["class C { constructor(@dec public value:T, private other:T = q) {} }",
+    'class C { "constructor"(protected readonly value:T) {} }',
+    "declare class C { constructor(readonly value:T); }", "class C { m(@dec value:T) {} }",
+    "class C { constructor({x}:T, constructor:T) {} }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
 test("native formal rest parameters refuse optionality and initializers", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["function f(...x?: T[]): T;", "function f(...x: T[] = []): T;",
