@@ -233,6 +233,12 @@ if [[ -n "$benchmark_rounds" && "$status" == 0 && -z "$verified_test" ]]; then
             "$python312" -I -B "$tools/benchmark-corpus.py" \
             --source "$source" --qualification "$receipt" \
             --probe "$binaries/javascript-probe" --rounds "$benchmark_rounds"
+        if [[ "${FDU_SWC_PARSER_BENCHMARK:-}" == 1 ]]; then
+            benchmark_json "$reports/$language-swc-parser-pair-smoke.json" \
+                "$python312" -I -B "$tools/benchmark-corpus.py" --parser-pair \
+                --source "$source" --qualification "$receipt" \
+                --probe "$binaries/javascript-probe" --rounds "$benchmark_rounds"
+        fi
         benchmark_json "$reports/$language-entity-adapter-smoke.json" \
             node "$tools/benchmark-js-ts-entity-adapters.mjs" --language "$language" \
             --source "$source" --qualification "$receipt" \

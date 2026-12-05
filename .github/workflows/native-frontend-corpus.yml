@@ -108,6 +108,12 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
+      - name: Audit the isolated native frontend workspace
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          rust-version: "1.100.0"
+          manifest-path: explorations/code-structure/native-frontends/Cargo.toml
+          arguments: "--all-features --locked --config deny.toml"
       - name: Build and test the locked candidate and oracle tools
         id: native-tools
         shell: bash
@@ -168,6 +174,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
           UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
           FDU_NATIVE_BENCHMARK_ROUNDS: 2
+          FDU_SWC_PARSER_BENCHMARK: 1
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/fdu-native-frontend"
@@ -729,6 +736,7 @@ jobs:
           measurements="$(sha256sum -- \
             javascript-parser-smoke.json javascript-entity-adapter-smoke.json \
             typescript-parser-smoke.json typescript-entity-adapter-smoke.json \
+            javascript-swc-parser-pair-smoke.json typescript-swc-parser-pair-smoke.json \
             python-fdu-declaration-adapter-smoke.json python-metabrowser-declaration-adapter-smoke.json \
             rust-function-adapter-smoke.json)"
           jq -n --arg source "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
