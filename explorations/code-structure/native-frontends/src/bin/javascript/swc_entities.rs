@@ -117,7 +117,7 @@ pub(super) fn project_compiler_profile(source: &str, path: &Path) -> io::Result<
     let allocator = Allocator::new();
     let parsed = parse(&allocator, source, path)?;
     with_ast(&parsed.ast, |ast| {
-        compiler_profile::admit(ast, &parsed.diagnostics)?;
+        compiler_profile::admit(ast, &parsed.diagnostics, path)?;
         Ok(project_ast(ast))
     })
 }
