@@ -5,7 +5,7 @@ title: Reach exact Lean declarations, scope and relationships beyond headers
 kind: task
 status: in_progress
 priority: 1
-version: 11
+version: 12
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -20,10 +20,11 @@ child_order_hints:
   - is-01m93zmt3jg6f8ew77j39spqk5
   - is-01m93zmtfghkxdhbv6djehnzfa
   - is-01m93zmtvjayx1xtz4w5crx304
+  - is-01m940yjbey6a7w67a1y0brcz2
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:02.115Z
-updated_at: 2026-12-05T20:52:03.570Z
+updated_at: 2026-12-05T21:14:51.117Z
 started_at: 2026-12-04T12:17:17.549Z
 ---
 Exercise Lean Core and a pinned Mathlib corpus with native syntax, .ilean and labelled kinds. Check source-declared scope, decl spans, attributes, attachment and edge targets; measure generated exclusions explicitly.
