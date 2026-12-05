@@ -65,7 +65,13 @@ class ObservationStore:
         reference = {"path": f"blobs/{digest}.gz", "sha256": digest, "bytes": len(data)}
         destination = self.root / reference["path"]
         try:
-            exclusive_write(destination, gzip.compress(data, compresslevel=4, mtime=0))
+            # Reserve the content address before compression. Repeated graph
+            # outputs reuse their blob, and new blobs stream into the atomic file.
+            with open_atomic(destination, "xb") as output:
+                with gzip.GzipFile(
+                    filename="", mode="wb", fileobj=output, compresslevel=4, mtime=0
+                ) as compressed:
+                    compressed.write(data)
         except FileExistsError:
             if read_blob(self.root, reference) != data:
                 raise ValueError(
