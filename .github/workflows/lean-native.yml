@@ -9,6 +9,7 @@ on:
       - explorations/code-structure/lean-native-oracle.lean
       - explorations/code-structure/test_lean_native_oracle.py
       - explorations/code-structure/compare_lean_body_observer.py
+      - explorations/code-structure/test_compare_lean_body_observer.py
       - explorations/code-structure/benchmark_lean_headers.py
       - explorations/code-structure/fixtures/lean-native/**
       - explorations/code-structure/fixtures/expectations/Lean.lean
@@ -83,6 +84,7 @@ jobs:
                 .target.name == "fdu_core" and .profile.test and .executable != null) |
                 .executable] | if length == 1 then .[0] else error("expected one fdu-core test") end'
           )"
+          python3 -I -B explorations/code-structure/test_compare_lean_body_observer.py
           python3 -I -B explorations/code-structure/compare_lean_body_observer.py \
             --source-root "$lean_tmp/lean-4.36.0-linux/src/lean" \
             --native-report "$RUNNER_TEMP/fdu-lean-corpus/lean-body-corpus-report.json" \

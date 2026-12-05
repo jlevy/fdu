@@ -2236,7 +2236,9 @@ Missing declarations and the first scanner stop are retained even when the legac
 observer emits no rows.
 The initial replay stops at `module` in all four files and matches zero of 90 names.
 Add `--require-exact` when evaluating a candidate for qualification.
-Its failure retains the same report.
+It requires complete sources and ordered record equality and retains the comparison
+report on failure. The run refuses to publish a comparison if the verified reference,
+test executable or source bytes change during replay.
 
 ## 4. Decide What the Results Establish
 
