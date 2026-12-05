@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -382,6 +383,55 @@ def verify_ilean_projection() -> None:
     raise ValueError("Accepted .ilean selection inside an astral character")
 
 
+def declaration_candidate(lean: Path, root: Path, names: list[str]) -> list[dict]:
+    process = invoke(lean, "--run", str(ADAPTER), "declaration-corpus", *names, cwd=root)
+    require(
+        process.returncode == 0 and not process.stderr, "Lean declaration candidate batch failed"
+    )
+    rows = [json.loads(line) for line in process.stdout.splitlines()]
+    require([row["file"] for row in rows] == names, "Lean candidate file inventory changed")
+    return rows
+
+
+def verify_declaration_candidate_controls(lean: Path) -> None:
+    name = "\N{GREEK SMALL LETTER ALPHA}"
+    sources = {
+        "unicode.lean": f"namespace X\n\ndef {name} : Nat := 1\n\nend X\n".encode(),
+        "malformed.lean": b"def before : Nat := 1\ndef broken := (\n",
+        "bad-utf8.lean": b"\xff",
+        "zero.lean": b"open Nat\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="lean-declaration-control-") as scratch:
+        root = Path(scratch)
+        for filename, raw in sources.items():
+            (root / filename).write_bytes(raw)
+        positive, malformed, invalid_utf8, zero = declaration_candidate(lean, root, list(sources))
+    token = name.encode()
+    start = sources["unicode.lean"].index(token)
+    require(
+        positive["status"] == "accepted"
+        and positive["declarations"]
+        == [
+            {
+                "kind": "definition",
+                "name": name,
+                "name_span": [start, start + len(token)],
+                "written_namespace": ["X"],
+                "written_qualified_name": f"X.{name}",
+            }
+        ],
+        "Lean candidate changed a multibyte declaration or owner",
+    )
+    require(
+        all(
+            row["status"] == "unavailable" and row["declarations"] == [] and row["diagnostic"]
+            for row in (malformed, invalid_utf8)
+        ),
+        "Lean candidate published a prefix of an unavailable file",
+    )
+    require(zero["status"] == "accepted" and zero["declarations"] == [], "Lean zero file lost")
+
+
 def verify_body_corpus(
     source_root: Path, ilean_root: Path, report: Path, lean: Path | None
 ) -> None:
@@ -463,6 +513,34 @@ def verify_body_corpus(
         "syntax_status": dict(Counter(row["status"] for row in results)),
         "unmeasured": BODY_UNMEASURED,
     }
+    if lean is not None:
+        verify_declaration_candidate_controls(lean)
+        candidate = declaration_candidate(lean, source_root, paths)
+        for row, projection in zip(results, candidate, strict=True):
+            expected = (
+                [
+                    {
+                        ("written_qualified_name" if key == "compiler_name" else key): value
+                        for key, value in record.items()
+                    }
+                    for record in row["syntax_declarations"]
+                ]
+                if row["status"] == "exact"
+                else None
+            )
+            exact = (
+                projection["status"] == "accepted"
+                and projection["bytes"] == row["bytes"]
+                and projection["declarations"] == expected
+            )
+            row["native_declaration_candidate"] = projection
+            row["candidate_exact"] = exact
+        summary["candidate_exact_files"] = sum(row["candidate_exact"] for row in results)
+        summary["candidate_exact_records"] = sum(
+            len(row["native_declaration_candidate"]["declarations"])
+            for row in results
+            if row["candidate_exact"]
+        )
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(
         json.dumps({"summary": summary, "files": results}, indent=2) + "\n", encoding="utf-8"
@@ -473,6 +551,10 @@ def verify_body_corpus(
         require(
             not differing_files,
             f"Native Lean body declaration comparison differs: {differing_files}",
+        )
+        require(
+            summary["candidate_exact_files"] == len(results),
+            "Lean native declaration candidate disagrees with the pinned reference",
         )
 
 
