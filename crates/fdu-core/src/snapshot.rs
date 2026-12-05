@@ -1229,6 +1229,8 @@ pub(crate) fn write_new_file_atomically<T>(
     if path.file_name().is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
     }
+    let absolute = std::path::absolute(path)?;
+    let path = absolute.as_path();
     match fs::symlink_metadata(path) {
         Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "output already exists")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1478,6 +1480,41 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&target).expect("read winning file"), b"winner");
         assert_eq!(fs::read_dir(dir.path()).expect("list directory").count(), 1);
+    }
+
+    #[test]
+    fn streaming_publication_keeps_the_destination_when_working_directory_changes() {
+        const CHILD: &str = "FDU_PUBLICATION_CWD_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().expect("output directory");
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "snapshot::tests::streaming_publication_keeps_the_destination_when_working_directory_changes",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .current_dir(root.path())
+                .output()
+                .expect("run isolated cwd test");
+            assert!(
+                result.status.success(),
+                "isolated cwd test failed: {}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+
+        fs::create_dir("elsewhere").expect("second working directory");
+        write_new_file_atomically(Path::new("graph.jsonl"), |output| {
+            std::env::set_current_dir("elsewhere")?;
+            output.write_all(b"complete graph")
+        })
+        .expect("publish in the originally resolved directory");
+        assert_eq!(fs::read("../graph.jsonl").expect("graph bytes"), b"complete graph");
+        assert_eq!(fs::read_dir("..").expect("list original directory").count(), 2);
+        assert_eq!(fs::read_dir(".").expect("list new directory").count(), 0);
     }
 
     fn attrs(size: u64, mtime_ns: i64) -> Attrs {
