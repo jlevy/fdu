@@ -1068,6 +1068,10 @@ overloads versus implementations, generators, abstract members, field definite
 assignment, static `prototype`, and trailing commas after rest parameters.
 They also include accepted counterparts such as unannotated ambient `const`
 initializers, auto-accessor initializers, and ordinary generators with bodies.
+Class-member controls distinguish an access modifier from a private identifier and check
+whether a declaration admits `declare`. A constructor can have a parameter property
+followed by a separate rest argument.
+The rest argument itself cannot be a parameter property.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
