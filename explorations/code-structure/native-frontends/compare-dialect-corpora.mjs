@@ -244,6 +244,13 @@ function compareAliasReferences(cohort, root, work) {
   });
 }
 
+function compareCompilerProfileCohort(name, root, inventory, work) {
+  const receipt = resolve(reports, name + "-compiler-profile-corpus.json");
+  assert.ok(replayNode("compare_typescript_compiler_profile_corpus.mjs", [
+    typescriptPath, resolve(binaries, "javascript-probe"), root, inventory, receipt,
+  ], work), name + ": compiler-profile comparison could not complete");
+}
+
 function compare(cohort, work) {
   const root = join(work, cohort.name);
   const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
@@ -323,6 +330,7 @@ function compare(cohort, work) {
     assert.equal(summary.resolved, 3);
   }
   if (cohort.language === "typescript") {
+    compareCompilerProfileCohort(cohort.name, root, cohort.sourceManifestSha256, work);
     const heritage = resolve(reports, `${cohort.name}-heritage.json`);
     assert.ok(replayNode("compare_typescript_heritage.mjs", [
       typescriptPath, oxcPath, root, cohort.sourceManifestSha256, heritage,
@@ -436,6 +444,7 @@ function compareAliasImportWitness(work) {
   const root = join(work, cohort.name);
   stageSources(cohort, root);
   compareAliasReferences(cohort, root, work);
+  compareCompilerProfileCohort(cohort.name, root, cohort.sourceManifestSha256, work);
 }
 
 function compareInterfaceLibraryWitness(work) {
@@ -448,9 +457,11 @@ function compareInterfaceLibraryWitness(work) {
   assert.equal(createHash("sha256").update(raw).digest("hex"),
     "c430d44666289dae81f30fa7b2edebf186ecc91a2d4c71266ea6ae76388792e1");
   writeFileAtomicSync(join(root, filename), raw);
+  const inventory = "dbba838fbb6cc1d8704219f3ae07fb902480aa635449ad6ae50d5a7a815def2e";
+  compareCompilerProfileCohort("typescript-es5", root, inventory, work);
   const receipt = resolve(reports, "typescript-es5-interface-members.json");
   assert.ok(replayNode("compare_typescript_interface_members.mjs", [
-    typescriptPath, oxcPath, root, "dbba838fbb6cc1d8704219f3ae07fb902480aa635449ad6ae50d5a7a815def2e",
+    typescriptPath, oxcPath, root, inventory,
     receipt, "--native-probe", resolve(binaries, "javascript-probe"),
   ], work), "TypeScript ES5 library interface members differ");
   const observed = JSON.parse(readFileSync(receipt));

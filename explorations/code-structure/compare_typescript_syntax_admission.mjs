@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadTypeScript, parseSource } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
+import { syntaxContextFixtures } from "./fixtures/typescript-syntax-contexts.mjs";
 import { projectOxcInterfaceMembers, projectTypeScriptInterfaceMembers } from "./compare_typescript_interface_members.mjs";
 import { projectOxcEnumMembers, projectTypeScriptEnumMembers } from "./compare_typescript_enum_members.mjs";
 import { projectCompilerProfileMembers } from "./compare_typescript_compiler_profile.mjs";
@@ -59,12 +60,15 @@ function projection(interfaceProjection, enumProjection) {
   };
 }
 
-export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext = false, execute = spawnSync }) {
-  return fixtures.map(({ id, filename, source, inspectChecker }) => {
+export function compareTypeScriptSyntaxAdmission({
+  nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext = false, execute = spawnSync,
+  activeFixtures = fixtures,
+}) {
+  return activeFixtures.map(({ id, family, filename, source, inspectChecker }) => {
     const raw = Buffer.from(source);
     const { diagnostics } = parseSource(ts, filename, raw);
     return {
-      id, filename, source, sha256: sha256(raw),
+      id, family, filename, source, sha256: sha256(raw),
       native: nativeSyntax(nativeProbe, "--entities", filename, raw, execute),
       swcNext: compareSwcNext ? nativeSyntax(nativeProbe, "--swc-entities", filename, raw, execute) : null,
       typescript: {
@@ -83,14 +87,36 @@ export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, a
   });
 }
 
+export function summarizeContextAdmissions(rows) {
+  const arms = ["native", "swcNext", "legacyOxc", "alignedOxc"];
+  const groups = Map.groupBy(rows, ({ family }) => family);
+  return Object.fromEntries([...groups].map(([family, cases]) => {
+    const comparisons = {};
+    for (const arm of arms) {
+      const counts = { agrees: 0, extraAdmissions: 0, extraRefusals: 0, unmeasured: 0 };
+      for (const row of cases) {
+        const outcome = row[arm];
+        if (outcome === null) counts.unmeasured++;
+        else if (outcome.admitted === row.typescript.admitted) counts.agrees++;
+        else if (outcome.admitted) counts.extraAdmissions++;
+        else counts.extraRefusals++;
+      }
+      comparisons[arm] = counts;
+    }
+    return [family, { cases: cases.length, comparisons }];
+  }));
+}
+
 const usage = `node explorations/code-structure/compare_typescript_syntax_admission.mjs
-  --typescript-dir DIR --legacy-oxc-dir DIR --native-probe PATH [--aligned-oxc-dir DIR] [--compare-swc-next]`;
+  --typescript-dir DIR --legacy-oxc-dir DIR --native-probe PATH [--aligned-oxc-dir DIR] [--compare-swc-next]
+  [--fixture-set held-out|contexts]`;
 
 async function main() {
   const { values } = parseArgs({ options: {
     "typescript-dir": { type: "string" }, "legacy-oxc-dir": { type: "string" },
     "native-probe": { type: "string" }, "aligned-oxc-dir": { type: "string" },
-    "compare-swc-next": { type: "boolean" }, help: { type: "boolean" },
+    "compare-swc-next": { type: "boolean" },
+    "fixture-set": { type: "string", default: "held-out" }, help: { type: "boolean" },
   } });
   if (values.help) {
     process.stdout.write(`${usage}\n`);
@@ -98,14 +124,19 @@ async function main() {
   }
   const nativeProbe = values["native-probe"];
   assert.ok(values["typescript-dir"] && values["legacy-oxc-dir"] && nativeProbe, usage);
+  const fixtureSet = values["fixture-set"];
+  assert.ok(fixtureSet === "held-out" || fixtureSet === "contexts", "Unknown TypeScript admission fixture set");
+  const activeFixtures = fixtureSet === "contexts" ? syntaxContextFixtures() : fixtures;
   const ts = loadTypeScript(values["typescript-dir"]);
   const legacyOxc = await loadOxc(values["legacy-oxc-dir"]);
   const alignedDir = values["aligned-oxc-dir"];
   const alignedOxc = alignedDir ? await loadOxc(alignedDir, nativeParserVersion) : null;
   const compareSwcNext = values["compare-swc-next"];
   const executableSha256 = sha256(readFileSync(nativeProbe));
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext, activeFixtures });
   const report = {
     formatVersion: 1,
+    ...(fixtureSet === "contexts" ? { fixtureSet, contextSummary: summarizeContextAdmissions(rows) } : {}),
     tools: {
       node: process.version,
       native: { expectedParserVersion: nativeParserVersion, sha256: executableSha256, mode: "--entities --stdin" },
@@ -116,7 +147,7 @@ async function main() {
       legacyOxc: "0.95.0",
       alignedOxc: alignedOxc ? { packageVersion: nativeParserVersion, mode: "syntax only" } : null,
     },
-    fixtures: compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext }),
+    fixtures: rows,
   };
   assert.equal(sha256(readFileSync(nativeProbe)), executableSha256, "native probe changed during comparison");
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
