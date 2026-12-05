@@ -147,6 +147,20 @@ Process CPU and RSS include both parsers, preflight and record checks.
 The resulting shared-runner receipt is exploratory.
 The performance ledger requires controlled host and sample evidence.
 
+For per-backend CPU and peak memory, launch one backend per process on the same
+qualified file list.
+
+```shell
+"$JAVASCRIPT_PROBE" --benchmark-entity-arm oxc "$rounds" -- "$source1" "$source2"
+"$JAVASCRIPT_PROBE" --benchmark-entity-arm swc-next "$rounds" -- "$source1" "$source2"
+```
+
+Each process reads the corpus, checks one preflight and one warmup pass, and samples
+only the selected backend.
+Whole-process CPU and RSS include startup, source loading, all passes, record validation
+and serialization. The collector still needs the independent receipt and controlled
+alternating process schedule.
+
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
 Each pass starts one worker and includes framed request and reply transport, the
