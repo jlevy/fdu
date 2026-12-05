@@ -38,8 +38,13 @@ struct RetainedClasses<'a> {
 #[derive(Debug)]
 pub(crate) struct AuthoredBaseLink {
     pub(crate) span: (u32, u32),
-    pub(crate) target_file: String,
-    pub(crate) target_class_start: u32,
+    pub(crate) resolution: AuthoredBaseResolution,
+}
+
+#[derive(Debug)]
+pub(crate) enum AuthoredBaseResolution {
+    Target { file_key: String, class_start: u32 },
+    Refused(&'static str),
 }
 
 pub(crate) type AuthoredBaseLinks = BTreeMap<String, BTreeMap<(u32, u32), AuthoredBaseLink>>;
@@ -177,7 +182,12 @@ pub(super) fn write_retained_class_graph(
         .iter()
         .flat_map(|capture| capture.links.values())
         .flat_map(|bases| bases.values())
-        .map(|base| class_key(&base.target_file, base.target_class_start))
+        .filter_map(|base| match &base.resolution {
+            AuthoredBaseResolution::Target { file_key, class_start } => {
+                Some(class_key(file_key, *class_start))
+            }
+            AuthoredBaseResolution::Refused(_) => None,
+        })
         .collect();
     let mut scope = Some(RetainedClasses {
         prepared,
@@ -455,18 +465,26 @@ fn write_class_base(
     let text = source
         .get(start as usize..end as usize)
         .ok_or_else(|| io::Error::other("base text is outside original bytes"))?;
+    let checked = imported.is_some();
     let (outcome, resolution, target) = if let Some(link) = imported {
-        if link.span != base.span
-            || link.target_file == file_key
-            || base.binding != ClassBaseBinding::NoPriorClass
-        {
+        if link.span != base.span || base.binding != ClassBaseBinding::NoPriorClass {
             return Err(io::Error::other("authored graph link does not match the retained base"));
         }
-        (
-            "authored_imported_class",
-            "resolved",
-            Some(class_key(&link.target_file, link.target_class_start)),
-        )
+        match link.resolution {
+            AuthoredBaseResolution::Target { file_key: target_file, class_start }
+                if target_file != file_key =>
+            {
+                ("authored_imported_class", "resolved", Some(class_key(&target_file, class_start)))
+            }
+            AuthoredBaseResolution::Target { .. } => {
+                return Err(io::Error::other(
+                    "authored graph link does not match the retained base",
+                ));
+            }
+            // A failed module search can explain the authored lookup, but cannot
+            // establish the class target or its runtime availability.
+            AuthoredBaseResolution::Refused(reason) => (reason, "unresolved", None),
+        }
     } else {
         match base.binding {
             ClassBaseBinding::AuthoredClass { target_class_start } => {
@@ -487,7 +505,7 @@ fn write_class_base(
         emit_str_field(sink, "text", text);
         emit_str_field(sink, "resolution", resolution);
         emit_str_field(sink, "binding_outcome", outcome);
-        if outcome == "authored_imported_class" {
+        if checked {
             emit_str_field(sink, "runtime_availability", "unassessed");
         }
         emit_str_field(sink, "producer", producer.analyzer.0);
@@ -510,8 +528,7 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
     let target_file = "f:r0:u:622e7079";
     let link = |span, file: &str| AuthoredBaseLink {
         span,
-        target_file: file.to_owned(),
-        target_class_start: 20,
+        resolution: AuthoredBaseResolution::Target { file_key: file.to_owned(), class_start: 20 },
     };
     let base = PythonClassBase {
         class_start: 5,
@@ -520,8 +537,14 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
         binding: ClassBaseBinding::NoPriorClass,
     };
     let mut output = Vec::new();
+    let refusal = |span| AuthoredBaseLink {
+        span,
+        resolution: AuthoredBaseResolution::Refused("missing_local"),
+    };
     for (base, link) in [
         (base, link((1, 4), target_file)),
+        (base, refusal((1, 4))),
+        (PythonClassBase { binding: ClassBaseBinding::MultipleWrites, ..base }, refusal(base.span)),
         (base, link(base.span, source_file)),
         (
             PythonClassBase { binding: ClassBaseBinding::MultipleWrites, ..base },
@@ -553,6 +576,31 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
     let rows = records(&output);
     assert_eq!(rows[0]["edge"]["to"], class_key(target_file, 20));
     assert_eq!(rows[0]["edge"]["runtime_availability"], "unassessed");
+
+    output.clear();
+    for imported in [None, Some(refusal(base.span))] {
+        write_class_base(
+            &base,
+            "Base",
+            source_file,
+            producer,
+            imported,
+            &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
+        )
+        .expect("unresolved authored base");
+    }
+    let rows = records(&output);
+    let raw = &rows[0]["edge"];
+    let checked = &rows[1]["edge"];
+    assert_eq!(raw["binding_outcome"], "no_prior_class");
+    assert!(raw.get("runtime_availability").is_none());
+    assert_eq!(checked["binding_outcome"], "missing_local");
+    assert_eq!(checked["runtime_availability"], "unassessed");
+    assert_eq!(checked["resolution"], "unresolved");
+    assert!(checked.get("to").is_none());
+    for field in ["from", "base_ordinal", "start", "end", "text"] {
+        assert_eq!(checked[field], raw[field]);
+    }
 }
 
 fn fixture() -> (tempfile::TempDir, IndexHandle) {

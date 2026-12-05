@@ -27,6 +27,24 @@ from qualify_captured_python_module_inventory import (
 from qualify_retained_python_graph import display_path, expected_graph, path_key
 
 PRODUCER = "ruff-python-parser-0.0.23/py312/import-dependency-facts"
+RAW_BASE_OUTCOMES = {
+    "outside_scope",
+    "opaque_module_binding",
+    "multiple_writes",
+    "no_prior_import",
+}
+CHECKED_FAILURES = {
+    "namespace",
+    "external",
+    "missing_local",
+    "not_package",
+    "unsupported",
+    "unqualified_importer",
+    "self_import",
+    "unavailable_source",
+    "unqualified_target_identity",
+    "no_unique_source_class",
+}
 HEADER = {
     "record": "header",
     "schema": SCHEMA,
@@ -96,34 +114,48 @@ def expected_baseline(capture_root, manifest):
 
 
 def with_authored_links(nodes, edges, projection):
-    """Upgrade only CPython-authenticated bases with both endpoints in the same graph."""
+    """Apply CPython-checked outcomes to their exact source occurrences."""
     linked = dict(edges)
     links = []
     for row in projection["files"]:
         path = PurePosixPath(row["file"])
         source_file_key = file_key(path)
         for base in row["bases"]:
-            if base["outcome"] != "linked":
+            outcome = base["outcome"]
+            if outcome in RAW_BASE_OUTCOMES and "target" not in base:
                 continue
+            if "target" not in base:
+                raise ValueError(f"{path}: checked base lacks a target decision")
             owner = base["class_start"]
             start, end = base["span"]
             ordinal = base["base_ordinal"]
             origin = f"e:{source_file_key}:{owner}"
             key = (origin, ordinal)
             edge = linked.get(key)
-            target = base["target"]
-            target_file_key = target["file_key"]
-            destination = f"e:{target_file_key}:{target['class_start']}"
             if (
                 edge is None
                 or edge["binding_outcome"] != "no_prior_class"
                 or (edge["start"], edge["end"]) != (start, end)
-                or target_file_key == source_file_key
-                or target_file_key != file_key(PurePosixPath(target["file"]))
-                or destination not in nodes
                 or origin not in nodes
             ):
-                raise ValueError(f"{key}: authored target lacks a matching graph edge or endpoint")
+                raise ValueError(f"{key}: authored check lacks a matching graph edge")
+            target = base["target"]
+            if outcome in CHECKED_FAILURES and target is None:
+                linked[key] = edge | {
+                    "binding_outcome": outcome,
+                    "runtime_availability": "unassessed",
+                }
+                continue
+            if outcome != "linked" or target is None:
+                raise ValueError(f"{key}: invalid authored graph outcome")
+            target_file_key = target["file_key"]
+            destination = f"e:{target_file_key}:{target['class_start']}"
+            if (
+                target_file_key == source_file_key
+                or target_file_key != file_key(PurePosixPath(target["file"]))
+                or destination not in nodes
+            ):
+                raise ValueError(f"{key}: authored target lacks a matching graph endpoint")
             linked[key] = edge | {
                 "binding_outcome": "authored_imported_class",
                 "resolution": "resolved",

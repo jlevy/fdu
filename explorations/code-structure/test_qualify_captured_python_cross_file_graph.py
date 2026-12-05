@@ -152,6 +152,48 @@ class CapturedCrossFileGraphTests(unittest.TestCase):
         self.assertEqual(projection["schema"], "fdu.graph/1")
         self.assertNotEqual(projection["baseline_sha256"], projection["graph_sha256"])
 
+    def test_failed_checks_preserve_reason_and_leave_unchecked_bases_alone(self):
+        nodes, baseline, *_ = fixture()
+        key = (ORIGIN, 0)
+        for outcome in ("missing_local", "no_unique_source_class", "unqualified_importer"):
+            with self.subTest(outcome=outcome):
+                projection = copy.deepcopy(PROJECTION)
+                projection["files"][0]["bases"][0].update(outcome=outcome, target=None)
+                graph, links = with_authored_links(nodes, baseline, projection)
+                self.assertEqual(links, [])
+                self.assertEqual(graph[ORIGIN, 2], baseline[ORIGIN, 2])
+                self.assertEqual(
+                    graph[key],
+                    baseline[key] | {
+                        "binding_outcome": outcome,
+                        "runtime_availability": "unassessed",
+                    },
+                )
+                self.assertNotIn("to", graph[key])
+                qualify_stream(encode(records(nodes, graph)), nodes, graph)
+                for changed in (
+                    baseline[key],
+                    graph[key] | {"binding_outcome": "external"},
+                    graph[key] | {"to": DESTINATION},
+                ):
+                    forged = graph | {key: changed}
+                    with self.assertRaises(ValueError):
+                        qualify_stream(encode(records(nodes, forged)), nodes, graph)
+
+    def test_failed_checks_require_the_original_base_and_a_negative_decision(self):
+        nodes, baseline, *_ = fixture()
+        for mutation in (
+            {"span": [BASE_START + 1, BASE_END], "target": None},
+            {"base_ordinal": 1, "target": None},
+            {"class_start": OWNER + 1, "target": None},
+            {},
+        ):
+            with self.subTest(mutation=mutation):
+                projection = copy.deepcopy(PROJECTION)
+                projection["files"][0]["bases"][0].update(outcome="missing_local", **mutation)
+                with self.assertRaises(ValueError):
+                    with_authored_links(nodes, baseline, projection)
+
     def test_document_preserves_wire_order_and_native_path_identity(self):
         nodes, baseline, *_ = fixture()
         marker = nodes.pop(file_key(PurePosixPath("src/data/marker.txt")))

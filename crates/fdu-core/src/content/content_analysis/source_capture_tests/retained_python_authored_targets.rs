@@ -12,7 +12,8 @@ use crate::content::content_python_declarations::{
     PythonImportFacts, PythonPreparation,
 };
 use crate::report_format::shared_capture_probe::{
-    AuthoredBaseLink, AuthoredBaseLinks, CapturedAuthoredBaseLinks, RetainedPythonReportJoin,
+    AuthoredBaseLink, AuthoredBaseLinks, AuthoredBaseResolution, CapturedAuthoredBaseLinks,
+    RetainedPythonReportJoin,
 };
 
 use super::retained_python_module_cycles::CycleGraph;
@@ -35,19 +36,30 @@ impl AuthoredBaseTargets<'_> {
         for file in self.files {
             for base in file.bases {
                 let BaseRow::Checked(base) = base else { continue };
-                let Some(target) = base.target else { continue };
-                let source = file.importer.cycle_key().ok_or_else(|| {
-                    io::Error::other("authored graph source is missing its captured identity")
-                })?;
-                let row = AuthoredBaseLink {
-                    span: base.span,
-                    target_file: target.file_key,
-                    target_class_start: target.class_start,
+                let CheckedBase { class_start, base_ordinal, span, outcome, target, .. } = *base;
+                let resolution = match (outcome, target) {
+                    (Outcome::Target(TargetOutcome::Linked), Some(target)) => {
+                        AuthoredBaseResolution::Target {
+                            file_key: target.file_key,
+                            class_start: target.class_start,
+                        }
+                    }
+                    (failure, None) => {
+                        AuthoredBaseResolution::Refused(failure.refusal().ok_or_else(|| {
+                            io::Error::other("authored graph outcome lacks its checked target")
+                        })?)
+                    }
+                    (_, Some(_)) => {
+                        return Err(io::Error::other(
+                            "refused authored graph outcome has a target",
+                        ));
+                    }
                 };
+                let row = AuthoredBaseLink { span, resolution };
                 if links
-                    .entry(source.file_key.to_owned())
+                    .entry(file.importer.file_key().to_owned())
                     .or_default()
-                    .insert((base.class_start, base.base_ordinal), row)
+                    .insert((class_start, base_ordinal), row)
                     .is_some()
                 {
                     return Err(io::Error::other("duplicate authored graph base"));
@@ -107,6 +119,26 @@ struct ImportWitness<'a> {
 enum Outcome {
     Module(ModuleOutcome),
     Target(TargetOutcome),
+}
+
+impl Outcome {
+    fn refusal(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Module(ModuleOutcome::Namespace) => "namespace",
+            Self::Module(ModuleOutcome::External) => "external",
+            Self::Module(ModuleOutcome::MissingLocal) => "missing_local",
+            Self::Module(ModuleOutcome::NotPackage) => "not_package",
+            Self::Module(ModuleOutcome::Unsupported) => "unsupported",
+            Self::Target(TargetOutcome::UnqualifiedImporter) => "unqualified_importer",
+            Self::Target(TargetOutcome::SelfImport) => "self_import",
+            Self::Target(TargetOutcome::UnavailableSource) => "unavailable_source",
+            Self::Target(TargetOutcome::UnqualifiedTargetIdentity) => "unqualified_target_identity",
+            Self::Target(TargetOutcome::NoUniqueSourceClass) => "no_unique_source_class",
+            Self::Module(ModuleOutcome::Source) | Self::Target(TargetOutcome::Linked) => {
+                return None;
+            }
+        })
+    }
 }
 
 #[derive(Serialize)]
