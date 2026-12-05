@@ -576,13 +576,16 @@ PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../s
 	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py \
 	../../explorations/code-structure/test_rust_crate_link_oracle.py \
 	../../explorations/code-structure/compare_python_corpus.py ../../explorations/code-structure/compare_rust_corpus.py \
-	../../explorations/code-structure/replay_python_graph_qa.py
+	../../explorations/code-structure/replay_python_graph_qa.py \
+	../../explorations/code-structure/compare_explicit_python_graph_corpus.py \
+	../../explorations/code-structure/test_compare_explicit_python_graph_corpus.py
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test
 
 test-graph-export:
 	$(UV) run --no-project --python 3.12 python -I -B -m unittest discover -s explorations/code-structure -p test_graph_verify.py
+	$(UV) run --no-project --python 3.12 python -I -B -m unittest discover -s explorations/code-structure -p test_compare_explicit_python_graph_corpus.py
 
 test-structure-fixtures:
 	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/expectations/verify_expectations.py --self-test

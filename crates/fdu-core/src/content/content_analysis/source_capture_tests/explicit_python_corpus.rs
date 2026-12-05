@@ -51,13 +51,18 @@ fn limits_json(limits: PythonAdmissionLimits) -> Value {
 }
 
 fn prepare(root: &Path, profile: AnalysisSet, scope: Scope) -> io::Result<PreparedCapture> {
+    let population = scope.population;
     let request = RootsRequest::new(
         Roots::resolve(&[root]).map_err(io::Error::other)?,
         Request::new(
             Basis::new(root.to_path_buf(), scope, profile),
             Query {
                 views: vec![ViewSpec::Files],
-                selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
+                selection: Selection {
+                    limit: Some(Bound::Limit(1)),
+                    ignored: population,
+                    ..Selection::default()
+                },
                 ..Query::default()
             },
             UNIX_EPOCH,
@@ -256,8 +261,15 @@ fn controls(pin: &Value, output: &mut dyn io::Write) -> io::Result<()> {
         }
         let mut provider = SelectedPythonProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
         let report = capture.prepare_python_graph(&mut provider, limits, |outcome| {
-            let mut record =
-                outcome_record(&outcome, bytes, pin["controls"][case]["sha256"].as_str())?;
+            let mut record = outcome_record(
+                &outcome,
+                bytes,
+                if outcome.path == Path::new(path) {
+                    pin["controls"][case]["sha256"].as_str()
+                } else {
+                    None
+                },
+            )?;
             record["case"] = json!(case);
             line(output, &record)
         })?;

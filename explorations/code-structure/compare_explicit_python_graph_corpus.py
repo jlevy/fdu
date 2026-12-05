@@ -13,22 +13,42 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_corpus import identity, native, write_text_atomic
-from compare_retained_python_corpus import COHORTS, PRODUCER, check_receipt, file_hash, limits_for, stage_originals
+from compare_retained_python_corpus import (
+    COHORTS,
+    PRODUCER,
+    check_receipt,
+    file_hash,
+    limits_for,
+    stage_originals,
+)
 from stage_verified_source_corpus import relative_path
 
 TEST = "content::content_analysis::source_capture_tests::explicit_python_corpus::explicit_python_corpus"
 SOURCE = b"def f(): pass\n"
 CONTROL_SOURCES = {
-    "empty": b"", "syntax-refused": b"def incomplete(", "source-byte-limit": SOURCE,
-    "retained-byte-limit": SOURCE, "changed-source": SOURCE, "unknown-population": SOURCE,
+    "empty": b"",
+    "syntax-refused": b"def incomplete(",
+    "source-byte-limit": SOURCE,
+    "retained-byte-limit": SOURCE,
+    "changed-source": SOURCE,
+    "unknown-population": SOURCE,
     "non-python": b"notes\n",
 }
 CONTROL_STATUS = {
     "empty": ("prepared", None),
     "syntax-refused": ("refused", {"category": "provider", "reason": "Failed"}),
-    "source-byte-limit": ("refused", {"category": "admission", "reason": "SourceBytes"}),
-    "retained-byte-limit": ("refused", {"category": "admission", "reason": "RetainedBytes"}),
-    "changed-source": ("refused", {"category": "source", "reason": "changed_during_read"}),
+    "source-byte-limit": (
+        "refused",
+        {"category": "admission", "reason": "SourceBytes"},
+    ),
+    "retained-byte-limit": (
+        "refused",
+        {"category": "admission", "reason": "RetainedBytes"},
+    ),
+    "changed-source": (
+        "refused",
+        {"category": "source", "reason": "changed_during_read"},
+    ),
     "unknown-population": ("refused", {"category": "population", "reason": "unknown"}),
     "non-python": ("inapplicable", None),
 }
@@ -45,9 +65,24 @@ def declaration_diff(expected, observed):
     extra, different, malformed = [], [], []
     matched = 0
     if not isinstance(observed, list):
-        return {"exact": False, "malformed": [observed], "missing": expected, "extra": [], "different": [], "order_mismatch": False, "matched": 0}
+        return {
+            "exact": False,
+            "malformed": [observed],
+            "missing": expected,
+            "extra": [],
+            "different": [],
+            "order_mismatch": False,
+            "matched": 0,
+        }
     for position, row in enumerate(observed):
-        if not isinstance(row, list) or len(row) != 8 or not isinstance(row[0], str) or not isinstance(row[1], str) or (row[2] is not None and type(row[2]) is not int) or any(type(value) is not int for value in row[3:]):
+        if (
+            not isinstance(row, list)
+            or len(row) != 8
+            or not isinstance(row[0], str)
+            or not isinstance(row[1], str)
+            or (row[2] is not None and type(row[2]) is not int)
+            or any(type(value) is not int for value in row[3:])
+        ):
             malformed.append({"position": position, "row": row})
             continue
         prior = missing.pop(identity(row), None)
@@ -58,9 +93,15 @@ def declaration_diff(expected, observed):
         else:
             matched += 1
     same = exact(expected, observed)
-    return {"exact": same, "matched": matched, "missing": list(missing.values()), "extra": extra,
-            "different": different, "malformed": malformed,
-            "order_mismatch": not same and not (missing or extra or different or malformed)}
+    return {
+        "exact": same,
+        "matched": matched,
+        "missing": list(missing.values()),
+        "extra": extra,
+        "different": different,
+        "malformed": malformed,
+        "order_mismatch": not same and not (missing or extra or different or malformed),
+    }
 
 
 def records(lines):
@@ -83,11 +124,14 @@ def validate_capture(lines, receipt, originals, mode, limits):
     header = rows[0] if rows and rows[0].get("record") == "header" else {}
     summary = rows[-1] if rows and rows[-1].get("record") == "summary" else {}
     for name, okay in {
-        "header": bool(header) and header.get("schema") == "fdu.explicit-python-preparation-proof/1",
+        "header": bool(header)
+        and header.get("schema") == "fdu.explicit-python-preparation-proof/1",
         "mode": header.get("mode") == mode,
-        "source manifest": header.get("source_manifest_sha256") == receipt["source_manifest_sha256"],
+        "source manifest": header.get("source_manifest_sha256")
+        == receipt["source_manifest_sha256"],
         "limits": exact(header.get("limits"), limits),
-        "snapshot": isinstance(header.get("snapshot"), str) and header["snapshot"].startswith("fdu-capture-"),
+        "snapshot": isinstance(header.get("snapshot"), str)
+        and header["snapshot"].startswith("fdu-capture-"),
         "terminal summary": bool(summary),
     }.items():
         if not okay:
@@ -99,15 +143,29 @@ def validate_capture(lines, receipt, originals, mode, limits):
     for position, record in enumerate(body, 1):
         name = record.get("file")
         if record.get("record") != "file" or name not in pins or name in seen:
-            errors.append({"position": position, "file": name, "error": "unexpected, duplicate, or misplaced file record"})
+            errors.append(
+                {
+                    "position": position,
+                    "file": name,
+                    "error": "unexpected, duplicate, or misplaced file record",
+                }
+            )
             continue
         seen.add(name)
         observed_order.append(name)
         pin = pins[name]
         source = originals[name]
         expected, oracle_error, count = native(source, name)
-        detail = {"path": name, "sha256": pin["sha256"], "git_blob": pin["git_blob"], "bytes": len(source),
-                  "oracle_records": count, "oracle_error": oracle_error, "observed_status": record.get("status"), "errors": []}
+        detail = {
+            "path": name,
+            "sha256": pin["sha256"],
+            "git_blob": pin["git_blob"],
+            "bytes": len(source),
+            "oracle_records": count,
+            "oracle_error": oracle_error,
+            "observed_status": record.get("status"),
+            "errors": [],
+        }
         wanted_key = "f:r0:u:" + os.fsencode(Path(*relative_path(name).parts)).hex()
         checks = {
             "status": record.get("status") == "prepared",
@@ -116,9 +174,16 @@ def validate_capture(lines, receipt, originals, mode, limits):
             "entry": isinstance(record.get("entry"), str) and bool(record["entry"]),
             "root": record.get("root") == "r0" and record.get("report_position") == 0,
             "file key": record.get("file_key") == wanted_key,
-            "producer": (record.get("producer"), record.get("version"), record.get("options")) == (PRODUCER, 1, 0),
+            "producer": (
+                record.get("producer"),
+                record.get("version"),
+                record.get("options"),
+            )
+            == (PRODUCER, 1, 0),
             "original bytes": record.get("source_matches_original") is True,
-            "source SHA": record.get("source_sha256") == pin["sha256"] == hashlib.sha256(source).hexdigest(),
+            "source SHA": record.get("source_sha256")
+            == pin["sha256"]
+            == hashlib.sha256(source).hexdigest(),
             "expected SHA": record.get("expected_source_sha256") == pin["sha256"],
             "source bytes": record.get("bytes") == pin["bytes"] == len(source),
             "fingerprint size": record.get("fingerprint", {}).get("size") == len(source),
@@ -127,41 +192,81 @@ def validate_capture(lines, receipt, originals, mode, limits):
         if record.get("refusal") is not None:
             detail["refusal"] = record["refusal"]
         detail["comparison"] = declaration_diff(expected or [], record.get("declarations"))
-        detail["exact"] = not detail["errors"] and oracle_error is None and detail["comparison"]["exact"]
+        detail["exact"] = (
+            not detail["errors"] and oracle_error is None and detail["comparison"]["exact"]
+        )
         files.append(detail)
     for name in sorted(pins.keys() - seen):
         errors.append({"file": name, "error": "missing file outcome"})
-    wanted_order = sorted(pins, key=lambda name: tuple(os.fsencode(part) for part in relative_path(name).parts))
+    wanted_order = sorted(
+        pins,
+        key=lambda name: tuple(os.fsencode(part) for part in relative_path(name).parts),
+    )
     if observed_order != wanted_order:
-        errors.append({"error": "native component preorder differs", "expected": wanted_order, "observed": observed_order})
+        errors.append(
+            {
+                "error": "native component preorder differs",
+                "expected": wanted_order,
+                "observed": observed_order,
+            }
+        )
     count = sum(row["native_records"] for row in pins.values())
     row_bytes = summary.get("row_bytes")
     expected_bytes = sum(len(source) for source in originals.values())
-    charged = None if type(row_bytes) is not int or row_bytes <= 0 else expected_bytes + count * row_bytes + sum(2 * len(os.fsencode(Path(*relative_path(name).parts))) for name in pins)
+    charged = (
+        None
+        if type(row_bytes) is not int or row_bytes <= 0
+        else expected_bytes
+        + count * row_bytes
+        + sum(2 * len(os.fsencode(Path(*relative_path(name).parts))) for name in pins)
+    )
     summary_checks = {
         "snapshot": summary.get("snapshot") == header.get("snapshot"),
-        "file accounting": (summary.get("files"), summary.get("prepared"), summary.get("inapplicable"), summary.get("refused")) == (len(pins), len(pins), 0, 0),
+        "file accounting": (
+            summary.get("files"),
+            summary.get("prepared"),
+            summary.get("inapplicable"),
+            summary.get("refused"),
+        )
+        == (len(pins), len(pins), 0, 0),
         "declarations": summary.get("declarations") == count,
         "source reads": summary.get("bytes_read") == expected_bytes,
-        "retained bytes": charged is not None and summary.get("retained_bytes") == charged and charged <= limits["retained_bytes"],
+        "retained bytes": charged is not None
+        and summary.get("retained_bytes") == charged
+        and charged <= limits["retained_bytes"],
         "worker reuse": summary.get("worker_starts") == 1,
         "original equality": summary.get("all_source_bytes_match") is True,
         "metric report": summary.get("metric_report_preserved") is True,
-        "metric readiness": header.get("metric_cache_ready") is (mode == "metric-ready") and summary.get("metric_cache_ready_before") is (mode == "metric-ready") and summary.get("metric_cache_ready_after") is (mode == "metric-ready"),
+        "metric readiness": header.get("metric_cache_ready") is (mode == "metric-ready")
+        and summary.get("metric_cache_ready_before") is (mode == "metric-ready")
+        and summary.get("metric_cache_ready_after") is (mode == "metric-ready"),
         "metadata store": summary.get("metadata_store_absent") is (mode == "metadata"),
-        "identity": (summary.get("producer"), summary.get("version"), summary.get("options")) == (PRODUCER, 1, 0),
+        "identity": (
+            summary.get("producer"),
+            summary.get("version"),
+            summary.get("options"),
+        )
+        == (PRODUCER, 1, 0),
         "limits": exact(summary.get("limits"), limits),
     }
     errors.extend({"error": f"summary {key}"} for key, okay in summary_checks.items() if not okay)
-    return {"exact": not errors and len(files) == len(pins) and all(row["exact"] for row in files), "snapshot": header.get("snapshot"),
-            "summary": summary, "errors": errors, "files": files,
-            "empty_sources": sum(not source for source in originals.values()),
-            "zero_declaration_files": sum(row["native_records"] == 0 for row in pins.values())}
+    return {
+        "exact": not errors and len(files) == len(pins) and all(row["exact"] for row in files),
+        "snapshot": header.get("snapshot"),
+        "summary": summary,
+        "errors": errors,
+        "files": files,
+        "empty_sources": sum(not source for source in originals.values()),
+        "zero_declaration_files": sum(row["native_records"] == 0 for row in pins.values()),
+    }
 
 
 def validate_controls(lines):
     rows, errors = records(lines)
-    if not rows or rows[0] != {"record": "header", "schema": "fdu.explicit-python-preparation-controls/1"}:
+    if not rows or rows[0] != {
+        "record": "header",
+        "schema": "fdu.explicit-python-preparation-controls/1",
+    }:
         errors.append({"error": "invalid control header"})
     if not rows or rows[-1] != {"record": "summary", "cases": len(CONTROL_STATUS)}:
         errors.append({"error": "invalid control summary"})
@@ -171,7 +276,13 @@ def validate_controls(lines):
         if row.get("record") == "file":
             key = (case, row.get("file"))
             if key in seen_files:
-                errors.append({"error": "duplicate control file", "case": case, "file": row.get("file")})
+                errors.append(
+                    {
+                        "error": "duplicate control file",
+                        "case": case,
+                        "file": row.get("file"),
+                    }
+                )
             seen_files.add(key)
         if case not in CONTROL_STATUS:
             errors.append({"error": "unknown control", "row": row})
@@ -183,64 +294,167 @@ def validate_controls(lines):
         elif row.get("record") == "file" and row.get("file") != ".gitignore":
             wanted = "notes.txt" if case == "non-python" else "source.py"
             if row.get("file") != wanted:
-                errors.append({"error": "unexpected control file", "case": case, "file": row.get("file")})
+                errors.append(
+                    {
+                        "error": "unexpected control file",
+                        "case": case,
+                        "file": row.get("file"),
+                    }
+                )
             if case in outcomes:
                 errors.append({"error": "duplicate control outcome", "case": case})
             outcomes[case] = row
-        elif not (row.get("file") == ".gitignore" and case == "unknown-population" and row.get("status") == "inapplicable"):
+        elif not (
+            row.get("file") == ".gitignore"
+            and case == "unknown-population"
+            and row.get("status") == "inapplicable"
+        ):
             errors.append({"error": "unexpected control record", "row": row})
     for case, (status, refusal) in CONTROL_STATUS.items():
         row, end = outcomes.get(case, {}), summaries.get(case, {})
-        expected = (1, 0, 0) if status == "prepared" else (0, 0, 1) if status == "inapplicable" else (0, 1, 0)
+        expected = (
+            (1, 0, 0)
+            if status == "prepared"
+            else (0, 0, 1)
+            if status == "inapplicable"
+            else (0, 1, 0)
+        )
         if case == "unknown-population":
             expected = (0, 1, 1)
-        checks = {"status": row.get("status") == status and row.get("refusal") == refusal,
-                  "expected source": row.get("expected_source_sha256") == hashlib.sha256(CONTROL_SOURCES[case]).hexdigest(),
-                  "snapshot": bool(row.get("snapshot")) and row.get("snapshot") == end.get("snapshot"),
-                  "identity": (row.get("producer"), row.get("version"), row.get("options")) == (PRODUCER, 1, 0),
-                  "revision": type(row.get("revision")) is int,
-                  "accounting": (end.get("prepared"), end.get("refused"), end.get("inapplicable")) == expected and end.get("files") == sum(expected)}
+        checks = {
+            "status": row.get("status") == status and row.get("refusal") == refusal,
+            "expected source": row.get("expected_source_sha256")
+            == hashlib.sha256(CONTROL_SOURCES[case]).hexdigest(),
+            "snapshot": bool(row.get("snapshot")) and row.get("snapshot") == end.get("snapshot"),
+            "identity": (row.get("producer"), row.get("version"), row.get("options"))
+            == (PRODUCER, 1, 0),
+            "revision": type(row.get("revision")) is int,
+            "accounting": (
+                end.get("prepared"),
+                end.get("refused"),
+                end.get("inapplicable"),
+            )
+            == expected
+            and end.get("files") == sum(expected),
+        }
         if case == "empty":
-            checks["empty source"] = row.get("declarations") == [] and row.get("source_matches_original") is True and row.get("source_sha256") == hashlib.sha256(b"").hexdigest()
-        if case in {"source-byte-limit", "changed-source", "unknown-population", "non-python"}:
+            checks["empty source"] = (
+                row.get("declarations") == []
+                and row.get("source_matches_original") is True
+                and row.get("source_sha256") == hashlib.sha256(b"").hexdigest()
+            )
+        if case in {
+            "source-byte-limit",
+            "changed-source",
+            "unknown-population",
+            "non-python",
+        }:
             checks["no parser"] = end.get("worker_starts") == 0 and end.get("bytes_read") == 0
         errors.extend({"case": case, "error": key} for key, okay in checks.items() if not okay)
-    return {"exact": not errors, "errors": errors, "outcomes": outcomes, "summaries": summaries}
+    return {
+        "exact": not errors,
+        "errors": errors,
+        "outcomes": outcomes,
+        "summaries": summaries,
+    }
 
 
 def run_request(reader, probe, root, output, pin, mode, limits):
-    env = os.environ | {"FDU_VERIFIED_PYTHON_PROBE": str(probe), "FDU_EXPLICIT_PYTHON_ROOT": str(root),
-                       "FDU_EXPLICIT_PYTHON_OUTPUT": str(output), "FDU_EXPLICIT_PYTHON_PIN": str(pin),
-                       "FDU_EXPLICIT_PYTHON_MODE": mode,
-                       "FDU_EXPLICIT_PYTHON_BYTES": str(limits["retained_bytes"]),
-                       "FDU_EXPLICIT_PYTHON_FILES": str(limits["retained_files"]),
-                       "FDU_EXPLICIT_PYTHON_DECLARATIONS": str(limits["retained_declarations"])}
+    env = os.environ | {
+        "FDU_VERIFIED_PYTHON_PROBE": str(probe),
+        "FDU_EXPLICIT_PYTHON_ROOT": str(root),
+        "FDU_EXPLICIT_PYTHON_OUTPUT": str(output),
+        "FDU_EXPLICIT_PYTHON_PIN": str(pin),
+        "FDU_EXPLICIT_PYTHON_MODE": mode,
+        "FDU_EXPLICIT_PYTHON_BYTES": str(limits["retained_bytes"]),
+        "FDU_EXPLICIT_PYTHON_FILES": str(limits["retained_files"]),
+        "FDU_EXPLICIT_PYTHON_DECLARATIONS": str(limits["retained_declarations"]),
+    }
     try:
-        run = subprocess.run([str(reader), "--ignored", "--exact", TEST, "--nocapture"], env=env, capture_output=True, text=True, check=False, timeout=1800)
-        error = None if run.returncode == 0 and f"test {TEST} ... ok" in run.stdout and "1 passed" in run.stdout else "reader failed or did not execute the exact test"
-        return {"returncode": run.returncode, "stdout": run.stdout, "stderr": run.stderr, "error": error}
+        run = subprocess.run(
+            [str(reader), "--ignored", "--exact", TEST, "--nocapture"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=1800,
+        )
+        error = (
+            None
+            if run.returncode == 0
+            and f"test {TEST} ... ok" in run.stdout
+            and "1 passed" in run.stdout
+            else "reader failed or did not execute the exact test"
+        )
+        return {
+            "returncode": run.returncode,
+            "stdout": run.stdout,
+            "stderr": run.stderr,
+            "error": error,
+        }
     except subprocess.TimeoutExpired as error:
-        decode = lambda value: value.decode(errors="replace") if isinstance(value, bytes) else value or ""
-        return {"returncode": None, "stdout": decode(error.stdout), "stderr": decode(error.stderr), "error": "reader deadline exceeded"}
+
+        def decode(value):
+            return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
+
+        return {
+            "returncode": None,
+            "stdout": decode(error.stdout),
+            "stderr": decode(error.stderr),
+            "error": "reader deadline exceeded",
+        }
 
 
 def build_provenance(reader, receipt_path):
     artifacts = [json.loads(line) for line in receipt_path.read_text().splitlines()]
-    artifacts = [row for row in artifacts if row.get("reason") == "compiler-artifact" and row.get("target", {}).get("name") == "fdu_core" and row.get("profile", {}).get("test") and row.get("executable") and Path(row["executable"]).resolve() == reader.resolve()]
+    artifacts = [
+        row
+        for row in artifacts
+        if row.get("reason") == "compiler-artifact"
+        and row.get("target", {}).get("name") == "fdu_core"
+        and row.get("profile", {}).get("test")
+        and row.get("executable")
+        and Path(row["executable"]).resolve() == reader.resolve()
+    ]
     if len(artifacts) != 1:
         raise ValueError("build receipt must identify exactly this fdu_core test executable")
     artifact = artifacts[0]
-    git = lambda *args: subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
-    return {"source_commit": git("rev-parse", "HEAD"), "source_tree": git("rev-parse", "HEAD^{tree}"),
-            "cargo_lock_sha256": file_hash(ROOT / "Cargo.lock"), "reader_build_sha256": file_hash(receipt_path),
-            "reader_sha256": file_hash(reader), "profile": artifact["profile"], "features": artifact["features"],
-            "rustc": subprocess.check_output(["rustc", "-Vv"], text=True).strip()}
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
+
+    return {
+        "source_commit": git("rev-parse", "HEAD"),
+        "source_clean": not git("status", "--porcelain", "--untracked-files=no"),
+        "source_tree": git("rev-parse", "HEAD^{tree}"),
+        "cargo_lock_sha256": file_hash(ROOT / "Cargo.lock"),
+        "reader_build_sha256": file_hash(receipt_path),
+        "reader_sha256": file_hash(reader),
+        "profile": artifact["profile"],
+        "features": artifact["features"],
+        "rustc": subprocess.check_output(["rustc", "-Vv"], text=True).strip(),
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("cohort", "repo", "qualification", "reader", "probe", "scratch", "output", "raw-dir", "reader-build", "native-build"):
-        parser.add_argument("--" + name, required=True, **({"choices": COHORTS} if name == "cohort" else {"type": Path}))
+    for name in (
+        "cohort",
+        "repo",
+        "qualification",
+        "reader",
+        "probe",
+        "scratch",
+        "output",
+        "raw-dir",
+        "reader-build",
+        "native-build",
+    ):
+        parser.add_argument(
+            "--" + name,
+            required=True,
+            **({"choices": COHORTS} if name == "cohort" else {"type": Path}),
+        )
     args = parser.parse_args()
     if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("requires CPython 3.12.13 with assertions enabled")
@@ -254,44 +468,88 @@ def main():
     cohort = COHORTS[args.cohort]
     check_receipt(receipt, cohort)
     provenance = build_provenance(args.reader, args.reader_build)
-    provenance.update(probe_sha256=file_hash(args.probe), native_build_receipt_sha256=file_hash(args.native_build))
+    provenance.update(
+        probe_sha256=file_hash(args.probe),
+        native_build_receipt_sha256=file_hash(args.native_build),
+    )
     args.raw_dir.mkdir(parents=True)
     limits = limits_for(cohort)
-    pin = receipt | {"controls": {name: {"sha256": hashlib.sha256(source).hexdigest()} for name, source in CONTROL_SOURCES.items()}}
+    pin = receipt | {
+        "controls": {
+            name: {"sha256": hashlib.sha256(source).hexdigest()}
+            for name, source in CONTROL_SOURCES.items()
+        }
+    }
     pin_path = args.raw_dir / "input-pin.json"
     write_text_atomic(pin_path, json.dumps(pin, indent=2) + "\n", encoding="utf-8")
-    result = {"schema": 1, "scope": "explicit-production-python-provider-whole-project", "cohort": args.cohort,
-              "source_commit": cohort["commit"], "source_manifest_sha256": cohort["inventory"],
-              "qualification_sha256": hashlib.sha256(qualification).hexdigest(), "input_pin_sha256": file_hash(pin_path),
-              "oracle": {"name": "CPython AST and tokenize", "version": "3.12.13"}, "build": provenance, "modes": {}}
+    result = {
+        "schema": 1,
+        "scope": "explicit-production-python-provider-whole-project",
+        "cohort": args.cohort,
+        "source_commit": cohort["commit"],
+        "source_manifest_sha256": cohort["inventory"],
+        "qualification_sha256": hashlib.sha256(qualification).hexdigest(),
+        "input_pin_sha256": file_hash(pin_path),
+        "oracle": {"name": "CPython AST and tokenize", "version": "3.12.13"},
+        "build": provenance,
+        "modes": {},
+    }
     with tempfile.TemporaryDirectory(prefix="explicit-python-", dir=args.scratch) as temporary:
         root = Path(temporary) / "originals"
         stage_originals(args.repo, cohort, receipt, root)
-        originals = {row["path"]: root.joinpath(*relative_path(row["path"]).parts).read_bytes() for row in receipt["files"]}
+        originals = {
+            row["path"]: root.joinpath(*relative_path(row["path"]).parts).read_bytes()
+            for row in receipt["files"]
+        }
         for mode in ("metadata", "metric-ready", "controls"):
             raw = args.raw_dir / f"{mode}.jsonl"
             run = run_request(args.reader, args.probe, root, raw, pin_path, mode, limits)
             for stream in ("stdout", "stderr"):
-                write_text_atomic(args.raw_dir / f"{mode}.{stream}.txt", run[stream], encoding="utf-8")
+                write_text_atomic(
+                    args.raw_dir / f"{mode}.{stream}.txt", run[stream], encoding="utf-8"
+                )
             if raw.is_file():
                 with raw.open(encoding="utf-8", newline="") as stream:
-                    checked = validate_controls(stream) if mode == "controls" else validate_capture(stream, receipt, originals, mode, limits)
+                    checked = (
+                        validate_controls(stream)
+                        if mode == "controls"
+                        else validate_capture(stream, receipt, originals, mode, limits)
+                    )
                 checked["raw_sha256"] = file_hash(raw)
             else:
-                checked = {"exact": False, "errors": [{"error": "reader did not preserve a raw report"}]}
+                checked = {
+                    "exact": False,
+                    "errors": [{"error": "reader did not preserve a raw report"}],
+                }
             for name, original in originals.items():
                 if root.joinpath(*relative_path(name).parts).read_bytes() != original:
-                    checked["errors"].append({"file": name, "error": "staged original changed during replay"})
+                    checked["errors"].append(
+                        {"file": name, "error": "staged original changed during replay"}
+                    )
                     checked["exact"] = False
-            checked["run"] = {key: value for key, value in run.items() if key not in {"stdout", "stderr"}}
+            checked["run"] = {
+                key: value for key, value in run.items() if key not in {"stdout", "stderr"}
+            }
             checked["exact"] &= run["error"] is None
             result["modes"][mode] = checked
     result["exact"] = all(mode["exact"] for mode in result["modes"].values())
-    first, second = result["modes"]["metadata"].get("snapshot"), result["modes"]["metric-ready"].get("snapshot")
+    first, second = (
+        result["modes"]["metadata"].get("snapshot"),
+        result["modes"]["metric-ready"].get("snapshot"),
+    )
     result["independent_snapshots"] = bool(first and second and first != second)
     result["exact"] &= result["independent_snapshots"]
     write_text_atomic(args.output, json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"cohort": args.cohort, "exact": result["exact"], "modes": {name: value["exact"] for name, value in result["modes"].items()}}, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "cohort": args.cohort,
+                "exact": result["exact"],
+                "modes": {name: value["exact"] for name, value in result["modes"].items()},
+            },
+            sort_keys=True,
+        )
+    )
     return 0 if result["exact"] else 1
 
 

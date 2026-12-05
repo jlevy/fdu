@@ -58,6 +58,7 @@ on:
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
+      - explorations/code-structure/*explicit_python_graph_corpus.py
       - explorations/code-structure/*qualify_captured_python_module_inventory.py
       - explorations/code-structure/*qualify_captured_python_module_cycles.py
       - explorations/code-structure/*qualify_captured_python_authored_base_targets.py
@@ -847,6 +848,39 @@ jobs:
               done
             fi
           done
+      - name: Replay Python projects through the explicit production provider
+        if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-verified-reader-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          "$PYTHON312" -I -B explorations/code-structure/test_compare_explicit_python_graph_corpus.py
+          build="$work/results/explicit-python-reader-build.jsonl"
+          cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+            --message-format=json > "$build"
+          reader="$(jq -ser '
+            [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+                and .profile.test and .executable != null) | .executable]
+            | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+          ' "$build")"
+          status=0
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$PYTHON312" -I -B explorations/code-structure/compare_explicit_python_graph_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$reader" --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" \
+              --reader-build "$build" --native-build "$work/results/native-javascript-build.json" \
+              --scratch "$work" --output "$work/results/explicit-python-$cohort.json" \
+              --raw-dir "$work/results/explicit-python-$cohort" || status=$?
+          done
+          exit "$status"
       - name: Record benchmark build provenance
         shell: bash
         env:
@@ -937,6 +971,8 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*/*
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-exports/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/prepared-metadata-graph/*/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
