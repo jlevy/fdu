@@ -185,9 +185,16 @@ complete-member qualification.
 Class declarations and constructor parameter properties do not add body members to this
 projection.
 
+A separate audit retains all 16 plain-TypeScript originals in the parent `classes`
+directory: 14 exact files with 10 carriers and 9 members, one joint refusal, and one
+compiler-admitted source refused by Oxc and native.
+That unresolved original, `awaitAndYieldInProperty.ts`, retains the compiler’s one
+carrier and four field records in the audit.
+These 16 files do not extend the strict 409-file qualification.
+
 TSX, async/generator facets, type resolution and public graph delivery remain separate
-work. Known native admission differences still fail comparison against the compiler
-syntactic profile; they are not removed from the denominator.
+work. Known admission differences remain explicit audit outcomes; changed outcomes fail
+the audit without converting disagreements into exact results.
 [Plain TypeScript replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 ### TypeScript Constructor Parameter Properties

@@ -64,6 +64,34 @@ test("decorator and arbitrary computed key ranges remain AST source ranges", () 
   assert.deepEqual(expressions[0].members.map(({ kind, name }) => [kind, name]), [["constructor", '"constructor"'], ["method", "constructor"], ["method", '"constructor"'], ["method", "42"], ["field", "7n"], ["method", "Symbol.iterator"], ["method", "key<T>()"]]);
 });
 
+test("escaped generator constructor keys match TypeScript while Oxc refusal stays visible", () => {
+  for (const key of [String.raw`\u0063onstructor`, String.raw`construc\u0074or`]) {
+    for (const modifier of ["", "public "]) {
+      const source = `const X=class { ${modifier}*${key}(){return class {child(){}}} };`;
+      const result = compareSource(ts, oxc, candidate, "escaped.ts", Buffer.from(source));
+      assert.equal(result.status, "disagreement");
+      assert.equal(result.reference.status, "projected");
+      assert.equal(result.second.status, "source_refused");
+      const [outer, child] = result.reference.expressions;
+      assert.equal(outer.members[0].kind, "method");
+      assert.equal(outer.members[0].name, key);
+      assert.equal(outer.members[0].start, source.indexOf(key));
+      assert.equal(outer.members[0].end, source.indexOf(key) + key.length);
+      assert.equal(outer.members[0].owner, outer.span[0]);
+      assert.equal(child.members[0].owner, child.span[0]);
+      if (candidate) assert.deepEqual(result.native, result.reference, source);
+    }
+  }
+  const empty = compareSource(ts, oxc, candidate, "empty-generator.ts",
+    Buffer.from(String.raw`const X=class { *construc\u0074or(){} };`));
+  assert.equal(empty.reference.expressions[0].members[0].kind, "method");
+  assert.equal(empty.second.status, "source_refused");
+  if (candidate) assert.deepEqual(empty.native, empty.reference);
+  const ordinary = check(String.raw`const C=class { constructor(){} "constructor"(){} static constructor(){} ["constructor"](){} static *\u0063onstructor(){} *["constructor"](){} };`);
+  assert.deepEqual(ordinary.expressions[0].members.map(({ kind }) => kind),
+    ["constructor", "constructor", "method", "method", "method", "method"]);
+});
+
 test("unsupported index signatures retain ranges and prevent a complete-member claim", () => {
   const result = compareSource(ts, oxc, candidate, "fixture.ts", Buffer.from("const C=class{[key:string]:number; field=0; static{};};"));
   assert.equal(result.status, "unprojected_members", JSON.stringify(result));

@@ -2081,7 +2081,10 @@ profile and a SWC Next AST projection, with independent TypeScript and Oxc refer
 The complete 15-file upstream class-expression cohort contributes 22 carriers and 19
 immediate written members; 394 existing non-TSX originals add zero witnesses.
 Signatures remain written occurrences, unsupported member shapes retain ranges, and
-admission differences remain failures.
+strict comparisons reject admission differences.
+A separate 16-original class-root audit retains exact, refused and divergent outcomes,
+including the compiler’s records for an original that Oxc and native refuse.
+That audit does not extend the strict qualification population.
 This private proof is tracked in `fdu-db4f`; the full 191-file TSX syntax matrix and its
 unresolved admission cases remain under `fdu-1f90`, without a TSX or public graph claim.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)

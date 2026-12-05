@@ -6,14 +6,30 @@
 use std::{ffi::OsStr, io, path::Path};
 
 use swc_next_allocator::Allocator;
-use swc_next_ecma_ast::{Ast, ClassType, GetSpan, MethodDefinitionKind, NodeKindData, Visit};
+use swc_next_ecma_ast::{
+    Ast, ClassType, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey, Visit,
+};
 
 use super::super::{
     MemberAnchor, MemberKind,
     class_expression_members::{Anchor, AnchorMember, Name, Projection, materialize},
 };
 
-fn method_kind(kind: MethodDefinitionKind) -> MemberKind {
+fn method_kind(
+    ast: &Ast<'_>,
+    kind: MethodDefinitionKind,
+    key: PropertyKey,
+    computed: bool,
+    generator: bool,
+) -> MemberKind {
+    // The compiler profile admits this exact witness although SWC labels it a
+    // constructor. TypeScript retains it as an ordinary generator method.
+    if kind == MethodDefinitionKind::Constructor
+        && generator
+        && super::compiler_profile::escaped_constructor_span(ast, key, computed).is_some()
+    {
+        return MemberKind::Method;
+    }
     match kind {
         MethodDefinitionKind::Constructor => MemberKind::Constructor,
         MethodDefinitionKind::Method => MemberKind::Method,
@@ -53,13 +69,25 @@ impl<'source> Visit<'source> for Collector<'_, 'source> {
             let element = ast.get_node_in_sub_range(item);
             let member = match ast.kind_data(element.node_id()) {
                 NodeKindData::MethodDefinition(method) => Some((
-                    method_kind(method.kind(ast)),
+                    method_kind(
+                        ast,
+                        method.kind(ast),
+                        method.key(ast),
+                        method.computed(ast),
+                        method.value(ast).generator(ast),
+                    ),
                     method.key(ast),
                     method.r#static(ast),
                     method.computed(ast),
                 )),
                 NodeKindData::TsMethodDefinition(method) => Some((
-                    method_kind(method.kind(ast)),
+                    method_kind(
+                        ast,
+                        method.kind(ast),
+                        method.key(ast),
+                        method.computed(ast),
+                        method.value(ast).generator(ast),
+                    ),
                     method.key(ast),
                     method.r#static(ast),
                     method.computed(ast),
@@ -139,6 +167,45 @@ mod tests {
             result["expressions"][1]["members"][0]["owner"],
             result["expressions"][1]["span"][0]
         );
+    }
+
+    #[test]
+    fn escaped_generator_constructor_keys_are_methods_with_nested_owners() {
+        for key in [r"\u0063onstructor", r"construc\u0074or"] {
+            for modifier in ["", "public "] {
+                let source = format!(
+                    "const X=class {{ {modifier}*{key}(){{return class {{child(){{}}}}}} }};"
+                );
+                let result =
+                    serde_json::to_value(project(&source, Path::new("a.ts")).unwrap()).unwrap();
+                assert_eq!(result["census"]["expressions"], 2);
+                assert_eq!(result["census"]["members"], 2);
+                let member = &result["expressions"][0]["members"][0];
+                assert_eq!(member["kind"], "method", "{source}");
+                assert_eq!(member["name"], key);
+                let start = source.find(key).unwrap();
+                assert_eq!(member["start"], start);
+                assert_eq!(member["end"], start + key.len());
+                assert_eq!(member["owner"], result["expressions"][0]["span"][0]);
+                assert_eq!(
+                    result["expressions"][1]["members"][0]["owner"],
+                    result["expressions"][1]["span"][0]
+                );
+            }
+        }
+        let empty =
+            project(r"const X=class { *construc\u0074or(){} };", Path::new("a.ts")).unwrap();
+        let empty = serde_json::to_value(empty).unwrap();
+        assert_eq!(empty["expressions"][0]["members"][0]["kind"], "method");
+        let source = r#"const C=class { constructor(){} "constructor"(){} static constructor(){} ["constructor"](){} static *\u0063onstructor(){} *["constructor"](){} };"#;
+        let result = serde_json::to_value(project(source, Path::new("a.ts")).unwrap()).unwrap();
+        let kinds: Vec<_> = result["expressions"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["constructor", "constructor", "method", "method", "method", "method"]);
     }
 
     #[test]
