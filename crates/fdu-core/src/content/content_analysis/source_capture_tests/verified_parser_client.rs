@@ -31,6 +31,8 @@ use super::{Fixture, REQUEST};
 // These limits mirror the bound in the standalone native-worker experiment.
 pub(super) const REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const HELLO_BYTES: usize = 512;
+const DECLARATION_PROTOCOL: &str = "fdu.python-declarations-worker/1";
 const MAX_ERROR_BYTES: usize = 1024;
 pub(super) const MAX_FACTS: usize = 32_768;
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -38,6 +40,7 @@ const DEADLINE: Duration = Duration::from_secs(15);
 #[derive(Clone, Copy)]
 pub(super) enum WorkerProjection {
     Declarations,
+    IdentifiedDeclarations,
     ClassGraph,
     ImportGraph,
     ImportDependencies,
@@ -47,6 +50,7 @@ impl WorkerProjection {
     fn argument(self) -> &'static str {
         match self {
             Self::Declarations => "--worker",
+            Self::IdentifiedDeclarations => "--declaration-worker-v1",
             Self::ClassGraph => "--class-graph-worker",
             Self::ImportGraph => "--import-graph-worker",
             Self::ImportDependencies => "--import-dependency-worker",
@@ -87,6 +91,11 @@ impl Process {
             process.child.stdout.take().ok_or_else(|| io::Error::other("missing stdout"))?;
         process.transport =
             Some(thread::Builder::new().name("parser-probe-io".into()).spawn(move || {
+                if matches!(projection, WorkerProjection::IdentifiedDeclarations)
+                    && replies.send(read_frame(&mut output, HELLO_BYTES)).is_err()
+                {
+                    return;
+                }
                 while let Ok(frame) = requests.recv() {
                     let reply = input
                         .write_all(&frame)
@@ -104,6 +113,10 @@ impl Process {
     fn exchange(&self, frame: Vec<u8>, timeout: Duration) -> io::Result<Vec<u8>> {
         let sender = self.requests.as_ref().ok_or_else(|| io::Error::other("probe closed"))?;
         sender.try_send(frame).map_err(|_| io::Error::other("probe request queue unavailable"))?;
+        self.receive(timeout)
+    }
+
+    fn receive(&self, timeout: Duration) -> io::Result<Vec<u8>> {
         self.responses.recv_timeout(timeout).map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => deadline_expired(),
             mpsc::RecvTimeoutError::Disconnected => io::Error::other("probe transport closed"),
@@ -158,13 +171,15 @@ impl Worker {
         }
         let started = Instant::now();
         if self.running.is_none() {
-            self.running = Some(Process::spawn(&self.probe, self.projection)?);
+            let process = Process::spawn(&self.probe, self.projection)?;
             self.starts += 1;
+            if matches!(self.projection, WorkerProjection::IdentifiedDeclarations) {
+                let hello = process.receive(remaining_time(started, timeout)?)?;
+                check_declaration_hello(&hello)?;
+            }
+            self.running = Some(process);
         }
-        let result = timeout
-            .checked_sub(started.elapsed())
-            .filter(|time| !time.is_zero())
-            .ok_or_else(deadline_expired)
+        let result = remaining_time(started, timeout)
             .and_then(|remaining| {
                 self.running.as_ref().expect("running probe").exchange(frame, remaining)
             })
@@ -196,6 +211,13 @@ impl Worker {
             io::Error::new(kind, refusal.message)
         })
     }
+}
+
+fn remaining_time(started: Instant, timeout: Duration) -> io::Result<Duration> {
+    timeout
+        .checked_sub(started.elapsed())
+        .filter(|time| !time.is_zero())
+        .ok_or_else(deadline_expired)
 }
 
 fn deadline_expired() -> io::Error {
@@ -249,10 +271,14 @@ fn request_frame(request: &Request<'_>) -> io::Result<Vec<u8>> {
 }
 
 fn read_response(input: &mut impl io::Read) -> io::Result<Vec<u8>> {
+    read_frame(input, RESPONSE_BYTES)
+}
+
+fn read_frame(input: &mut impl io::Read, maximum: usize) -> io::Result<Vec<u8>> {
     let mut prefix = [0; 4];
     input.read_exact(&mut prefix)?;
     let length = usize::try_from(u32::from_be_bytes(prefix)).map_err(invalid)?;
-    if !(1..=RESPONSE_BYTES).contains(&length) {
+    if !(1..=maximum).contains(&length) {
         return Err(invalid("probe response frame exceeds limit"));
     }
     let mut payload = Vec::new();
@@ -669,7 +695,7 @@ pub(super) fn observe_retained_python(
             cancelled: None,
             parse: |bytes: &[u8]| {
                 let (facts, class_facts) = match worker.projection {
-                    WorkerProjection::Declarations => {
+                    WorkerProjection::Declarations | WorkerProjection::IdentifiedDeclarations => {
                         let facts = worker
                             .project::<PythonFacts>("source.py", bytes)
                             .map_err(|_| PythonRefusal::Producer)?;
@@ -1058,7 +1084,39 @@ fn verified_typescript_parser_returns_admitted_entity_witness() -> io::Result<()
     Ok(())
 }
 
-pub(super) struct SelectedPythonProvider(pub(super) Worker);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationHello<'a> {
+    protocol: &'a str,
+    producer: &'a str,
+    version: u16,
+    options_fingerprint: u64,
+}
+
+fn check_declaration_hello(hello: &[u8]) -> io::Result<()> {
+    let hello: DeclarationHello<'_> = serde_json::from_slice(hello).map_err(invalid)?;
+    if hello.protocol != DECLARATION_PROTOCOL
+        || hello.producer != PRODUCER.analyzer.0
+        || hello.version != PRODUCER.version.0
+        || hello.options_fingerprint != PRODUCER.options.0
+    {
+        return Err(invalid("unexpected Python declaration worker identity"));
+    }
+    Ok(())
+}
+
+pub(super) struct SelectedPythonProvider(Worker);
+
+impl SelectedPythonProvider {
+    pub(super) fn from_env(variable: &str) -> io::Result<Self> {
+        retained_worker_from(variable, WorkerProjection::IdentifiedDeclarations).map(Self)
+    }
+
+    pub(super) const fn starts(&self) -> usize {
+        self.0.starts()
+    }
+}
+
 impl crate::graph::PythonSourceProvider for SelectedPythonProvider {
     fn identity(&self) -> crate::graph::PythonProducer {
         PRODUCER
@@ -1079,6 +1137,32 @@ impl crate::graph::PythonSourceProvider for SelectedPythonProvider {
         }
         Ok(rows)
     }
+}
+
+#[test]
+fn startup_hello_requires_exact_python_worker_identity_with_a_small_frame() {
+    let good = serde_json::json!({
+        "protocol": DECLARATION_PROTOCOL,
+        "producer": PRODUCER.analyzer.0,
+        "version": PRODUCER.version.0,
+        "options_fingerprint": PRODUCER.options.0,
+    });
+    check_declaration_hello(good.to_string().as_bytes()).expect("registered worker");
+    let bad = [
+        ("protocol", serde_json::json!("fdu.python-declarations-worker/2")),
+        ("producer", serde_json::json!("unselected")),
+        ("version", serde_json::json!(true)),
+        ("options_fingerprint", serde_json::json!(1)),
+        ("unexpected", serde_json::json!(null)),
+    ];
+    for (field, value) in bad {
+        let mut hello = good.clone();
+        hello[field] = value;
+        assert!(check_declaration_hello(hello.to_string().as_bytes()).is_err(), "{field}");
+    }
+    assert!(check_declaration_hello(b"{}").is_err());
+    let oversize = u32::try_from(HELLO_BYTES + 1).expect("small hello limit").to_be_bytes();
+    assert!(read_frame(&mut oversize.as_slice(), HELLO_BYTES).is_err());
 }
 
 /// Qualify the production explicit-provider route using the existing bounded real-parser
@@ -1112,7 +1196,7 @@ fn explicit_python_graph_preparation_uses_the_selected_real_parser_on_metric_hit
     );
     let capture =
         crate::PreparedCapture::from_retained_fixture(request, vec![Arc::new(fixture.index)]);
-    let mut selected = SelectedPythonProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
+    let mut selected = SelectedPythonProvider::from_env("FDU_VERIFIED_PYTHON_PROBE")?;
     let mut outcomes = Vec::new();
     let report = capture.prepare_python_graph(&mut selected, RETAINED_LIMITS, |outcome| {
         outcomes.push(outcome);

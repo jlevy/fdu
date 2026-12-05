@@ -654,6 +654,22 @@ fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
     })
 }
 
+const DECLARATION_WORKER_HELLO: &[u8] = concat!(
+    r#"{"protocol":"fdu.python-declarations-worker/1","#,
+    r#""producer":"ruff-python-parser-0.0.23/py312/declarations","#,
+    r#""version":1,"options_fingerprint":0}"#,
+)
+.as_bytes();
+
+fn serve_declarations_v1(input: impl Read, mut output: impl Write) -> io::Result<()> {
+    // The caller can verify the selected parser before sending source bytes.
+    let length = u32::try_from(DECLARATION_WORKER_HELLO.len()).map_err(io::Error::other)?;
+    output.write_all(&length.to_be_bytes())?;
+    output.write_all(DECLARATION_WORKER_HELLO)?;
+    output.flush()?;
+    serve_declarations(input, output)
+}
+
 #[derive(Serialize)]
 struct ClassGraphRecords<'source> {
     declarations: Records<'source>,
@@ -831,17 +847,25 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
     if let Some(mode) = args.next_if(|arg| {
         arg == "--worker"
+            || arg == "--declaration-worker-v1"
             || arg == "--class-graph-worker"
             || arg == "--import-graph-worker"
             || arg == "--import-dependency-worker"
     }) {
         if args.next().is_some() {
-            eprintln!(
-                "usage: python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
-            );
+            if mode == "--declaration-worker-v1" {
+                eprintln!("usage: python-probe --declaration-worker-v1");
+            } else {
+                eprintln!(
+                    "usage: python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
+                );
+            }
             return ExitCode::FAILURE;
         }
         let outcome = match mode.to_str() {
+            Some("--declaration-worker-v1") => {
+                serve_declarations_v1(io::stdin().lock(), io::stdout().lock())
+            }
             Some("--class-graph-worker") => {
                 serve_class_graph(io::stdin().lock(), io::stdout().lock())
             }
@@ -904,7 +928,7 @@ fn main() -> ExitCode {
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!(
-                "       python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
+                "       python-probe --worker | --declaration-worker-v1 | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
             );
             return ExitCode::FAILURE;
         }
@@ -1013,6 +1037,42 @@ mod tests {
             output = remaining;
         }
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn versioned_declaration_worker_hello_precedes_the_unchanged_reply_frames() {
+        let request = [
+            framed_request(1, "def declared(): pass\n"),
+            framed_request(2, "def incomplete("),
+            framed_request(3, "# no declarations\n"),
+        ]
+        .concat();
+        let mut legacy = Vec::new();
+        serve_declarations(request.as_slice(), &mut legacy).unwrap();
+        let mut versioned = Vec::new();
+        serve_declarations_v1(request.as_slice(), &mut versioned).unwrap();
+
+        let hello_end = 4 + u32::from_be_bytes(versioned[..4].try_into().unwrap()) as usize;
+        let (hello, replies) = versioned.split_at(hello_end);
+        let hello: serde_json::Value = serde_json::from_slice(single_response(hello)).unwrap();
+        assert_eq!(
+            hello,
+            serde_json::json!({
+                "protocol": "fdu.python-declarations-worker/1",
+                "producer": "ruff-python-parser-0.0.23/py312/declarations",
+                "version": 1,
+                "options_fingerprint": 0,
+            })
+        );
+        assert_eq!(replies, legacy);
+    }
+
+    #[test]
+    fn versioned_declaration_worker_keeps_hello_separate_from_protocol_failure() {
+        let mut output = Vec::new();
+        let error = serve_declarations_v1([0, 0, 0, 0].as_slice(), &mut output).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(single_response(&output), DECLARATION_WORKER_HELLO);
     }
 
     #[test]
