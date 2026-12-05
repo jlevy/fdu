@@ -5,7 +5,7 @@ title: Decide the metrics preset and graph extraction boundary
 kind: task
 status: in_progress
 priority: 2
-version: 17
+version: 18
 spec_path: docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md
 delegate: claude-code@spud10
 labels: []
@@ -23,10 +23,11 @@ child_order_hints:
   - is-01m8wvwmw4rcpvjhxmnrqf0k4a
   - is-01m8wzgkfewt45mepgcmzheqat
   - is-01m8z2c18wtmpprtp2gbtz5p54
+  - is-01m92ntt0m7nrwnvcqqxgp4r72
 hold: null
 hold_until: null
 created_at: 2026-12-02T22:29:56.076Z
-updated_at: 2026-12-03T23:03:28.795Z
+updated_at: 2026-12-05T08:41:19.123Z
 started_at: 2026-12-02T22:30:40.339Z
 ---
 Review the draft split between numeric reports and explicit graph extraction in the scanner plan. Decide the metrics preset and transition from --analyze=all, CLI path disambiguation, extractor registration and output boundaries, graph provenance and identity, and the first parity and resource tests. Keep the report and extractor on one fdu-core inventory. Product changes follow design review.
