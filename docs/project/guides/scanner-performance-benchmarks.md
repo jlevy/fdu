@@ -121,6 +121,20 @@ The hosted dialect replay also uses this check on the registered original JSX, T
 compiler enum, computed-member and constructor-parameter-property witnesses.
 Each cohort keeps its own file and entity denominator.
 
+The projected-work instrument measures parsing, parsing plus the complete declaration
+projection, and both followed by AST and arena destruction.
+It checks the same ordered rows before sampling and after each timed arm.
+Run it from the qualified corpus root using the file list from the exact executable’s
+independent receipt.
+
+```shell
+"$JAVASCRIPT_PROBE" --benchmark-entity-pair "$rounds" -- "$source1" "$source2"
+```
+
+This command emits wall timings and a source and entity checksum per file.
+A controlled collector must bind the independent qualification and record its host and
+sample evidence before the results can enter the performance ledger.
+
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
 Each pass starts one worker and includes framed request and reply transport, the

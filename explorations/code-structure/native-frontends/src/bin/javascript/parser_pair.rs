@@ -17,7 +17,12 @@ use swc_next_allocator::Allocator as SwcAllocator;
 use swc_next_ecma_ast::SourceType as SwcSourceType;
 use swc_next_ecma_parser::{CommentMode, Lang, NoTokenParserConfig, Options, Parser as SwcParser};
 
-use super::{BenchmarkInput, benchmark_checksum, benchmark_inputs, benchmark_source_error};
+use super::{
+    BenchmarkInput, EntityProjection, benchmark_checksum, benchmark_inputs, benchmark_source_error,
+};
+
+#[path = "parser_pair/projected.rs"]
+pub(super) mod projected;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,9 +74,22 @@ struct ParseOutcome {
     diagnostic_count: usize,
 }
 
-fn measure_file(source: &str, dialect: Dialect, backend: Backend) -> (Timings, ParseOutcome) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    ParseOnly,
+    AuthoredEntities,
+}
+
+struct FileMeasurement {
+    timings: Timings,
+    outcome: ParseOutcome,
+    parse_and_entities_ns: Option<u128>,
+    entities: Option<EntityProjection>,
+}
+
+fn measure_file(source: &str, dialect: Dialect, backend: Backend, work: Work) -> FileMeasurement {
     let started = Instant::now();
-    let (parse_ns, outcome) = match backend {
+    let (parse_ns, outcome, entities, parse_and_entities_ns) = match backend {
         Backend::Oxc => {
             let arena = OxcAllocator::default();
             let parsed = OxcParser::new(&arena, black_box(source), dialect.oxc)
@@ -83,7 +101,13 @@ fn measure_file(source: &str, dialect: Dialect, backend: Backend) -> (Timings, P
                 accepted: !parsed.fatal_error && parsed.diagnostics.is_empty(),
                 diagnostic_count: parsed.diagnostics.len(),
             };
-            (parse_ns, outcome)
+            let entities = (work == Work::AuthoredEntities && outcome.accepted)
+                .then(|| super::entity_facts(&parsed.program));
+            let projected_ns = entities.as_ref().map(|facts| {
+                black_box(facts);
+                started.elapsed().as_nanos()
+            });
+            (parse_ns, outcome, entities, projected_ns)
         }
         Backend::SwcNext => {
             let arena = SwcAllocator::new();
@@ -96,11 +120,22 @@ fn measure_file(source: &str, dialect: Dialect, backend: Backend) -> (Timings, P
                 accepted: parsed.diagnostics.is_empty(),
                 diagnostic_count: parsed.diagnostics.len(),
             };
-            (parse_ns, outcome)
+            let entities = (work == Work::AuthoredEntities && outcome.accepted)
+                .then(|| super::swc_entities::entity_facts(&parsed.ast));
+            let projected_ns = entities.as_ref().map(|facts| {
+                black_box(facts);
+                started.elapsed().as_nanos()
+            });
+            (parse_ns, outcome, entities, projected_ns)
         }
     };
     let parse_and_drop_ns = started.elapsed().as_nanos();
-    (Timings { parse_ns, parse_and_drop_ns }, outcome)
+    FileMeasurement {
+        timings: Timings { parse_ns, parse_and_drop_ns },
+        outcome,
+        parse_and_entities_ns,
+        entities,
+    }
 }
 
 #[derive(Serialize)]
@@ -115,10 +150,10 @@ struct FileReceipt<'input> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Pair {
+struct Pair<T = Timings> {
     first: Backend,
-    oxc: Timings,
-    swc_next: Timings,
+    oxc: T,
+    swc_next: T,
 }
 
 #[derive(Serialize)]
@@ -143,7 +178,8 @@ fn sample(
 ) -> io::Result<Timings> {
     let mut total = Timings::default();
     for (input, &dialect) in inputs.iter().zip(dialects) {
-        let (timings, outcome) = measure_file(&input.source, dialect, backend);
+        let FileMeasurement { timings, outcome, .. } =
+            measure_file(&input.source, dialect, backend, Work::ParseOnly);
         if !outcome.accepted {
             return Err(benchmark_source_error(
                 &input.path,
@@ -162,33 +198,54 @@ fn sample(
     Ok(total)
 }
 
-fn pair(inputs: &[BenchmarkInput], dialects: &[Dialect], first: Backend) -> io::Result<Pair> {
-    let oxc = || sample(inputs, dialects, Backend::Oxc);
-    let swc_next = || sample(inputs, dialects, Backend::SwcNext);
+fn pair<T>(
+    first: Backend,
+    sample: &mut impl FnMut(Backend) -> io::Result<T>,
+) -> io::Result<Pair<T>> {
     let (oxc, swc_next) = match first {
-        Backend::Oxc => (oxc()?, swc_next()?),
+        Backend::Oxc => (sample(Backend::Oxc)?, sample(Backend::SwcNext)?),
         Backend::SwcNext => {
-            let swc_next = swc_next()?;
-            (oxc()?, swc_next)
+            let swc_next = sample(Backend::SwcNext)?;
+            (sample(Backend::Oxc)?, swc_next)
         }
     };
     Ok(Pair { first, oxc, swc_next })
+}
+
+fn paired_samples<T>(
+    rounds: NonZeroUsize,
+    mut sample: impl FnMut(Backend) -> io::Result<T>,
+) -> io::Result<Vec<Pair<T>>> {
+    pair(Backend::SwcNext, &mut sample)?;
+    let mut pairs = Vec::new();
+    pairs.try_reserve_exact(rounds.get()).map_err(io::Error::other)?;
+    for round in 0..rounds.get() {
+        let first = if round % 2 == 0 { Backend::Oxc } else { Backend::SwcNext };
+        pairs.push(pair(first, &mut sample)?);
+    }
+    Ok(pairs)
+}
+
+fn input_dialect(input: &BenchmarkInput) -> io::Result<Dialect> {
+    let dialect = Dialect::from_path(&input.path)
+        .map_err(|error| benchmark_source_error(&input.path, error))?;
+    if u32::try_from(input.source.len()).is_err() {
+        return Err(benchmark_source_error(
+            &input.path,
+            io::Error::new(io::ErrorKind::InvalidData, "source exceeds a 32-bit byte range"),
+        ));
+    }
+    Ok(dialect)
 }
 
 fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<Report<'_>> {
     let mut dialects = Vec::with_capacity(inputs.len());
     let mut files = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let dialect = Dialect::from_path(&input.path)
-            .map_err(|error| benchmark_source_error(&input.path, error))?;
-        if u32::try_from(input.source.len()).is_err() {
-            return Err(benchmark_source_error(
-                &input.path,
-                io::Error::new(io::ErrorKind::InvalidData, "source exceeds a 32-bit byte range"),
-            ));
-        }
-        let (_, oxc) = measure_file(&input.source, dialect, Backend::Oxc);
-        let (_, swc_next) = measure_file(&input.source, dialect, Backend::SwcNext);
+        let dialect = input_dialect(input)?;
+        let oxc = measure_file(&input.source, dialect, Backend::Oxc, Work::ParseOnly).outcome;
+        let swc_next =
+            measure_file(&input.source, dialect, Backend::SwcNext, Work::ParseOnly).outcome;
         if !oxc.accepted || !swc_next.accepted {
             return Err(benchmark_source_error(
                 &input.path,
@@ -214,13 +271,7 @@ fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<Repo
         });
     }
 
-    pair(inputs, &dialects, Backend::SwcNext)?;
-    let mut pairs = Vec::new();
-    pairs.try_reserve_exact(rounds.get()).map_err(io::Error::other)?;
-    for round in 0..rounds.get() {
-        let first = if round % 2 == 0 { Backend::Oxc } else { Backend::SwcNext };
-        pairs.push(pair(inputs, &dialects, first)?);
-    }
+    let pairs = paired_samples(rounds, |backend| sample(inputs, &dialects, backend))?;
     Ok(Report {
         schema: 1,
         scope: "native-syntax-parser-only",
@@ -245,6 +296,39 @@ pub(super) fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parser_only_work_does_not_project_or_time_entities() {
+        let dialect = Dialect::from_path(Path::new("scope.js")).unwrap();
+        for backend in [Backend::Oxc, Backend::SwcNext] {
+            let measured = measure_file("function named() {}", dialect, backend, Work::ParseOnly);
+            assert!(measured.outcome.accepted);
+            assert!(measured.entities.is_none());
+            assert!(measured.parse_and_entities_ns.is_none());
+        }
+    }
+
+    #[test]
+    fn shared_scheduler_warms_once_and_executes_both_pair_orderings() {
+        let mut order = Vec::new();
+        let pairs = paired_samples(NonZeroUsize::new(2).unwrap(), |backend| {
+            order.push(backend);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            order,
+            [
+                Backend::SwcNext,
+                Backend::Oxc,
+                Backend::Oxc,
+                Backend::SwcNext,
+                Backend::SwcNext,
+                Backend::Oxc
+            ]
+        );
+        assert_eq!(pairs.len(), 2);
+    }
 
     #[test]
     fn parser_pair_preserves_sources_and_alternates_pair_order() {
