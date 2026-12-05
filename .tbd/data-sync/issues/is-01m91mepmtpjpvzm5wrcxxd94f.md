@@ -3,9 +3,9 @@ type: is
 id: is-01m91mepmtpjpvzm5wrcxxd94f
 title: Qualify reserved JavaScript identifiers in class static blocks
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -16,9 +16,14 @@ child_order_hints:
   - is-01m91scsd9dk1hq8mcyp5emzyg
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T22:57:59.448Z
-updated_at: 2026-12-05T00:24:19.624Z
+updated_at: 2026-12-05T00:28:35.084Z
 started_at: 2026-12-04T23:04:16.547Z
+closed_at: 2026-12-05T00:28:35.083Z
+close_reason: "Draft #384 at 25b3f1b7 passes all 23 hosted checks and two Astra reviews. Verified native archive 15904212377 includes 320 arrows/946 originals and 453 class and 10,806 function expressions/945 originals. fdu-9g0g tracks the separate module redeclaration gap."
+resolution: null
+duplicate_of: null
 ---
 Astra review of #380 confirmed Node and Oxc refuse class C{static{let await;}} in module and script grammar, while the inherited TypeScript reference accepts it. The comparator preserves this disagreement. Qualify binding and reference forms in static blocks against Node and pinned native, including computed keys, nested functions, property names and explicit dialect controls, before advertising any broader JavaScript admission parity.
 
