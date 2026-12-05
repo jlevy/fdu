@@ -1,5 +1,13 @@
 //! Qualify a private compile-only worker before deciding on a graph provider.
 
+mod graph_python_worker_compiler_replay;
+mod graph_python_worker_compiler_tests;
+
+// Keep the corpus opt-in entry outside the hosted compiler smoke test filter.
+pub(super) fn replay_verified_originals() {
+    graph_python_worker_compiler_replay::run();
+}
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;

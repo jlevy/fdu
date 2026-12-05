@@ -46,6 +46,7 @@ on:
       - explorations/code-structure/python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_worker.py
+      - explorations/code-structure/*replay_python_compiler_supervisor.py
       - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
@@ -328,6 +329,7 @@ jobs:
             "$work/results/python-cpython-type-aliases-full-lib-audit.json"
           "$PYTHON312" -I -B explorations/code-structure/test_python_compiler_admission.py
           "$PYTHON312" -I -B -S explorations/code-structure/test_python_compiler_worker.py
+          "$PYTHON312" -I -B -S explorations/code-structure/test_replay_python_compiler_supervisor.py
           FDU_QA_CPYTHON312="$PYTHON312" cargo test --locked -p fdu-core --lib \
             --no-default-features graph_python_worker_compiler:: -- --include-ignored
           # The legacy qualification remains unchanged. This separate audit distinguishes
