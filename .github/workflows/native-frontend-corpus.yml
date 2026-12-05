@@ -177,6 +177,21 @@ jobs:
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
             JAVASCRIPT_SYNTAX_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
             node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs
+      - name: Compare held-out TypeScript syntax with SWC Next
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/fdu-native-frontend/results"
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          mkdir -p "$reports"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$tools/references/node_modules/typescript" \
+            --legacy-oxc-dir "$tools/references/node_modules/oxc-parser" \
+            --native-probe "$CARGO_TARGET_DIR/release/javascript-probe" --compare-swc-next \
+            > "$reports/typescript-parser-admission-swc.json.partial"
+          mv -- "$reports/typescript-parser-admission-swc.json.partial" "$reports/typescript-parser-admission-swc.json"
       - name: Compare version-aligned npm Oxc syntax
         shell: bash
         env:
@@ -196,7 +211,8 @@ jobs:
           node explorations/code-structure/compare_typescript_syntax_admission.mjs \
             --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
             --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
-            > "$results/typescript-parser-admission-aligned-oxc.json"
+            --compare-swc-next > "$results/typescript-parser-admission-aligned-oxc.json.partial"
+          mv -- "$results/typescript-parser-admission-aligned-oxc.json.partial" "$results/typescript-parser-admission-aligned-oxc.json"
           TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$references/oxc-parser" \
             JAVASCRIPT_SYNTAX_PROBE="$native_probe" ALIGNED_OXC_DIR="$aligned/node_modules/oxc-parser" \
             node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs
