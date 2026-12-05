@@ -1,4 +1,4 @@
-//! Contextual admission for the three opt-in JavaScript expression projections.
+//! Contextual admission shared by the opt-in JavaScript expression projections.
 //!
 //! Oxc's fast parser omits some await/yield restrictions in static blocks and
 //! formal parameters. The semantic checker also covers binding and reference roles.
@@ -143,6 +143,10 @@ mod tests {
                 assert!(class_expressions::project(&source, path).is_err(), "{filename}: {source}");
                 assert!(
                     class_expression_members::project(&source, path).is_err(),
+                    "{filename}: {source}"
+                );
+                assert!(
+                    class_expression_members::project_async(&source, path).is_err(),
                     "{filename}: {source}"
                 );
                 assert!(

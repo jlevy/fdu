@@ -4,7 +4,7 @@ import { projectModuleArrows } from "./collect_javascript_module_arrow_oracle.mj
 import { byteOffsets } from "./compare_javascript_commonjs_requires.mjs";
 
 // Coordinate conversion and accounting are shared mechanics, not AST extraction.
-export function materializeExpressionMembers(source, expressions) {
+export function materializeExpressionMembers(source, expressions, { includeMethodAsync = false } = {}) {
   expressions.sort((a, b) => a.span[0] - b.span[0]);
   const ranges = new Set();
   const positions = [];
@@ -28,7 +28,13 @@ export function materializeExpressionMembers(source, expressions) {
     expressions: expressions.length, named: 0, members: 0, computedMembers: 0,
     staticMembers: 0, staticBlocks: 0, otherMembers: 0, zeroMemberExpressions: 0,
   };
+  if (includeMethodAsync) Object.assign(census, { methods: 0, asyncMethods: 0 });
   for (const expression of expressions) {
+    if (includeMethodAsync) {
+      const methods = expression.members.filter(({ kind }) => kind === "method");
+      census.methods += methods.length;
+      census.asyncMethods += methods.filter((method) => method.async).length;
+    }
     census.named += Number(expression.internalName !== null);
     census.members += expression.members.length;
     census.computedMembers += expression.members.filter((member) => member.computed).length;
@@ -40,7 +46,7 @@ export function materializeExpressionMembers(source, expressions) {
   return { status: "projected", expressions, census };
 }
 
-export function projectClassExpressionMembers(ts, filename, raw) {
+export function projectClassExpressionMembers(ts, filename, raw, { includeMethodAsync = false } = {}) {
   const admitted = projectModuleArrows(ts, filename, raw);
   if (admitted.status !== "projected") return admitted;
   const source = raw.toString("utf8");
@@ -61,7 +67,12 @@ export function projectClassExpressionMembers(ts, filename, raw) {
         // Empty semicolons are syntax separators, not authored member occurrences.
         else if (member.kind !== ts.SyntaxKind.SemicolonClassElement) {
           const fact = memberOccurrence(ts, member, tree, owner);
-          if (fact) expression.members.push(fact);
+          if (fact) {
+            if (includeMethodAsync && fact.kind === "method") {
+              fact.async = ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+            }
+            expression.members.push(fact);
+          }
           else expression.otherMembers.push(span(member));
         }
       }
@@ -69,5 +80,5 @@ export function projectClassExpressionMembers(ts, filename, raw) {
     }
     ts.forEachChild(node, (child) => { pending.push(child); });
   }
-  return materializeExpressionMembers(source, expressions);
+  return materializeExpressionMembers(source, expressions, { includeMethodAsync });
 }

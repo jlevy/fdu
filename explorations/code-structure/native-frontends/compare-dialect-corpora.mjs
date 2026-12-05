@@ -300,6 +300,10 @@ function compare(cohort, work) {
       typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
       resolve(reports, `${cohort.name}-class-expression-members.json`),
     ], work), `${cohort.name}: written class-expression members differ`);
+    assert.ok(replayNode("compare_javascript_class_expression_members.mjs", [
+      "--async", typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-class-expression-async.json`),
+    ], work), `${cohort.name}: authored class-expression method async flags differ`);
     assert.ok(replayNode("compare_javascript_function_expressions.mjs", [
       typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
       resolve(reports, `${cohort.name}-function-expressions.json`),

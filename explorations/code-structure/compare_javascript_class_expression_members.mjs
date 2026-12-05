@@ -26,7 +26,15 @@ const memberExpectations = {
     staticBlocks: 0, otherMembers: 0, zeroMemberExpressions: 0 },
 };
 
-export function projectOxcClassExpressionMembers(oxc, filename, raw) {
+// Independently counted with both pinned references before the native facet existed.
+const methodAsyncExpectations = {
+  metabrowser: { methods: 2283, asyncMethods: 43 },
+  eslint: { methods: 38, asyncMethods: 0 },
+  preact: { methods: 4, asyncMethods: 0 },
+  node: { methods: 0, asyncMethods: 0 },
+};
+
+export function projectOxcClassExpressionMembers(oxc, filename, raw, { includeMethodAsync = false } = {}) {
   const admitted = projectOxcModuleArrows(oxc, filename, raw);
   if (admitted.status !== "projected") return admitted;
   const source = raw.toString("utf8");
@@ -58,6 +66,7 @@ export function projectOxcClassExpressionMembers(oxc, filename, raw) {
         expression.members.push({
           kind, start: key.start, end: key.end, owner: node.start,
           static: member.static, computed: member.computed,
+          ...(includeMethodAsync && kind === "method" ? { async: member.value.async } : {}),
         });
       }
       expressions.push(expression);
@@ -68,7 +77,7 @@ export function projectOxcClassExpressionMembers(oxc, filename, raw) {
       } else if (typeof field?.type === "string") pending.push(field);
     }
   }
-  return materializeExpressionMembers(source, expressions);
+  return materializeExpressionMembers(source, expressions, { includeMethodAsync });
 }
 
 export function classifyNativeRun(run) {
@@ -107,16 +116,17 @@ export function compareProjections(reference, second, native) {
   return { status: native ? "exact" : "reference_exact", expressions: reference.expressions, census: reference.census };
 }
 
-export function compareSource(ts, oxc, candidate, filename, raw) {
-  const reference = projectClassExpressionMembers(ts, filename, raw);
-  const second = projectOxcClassExpressionMembers(oxc, filename, raw);
-  const native = candidate ? classifyNativeRun(spawnSync(candidate, ["--class-expression-members", "--stdin", filename], {
+export function compareSource(ts, oxc, candidate, filename, raw, options = {}) {
+  const reference = projectClassExpressionMembers(ts, filename, raw, options);
+  const second = projectOxcClassExpressionMembers(oxc, filename, raw, options);
+  const mode = options.includeMethodAsync ? "--class-expression-async" : "--class-expression-members";
+  const native = candidate ? classifyNativeRun(spawnSync(candidate, [mode, "--stdin", filename], {
     input: raw, timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
   })) : undefined;
   return compareProjections(reference, second, native);
 }
 
-export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
+export function compareOriginals(ts, oxc, candidate, cohortName, originals, options = {}) {
   const cohort = cohorts[cohortName], carriers = classExpressionExpectations[cohortName];
   assert.ok(cohort && carriers, "Unknown frozen class-expression-member cohort");
   const sorted = [...originals].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -130,20 +140,23 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
   const sourceManifestSha256 = manifest.digest("hex");
   assert.equal(sourceManifestSha256, cohort.pin, "Original source inventory differs");
   const executableSha256 = candidate ? createHash("sha256").update(readFileSync(candidate)).digest("hex") : null;
-  const files = identities.map((identity, i) => ({ ...identity, ...compareSource(ts, oxc, candidate, identity.path, sorted[i].raw) }));
+  const files = identities.map((identity, i) => ({ ...identity, ...compareSource(ts, oxc, candidate, identity.path, sorted[i].raw, options) }));
   if (candidate) assert.equal(createHash("sha256").update(readFileSync(candidate)).digest("hex"), executableSha256, "Native executable changed during replay");
   const wanted = candidate ? "exact" : "reference_exact";
   const summary = { files: files.length, exactFiles: 0, zeroExpressionFiles: 0, expressions: 0, named: 0, members: 0,
     computedMembers: 0, staticMembers: 0, staticBlocks: 0, otherMembers: 0, zeroMemberExpressions: 0 };
+  if (options.includeMethodAsync) Object.assign(summary, { methods: 0, asyncMethods: 0 });
   for (const file of files) if (file.status === wanted) {
     summary.exactFiles++;
     summary.zeroExpressionFiles += Number(file.expressions.length === 0);
     for (const key of Object.keys(file.census)) summary[key] += file.census[key];
   }
   const expectedCensus = { files: cohort.files, expressions: carriers.expressions, named: carriers.named,
-    ...memberExpectations[cohortName] };
+    ...memberExpectations[cohortName],
+    ...(options.includeMethodAsync ? methodAsyncExpectations[cohortName] : {}) };
   return {
-    schema: 1, projection: "javascript-authored-class-expression-members-v1", cohort: cohortName,
+    schema: 1, projection: options.includeMethodAsync
+      ? "javascript-authored-class-expression-async-v1" : "javascript-authored-class-expression-members-v1", cohort: cohortName,
     status: summary.exactFiles === cohort.files
       && Object.entries(expectedCensus).every(([key, count]) => summary[key] === count) ? wanted : "disagreement",
     sourceCommit: cohort.commit, sourceManifestSha256, nativeExecutableSha256: executableSha256,
@@ -151,6 +164,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
     scope: {
       carriers: "every named and anonymous ClassExpression, including those with no supported members; declaration classes excluded",
       members: "written immediate methods, constructors, getters, setters and fields; source key spelling/range, owner expression start and static/computed flags",
+      ...(options.includeMethodAsync ? { methodAsync: "authored async boolean on every ordinary method, including false; absent on constructors, accessors and fields; no generator facet" } : {}),
       excluded: "static blocks retain separate original spans; empty semicolons are syntax separators; other member syntax prevents qualification",
       grammar: ".js/.mjs/.jsx module and .cjs script with existing JSX/contextual admission; no TS/TSX qualification",
       nonclaims: "no inferred names, runtime values, binding resolution, graph admission, declaration grouping or changed existing modes",
@@ -173,11 +187,14 @@ function originalsAt(root) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [typescript, oxc, candidate, cohort, root, output, ...extra] = process.argv.slice(2);
+  const arguments_ = process.argv.slice(2);
+  const includeMethodAsync = arguments_[0] === "--async";
+  if (includeMethodAsync) arguments_.shift();
+  const [typescript, oxc, candidate, cohort, root, output, ...extra] = arguments_;
   assert.ok(typescript && oxc && candidate && cohort && root && output && !extra.length,
-    "Usage: node compare_javascript_class_expression_members.mjs TYPESCRIPT_DIR OXC_DIR PROBE_OR_DASH COHORT SOURCE_ROOT OUTPUT_JSON_OR_DASH");
+    "Usage: node compare_javascript_class_expression_members.mjs [--async] TYPESCRIPT_DIR OXC_DIR PROBE_OR_DASH COHORT SOURCE_ROOT OUTPUT_JSON_OR_DASH");
   assert.equal(process.version, "v24.18.0");
-  const report = compareOriginals(loadTypeScript(typescript), await loadOxc(oxc), candidate === "-" ? null : candidate, cohort, originalsAt(root));
+  const report = compareOriginals(loadTypeScript(typescript), await loadOxc(oxc), candidate === "-" ? null : candidate, cohort, originalsAt(root), { includeMethodAsync });
   if (output === "-") console.log(JSON.stringify(report));
   else { writeFileAtomicSync(output, JSON.stringify(report, null, 2) + "\n"); console.log(JSON.stringify(report.summary)); }
   if (report.status !== (candidate === "-" ? "reference_exact" : "exact")) process.exitCode = 1;

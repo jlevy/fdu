@@ -495,6 +495,9 @@ jobs:
           node explorations/code-structure/compare_javascript_class_expression_members.mjs \
             "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
             "$work/results/javascript-eslint-class-expression-members.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-class-expression-async.json"
           node explorations/code-structure/compare_javascript_function_expressions.mjs \
             "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
             "$work/results/javascript-eslint-function-expressions.json"
@@ -550,6 +553,9 @@ jobs:
           node explorations/code-structure/compare_javascript_class_expression_members.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-class-expression-members.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-class-expression-async.json"
           node explorations/code-structure/compare_javascript_function_expressions.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-function-expressions.json"

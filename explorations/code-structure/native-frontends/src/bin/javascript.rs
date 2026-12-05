@@ -919,6 +919,7 @@ enum ProbeProjection {
     ModuleArrows,
     ClassExpressions,
     ClassExpressionMembers,
+    ClassExpressionAsync,
     FunctionExpressions,
 }
 
@@ -985,6 +986,9 @@ fn run() -> io::Result<()> {
         Some("--class-expression-members") => {
             (ProbeProjection::ClassExpressionMembers, arguments.next())
         }
+        Some("--class-expression-async") => {
+            (ProbeProjection::ClassExpressionAsync, arguments.next())
+        }
         Some("--function-expressions") => (ProbeProjection::FunctionExpressions, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
@@ -1003,7 +1007,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --class-expression-async | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
             ));
         }
     };
@@ -1046,6 +1050,10 @@ fn run() -> io::Result<()> {
         ProbeProjection::ClassExpressionMembers => {
             serde_json::to_writer(&mut output, &class_expression_members::project(&source, path)?)
         }
+        ProbeProjection::ClassExpressionAsync => serde_json::to_writer(
+            &mut output,
+            &class_expression_members::project_async(&source, path)?,
+        ),
         ProbeProjection::FunctionExpressions => {
             serde_json::to_writer(&mut output, &function_expressions::project(&source, path)?)
         }
