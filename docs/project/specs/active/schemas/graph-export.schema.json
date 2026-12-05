@@ -21,19 +21,7 @@
           "type": "array",
           "minItems": 1,
           "items": {
-            "type": "object",
-            "required": [
-              "key",
-              "label"
-            ],
-            "properties": {
-              "key": {
-                "$ref": "#/$defs/key"
-              },
-              "label": {
-                "type": "string"
-              }
-            }
+            "$ref": "#/$defs/root"
           }
         },
         "revision": {
@@ -60,8 +48,47 @@
               }
             }
           }
+        },
+        "snapshot": {
+          "$ref": "#/$defs/snapshot"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "required": [
+                  "projection"
+                ],
+                "properties": {
+                  "projection": {
+                    "const": "retained-directories-and-regular-files"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "snapshot"
+            ],
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/metadata_scope"
+              },
+              "roots": {
+                "items": {
+                  "$ref": "#/$defs/metadata_root"
+                }
+              },
+              "producers": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
     },
     "node": {
       "oneOf": [
@@ -91,37 +118,7 @@
               "type": "string"
             },
             "path_raw": {
-              "type": "object",
-              "required": [
-                "encoding",
-                "hex"
-              ],
-              "properties": {
-                "encoding": {
-                  "enum": [
-                    "unix-bytes",
-                    "windows-wtf16le"
-                  ]
-                },
-                "hex": {
-                  "type": "string",
-                  "pattern": "^([0-9a-f]{2})+$"
-                }
-              },
-              "if": {
-                "properties": {
-                  "encoding": {
-                    "const": "windows-wtf16le"
-                  }
-                }
-              },
-              "then": {
-                "properties": {
-                  "hex": {
-                    "pattern": "^([0-9a-f]{4})+$"
-                  }
-                }
-              }
+              "$ref": "#/$defs/native_identity"
             },
             "parent": {
               "type": [
@@ -156,6 +153,9 @@
                   }
                 }
               }
+            },
+            "attrs": {
+              "$ref": "#/$defs/attrs"
             }
           }
         },
@@ -303,6 +303,27 @@
             },
             "unreliable_files": {
               "$ref": "#/$defs/nonnegative"
+            },
+            "inventory_complete": {
+              "type": "boolean"
+            },
+            "controls_complete": {
+              "type": "boolean"
+            },
+            "unseen_files": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "units": {
+              "type": "array",
+              "description": "The metadata writer emits an empty list; semantic unit entries are not defined by this draft."
+            },
+            "links": {
+              "type": "array",
+              "description": "The metadata writer emits an empty list; semantic link entries are not defined by this draft."
             }
           }
         }
@@ -413,6 +434,459 @@
           }
         }
       ]
+    },
+    "native_identity": {
+      "type": "object",
+      "required": [
+        "encoding",
+        "hex"
+      ],
+      "properties": {
+        "encoding": {
+          "enum": [
+            "unix-bytes",
+            "windows-wtf16le"
+          ]
+        },
+        "hex": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2})+$"
+        }
+      },
+      "if": {
+        "properties": {
+          "encoding": {
+            "const": "windows-wtf16le"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "hex": {
+            "pattern": "^([0-9a-f]{4})+$"
+          }
+        }
+      }
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^fdu-capture-[0-9a-f]{32}$",
+      "description": "Opaque prepared-capture identity; equality is checked across readers, not decoded into a clock or path."
+    },
+    "freshness": {
+      "enum": [
+        "fresh",
+        "reconciling",
+        "stale",
+        "partial"
+      ]
+    },
+    "tree_status": {
+      "type": "object",
+      "required": [
+        "complete",
+        "coverage",
+        "errors",
+        "errors_omitted"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "coverage": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "complete",
+                "partial"
+              ]
+            },
+            "reason": {
+              "enum": [
+                "building",
+                "budget",
+                "cancelled",
+                "inaccessible",
+                "failed"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "partial"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "root",
+              "kind",
+              "message"
+            ],
+            "properties": {
+              "root": {
+                "$ref": "#/$defs/key"
+              },
+              "path": {
+                "type": "string"
+              },
+              "path_raw": {
+                "$ref": "#/$defs/native_identity"
+              },
+              "kind": {
+                "enum": [
+                  "permission",
+                  "disappeared",
+                  "invalid_metadata",
+                  "resource_budget",
+                  "observation_gap",
+                  "provider_failure"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "os_error": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "errors_omitted": {
+          "$ref": "#/$defs/nonnegative"
+        }
+      }
+    },
+    "tier_state": {
+      "type": "object",
+      "required": [
+        "source",
+        "freshness",
+        "observed_at_ns"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "scanned",
+            "revalidated",
+            "journal_scoped",
+            "cached"
+          ]
+        },
+        "freshness": {
+          "$ref": "#/$defs/freshness"
+        },
+        "observed_at_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source",
+        "freshness",
+        "scan_started_at",
+        "generated_at",
+        "tiers"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "cold_scan",
+            "warm_revalidate",
+            "cache_only"
+          ]
+        },
+        "freshness": {
+          "$ref": "#/$defs/freshness"
+        },
+        "scan_started_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "tiers": {
+          "type": "object",
+          "required": [
+            "entries",
+            "content"
+          ],
+          "properties": {
+            "entries": {
+              "$ref": "#/$defs/tier_state"
+            },
+            "content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/tier_state"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "control_coverage": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "limits",
+            "applied",
+            "rules",
+            "refused",
+            "refusals"
+          ],
+          "properties": {
+            "limits": {
+              "type": "object",
+              "required": [
+                "budget",
+                "line_limit"
+              ],
+              "properties": {
+                "budget": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "line_limit": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                }
+              }
+            },
+            "applied": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "rules": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "refused": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "refusals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "root",
+                  "path",
+                  "reason"
+                ],
+                "properties": {
+                  "root": {
+                    "$ref": "#/$defs/key"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_raw": {
+                    "$ref": "#/$defs/native_identity"
+                  },
+                  "reason": {
+                    "enum": [
+                      "budget",
+                      "line_limit"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root": {
+      "type": "object",
+      "required": [
+        "key",
+        "label"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/key"
+        },
+        "label": {
+          "type": "string"
+        },
+        "label_raw": {
+          "$ref": "#/$defs/native_identity"
+        },
+        "path": {
+          "type": "string"
+        },
+        "path_raw": {
+          "$ref": "#/$defs/native_identity"
+        },
+        "report_position": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "status": {
+          "$ref": "#/$defs/tree_status"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "ignore_rules": {
+          "$ref": "#/$defs/control_coverage"
+        }
+      }
+    },
+    "metadata_root": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/root"
+        },
+        {
+          "required": [
+            "path",
+            "report_position",
+            "status",
+            "provenance",
+            "ignore_rules"
+          ]
+        }
+      ]
+    },
+    "metadata_scope": {
+      "type": "object",
+      "required": [
+        "projection",
+        "max_depth",
+        "follow_symlinks",
+        "one_filesystem",
+        "exclude_special",
+        "read_controls",
+        "population",
+        "hidden_fingerprint",
+        "ignore_rules_fingerprint",
+        "type_rules_fingerprint",
+        "reducers_fingerprint",
+        "age_reference_ns",
+        "selection",
+        "analyze",
+        "roots"
+      ],
+      "properties": {
+        "projection": {
+          "const": "retained-directories-and-regular-files"
+        },
+        "max_depth": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "follow_symlinks": {
+          "type": "boolean"
+        },
+        "one_filesystem": {
+          "type": "boolean"
+        },
+        "exclude_special": {
+          "type": "boolean"
+        },
+        "read_controls": {
+          "type": "boolean"
+        },
+        "population": {
+          "enum": [
+            "include",
+            "exclude",
+            "only"
+          ]
+        },
+        "hidden_fingerprint": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "ignore_rules_fingerprint": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "type_rules_fingerprint": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "reducers_fingerprint": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "age_reference_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "selection": {
+          "const": "all-retained"
+        },
+        "analyze": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "roots": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "attrs": {
+      "type": "object",
+      "required": [
+        "size",
+        "allocated",
+        "mtime_ns",
+        "changed_ns"
+      ],
+      "properties": {
+        "size": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "allocated": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "mtime_ns": {
+          "type": "integer"
+        },
+        "changed_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

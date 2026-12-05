@@ -67,6 +67,7 @@ on:
       - explorations/code-structure/graph_verify.py
       - explorations/code-structure/graph_schema.py
       - explorations/code-structure/qualify_prepared_metadata_graph.py
+      - explorations/code-structure/test_graph_schema.py
       - docs/project/specs/active/schemas/graph-export.schema.json
       - explorations/benchmarks/pyproject.toml
       - explorations/benchmarks/uv.lock
@@ -631,6 +632,8 @@ jobs:
           graph_schema_python=(uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" python -I -B)
           UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
             explorations/code-structure/test_qualify_captured_python_graph_revisions.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_graph_schema.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
