@@ -741,15 +741,32 @@ fn analyze_file<const CAPTURE: bool, Output>(
     let mut bytes_read = 0_u64;
     loop {
         crate::counters::bump(|c| c.file_reads += 1);
-        match file.read(&mut chunk) {
+        let read_limit = if CAPTURE {
+            // One byte past the captured extent distinguishes EOF from growth.
+            let probe = before.size.saturating_sub(bytes_read).saturating_add(1);
+            usize::try_from(probe).unwrap_or(usize::MAX).min(chunk.len())
+        } else {
+            chunk.len()
+        };
+        match file.read(&mut chunk[..read_limit]) {
             Ok(0) => break,
             Ok(count) => {
                 crate::counters::bump(|c| c.bytes_read += count as u64);
                 bytes_read = bytes_read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                if CAPTURE
-                    && let Some(Ok(source)) = &mut source
-                    && bytes_read <= before.size
-                {
+                if CAPTURE && bytes_read > before.size {
+                    return (
+                        record(
+                            types,
+                            candidate,
+                            request,
+                            candidate.classification.clone(),
+                            CoverageReason::ChangedDuringRead,
+                            None,
+                        ),
+                        bytes_read,
+                    );
+                }
+                if CAPTURE && let Some(Ok(source)) = &mut source {
                     source.extend_from_slice(&chunk[..count]);
                 }
                 if prefix.len() < CLASSIFICATION_PREFIX_BYTES {
