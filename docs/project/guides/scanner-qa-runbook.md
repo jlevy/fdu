@@ -1380,7 +1380,9 @@ audit still reports 14 exact files, one refusal and one Oxc admission disagreeme
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
   JAVASCRIPT_PROBE="$javascript_probe" \
   node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs \
-    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs
+    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs \
+    explorations/code-structure/test_typescript_tsx_generic_arrow_admission.mjs \
+    explorations/code-structure/test_typescript_contextual_computed_keys.mjs
 node explorations/code-structure/compare_typescript_class_expression_admission.mjs \
   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
   typescript-jsx-conformance "$qa/typescript-jsx-conformance" \
@@ -1418,6 +1420,18 @@ Empty declaration type parameters have a distinct diagnostic (`fdu-7t7x`). The f
 test compares complete entity and class-member records for retained empty declaration
 lists. It covers a closing token shared with an alias equals sign, TSX comment
 boundaries, and refusal of empty generic arrows.
+
+An empty declaration must not make an unrelated invalid construct admissible.
+The composition fixtures place TSX single-parameter arrows and TypeScript computed class
+keys after an otherwise eligible empty list.
+A comma inside a comment does not resolve TSX ambiguity.
+Real commas, constraints, defaults and ordinary TS arrows have independent accepted
+controls. For computed keys, compare the explicit compiler profile in scripts, modules,
+declaration files and export expressions.
+The compiler’s declaration-file basename rule applies only in this profile, including
+bare `.d.ts`, `.d.mts` and `.d.cts`. Preserve byte ranges, valid async and
+ordinary-function neighbors, and refusal of each complete invalid file in both native
+projections.
 
 Missing, duplicated or substituted originals, record changes shared by both agreeing
 frontends, missing refusal diagnostics, timeouts and malformed native output cannot
