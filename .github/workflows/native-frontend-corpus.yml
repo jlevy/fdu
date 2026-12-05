@@ -71,6 +71,8 @@ on:
       - explorations/code-structure/qualify_prepared_python_graph.py
       - explorations/code-structure/test_qualify_prepared_python_graph.py
       - explorations/code-structure/compare_explicit_python_graph_wire_corpus.py
+      - explorations/code-structure/compare_installed_python_graph_corpus.py
+      - crates/fdu-py/**
       - explorations/code-structure/test_graph_schema.py
       - docs/project/specs/active/schemas/graph-export.schema.json
       - explorations/benchmarks/pyproject.toml
@@ -904,6 +906,39 @@ jobs:
               --reader-build "$build" --native-build "$native_build" \
               --scratch "$work" --output "$work/results/explicit-python-wire-$cohort.json" \
               --raw-dir "$work/results/explicit-python-wire-$cohort" || status=$?
+          done
+          exit "$status"
+      - name: Replay the installed Python graph export on original projects
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-installed-python-graph-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          wheel_dir="$work/results/installed-python-wheel"
+          environment="$work/installed-graph"
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          mkdir -p "$wheel_dir"
+          uv run --directory crates/fdu-py --frozen --only-group dev \
+            maturin build --locked --release --interpreter "$PYTHON312" --out "$wheel_dir"
+          wheels=( "$wheel_dir"/*.whl )
+          [[ "${#wheels[@]}" == 1 && -f "${wheels[0]}" ]]
+          UV_PROJECT_ENVIRONMENT="$environment" uv sync --project explorations/benchmarks \
+            --frozen --only-group dev --python "$PYTHON312"
+          uv pip install --python "$environment/bin/python" --no-index --no-deps "${wheels[0]}"
+          status=0
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$environment/bin/python" -I -B explorations/code-structure/compare_installed_python_graph_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --wheel "${wheels[0]}" \
+              --scratch "$work" --output "$work/results/installed-python-wire-$cohort.json" \
+              --raw-dir "$work/results/installed-python-wire-$cohort" || status=$?
           done
           exit "$status"
       - name: Record benchmark build provenance
