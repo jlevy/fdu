@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import hashlib
 import json
 import re
@@ -36,6 +37,7 @@ from typing import (
 
 from benchmarks.atomic_write import write_text_atomic
 from benchmarks.realtree import installed_command, measure, provenance, tree
+from benchmarks.realtree.tool_observations import ObservationStore
 
 SCHEMA = "fdu-tool-comparison-v3"
 DEFAULT_RESULTS = Path(tempfile.gettempdir()) / "fdu-tool-comparison" / "results"
@@ -47,6 +49,11 @@ FDU_SCAN_DIAGNOSTICS_PREFIX = "__FDU_SCAN_DIAGNOSTICS__="
 
 class ComparisonError(RuntimeError):
     """A requested comparison cannot produce trustworthy evidence."""
+
+
+# The context identifies one setup/timed invocation; the result is _spawn's unredacted
+# payload, including raw_observation. The sink owns persistence and any artifact binding.
+ObservationSink = Callable[[Mapping[str, Any], Mapping[str, Any]], None]
 
 
 @dataclass(frozen=True)
@@ -550,6 +557,11 @@ def main(argv: Sequence[str]) -> int:
         help="write the immediate pre-run redacted fingerprint outside the subject",
     )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_RESULTS)
+    parser.add_argument(
+        "--observations-dir",
+        type=Path,
+        help="retain private original output and process observations in a new directory",
+    )
     parser.add_argument("--name", default="")
     parser.add_argument("--storage", default="", help="non-sensitive storage description")
     parser.add_argument("--timeout", type=float, default=measure.DEFAULT_TIMEOUT_SECONDS)
@@ -595,6 +607,10 @@ def main(argv: Sequence[str]) -> int:
             if arguments.installation_attestation is not None
             else None
         )
+        observations = None
+        if arguments.observations_dir is not None:
+            _require_external_output(arguments.root, arguments.observations_dir)
+            observations = ObservationStore(arguments.observations_dir)
         document = run(
             root=arguments.root,
             label=arguments.label,
@@ -611,6 +627,7 @@ def main(argv: Sequence[str]) -> int:
             host_regime=arguments.host_regime,
             background_load_workers=arguments.background_load_workers,
             timeout_seconds=arguments.timeout,
+            observation_sink=observations,
         )
     except (
         ComparisonError,
@@ -627,6 +644,11 @@ def main(argv: Sequence[str]) -> int:
     json_path = arguments.output_dir / f"run-{slug}.json"
     markdown_path = arguments.output_dir / f"run-{slug}.md"
     write_text_atomic(json_path, json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+    if observations is not None:
+        try:
+            observations.seal(json_path)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot seal retained observations: {error}")
     write_text_atomic(markdown_path, render(document), encoding="utf-8")
     print(f"\nwrote {json_path}\nwrote {markdown_path}", file=sys.stderr)
     print(render(document))
@@ -655,8 +677,16 @@ def run(
     host_regime: str = "uncontrolled",
     background_load_workers: int = 2,
     timeout_seconds: float = measure.DEFAULT_TIMEOUT_SECONDS,
+    observation_sink: Optional[ObservationSink] = None,
 ) -> Dict[str, Any]:
-    """Run each competitor immediately beside the anchor and return redacted evidence."""
+    """Run each competitor immediately beside the anchor and return redacted evidence.
+
+    An optional observation sink receives copies of each setup/timed raw result,
+    warm-ups included, before sample validation can discard invalid metrics. Timed
+    callbacks run after both pressure snapshots; setup callbacks precede them. Sink
+    failures abort the run. The redacted v3 document is unchanged: retention alone
+    does not verify a receipt or qualify a performance claim.
+    """
     if anchor.contract.name not in FDU_ANCHOR_CONTRACTS and not anchor.contract.fdu_anchor:
         raise ComparisonError("the comparison anchor must use an fdu contract")
     for tool in (anchor, *competitors):
@@ -754,6 +784,7 @@ def run(
                             host_regime=regime,
                             timeout_seconds=timeout_seconds,
                             cache_home=cache_home,
+                            observation_sink=observation_sink,
                         )
                     samples.append(sample)
                     _progress(position, total, sample)
@@ -1050,21 +1081,50 @@ def _cache_home(homes: Optional[_CacheHomes], tool: Tool) -> Iterator[Optional[P
         shutil.rmtree(fresh, ignore_errors=True)
 
 
+def _retain_observation(
+    sink: ObservationSink,
+    context: Mapping[str, Any],
+    result: Mapping[str, Any],
+    *,
+    phase: str,
+    host_pressure: Optional[Mapping[str, Any]] = None,
+) -> None:
+    """Retain a detached raw invocation outside timing and pressure observation."""
+    try:
+        sink(
+            copy.deepcopy({**context, "phase": phase, "host_pressure": host_pressure}),
+            copy.deepcopy(result),
+        )
+    except Exception as error:
+        raise ComparisonError(
+            f"cannot retain {phase} observation for {context['tool']} "
+            f"in pair {context['pair']} at ordinal {context['ordinal']}: {error}"
+        ) from error
+
+
 def _run_setup(
     tool: Tool,
     *,
     root: Path,
     overrides: Mapping[str, str],
     timeout_seconds: float,
+    observation_sink: Optional[ObservationSink] = None,
+    observation_context: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     """Run the contract's untimed setup command, if it has one, before the timed process."""
     if not tool.contract.setup_argv:
         return None, []
+    if observation_sink is not None and observation_context is None:
+        raise ComparisonError("a setup observation sink requires a sample context")
+    raw_options: Dict[str, Any] = {"include_raw": True} if observation_sink is not None else {}
     result = measure._spawn(
         _expand(tool.contract.setup_argv, tool.binary, root, cache=_cache_of(overrides)),
         timeout_seconds=timeout_seconds,
         environment_overrides=dict(overrides) or None,
+        **raw_options,
     )
+    if observation_sink is not None and observation_context is not None:
+        _retain_observation(observation_sink, observation_context, result, phase="setup")
     reasons: List[str] = []
     if result["timed_out"]:
         reasons.append("untimed setup command timed out")
@@ -1084,6 +1144,7 @@ def _run_one(
     host_regime: measure.HostRegime,
     timeout_seconds: float,
     cache_home: Optional[Path] = None,
+    observation_sink: Optional[ObservationSink] = None,
 ) -> Dict[str, Any]:
     argv = _expand(
         tool.contract.argv,
@@ -1102,16 +1163,44 @@ def _run_one(
                 "directory was provisioned"
             )
         overrides["XDG_CACHE_HOME"] = str(cache_home)
-    setup, setup_reasons = _run_setup(
-        tool, root=root, overrides=overrides, timeout_seconds=timeout_seconds
+    observation_context = (
+        {
+            "pair": pair,
+            "tool": tool.name,
+            "contract": tool.contract.name,
+            "work_class": tool.contract.work_class,
+            "ordinal": ordinal,
+            "warmup": warmup,
+            "timeout_seconds": timeout_seconds,
+        }
+        if observation_sink is not None
+        else None
     )
+    setup, setup_reasons = _run_setup(
+        tool,
+        root=root,
+        overrides=overrides,
+        timeout_seconds=timeout_seconds,
+        observation_sink=observation_sink,
+        observation_context=observation_context,
+    )
+    raw_options: Dict[str, Any] = {"include_raw": True} if observation_sink is not None else {}
     pressure_before = measure._host_pressure_snapshot(host_regime)
     result = measure._spawn(
         argv,
         timeout_seconds=timeout_seconds,
         environment_overrides=overrides or None,
+        **raw_options,
     )
     pressure_after = measure._host_pressure_snapshot(host_regime)
+    if observation_sink is not None and observation_context is not None:
+        _retain_observation(
+            observation_sink,
+            observation_context,
+            result,
+            phase="timed",
+            host_pressure={"after": pressure_after, "before": pressure_before},
+        )
     resources = dict(result["resources"])
     user = resources.get("user_cpu_ns")
     system = resources.get("system_cpu_ns")

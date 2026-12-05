@@ -331,6 +331,28 @@ visible. Record the experiment with the existing ledger.
 [Initial adapter and validator pilot results](../research/evidence/code-structure-benchmark-pilots-2026-12-04.md)
 · [Performance experiment publishing](performance-loop.md#publishing-the-evidence)
 
+### Preserve original tool output for replay
+
+The tool-comparison command accepts `--observations-dir` with a fresh directory outside
+the measured tree.
+It retains each setup, warmup and timed invocation in execution order,
+including failed samples.
+The private bundle contains original stdout and stderr bytes and raw wait counters.
+The public comparison remains redacted.
+Keep the bundle in external evidence storage because its original environment, working
+directory and output can contain machine-local paths.
+
+A completed bundle has a `fdu.tool-observations/1` manifest with the comparison file
+digest and ordered observation references.
+Interrupted runs can leave individual observations for diagnosis.
+The sealed manifest requires the setup and timed identities to agree with the completed
+comparison.
+Resource counters preserve their native units and feed replay separately from
+the derived statistics.
+Peak RSS describes the largest individual process high-water value within the wait
+accounting scope.
+[Observation manifest contract](../specs/active/schemas/tool-observations.schema.json)
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->
