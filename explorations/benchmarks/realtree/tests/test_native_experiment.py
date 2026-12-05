@@ -170,6 +170,13 @@ class NativeExperimentTests(unittest.TestCase):
         self.assertFalse(payload["claim_grade"])
         self.assertEqual(payload["verdict"]["kept"], "neither")
 
+    def test_local_issuer_hook_cannot_be_archived_without_a_receipt(self):
+        document, kwargs = inputs()
+        kwargs["replay"] = check(document, hook=lambda _: None)
+        self.assertTrue(kwargs["replay"].collector_hook_checked)
+        with self.assertRaisesRegex(ValueError, "issuer hooks have no archived verification receipt"):
+            experiment.from_run(document, **kwargs)
+
     def test_evidence_payloads_and_roles_cannot_be_substituted(self):
         document, kwargs = inputs()
         for role in ("run", "original_qualification", "entity_qualification"):
