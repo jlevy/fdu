@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectEntities } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { classExpressionSelectors, projectTypeScriptClassExpressionMembers } from "./collect_typescript_class_expression_members_oracle.mjs";
 import { projectSource, projectOxcTypeScriptClassExpressionMembers, compareOriginals } from "./compare_typescript_class_expression_members.mjs";
@@ -91,6 +92,56 @@ test("escaped constructor admission and native grammar remain distinct", () => {
     assert.equal(result.native.expressions[0].members[0].kind, "method");
     const ordinary = project(`const C=class{${key}(){}}`, `a.${suffix}`);
     assert.equal(compareCompilerProjections(ordinary.reference, ordinary.native), "source_refused");
+  }
+});
+
+test("generator constructor spelling retains compiler admission and exact authored method facts", () => {
+  const keys = ["constructor", String.raw`\u0063onstructor`, '"constructor"', String.raw`"construc\u0074or"`];
+  const bodies = ["(){ function nested(){} return class { leaf(){} }; }",
+    "<T>(value: T): T;", "(value=class { leaf(){} }){ return value; }"];
+  const run = (mode, filename, source) => {
+    const result = spawnSync(candidate, [mode, "--stdin", filename], { input: source, encoding: "utf8", timeout: 5_000 });
+    assert.ok(!result.error && !result.signal, String(result.error ?? result.signal));
+    return result;
+  };
+  for (const extension of ["ts", "tsx", "mts", "cts"]) {
+    const filename = "generator." + extension;
+    for (const key of keys) for (const modifier of ["", "public ", "async "]) for (const body of bodies) {
+      const raw = Buffer.from("\ufeff// café 🦀\r\nconst C=class Outer{ " + modifier + "*" + key + body + " }; function After() {}");
+      const { reference, native } = project(raw.toString(), filename);
+      assert.equal(compareCompilerProjections(reference, native), "exact", raw.toString());
+      const method = native.expressions[0].members[0];
+      assert.equal(method.kind, "method");
+      assert.equal(method.name, key);
+      assert.equal(raw.subarray(method.start, method.end).toString(), key);
+      assert.equal(method.owner, native.expressions[0].span[0]);
+
+      const entities = run("--swc-compiler-profile-entities", filename, raw);
+      assert.equal(entities.status, 0, entities.stderr);
+      assert.deepEqual(JSON.parse(entities.stdout).entities, projectEntities(ts, filename, raw).entities);
+      const strict = run("--swc-entities", filename, raw);
+      assert.equal(strict.status, 2, raw.toString());
+      assert.equal(strict.stdout, "");
+      assert.match(strict.stderr, /Constructor cannot be a generator/);
+    }
+    for (const source of [
+      "const C=class{*constructor(){return 0}}; const Broken=;",
+      "const C=class{async *constructor(){return (}};",
+    ]) {
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+      const entities = run("--swc-compiler-profile-entities", filename, Buffer.from(source));
+      assert.equal(entities.status, 2);
+      assert.equal(entities.stdout, "");
+    }
+  }
+  for (const filename of ["generator.d.ts", "generator.d.mts", "generator.d.cts"]) {
+    const source = "declare class C { *constructor(); }";
+    const { reference, native } = project(source, filename);
+    assert.equal(compareCompilerProjections(reference, native), "exact", filename);
+    const entities = run("--swc-compiler-profile-entities", filename, Buffer.from(source));
+    assert.equal(entities.status, 0, entities.stderr);
+    assert.deepEqual(JSON.parse(entities.stdout).entities, projectEntities(ts, filename, Buffer.from(source)).entities);
   }
 });
 

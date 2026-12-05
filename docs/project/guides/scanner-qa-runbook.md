@@ -1469,6 +1469,18 @@ lists. It covers a closing token shared with an alias equals sign, TSX comment
 boundaries, and refusal of empty generic arrows.
 
 An empty declaration must not make an unrelated invalid construct admissible.
+
+The same comparison exercises generator methods whose written key is `constructor`.
+Check the native member kind, raw key bytes and lexical owner together with complete
+entity extraction through the method body.
+Bare, escaped and quoted keys are distinct spellings.
+An async generator keeps the original method and its nested records.
+Verify that unrelated malformed syntax still withholds the entire projection and that
+the strict SWC probe reports its original constructor diagnostics.
+
+The held-out matrix recovers 120 of 406 sources in both compiler-profile projections.
+Keep ambient bodies and the remaining accessor and private-name disagreements in the
+inventory while qualifying them separately.
 The composition fixtures place TSX single-parameter arrows and TypeScript computed class
 keys after an otherwise eligible empty list.
 A comma inside a comment does not resolve TSX ambiguity.

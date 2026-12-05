@@ -22,11 +22,8 @@ fn method_kind(
     computed: bool,
     generator: bool,
 ) -> MemberKind {
-    // The compiler profile admits this exact witness although SWC labels it a
-    // constructor. TypeScript retains it as an ordinary generator method.
-    if kind == MethodDefinitionKind::Constructor
-        && generator
-        && super::compiler_profile::escaped_constructor_span(ast, key, computed).is_some()
+    if super::compiler_profile::generator_constructor_span(ast, kind, key, computed, generator)
+        .is_some()
     {
         return MemberKind::Method;
     }
@@ -172,9 +169,15 @@ mod tests {
     }
 
     #[test]
-    fn escaped_generator_constructor_keys_are_methods_with_nested_owners() {
-        for key in [r"\u0063onstructor", r"construc\u0074or"] {
-            for modifier in ["", "public "] {
+    fn generator_constructor_keys_are_methods_with_nested_owners() {
+        for key in [
+            "constructor",
+            r"\u0063onstructor",
+            r"construc\u0074or",
+            "'constructor'",
+            r#""construc\u0074or""#,
+        ] {
+            for modifier in ["", "public ", "async "] {
                 let source = format!(
                     "const X=class {{ {modifier}*{key}(){{return class {{child(){{}}}}}} }};"
                 );
