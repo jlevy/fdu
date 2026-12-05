@@ -188,9 +188,19 @@ impl PreparedCapture {
         &self,
         provider: &mut dyn PythonSourceProvider,
         limits: PythonAdmissionLimits,
-        mut visitor: impl FnMut(PythonFileOutcome) -> Result<(), E>,
+        visitor: impl FnMut(PythonFileOutcome) -> Result<(), E>,
     ) -> Result<PythonPreparationReport, E> {
         let identity = provider.identity();
+        self.prepare_python_graph_for(provider, identity, limits, visitor)
+    }
+
+    pub(super) fn prepare_python_graph_for<E>(
+        &self,
+        provider: &mut dyn PythonSourceProvider,
+        identity: PythonProducer,
+        limits: PythonAdmissionLimits,
+        mut visitor: impl FnMut(PythonFileOutcome) -> Result<(), E>,
+    ) -> Result<PythonPreparationReport, E> {
         let prepared = PythonPreparation::new(identity, limits);
         let mut usage = PythonUsage::default();
         let mut report = PythonPreparationReport {

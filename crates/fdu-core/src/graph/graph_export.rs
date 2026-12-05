@@ -3,8 +3,9 @@
 use std::io::{self, Write};
 use std::time::SystemTime;
 
+use super::graph_python_export::PythonProjection;
 use super::graph_writer::{GraphWriter, Record};
-use super::{GraphEncoding, GraphInventory};
+use super::{GraphEncoding, GraphInventory, InventoryEntry};
 use crate::content::AnalysisSet;
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::query::{Basis, Query, ReportProvenance, Request, TreeStatus};
@@ -48,6 +49,54 @@ fn write_capture(
 ) -> io::Result<()> {
     let inventory = capture.graph_inventory();
     let mut writer = GraphWriter::new(output, encoding);
+    let (inventory_complete, controls_complete) =
+        write_header(capture, &inventory, &mut writer, generated_at, None)?;
+    writer.begin_nodes()?;
+    let mut nodes = 0_u64;
+    inventory.visit(|entry| {
+        writer.record(Record::Node, |sink| {
+            emit_entry(sink, &entry);
+        })?;
+        nodes += 1;
+        Ok::<_, io::Error>(())
+    })?;
+    writer.begin_edges()?;
+    writer.record(Record::Summary, |sink| {
+        emit_bool_field(sink, "complete", inventory_complete && controls_complete);
+        emit_u64_field(sink, "nodes", nodes);
+        emit_u64_field(sink, "edges", 0);
+        sink.event(Event::Key("coverage"));
+        sink.event(Event::BeginMap(Shape::Inline));
+        for name in [
+            "unread_files",
+            "unsupported_files",
+            "truncated_files",
+            "capped_files",
+            "unreliable_files",
+        ] {
+            emit_u64_field(sink, name, 0);
+        }
+        emit_bool_field(sink, "inventory_complete", inventory_complete);
+        emit_bool_field(sink, "controls_complete", controls_complete);
+        sink.event(Event::Key("unseen_files"));
+        sink.event(Event::Scalar(if inventory_complete { Scalar::U64(0) } else { Scalar::Null }));
+        for field in ["units", "links"] {
+            sink.event(Event::Key(field));
+            sink.event(Event::BeginSeq(Shape::Inline));
+            sink.event(Event::EndSeq);
+        }
+        sink.event(Event::EndMap);
+    })?;
+    writer.finish()
+}
+
+pub(super) fn write_header(
+    capture: &PreparedCapture,
+    inventory: &GraphInventory<'_>,
+    writer: &mut GraphWriter<'_>,
+    generated_at: SystemTime,
+    python: Option<PythonProjection>,
+) -> io::Result<(bool, bool)> {
     let mut inventory_complete = true;
     let mut controls_complete = true;
     writer.record(Record::Header, |sink| {
@@ -89,70 +138,52 @@ fn write_capture(
         emit_str_field(sink, "revision", &snapshot);
         emit_str_field(sink, "snapshot", &snapshot);
         sink.event(Event::Key("scope"));
-        emit_scope(sink, capture, &inventory);
+        emit_scope(sink, capture, inventory, python);
         sink.event(Event::Key("producers"));
         sink.event(Event::BeginSeq(Shape::Inline));
+        if let Some(python) = python {
+            python.emit_producer(sink);
+        }
         sink.event(Event::EndSeq);
     })?;
-    writer.begin_nodes()?;
-    let mut nodes = 0_u64;
-    inventory.visit(|entry| {
-        writer.record(Record::Node, |sink| {
-            emit_str_field(sink, "key", &entry.key());
-            emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
-            emit_str_field(sink, "root", &entry.root.key);
-            emit_path_fields(sink, entry.path);
-            let parent = entry.parent_key();
-            sink.event(Event::Key("parent"));
-            sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
-            sink.event(Event::Key("attrs"));
-            sink.event(Event::BeginMap(Shape::Inline));
-            emit_u64_field(sink, "size", entry.attrs.size);
-            emit_u64_field(sink, "allocated", entry.attrs.allocated);
-            emit_i64_field(sink, "mtime_ns", entry.attrs.mtime_ns);
-            sink.event(Event::Key("changed_ns"));
-            sink.event(Event::Scalar(
-                entry.attrs.change_time_ns().map_or(Scalar::Null, Scalar::I64),
-            ));
-            sink.event(Event::EndMap);
-        })?;
-        nodes += 1;
-        Ok::<_, io::Error>(())
-    })?;
-    writer.begin_edges()?;
-    writer.record(Record::Summary, |sink| {
-        emit_bool_field(sink, "complete", inventory_complete && controls_complete);
-        emit_u64_field(sink, "nodes", nodes);
-        emit_u64_field(sink, "edges", 0);
-        sink.event(Event::Key("coverage"));
-        sink.event(Event::BeginMap(Shape::Inline));
-        for name in [
-            "unread_files",
-            "unsupported_files",
-            "truncated_files",
-            "capped_files",
-            "unreliable_files",
-        ] {
-            emit_u64_field(sink, name, 0);
-        }
-        emit_bool_field(sink, "inventory_complete", inventory_complete);
-        emit_bool_field(sink, "controls_complete", controls_complete);
-        sink.event(Event::Key("unseen_files"));
-        sink.event(Event::Scalar(if inventory_complete { Scalar::U64(0) } else { Scalar::Null }));
-        for field in ["units", "links"] {
-            sink.event(Event::Key(field));
-            sink.event(Event::BeginSeq(Shape::Inline));
-            sink.event(Event::EndSeq);
-        }
-        sink.event(Event::EndMap);
-    })?;
-    writer.finish()
+    Ok((inventory_complete, controls_complete))
 }
 
-fn emit_scope(sink: &mut impl Sink, capture: &PreparedCapture, inventory: &GraphInventory<'_>) {
+pub(super) fn emit_entry(sink: &mut impl Sink, entry: &InventoryEntry<'_>) {
+    emit_str_field(sink, "key", &entry.key());
+    emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
+    emit_str_field(sink, "root", &entry.root.key);
+    emit_path_fields(sink, entry.path);
+    let parent = entry.parent_key();
+    sink.event(Event::Key("parent"));
+    sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
+    sink.event(Event::Key("attrs"));
+    sink.event(Event::BeginMap(Shape::Inline));
+    emit_u64_field(sink, "size", entry.attrs.size);
+    emit_u64_field(sink, "allocated", entry.attrs.allocated);
+    emit_i64_field(sink, "mtime_ns", entry.attrs.mtime_ns);
+    sink.event(Event::Key("changed_ns"));
+    sink.event(Event::Scalar(entry.attrs.change_time_ns().map_or(Scalar::Null, Scalar::I64)));
+    sink.event(Event::EndMap);
+}
+
+fn emit_scope(
+    sink: &mut impl Sink,
+    capture: &PreparedCapture,
+    inventory: &GraphInventory<'_>,
+    python: Option<PythonProjection>,
+) {
     let scope = capture.request().request().basis.scope.scope();
     sink.event(Event::BeginMap(Shape::Inline));
-    emit_str_field(sink, "projection", "retained-directories-and-regular-files");
+    emit_str_field(
+        sink,
+        "projection",
+        if python.is_some() {
+            "retained-directories-and-regular-files-with-python-declarations"
+        } else {
+            "retained-directories-and-regular-files"
+        },
+    );
     sink.event(Event::Key("max_depth"));
     sink.event(Event::Scalar(
         scope.max_depth.map_or(Scalar::Null, |depth| Scalar::U64(depth as u64)),
@@ -176,8 +207,14 @@ fn emit_scope(sink: &mut impl Sink, capture: &PreparedCapture, inventory: &Graph
     emit_str_field(sink, "selection", "all-retained");
     sink.event(Event::Key("analyze"));
     sink.event(Event::BeginSeq(Shape::Inline));
+    if python.is_some() {
+        sink.event(Event::Scalar(Scalar::Str("python-declarations")));
+    }
     sink.event(Event::EndSeq);
     emit_u64_field(sink, "roots", inventory.roots().len() as u64);
+    if let Some(python) = python {
+        python.emit_scope(sink);
+    }
     sink.event(Event::EndMap);
 }
 
