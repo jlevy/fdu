@@ -11,7 +11,9 @@ use crate::content::content_python_declarations::{
     DependencyKind, ImportBaseBinding, PythonClassBase, PythonDependency, PythonImportBase,
     PythonImportFacts, PythonPreparation,
 };
-use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
+use crate::report_format::shared_capture_probe::{
+    AuthoredBaseLink, AuthoredBaseLinks, RetainedPythonReportJoin,
+};
 
 use super::retained_python_module_cycles::CycleGraph;
 use super::retained_python_modules::{CapturedModuleRoot, ModuleChoice, ModuleOutcome};
@@ -23,6 +25,35 @@ pub(super) struct AuthoredBaseTargets<'a> {
     semantics: &'static str,
     runtime_availability: &'static str,
     files: Vec<FileTargets<'a>>,
+}
+
+impl AuthoredBaseTargets<'_> {
+    pub(super) fn into_graph_links(self) -> io::Result<AuthoredBaseLinks> {
+        let mut links = AuthoredBaseLinks::new();
+        for file in self.files {
+            for base in file.bases {
+                let BaseRow::Checked(base) = base else { continue };
+                let Some(target) = base.target else { continue };
+                let source = file.importer.cycle_key().ok_or_else(|| {
+                    io::Error::other("authored graph source is missing its captured identity")
+                })?;
+                let row = AuthoredBaseLink {
+                    span: base.span,
+                    target_file: target.file_key,
+                    target_class_start: target.class_start,
+                };
+                if links
+                    .entry(source.file_key.to_owned())
+                    .or_default()
+                    .insert((base.class_start, base.base_ordinal), row)
+                    .is_some()
+                {
+                    return Err(io::Error::other("duplicate authored graph base"));
+                }
+            }
+        }
+        Ok(links)
+    }
 }
 
 #[derive(Serialize)]

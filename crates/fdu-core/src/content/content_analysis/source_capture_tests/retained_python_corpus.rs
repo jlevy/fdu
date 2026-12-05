@@ -14,7 +14,7 @@ use crate::content::content_python_declarations::{
     PythonImportFacts, PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
-use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
+use crate::report_format::shared_capture_probe::{AuthoredBaseLinks, RetainedPythonReportJoin};
 
 use super::retained_python_authored_targets::collect_authored_base_targets;
 use super::retained_python_module_cycles::{
@@ -84,6 +84,8 @@ enum ModuleProjection {
     Prerequisites,
     Cycles,
     AuthoredTargets,
+    AuthoredGraph,
+    UnlinkedGraph,
 }
 
 struct ModuleRequest {
@@ -96,18 +98,22 @@ struct ModuleRequest {
 impl ModuleRequest {
     fn from_env(projection: ModuleProjection) -> io::Result<Self> {
         let text = env::var("FDU_RETAINED_PYTHON_IMPORT_ROOT").map_err(io::Error::other)?;
-        let cycle_limits =
-            if matches!(projection, ModuleProjection::Cycles | ModuleProjection::AuthoredTargets) {
-                Some(CycleLimits {
-                    vertices: positive_limit("FDU_RETAINED_PYTHON_CYCLE_VERTICES")?,
-                    occurrences: positive_limit("FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES")?,
-                    edges: positive_limit("FDU_RETAINED_PYTHON_CYCLE_EDGES")?,
-                    key_bytes: positive_limit("FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES")?,
-                    traversal_words: positive_limit("FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS")?,
-                })
-            } else {
-                None
-            };
+        let cycle_limits = if matches!(
+            projection,
+            ModuleProjection::Cycles
+                | ModuleProjection::AuthoredTargets
+                | ModuleProjection::AuthoredGraph
+        ) {
+            Some(CycleLimits {
+                vertices: positive_limit("FDU_RETAINED_PYTHON_CYCLE_VERTICES")?,
+                occurrences: positive_limit("FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES")?,
+                edges: positive_limit("FDU_RETAINED_PYTHON_CYCLE_EDGES")?,
+                key_bytes: positive_limit("FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES")?,
+                traversal_words: positive_limit("FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS")?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             root: parse_import_root(&text)?,
             metadata_entries: positive_limit("FDU_RETAINED_PYTHON_METADATA_ENTRIES")?,
@@ -262,14 +268,26 @@ fn write_import_modules(
         ModuleProjection::Prerequisites
             | ModuleProjection::Cycles
             | ModuleProjection::AuthoredTargets
+            | ModuleProjection::AuthoredGraph
+            | ModuleProjection::UnlinkedGraph
     )
     .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(&index)))
     .transpose()?;
+    let graph_paths = || candidates.iter().map(|(_, candidate)| &candidate.relative_path);
+    if request.projection == ModuleProjection::UnlinkedGraph {
+        return report
+            .ok_or_else(|| io::Error::other("missing captured report"))?
+            .write_captured_class_graph(prepared, graph_paths(), AuthoredBaseLinks::new(), output);
+    }
+    let linked_graph = request.projection == ModuleProjection::AuthoredGraph;
     let mut cycles = request.cycle_limits.map(CycleGraphBuilder::new);
     let metadata = resolver.metadata();
     let metadata_entries = metadata.len();
     for row in metadata {
-        write_line(output, &row?)?;
+        let row = row?;
+        if !linked_graph {
+            write_line(output, &row)?;
+        }
     }
     let mut lookup_count = 0_usize;
     let content = index.content().ok_or_else(|| io::Error::other("content disappeared"))?;
@@ -345,10 +363,12 @@ fn write_import_modules(
                         )?;
                     }
                 }
-                write_line(
-                    output,
-                    &PrerequisiteSourceRow { record: "source", file, importer, lookups: rows },
-                )?;
+                if !linked_graph {
+                    write_line(
+                        output,
+                        &PrerequisiteSourceRow { record: "source", file, importer, lookups: rows },
+                    )?;
+                }
             } else {
                 write_line(output, &ImportModuleRow { record: "source", file, lookups })?;
             }
@@ -360,17 +380,20 @@ fn write_import_modules(
     }
     if let Some(cycles) = cycles {
         let graph = cycles.finish()?;
-        if request.projection == ModuleProjection::AuthoredTargets {
-            let report =
-                report.as_ref().ok_or_else(|| io::Error::other("missing captured report"))?;
+        if linked_graph || request.projection == ModuleProjection::AuthoredTargets {
+            let report = report.ok_or_else(|| io::Error::other("missing captured report"))?;
             let proof = collect_authored_base_targets(
                 &resolver,
-                report,
+                &report,
                 &request.root,
                 &graph,
                 prepared,
                 candidates,
             )?;
+            if linked_graph {
+                let links = proof.into_graph_links()?;
+                return report.write_captured_class_graph(prepared, graph_paths(), links, output);
+            }
             write_line(output, &proof)?;
         }
         write_line(output, &CycleRow { record: "cycles", graph })?;
@@ -405,6 +428,12 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("authored-base-targets") => {
             Some(ModuleRequest::from_env(ModuleProjection::AuthoredTargets)?)
         }
+        Ok("authored-graph-jsonl") => {
+            Some(ModuleRequest::from_env(ModuleProjection::AuthoredGraph)?)
+        }
+        Ok("unlinked-authored-graph-jsonl") => {
+            Some(ModuleRequest::from_env(ModuleProjection::UnlinkedGraph)?)
+        }
         _ => None,
     };
     let (projection, producer) = match format.as_deref() {
@@ -417,14 +446,16 @@ fn retained_python_corpus() -> io::Result<()> {
             | "import-loads"
             | "import-prerequisites"
             | "import-cycles"
-            | "authored-base-targets",
+            | "authored-base-targets"
+            | "authored-graph-jsonl"
+            | "unlinked-authored-graph-jsonl",
         ) => (WorkerProjection::ImportDependencies, DEPENDENCY_PRODUCER),
         Ok("capture") | Err(env::VarError::NotPresent) => {
             (WorkerProjection::Declarations, PRODUCER)
         }
         _ => {
             return Err(io::Error::other(
-                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, import-prerequisites, import-cycles, authored-base-targets, or import-dependencies",
+                "expected capture, graph-jsonl, import-facts, import-modules, import-loads, import-prerequisites, import-cycles, authored-base-targets, authored-graph-jsonl, unlinked-authored-graph-jsonl, or import-dependencies",
             ));
         }
     };

@@ -51,6 +51,7 @@ on:
       - explorations/code-structure/*qualify_captured_python_module_inventory.py
       - explorations/code-structure/*qualify_captured_python_module_cycles.py
       - explorations/code-structure/*qualify_captured_python_authored_base_targets.py
+      - explorations/code-structure/*qualify_captured_python_cross_file_graph.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
@@ -526,6 +527,7 @@ jobs:
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_inventory.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_authored_base_targets.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_cross_file_graph.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -672,16 +674,36 @@ jobs:
               .summary.bases == ({fdu:52,metabrowser:450}[$cohort]) and
               .summary.declared_targets == ({fdu:180,metabrowser:927}[$cohort]) and
               .summary.outcomes.linked == ({fdu:1,metabrowser:21}[$cohort])' "$authored_result"
+            unlinked_raw="$work/results/python-class-graph-$cohort-unlinked.jsonl"
+            linked_raw="$work/results/python-class-graph-$cohort-linked.jsonl"
+            linked_result="$work/results/python-class-graph-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=unlinked-authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$unlinked_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            FDU_RETAINED_PYTHON_FORMAT=authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$linked_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_cross_file_graph.py \
+              --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --authored "$authored_result" --baseline "$unlinked_raw" --graph "$linked_raw" \
+              --output "$linked_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and .runtime_availability == "unassessed" and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.nodes == ({fdu:191,metabrowser:1582}[$cohort]) and
+              .summary.edges == ({fdu:52,metabrowser:450}[$cohort]) and
+              .summary.resolved_edges == ({fdu:10,metabrowser:134}[$cohort]) and
+              .summary.cross_file_edges == ({fdu:1,metabrowser:21}[$cohort])' "$linked_result"
             if [[ "$cohort" == fdu ]]; then
-              refused_cycle="$work/refused-python-cycle-vertices.jsonl"
-              if FDU_RETAINED_PYTHON_FORMAT=import-cycles FDU_RETAINED_PYTHON_CYCLE_VERTICES=1 \
-                FDU_VERIFIED_SOURCE_OUTPUT="$refused_cycle" \
-                "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-cycle.log" 2>&1; then
-                echo "import-cycles passed with an undersized vertex budget" >&2
-                exit 1
-              fi
-              test ! -e "$refused_cycle"
-              grep -Fq 'Python import cycle vertices exceeds limit 1' "$work/refused-python-cycle.log"
+              for mode in import-cycles authored-graph-jsonl; do
+                refused_cycle="$work/refused-python-$mode-vertices.jsonl"
+                if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_CYCLE_VERTICES=1 \
+                  FDU_VERIFIED_SOURCE_OUTPUT="$refused_cycle" \
+                  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-$mode.log" 2>&1; then
+                  echo "$mode passed with an undersized vertex budget" >&2
+                  exit 1
+                fi
+                test ! -e "$refused_cycle"
+                grep -Fq 'Python import cycle vertices exceeds limit 1' "$work/refused-python-$mode.log"
+              done
               for mode in import-modules import-prerequisites; do
                 refused="$work/refused-python-$mode.jsonl"
                 if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 \
@@ -724,5 +746,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-prerequisites-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-cycles-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
