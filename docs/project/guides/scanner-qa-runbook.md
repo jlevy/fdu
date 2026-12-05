@@ -1092,6 +1092,10 @@ Class-member controls distinguish an access modifier from a private identifier a
 whether a declaration admits `declare`. A constructor can have a parameter property
 followed by a separate rest argument.
 The rest argument itself cannot be a parameter property.
+The suite also exercises constructor modifiers, accessor parameter counts, rest defaults
+and optionality, and variable definite assignments.
+Class and object accessor controls include an explicit `this` parameter.
+Type-signature accessors have a separate rule.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
