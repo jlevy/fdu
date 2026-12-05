@@ -1044,7 +1044,7 @@ impl PreparedCapture {
             assert_eq!(root.path.as_path(), index.root_path());
         }
         Self {
-            snapshot: crate::graph::CaptureToken::new(),
+            snapshot: crate::graph::CaptureToken::new().expect("fixture capture identity"),
             request,
             indexes,
             pending: PendingSave::none(),
@@ -1115,7 +1115,8 @@ impl PreparedCapture {
 /// and join the returned writes before exiting.
 ///
 /// # Errors
-/// As [`prepare_roots_report`] during preparation. Report reads can fail separately.
+/// As [`prepare_roots_report`] during preparation. Returns [`Error::CaptureIdentity`]
+/// if the system cannot mint an identity. Report reads can fail separately.
 pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<PreparedCapture> {
     let RootsRun { states, pending, performance, .. } =
         run_roots(request, delivery, InventoryRequirement::Full, false, None)?;
@@ -1129,13 +1130,14 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
             index
         })
         .collect();
-    Ok(PreparedCapture {
-        snapshot: crate::graph::CaptureToken::new(),
-        request: request.clone(),
-        indexes,
-        pending,
-        performance,
-    })
+    let snapshot = match crate::graph::CaptureToken::new() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            drop(pending.join_all());
+            return Err(error);
+        }
+    };
+    Ok(PreparedCapture { snapshot, request: request.clone(), indexes, pending, performance })
 }
 
 struct RootsRun {

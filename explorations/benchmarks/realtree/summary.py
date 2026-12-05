@@ -355,6 +355,42 @@ def _native_sections(experiments: Sequence[Mapping[str, Any]]) -> list[str]:
                 f"| {measured['pairs']} | {change_text} | {interval} |"
             )
         lines.append("")
+        stages = experiment.get("stage_evidence")
+        if stages is not None:
+            from benchmarks.realtree.native_experiment import STAGE_LABELS
+
+            lines.extend((
+                "#### Native stage wall and throughput",
+                "",
+                f"Cell {stages['cell_status']}. Each sample is one valid child ordinal: "
+                f"the serial total over {stages['inner_rounds']} timed passes, each processing "
+                f"the same {stages['source_bytes_per_round']:,} preloaded original source bytes. "
+                "Inner passes are repeated work within a sample. Paired changes and 95% "
+                "intervals describe stage wall; rates are medians of each child's "
+                f"{stages['source_bytes_per_child']:,} bytes divided by that child's stage wall.",
+                "",
+                stages["wall_scope"] + ". " + stages["resource_scope"] + ".",
+                "",
+                "| Cumulative stage | Control wall | Candidate wall | Control MiB/s | Candidate MiB/s | Valid pairs | Paired wall change | 95% wall interval |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            ))
+            for name, label in STAGE_LABELS.items():
+                stage = stages["stages"][name]
+                wall = stage["wall_ns"]
+                rates = stage["throughput_mib_s"]
+                values = []
+                for arm in ("control", "candidate"):
+                    value = wall[f"{arm}_median"]
+                    values.append(f"{value / 1e6:.6f} ms" if value is not None else "—")
+                for arm in ("control", "candidate"):
+                    value = rates[f"{arm}_median"]
+                    values.append(f"{value:,.3f}" if value is not None else "—")
+                change = wall["change_pct"]
+                low, high = wall["ci95_low_pct"], wall["ci95_high_pct"]
+                values.extend((str(wall["pairs"]), f"{change:+.2f}%" if change is not None else "—",
+                    f"[{low:+.2f}%, {high:+.2f}%]" if low is not None and high is not None else "—"))
+                lines.append(f"| {label} | " + " | ".join(values) + " |")
+            lines.append("")
     return lines
 
 

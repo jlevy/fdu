@@ -13,9 +13,9 @@ import { syntaxContextFixtures } from "../fixtures/typescript-syntax-contexts.mj
 import { classifyNativeRun } from "./entity-pair.mjs";
 import { difference } from "./record-comparison.mjs";
 
-const mode = "--swc-compiler-profile-entities";
-const profile = "typescript-5.9.3-syntactic/1";
-const projection = "js-ts-authored-entities-v1";
+export const mode = "--swc-compiler-profile-entities";
+export const profile = "typescript-5.9.3-syntactic/1";
+export const projection = "js-ts-authored-entities-v1";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const cohortCounts = new Map([
   ["typescript-contexts", { exact: 225, agreed_refusal: 140 }],
@@ -54,7 +54,7 @@ export function compareEntitySource(ts, probe, filename, raw, execute = spawnSyn
   };
 }
 
-function compareOriginals(ts, probe, root, pin) {
+export function compareOriginals(ts, probe, root, pin, expectedFiles) {
   function readSource(source) {
     const path = resolve(root, source);
     assert.ok(path.startsWith(root + sep) && realpathSync(path) === path, "Unexpected original source path");
@@ -62,6 +62,7 @@ function compareOriginals(ts, probe, root, pin) {
   }
 
   const files = pinInventory(sourceFiles(root), pin, readSource);
+  if (expectedFiles) assert.deepEqual(files, expectedFiles, "Original paths, sizes or digests differ");
   return files.map((file) => {
     const raw = readSource(file.source);
     assert.ok(raw.length === file.bytes && digest(raw) === file.sha256, "Original source changed during comparison");

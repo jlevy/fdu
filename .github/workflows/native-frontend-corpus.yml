@@ -66,6 +66,7 @@ on:
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - explorations/code-structure/graph_schema.py
+      - explorations/code-structure/qualify_prepared_metadata_graph.py
       - docs/project/specs/active/schemas/graph-export.schema.json
       - explorations/benchmarks/pyproject.toml
       - explorations/benchmarks/uv.lock
@@ -638,6 +639,12 @@ jobs:
             | if length == 1 then .[0] else error("expected one fdu_core test executable") end
           ' "$work/verified-reader-build.jsonl")"
           export FDU_VERIFIED_SOURCE_TEST FDU_VERIFIED_QUALIFICATION_DIR="$work/results"
+          prepared_graph="$work/results/prepared-metadata-graph"
+          FDU_PREPARED_GRAPH_QA="$prepared_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            graph::graph_export::tests::emit_prepared_metadata_graph_qa
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_prepared_metadata_graph.py \
+            "$prepared_graph" "$work/results/prepared-metadata-graph-qualification.json"
           export FDU_VERIFIED_JS_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           export FDU_VERIFIED_PYTHON_PROBE="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$FDU_VERIFIED_SOURCE_TEST" verified_parser_client --ignored
@@ -885,6 +892,34 @@ jobs:
             "$references/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             "$results/typescript-contexts-swc-compiler-profile-entities.json"
           node "$tools/compiler-profile-entities.mjs" check "$results"
+      - name: Observe SWC compiler-profile neighboring syntax
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" neighbors \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Compare the complete pinned TypeScript declaration package
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" package-types \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Verify expanded SWC compiler-profile evidence
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            node --test "$tools/compiler-profile-expanded.test.mjs"
+          node "$tools/compiler-profile-expanded.mjs" check "$results"
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -900,5 +935,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-exports/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-metadata-graph/*/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore

@@ -78,7 +78,7 @@ fn write_capture(
             emit_report_provenance(sink, &provenance);
             sink.event(Event::Key("ignore_rules"));
             emit_control_coverage(sink, &controls, |sink, _| {
-                emit_str_field(sink, "root", &root.key)
+                emit_str_field(sink, "root", &root.key);
             });
             sink.event(Event::EndMap);
         }
@@ -532,6 +532,69 @@ mod tests {
                 .iter()
                 .any(|node| node["path"] == "held.txt")
         );
+    }
+
+    #[test]
+    #[ignore = "preserves native public graph outputs for independent hosted QA"]
+    fn emit_prepared_metadata_graph_qa() {
+        let destination = std::env::var_os("FDU_PREPARED_GRAPH_QA")
+            .map(PathBuf::from)
+            .expect("set FDU_PREPARED_GRAPH_QA");
+        let temp = tempfile::tempdir().expect("fixture");
+        let alpha = temp.path().join("alpha");
+        let beta = temp.path().join("beta");
+        fs::create_dir_all(alpha.join("docs")).expect("nested root");
+        fs::create_dir(&beta).expect("second root");
+        for (file, raw) in [
+            (alpha.join("docs/readme.txt"), b"notes".as_slice()),
+            (alpha.join("same.txt"), b"alpha"),
+            (beta.join("same.txt"), b"beta"),
+            (beta.join("extra.txt"), b"other"),
+        ] {
+            fs::write(file, raw).expect("fixture source");
+        }
+
+        let partial = temp.path().join("partial");
+        fs::create_dir(&partial).expect("partial root");
+        fs::write(partial.join(".gitignore"), b"ignored/\n").expect("control");
+        fs::write(partial.join("source.txt"), b"held").expect("source");
+        let mut refused_controls = Scope::default();
+        refused_controls.control_limits.budget = Some(0);
+
+        for (name, paths, scope) in [
+            ("complete", vec![beta, alpha], Scope::default()),
+            ("refused-controls", vec![partial], refused_controls),
+        ] {
+            let roots = Roots::resolve(&paths).expect("QA roots");
+            let request = Request::new(
+                Basis::new(paths[0].clone(), scope, AnalysisSet::NONE),
+                Query {
+                    views: vec![ViewSpec::Files],
+                    selection: Selection {
+                        kinds: vec![EntryKind::File],
+                        limit: Some(Bound::All),
+                        ..Selection::default()
+                    },
+                    ..Query::default()
+                },
+                UNIX_EPOCH,
+            );
+            let capture =
+                prepare(&RootsRequest::new(roots, request), &Delivery::new(CachePolicy::Off, None));
+            let output = destination.join(name);
+            fs::create_dir_all(&output).expect("QA output directory");
+            for (filename, encoding) in
+                [("graph.json", GraphEncoding::Document), ("graph.jsonl", GraphEncoding::JsonLines)]
+            {
+                let mut file = fs::File::create(output.join(filename)).expect("QA graph output");
+                capture.write_metadata_graph(encoding, &mut file).expect("public graph output");
+            }
+            let report = capture.report().expect("report from the exported capture");
+            let document =
+                crate::report_format::render(&report, crate::report_format::Format::Json, false)
+                    .expect("report JSON");
+            fs::write(output.join("report.json"), document).expect("QA report output");
+        }
     }
 
     struct FailingSink {
