@@ -442,7 +442,7 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
             write_class_base(&base, "Base", source_file, producer, Some(link), &mut output)
                 .is_err()
         );
-        assert!(output.is_empty());
+        assert_eq!(output, [] as [u8; 0]);
     }
     write_class_base(
         &base,
