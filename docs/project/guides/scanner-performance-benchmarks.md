@@ -339,7 +339,10 @@ It retains each setup, warmup and timed invocation in execution order,
 including failed samples.
 The private bundle contains original stdout and stderr bytes and raw wait counters.
 Compression and duplicate verification use fixed-size buffers even for large graph
-output. The public comparison remains redacted.
+output. Capture uses private directories and files and requires directory-relative I/O
+and hard-link support.
+These requirements apply only when capture is requested.
+The public comparison remains redacted.
 Keep the bundle in external evidence storage because its original environment, working
 directory and output can contain machine-local paths.
 
