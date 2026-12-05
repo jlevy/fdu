@@ -1,17 +1,19 @@
 """Private compile-only endpoint; launch a selected CPython with ``-I -B -S``.
 
-Each frame is a nonempty UTF-8 JSON object after a four-byte big-endian length.
-Requests have exactly id, profile, sourceBytes and source. IDs increase strictly
-within a process, starting with any nonzero u32; gaps allow supervisor restarts.
-sourceBytes counts the original UTF-8 bytes restored from the JSON string.
+Requests have a four-byte big-endian payload length, a four-byte big-endian ID,
+and exact original source bytes. The payload is 4..SOURCE_BYTES+4 bytes; its
+length includes the ID. IDs increase strictly within a process, starting with
+any nonzero u32. Validate the ID before reading or compiling its source.
+CPython interprets the original encoding cookie; graph capture policy is separate.
 
-Replies contain identity, byte count, QA SHA-256 and accepted/refused/unavailable
-status. Failures add one fixed error code, with no source or compiler diagnostic.
-A syntax refusal permits the next request. An operational failure retires the
-worker after an unavailable reply when possible. Invalid transport terminates
-with exit 2 and no result for that request; clean EOF exits 0. The hello describes
-compatibility, not peer authentication. Process deadlines and cleanup belong to
-the direct supervisor; frame limits are not a CPU or RSS bound.
+Hello and replies are bounded UTF-8 JSON frames. Replies contain identity, byte
+count, QA SHA-256 and accepted/refused/unavailable status. Failures add one fixed
+error code, with no source or compiler diagnostic. A syntax refusal permits the
+next request. An operational failure retires the worker after an unavailable
+reply when possible. Invalid transport terminates with exit 2 and no result for
+that request; clean EOF exits 0. The hello describes compatibility, not peer
+authentication. Process deadlines and cleanup belong to the direct supervisor;
+frame limits are not a CPU or RSS bound.
 """
 
 from __future__ import annotations
@@ -26,9 +28,10 @@ from typing import BinaryIO
 PROTOCOL = "fdu.python-compiler-worker/1"
 PROFILE = "cpython-3.12.13-exec-flags0-opt0-noinherit/1"
 SOURCE_BYTES = 2 * 1024 * 1024
-REQUEST_BYTES = 2 * 1024 * 1024
+REQUEST_BYTES = SOURCE_BYTES + 4
 RESPONSE_BYTES = 512
 HELLO_BYTES = 512
+INT_MAX_STR_DIGITS = 4300
 
 
 def runtime_matches() -> bool:
@@ -39,6 +42,9 @@ def runtime_matches() -> bool:
         and sys.flags.no_site == 1
         and sys.flags.dont_write_bytecode == 1
         and sys.flags.optimize == 0
+        and sys.get_int_max_str_digits()
+        == sys.int_info.default_max_str_digits
+        == INT_MAX_STR_DIGITS
     )
 
 
@@ -58,39 +64,6 @@ def read_exact(source: BinaryIO, count: int) -> bytes:
             raise EOFError("truncated request frame")
         data.extend(part)
     return bytes(data)
-
-
-def unique_object(pairs: list[tuple[str, object]]) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate request field")
-        result[key] = value
-    return result
-
-
-def reject_constant(_value: str) -> None:
-    raise ValueError("non-JSON constant")
-
-
-def decode_request(payload: bytes, previous_id: int) -> tuple[int, bytes]:
-    value = json.loads(
-        payload.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant
-    )
-    if type(value) is not dict or set(value) != {"id", "profile", "sourceBytes", "source"}:
-        raise ValueError("invalid request fields")
-    ident = value["id"]
-    if type(ident) is not int or not previous_id < ident <= 0xFFFFFFFF:
-        raise ValueError("invalid request ID")
-    if value["profile"] != PROFILE or type(value["source"]) is not str:
-        raise ValueError("invalid compiler profile or source")
-    size = value["sourceBytes"]
-    if type(size) is not int or not 0 <= size <= SOURCE_BYTES:
-        raise ValueError("invalid source size")
-    raw = value["source"].encode("utf-8")
-    if len(raw) != size:
-        raise ValueError("original source byte count differs")
-    return ident, raw
 
 
 def admission(raw: bytes) -> dict:
@@ -124,6 +97,7 @@ def serve(source: BinaryIO, output: BinaryIO) -> None:
                 "isolated": True,
                 "noSite": True,
                 "writeBytecode": False,
+                "intMaxStrDigits": INT_MAX_STR_DIGITS,
             },
             "limits": {
                 "sourceBytes": SOURCE_BYTES,
@@ -136,9 +110,12 @@ def serve(source: BinaryIO, output: BinaryIO) -> None:
     previous_id = 0
     while first := source.read(1):
         length = struct.unpack(">I", first + read_exact(source, 3))[0]
-        if not 0 < length <= REQUEST_BYTES:
+        if not 4 <= length <= REQUEST_BYTES:
             raise ValueError("request frame exceeds limit")
-        ident, raw = decode_request(read_exact(source, length), previous_id)
+        ident = struct.unpack(">I", read_exact(source, 4))[0]
+        if ident <= previous_id:
+            raise ValueError("invalid request ID")
+        raw = read_exact(source, length - 4)
         previous_id = ident
         result = admission(raw)
         write_frame(

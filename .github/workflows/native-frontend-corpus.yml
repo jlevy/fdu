@@ -46,7 +46,6 @@ on:
       - explorations/code-structure/python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_worker.py
-      - crates/fdu-core/src/graph/graph_python_worker/compiler_admission.py
       - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py

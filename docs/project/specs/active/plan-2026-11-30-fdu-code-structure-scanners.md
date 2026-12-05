@@ -2080,21 +2080,20 @@ available.
 
 The standalone endpoint under `fdu-0bd4` qualifies the private
 `fdu.python-compiler-worker/1` protocol independently of Rust integration.
-A versioned hello identifies the compile profile and frame limits.
-Each request carries a strictly increasing ID and a byte count, and the endpoint
-compiles the original UTF-8 bytes with source execution disabled.
-The reply separates accepted source, refused source, and operational unavailability.
-The QA receipt identifies the bytes the endpoint compiled.
-It cannot authenticate the selected executable or its standard library.
+A bounded JSON hello identifies the compile profile, effective integer conversion limit
+and frame limits. A request is a big-endian payload length, a strictly increasing
+four-byte identifier and up to 2 MiB of original source.
+The endpoint compiles those bytes and discards the code object.
+Its JSON reply separates accepted source, refused source and operational unavailability,
+with a byte count and a digest for QA.
 
-The endpoint bounds the original source and the JSON request frame separately.
-Quotes, backslashes, or control characters can make a request exceed the frame limit
-even when the original source fits its own limit.
-A supervisor must check the encoded request size before sending it and preserve that
-outcome separately from compiler refusal.
-Qualifying the installed provider still requires trusted runtime selection, deadlines
-and process cleanup, exact original-file replay through the supervisor, and measurement
-against direct compilation.
+Raw source framing makes capacity depend on source length alone.
+It preserves compiler observations for sources that the graph capture’s UTF-8
+eligibility rules exclude, and avoids escape-dependent frame overhead.
+Runtime trust comes from selecting and qualifying the executable and its standard
+library. The supervised Rust QA client (`fdu-oxvc`) still needs trusted runtime
+selection, deadlines and cleanup, exact original-file replay through the supervisor and
+measurement against direct compilation.
 
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
