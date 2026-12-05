@@ -14,7 +14,7 @@ use crate::content::content_python_declarations::{
     PythonImportFacts, PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
-use crate::report_format::shared_capture_probe::{AuthoredBaseLinks, RetainedPythonReportJoin};
+use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
 
 use super::retained_python_authored_targets::collect_authored_base_targets;
 use super::retained_python_module_cycles::{
@@ -31,6 +31,8 @@ use super::verified_parser_client::{
     MAX_FACTS, REQUEST_BYTES, WorkerProjection, observe_retained_python, retained_worker_from,
 };
 use super::verified_source_replay::{Corpus, required_path, scan_corpus, source_name};
+
+mod graph_revisions;
 
 type Row<'a> = (&'static str, &'a str, Option<u32>, u32, u32, u32, u32, u32);
 
@@ -254,15 +256,14 @@ fn written_module_lookups<'a>(
 }
 
 fn write_import_modules(
-    index: Index,
+    index: &Arc<Index>,
     prepared: &PythonPreparation,
     candidates: &[(String, AnalysisCandidate)],
     request: &ModuleRequest,
     worker_starts: usize,
     output: &mut dyn io::Write,
 ) -> io::Result<()> {
-    let index = Arc::new(index);
-    let resolver = CapturedModuleRoot::new(&index, &request.root, request.metadata_entries)?;
+    let resolver = CapturedModuleRoot::new(index, &request.root, request.metadata_entries)?;
     let report = matches!(
         request.projection,
         ModuleProjection::Prerequisites
@@ -271,13 +272,13 @@ fn write_import_modules(
             | ModuleProjection::AuthoredGraph
             | ModuleProjection::UnlinkedGraph
     )
-    .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(&index)))
+    .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(index)))
     .transpose()?;
     let graph_paths = || candidates.iter().map(|(_, candidate)| &candidate.relative_path);
     if request.projection == ModuleProjection::UnlinkedGraph {
         return report
             .ok_or_else(|| io::Error::other("missing captured report"))?
-            .write_captured_class_graph(prepared, graph_paths(), AuthoredBaseLinks::new(), output);
+            .write_captured_class_graph(prepared, graph_paths(), None, output);
     }
     let linked_graph = request.projection == ModuleProjection::AuthoredGraph;
     let mut cycles = request.cycle_limits.map(CycleGraphBuilder::new);
@@ -392,7 +393,12 @@ fn write_import_modules(
             )?;
             if linked_graph {
                 let links = proof.into_graph_links()?;
-                return report.write_captured_class_graph(prepared, graph_paths(), links, output);
+                return report.write_captured_class_graph(
+                    prepared,
+                    graph_paths(),
+                    Some(links),
+                    output,
+                );
             }
             write_line(output, &proof)?;
         }
@@ -507,12 +513,11 @@ fn retained_python_corpus() -> io::Result<()> {
     if files != candidates.len() {
         return Err(io::Error::other("producer store lost a file"));
     }
-    let parent = destination.parent().filter(|path| !path.as_os_str().is_empty());
-    let mut temporary = tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))?;
+    let mut temporary = capture_file(&destination)?;
     let mut output = BufWriter::new(temporary.as_file_mut());
     if let Some(request) = module_request {
         write_import_modules(
-            index,
+            &Arc::new(index),
             &prepared,
             &candidates,
             &request,
@@ -610,7 +615,22 @@ fn retained_python_corpus() -> io::Result<()> {
     }
     output.flush()?;
     drop(output);
+    persist_capture(temporary, &destination)
+}
+
+fn capture_file(destination: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let parent = destination.parent().filter(|path| !path.as_os_str().is_empty());
+    tempfile::NamedTempFile::new_in(parent.unwrap_or_else(|| Path::new(".")))
+}
+
+fn persist_capture(temporary: tempfile::NamedTempFile, destination: &Path) -> io::Result<()> {
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(destination)?;
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the pinned Python parser worker and a fresh output path"]
+fn retained_python_graph_revisions() -> io::Result<()> {
+    graph_revisions::check()
 }

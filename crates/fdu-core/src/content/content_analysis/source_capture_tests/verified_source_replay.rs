@@ -74,6 +74,14 @@ pub(super) fn scan_corpus(root: &Path, extensions: &[&str]) -> io::Result<Corpus
         return Err(io::Error::other(format!("corpus metadata scan failed: {:?}", scan.errors)));
     }
     index.prepare_content_analysis(REQUEST);
+    let candidates = source_candidates(&index, extensions)?;
+    Ok(Corpus { index, candidates })
+}
+
+pub(super) fn source_candidates(
+    index: &crate::Index,
+    extensions: &[&str],
+) -> io::Result<Vec<(String, AnalysisCandidate)>> {
     let mut candidates = index
         .analysis_candidates(REQUEST.profile)
         .into_iter()
@@ -89,7 +97,7 @@ pub(super) fn scan_corpus(root: &Path, extensions: &[&str]) -> io::Result<Corpus
     if candidates.is_empty() || candidates.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(io::Error::other("corpus has no selected sources or ambiguous source paths"));
     }
-    Ok(Corpus { index, candidates })
+    Ok(candidates)
 }
 
 #[test]

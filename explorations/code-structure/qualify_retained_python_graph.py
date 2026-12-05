@@ -19,6 +19,12 @@ def path_key(prefix, path):
 
 
 def expected_graph(report_files, originals, producer):
+    return expected_graph_from_sources(
+        report_files, lambda path: (originals / Path(*path.parts)).read_bytes(), producer
+    )
+
+
+def expected_graph_from_sources(report_files, read_source, producer):
     nodes, edges = {}, {}
     directories = {PurePosixPath()}
     classes = 0
@@ -35,7 +41,7 @@ def expected_graph(report_files, originals, producer):
             "parent": path_key("d", path.parent),
             "coverage": [{"producer": producer, "outcome": "complete"}],
         }
-        source = (originals / Path(*path.parts)).read_bytes()
+        source = read_source(path)
         if hashlib.sha256(source).hexdigest() != file["sha256"]:
             raise ValueError(
                 f"{path}: staged original bytes changed before graph verification"
