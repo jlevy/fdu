@@ -5,7 +5,7 @@ title: Replay FDU’s Lean declaration observer on the native body corpus
 kind: task
 status: in_progress
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -17,11 +17,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T20:09:41.527Z
-updated_at: 2026-12-05T20:31:38.379Z
+updated_at: 2026-12-05T20:32:31.172Z
 started_at: 2026-12-05T20:12:49.376Z
 ---
 Compare the existing bounded FDU declaration observer with Lean 4.36.0 parser and .ilean facts for the four hash-pinned Init/Data modules and all 90 direct definition/theorem records. Retain empty observations, exact matches, missing and extra rows, unsupported stops and byte offsets. Verify ordinary metrics remain identical during observation. Use the result to choose a full Lean frontend or bounded extension before changing production admission; neither option is preselected.
 
 ## Notes
 
-The exact controlled baseline uses four 29,640-byte Lean 4.36.0 Init/Data modules, verified by Git-source hashes and hosted run 47335940815 artifact 15842161541 (native parser versus .ilean). At FDU 99d0d93e the private body observer emits exactly 0 of 90 reference rows, no extras. It stops at the actual module keyword in every original (offsets 163, 154, 158, 180). Whole-file and 127-byte schedules agree; ordinary code metrics equal EmptySink. Raw retained under lean-body-observer-baseline/observer-parity-baseline.json. Keep this open to register the reproducible observer baseline and compare the native-path design. Do not treat the exact 508-file import replay as declaration evidence.
+Draft #453 42bd2136 is formally linked above #452, with distinct Lean native run 47564748547 and artifact 15951856554 verifying the native report, exact FDU observer names and stops from the raw log. The existing observer remains 0 of 90 across 4 originals; strict qualification refuses it. Independent review exposed order and provenance mistakes in the comparison, fixed in local follow-up b97e70c5 with committed reversed-order and file/report/binary drift tests. Strict incomplete replay retains results, and ordinary metrics are identical to the empty sink across two schedules. Keep open for exact updated review and CI. A separate opt-in native candidate is fdu-73vj.
