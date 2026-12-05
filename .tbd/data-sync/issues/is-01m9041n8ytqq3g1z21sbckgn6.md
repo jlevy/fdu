@@ -5,7 +5,7 @@ title: Reach exact JavaScript and JSX entities and relationships
 kind: task
 status: in_progress
 priority: 1
-version: 14
+version: 15
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -24,10 +24,11 @@ child_order_hints:
   - is-01m91g2xx6w7xtwkaqr5z8pvdn
   - is-01m91kqs8fbddsb8rb9rardaak
   - is-01m92kywpjdyp0vp36cfwreqva
+  - is-01m94a3wa9e0hdps4bss99awhk
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:00.413Z
-updated_at: 2026-12-05T17:45:28.432Z
+updated_at: 2026-12-05T23:55:02.344Z
 started_at: 2026-12-04T09:20:33.957Z
 ---
 Diagnose first stops in Metabrowser. Cover declarations, bindings, lexical contexts and import/reference facts for every included dialect on pinned originals. Add a JSX corpus and hold out a second codebase.
