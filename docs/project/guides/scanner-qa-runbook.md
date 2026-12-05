@@ -155,6 +155,19 @@ Use a fresh output directory for each capture.
 The fixture checks serialization and typed coverage of the public Rust writer.
 The original-repository replay through the selected Ruff provider separately checks
 extraction with a metadata capture and with a ready metric cache.
+It uses the original declaration and build receipts from the
+[Native Frontend Corpus workflow](../../../.github/workflows/native-frontend-corpus.yml).
+Keep the paired graph encodings, metadata graph and writer report for each mode.
+The comparator rederives declarations, owners, original-byte ranges and admission totals
+from the same pinned source files.
+
+Build the reader and the Python probe from the same candidate checkout.
+The reader starts the probe with `--declaration-worker-v1` for the explicit replay.
+Run the handshake check with the reader and the native probe’s declaration worker tests
+before repeating the whole-project replay.
+A protocol, producer or options mismatch must refuse the source before any source frame
+is written. A negotiated worker must still finish a later valid source after a source
+refusal. The older diagnostic commands retain their own wire shapes.
 
 ### Retained Python Declaration Handoff
 

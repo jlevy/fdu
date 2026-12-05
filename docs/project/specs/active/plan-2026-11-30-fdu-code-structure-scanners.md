@@ -2215,7 +2215,27 @@ rejected response, and preserve other files when one parser fails.
 Measure any cross-process cost using a reused worker, since launching a parser per file
 changes the workload.
 Track aggregate memory, child heap enforcement, timeout and restart behavior, and
-installation across Rust, CLI and Python under `fdu-rsa1`.
+installation across Rust, CLI and Python under `fdu-rsa1` and `fdu-yjmg`.
+
+The explicit Python declaration replay selects an absolute Ruff probe path.
+On startup the probe flushes a bounded identity frame naming the protocol, producer,
+version and options.
+The parent validates it before sending original source.
+A mismatch stops the handoff so the graph can attribute facts only to a compatible
+producer. The same worker then serves correlated declaration requests without receiving
+filesystem paths to open.
+This verifies protocol compatibility with a caller-selected trusted executable.
+The declaration identity is separate from filesystem isolation, child resource
+enforcement and package distribution.
+
+The next installed Python operation is a full-retained declaration export over one
+prepared capture. It will stream from the Rust writer and accept the retained scope
+directly. Report preview limits apply to the report from a capture, so the export cannot
+accept them as file filters.
+Broader selection and graph views have separate requests in
+[Reports and Extraction](#reports-and-extraction).
+The explicit worker and installed Python runner are tracked in `fdu-etdq` and
+`fdu-f2h0`.
 
 #### Whole-Source Baselines
 
