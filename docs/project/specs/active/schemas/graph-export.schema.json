@@ -547,7 +547,10 @@
         },
         "hex": {
           "type": "string",
-          "pattern": "^([0-9a-f]{2})+$"
+          "pattern": "^([0-9a-f]{2})+$",
+          "not": {
+            "pattern": "[^0-9a-f]"
+          }
         }
       },
       "if": {
@@ -568,6 +571,8 @@
     "snapshot": {
       "type": "string",
       "pattern": "^fdu-capture-[0-9a-f]{32}$",
+      "minLength": 44,
+      "maxLength": 44,
       "description": "Opaque prepared-capture identity; equality is checked across readers, not decoded into a clock or path."
     },
     "freshness": {

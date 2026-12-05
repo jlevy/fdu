@@ -80,11 +80,31 @@ def qualify(phase, document_raw, lines, report_raw):
     )
     require(
         all(
-            root["status"]["complete"] and root["provenance"]["source"] == "cold_scan"
+            root["status"]
+            == {
+                "complete": True,
+                "coverage": {"kind": "complete"},
+                "errors": [],
+                "errors_omitted": 0,
+            }
+            and root["provenance"]["source"] == "cold_scan"
             for root in roots
         ),
         "unexpected metadata capture status or provenance",
     )
+    for root in roots:
+        rules = root["ignore_rules"]
+        refusals = (
+            [] if complete else [{"root": root["key"], "path": ".gitignore", "reason": "budget"}]
+        )
+        require(
+            rules is not None
+            and rules["applied"] == rules["rules"] == 0
+            and rules["refused"] == len(refusals)
+            and rules["refusals"] == refusals
+            and (complete or rules["limits"]["budget"] == 0),
+            "root control evidence differs from the fixture's completeness",
+        )
     coverage = document["summary"]["coverage"]
     require(
         coverage["inventory_complete"] is True
@@ -136,14 +156,23 @@ def qualify(phase, document_raw, lines, report_raw):
             "unexpected files or directories in the full inventory",
         )
     else:
-        require(len(roots) == 1, "refused-control fixture root differs")
-        rules = roots[0]["ignore_rules"]
         require(
-            rules["refused"] == 1
-            and [(item["root"], item["path"]) for item in rules["refusals"]]
-            == [("r0", ".gitignore")]
-            and sizes.get(("partial", "source.txt")) == 4,
-            "refused control or visible source differs",
+            [(root["key"], by_root[root["key"]], root["report_position"]) for root in roots]
+            == [("r0", "partial", 0)],
+            "refused-control fixture root differs",
+        )
+        require(
+            sizes == {("partial", ".gitignore"): 9, ("partial", "source.txt"): 4},
+            "refused-control sizes differ from the original fixture",
+        )
+        require(
+            paths
+            == {
+                ("partial", "dir", ""),
+                ("partial", "file", ".gitignore"),
+                ("partial", "file", "source.txt"),
+            },
+            "unexpected files or directories in the refused-control inventory",
         )
 
     count = follow_report_files(document, strict_json(report_raw))

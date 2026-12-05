@@ -13,6 +13,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph_schema import graph_schema
 from graph_verify import GraphError, verify_document
+from qualify_prepared_metadata_graph import qualify
 from test_graph_verify import example, records
 
 
@@ -224,8 +225,97 @@ class GraphSchemaTest(unittest.TestCase):
                     target = target[part]
                 target[field] = {"encoding": encoding, "hex": valid_hex}
                 self.assert_valid(changed)
-                target[field]["hex"] = invalid_hex
-                self.assert_invalid(changed)
+                for malformed in (invalid_hex, valid_hex + "\n"):
+                    target[field]["hex"] = malformed
+                    with self.subTest(encoding=encoding, path=path, malformed=malformed):
+                        self.assert_invalid(changed)
+
+    def test_capture_token_rejects_terminal_newlines_in_both_roots(self) -> None:
+        for suffix in ("", "\n", "\r", "\n\n", "x"):
+            graph = prepared_metadata()
+            graph["inventory"]["snapshot"] += suffix
+            with self.subTest(suffix=suffix):
+                if suffix:
+                    self.assert_invalid(graph)
+                else:
+                    self.assert_valid(graph)
+
+    def test_refused_control_qualifier_pins_original_fixture_beyond_report_agreement(self) -> None:
+        graph = prepared_metadata()
+        root = graph["inventory"]["roots"][0]
+        root.update(label="partial", path="/fixture/partial")
+        root["ignore_rules"]["limits"].update(budget=0, line_limit=16384)
+        root["ignore_rules"].update(
+            refused=1,
+            refusals=[
+                {
+                    "root": "r0",
+                    "path": ".gitignore",
+                    "reason": "budget",
+                }
+            ],
+        )
+        graph["nodes"] = [graph["nodes"][0]]
+        for path, size in ((".gitignore", 9), ("source.txt", 4)):
+            graph["nodes"].append(
+                {
+                    "key": f"f:r0:u:{path.encode().hex()}",
+                    "kind": "file",
+                    "root": "r0",
+                    "path": path,
+                    "parent": "d:r0:u:",
+                    "attrs": {"size": size, "allocated": 4096, "mtime_ns": 0, "changed_ns": None},
+                }
+            )
+        graph["summary"].update(complete=False, nodes=3)
+        graph["summary"]["coverage"]["controls_complete"] = False
+
+        def replay(changed: dict[str, Any]) -> dict[str, Any]:
+            # The report deliberately follows the mutated graph. Agreement alone
+            # cannot establish the fixture's independent file inventory and sizes.
+            report = {
+                "root": root["path"],
+                "reports": [
+                    {
+                        "files": [
+                            {"kind": "file", "path": node["path"], "bytes": node["attrs"]["size"]}
+                            for node in changed["nodes"]
+                            if node["kind"] == "file"
+                        ]
+                    }
+                ],
+            }
+            return qualify(
+                "refused-controls",
+                json.dumps(changed).encode(),
+                ("\n".join(records(changed)) + "\n").encode(),
+                json.dumps(report).encode(),
+            )
+
+        self.assertEqual(replay(graph)["files"], 2)
+        missing = copy.deepcopy(graph)
+        missing["nodes"].pop(1)
+        missing["summary"]["nodes"] = 2
+        changed_size = copy.deepcopy(graph)
+        changed_size["nodes"][1]["attrs"]["size"] = 999
+        partial_status = copy.deepcopy(graph)
+        partial_status["inventory"]["roots"][0]["status"]["coverage"] = {
+            "kind": "partial",
+            "reason": "failed",
+        }
+        extra = copy.deepcopy(graph)
+        extra["nodes"].append(
+            {**extra["nodes"][0], "key": "d:r0:u:6578747261", "path": "extra", "parent": "d:r0:u:"}
+        )
+        extra["summary"]["nodes"] = 4
+        for label, changed in (
+            ("missing-control", missing),
+            ("wrong-size", changed_size),
+            ("partial-status", partial_status),
+            ("extra-directory", extra),
+        ):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                replay(changed)
 
     def test_schema_leaves_identity_equality_and_counts_to_stateful_replay(self) -> None:
         graph = prepared_metadata()
