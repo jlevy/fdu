@@ -266,6 +266,45 @@ mod tests {
     }
 
     #[test]
+    fn empty_jsx_type_arguments_preserve_adjacent_slash_tokenization() {
+        for tag in ["X", "x", "A.B", "a:b"] {
+            for trivia in ["//x\n", "//\r\n", "//x\r", "//x\u{2028}", "//x\u{2029}"] {
+                for close in ["/>".to_owned(), format!("></{tag}>")] {
+                    let source = format!(
+                        "\u{feff}// café 🦀\r\nconst C=class{{view=<{tag}<{trivia}>{close};tail=class{{m(){{}}}}}};"
+                    );
+                    assert!(project(&source, Path::new("a.tsx")).is_err(), "{source}");
+                }
+            }
+            for trivia in [
+                "",
+                " ",
+                "\n",
+                "\r\n",
+                "/*x*/",
+                "/* //x */",
+                "/*\n//x */",
+                " //x\n",
+                "\n//x\n",
+                "/*x*///x\n",
+                "\u{feff}//x\n",
+            ] {
+                for close in ["/>".to_owned(), format!("></{tag}>")] {
+                    let source = format!(
+                        "const C=class{{view=<{tag}<{trivia}>{close};tail=class{{m(){{}}}}}};"
+                    );
+                    let result =
+                        serde_json::to_value(project(&source, Path::new("a.tsx")).unwrap())
+                            .unwrap();
+                    assert_eq!(result["census"]["expressions"], 2);
+                    assert_eq!(result["census"]["members"], 3);
+                }
+            }
+        }
+        assert!(project("<X<//\n>/>", Path::new("a.tsx")).is_err());
+    }
+
+    #[test]
     fn syntax_profile_admits_checker_errors_but_refuses_whole_malformed_sources() {
         assert!(project("declare const C=class{abstract m():void;};", Path::new("a.d.ts")).is_ok());
         for (source, path) in [

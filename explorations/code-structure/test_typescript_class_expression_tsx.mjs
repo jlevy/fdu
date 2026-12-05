@@ -119,3 +119,31 @@ test("operational failures and missing refusal evidence cannot become matched sy
   const serializationFailure = projectOxcTypeScriptClassExpressionMembers({ parseSync() { return { get program() { throw new SyntaxError("serialization"); }, errors: [] }; } }, "a.tsx", raw, { selector: "tsx" });
   assert.deepEqual(serializationFailure, { status: "frontend_error", stage: "serialize", name: "SyntaxError", message: "serialization" });
 });
+
+
+test("empty JSX type arguments preserve the compiler's adjacent closing-tag token boundary", () => {
+  const invalid = ["//x\n", "//\r\n", "//x\r", "//x\u2028", "//x\u2029"];
+  const valid = ["", " ", "\n", "\r\n", "/*x*/", "/* //x */", "/*\n//x */",
+    " //x\n", "\n//x\n", "/*x*///x\n", "\ufeff//x\n"];
+  for (const prefix of ["", "\ufeff// café 🦀\r\n"]) for (const tag of ["X", "x", "A.B", "a:b"]) {
+    for (const [spellings, expected] of [[invalid, "source_refused"], [valid, "exact"]]) {
+      for (const trivia of spellings) for (const close of ["/>", `></${tag}>`]) {
+        const source = `${prefix}const C=class{view=<${tag}<${trivia}>${close};tail=class{m(){}}};`;
+        const { reference, native } = project(source);
+        assert.equal(compareCompilerProjections(reference, native), expected, JSON.stringify({ source, reference, native }));
+        if (expected === "source_refused") assert.ok(!("expressions" in native));
+        else {
+          assert.equal(native.census.expressions, 2); assert.equal(native.census.members, 3);
+          const raw = Buffer.from(source);
+          for (const expression of native.expressions) for (const member of expression.members) {
+            assert.equal(member.owner, expression.span[0]);
+            assert.equal(raw.subarray(member.start, member.end).toString(), member.name);
+          }
+        }
+      }
+    }
+  }
+  // A source with no carriers must also be refused instead of qualifying an empty result.
+  const empty = project("<X<//\n>/>");
+  assert.equal(compareCompilerProjections(empty.reference, empty.native), "source_refused");
+});
