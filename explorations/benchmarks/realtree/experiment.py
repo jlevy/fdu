@@ -455,9 +455,9 @@ class Experiment(Strict):
             )
         measured = job.metrics.get(verdict.primary_metric)
         if measured is None:
-            # An all-invalid job has no arm summaries for `from_run` to promote.
-            # Preserve its invalid count with no claimed change, while ordinary
-            # missing metrics and accepted verdicts still require measurements.
+            # An inconclusive job can have arm summaries without any paired result.
+            # Preserve its invalid count with no claimed change. Other missing
+            # metrics and accepted verdicts still require measurements.
             if (
                 verdict.change_pct is None
                 and verdict.primary_metric in LEDGER_METRICS
@@ -616,7 +616,12 @@ def from_run(
             candidate_summary = statistics["variants"][candidate_name]["metrics"].get(metric)
             if not control_summary or not candidate_summary:
                 continue
-            entry = (comparison or {}).get("metrics", {}).get(metric) or {}
+            entry = (comparison or {}).get("metrics", {}).get(metric)
+            if control_name != candidate_name and (
+                entry is None or entry.get("median_change_pct") is None
+            ):
+                continue
+            entry = entry or {}
             interval = entry.get("ci95_change_pct") or [None, None]
             metrics[metric] = {
                 "control_median": float(control_summary["median"]),
