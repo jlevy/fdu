@@ -266,6 +266,13 @@ def reference_projection(source, filename, projection, *, compiler_qa=False):
         )
 
 
+def reference_unavailable(error):
+    return error is not None and (
+        error.get("stage") == "reference_extraction"
+        or error.get("kind") in {"MemoryError", "RecursionError"}
+    )
+
+
 def compare(binary, source, expected, error, projection, *, retain_records=False):
     mode = [] if projection == "declarations" else [f"--{projection}"]
     result = subprocess.run(
@@ -482,9 +489,7 @@ def main():
                 totals["owned_aliases"] += sum(row[2] is not None for row in expected)
             record.update(bytes=len(source), sha256=hashlib.sha256(source).hexdigest(), **outcome)
             if args.compiler_admission:
-                reference_failed = (
-                    error is not None and error.get("stage") == "reference_extraction"
-                )
+                reference_failed = reference_unavailable(error)
                 if reference_failed:
                     record["reference_failure"] = error
                 combined = combined_outcome(
