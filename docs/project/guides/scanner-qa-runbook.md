@@ -225,6 +225,11 @@ Keep the wheel and both cohorts’ raw graph, metadata graph and ordinary report
 The driver checks the installed package against the wheel’s files and verifies that
 report sizes, graph keys and declaration byte ranges refer to the same originals.
 
+The hosted workflow stores the wheel, installed API and CLI receipts, and their raw
+graph and report files in `native-frontend-installed-graph`. Use it with the
+original-file qualification and Rust writer receipts in `native-frontend-corpora`. Check
+the archived file digests before using the results as replay evidence.
+
 Use `fdu.prepare_graph(...)` to keep an immutable inventory.
 Read that capture’s ordinary file report with `report()` and write metadata or Python
 declarations to a new path with `write_metadata` or `write_python`. The latter requires
