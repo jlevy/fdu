@@ -20,6 +20,11 @@ use crate::{
     BenchmarkInput, EntityProjection, benchmark_checksum, benchmark_inputs, benchmark_source_error,
 };
 
+const PROJECTION: &str = "js-ts-authored-entities-v1";
+const QUALIFICATION: &str = "not verified by this instrument; requires an independent exact full-original entity receipt for this executable";
+const OPTIONS: &str = "fresh default arena per file, comments and parentheses retained, no tokens; decoded owned names, lexical owners and ordered original identifier spans";
+const TIMING: &str = "summed per-file wall endpoints; parse includes arena creation; parse-and-entities includes admission, projection and sorting before AST destruction; final endpoint includes the clock reads and AST/arena destruction but excludes owned-row destruction; exact row comparisons and serialization are outside all endpoints";
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Timings {
@@ -109,6 +114,25 @@ struct FileReceipt<'input> {
     entity_checksum: String,
 }
 
+fn file_receipt<'input>(
+    input: &'input BenchmarkInput,
+    dialect: Dialect,
+    entities: &EntityProjection,
+) -> io::Result<FileReceipt<'input>> {
+    let encoded = serde_json::to_vec(entities).map_err(io::Error::other)?;
+    Ok(FileReceipt {
+        source: super::FileReceipt {
+            path: &input.path,
+            bytes: input.source.len(),
+            source_checksum: benchmark_checksum(input.source.as_bytes()),
+            language: dialect.name,
+            source_type: dialect.swc.source_type.as_str(),
+        },
+        entity_count: entities.entities.len(),
+        entity_checksum: benchmark_checksum(&encoded),
+    })
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report<'input> {
@@ -161,18 +185,7 @@ fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<Repo
         let oxc = projected_file(&input.path, Backend::Oxc, oxc)?;
         let swc = projected_file(&input.path, Backend::SwcNext, swc)?;
         check_rows(&input.path, &oxc.entities, &swc.entities, "entity preflight")?;
-        let encoded = serde_json::to_vec(&oxc.entities).map_err(io::Error::other)?;
-        files.push(FileReceipt {
-            source: super::FileReceipt {
-                path: &input.path,
-                bytes: input.source.len(),
-                source_checksum: benchmark_checksum(input.source.as_bytes()),
-                language: dialect.name,
-                source_type: dialect.swc.source_type.as_str(),
-            },
-            entity_count: oxc.entities.entities.len(),
-            entity_checksum: benchmark_checksum(&encoded),
-        });
+        files.push(file_receipt(input, dialect, &oxc.entities)?);
         dialects.push(dialect);
         expected.push(oxc.entities);
     }
@@ -182,13 +195,13 @@ fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<Repo
     Ok(Report {
         schema: 1,
         scope: "native-parse-and-authored-entities-instrument",
-        projection: "js-ts-authored-entities-v1",
+        projection: PROJECTION,
         claim_grade: false,
-        qualification: "not verified by this instrument; requires an independent exact full-original entity receipt for this executable",
+        qualification: QUALIFICATION,
         oxc: "0.159.0",
         swc_next: "0.7.0",
-        options: "fresh default arena per file, comments and parentheses retained, no tokens; decoded owned names, lexical owners and ordered original identifier spans",
-        timing: "summed per-file wall endpoints; parse includes arena creation; parse-and-entities includes admission, projection and sorting before AST destruction; final endpoint includes the clock reads and AST/arena destruction but excludes owned-row destruction; exact row comparisons and serialization are outside all endpoints",
+        options: OPTIONS,
+        timing: TIMING,
         resources: "per-arm CPU and RSS are not measured; a collector's paired-process RSS includes both backends, preloaded sources and retained expected rows",
         checksum: "fnv1a64",
         warmup_pairs: 1,
@@ -200,6 +213,114 @@ fn benchmark(inputs: &[BenchmarkInput], rounds: NonZeroUsize) -> io::Result<Repo
 pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let (rounds, inputs) = benchmark_inputs(arguments, "--benchmark-entity-pair")?;
     let report = benchmark(&inputs, rounds)?;
+    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{json}")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SingleReport<'input> {
+    schema: u32,
+    scope: &'static str,
+    projection: &'static str,
+    backend: Backend,
+    backend_version: &'static str,
+    claim_grade: bool,
+    qualification: &'static str,
+    options: &'static str,
+    timing: &'static str,
+    resources: &'static str,
+    checksum: &'static str,
+    preflight_passes: usize,
+    warmup_passes: usize,
+    files: Vec<FileReceipt<'input>>,
+    samples: Vec<Timings>,
+}
+
+fn single_samples<T>(
+    backend: Backend,
+    rounds: NonZeroUsize,
+    mut sample: impl FnMut(Backend) -> io::Result<T>,
+) -> io::Result<Vec<T>> {
+    sample(backend)?;
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(rounds.get()).map_err(io::Error::other)?;
+    for _ in 0..rounds.get() {
+        samples.push(sample(backend)?);
+    }
+    Ok(samples)
+}
+
+fn single_benchmark(
+    inputs: &[BenchmarkInput],
+    rounds: NonZeroUsize,
+    backend: Backend,
+) -> io::Result<SingleReport<'_>> {
+    let mut dialects = Vec::with_capacity(inputs.len());
+    let mut files = Vec::with_capacity(inputs.len());
+    let mut expected = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let dialect = input_dialect(input)?;
+        let measured = measure_file(&input.source, dialect, backend, Work::AuthoredEntities);
+        if !measured.outcome.accepted {
+            return Err(benchmark_source_error(
+                &input.path,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "single-backend preflight refused: {backend:?}, diagnostics={}",
+                        measured.outcome.diagnostic_count
+                    ),
+                ),
+            ));
+        }
+        let projected = projected_file(&input.path, backend, measured)?;
+        files.push(file_receipt(input, dialect, &projected.entities)?);
+        dialects.push(dialect);
+        expected.push(projected.entities);
+    }
+
+    // This process never calls the paired preflight or scheduler. Expected rows,
+    // warmup and measured passes all use exactly the selected frontend.
+    let samples =
+        single_samples(backend, rounds, |backend| sample(inputs, &dialects, &expected, backend))?;
+    Ok(SingleReport {
+        schema: 1,
+        scope: "native-single-backend-authored-entities-instrument",
+        projection: PROJECTION,
+        backend,
+        backend_version: match backend {
+            Backend::Oxc => "0.159.0",
+            Backend::SwcNext => "0.7.0",
+        },
+        claim_grade: false,
+        qualification: QUALIFICATION,
+        options: OPTIONS,
+        timing: TIMING,
+        resources: "CPU and peak RSS are not measured here; a collector's whole-child values include startup, source reads, selected-backend preflight, warmup and samples, exact row verification, serialization and exit; peak RSS includes preloaded sources and retained expected rows; these are not per-parse CPU or RSS",
+        checksum: "fnv1a64",
+        preflight_passes: 1,
+        warmup_passes: 1,
+        files,
+        samples,
+    })
+}
+
+fn backend_argument(argument: Option<OsString>) -> io::Result<Backend> {
+    match argument {
+        Some(value) if value == "oxc" => Ok(Backend::Oxc),
+        Some(value) if value == "swc-next" => Ok(Backend::SwcNext),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE...",
+        )),
+    }
+}
+
+pub(crate) fn run_arm(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let backend = backend_argument(arguments.next())?;
+    let (rounds, inputs) = benchmark_inputs(arguments, "--benchmark-entity-arm oxc|swc-next")?;
+    let report = single_benchmark(&inputs, rounds, backend)?;
     let json = serde_json::to_string(&report).map_err(io::Error::other)?;
     writeln!(io::stdout().lock(), "{json}")
 }
@@ -290,6 +411,90 @@ mod tests {
             let outcome =
                 |accepted| ParseOutcome { accepted, diagnostic_count: usize::from(!accepted) };
             assert!(check_admission(path, &outcome(oxc), &outcome(swc)).is_err());
+        }
+    }
+
+    #[test]
+    fn single_frontend_scheduler_never_calls_the_other_backend() {
+        for backend in [Backend::Oxc, Backend::SwcNext] {
+            let mut calls = Vec::new();
+            let samples = single_samples(backend, NonZeroUsize::new(3).unwrap(), |called| {
+                calls.push(called);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(calls, vec![backend; 4]);
+            assert_eq!(samples.len(), 3);
+        }
+    }
+
+    #[test]
+    fn single_frontend_reports_preserve_all_source_and_ordered_entity_receipts() {
+        let inputs = [
+            BenchmarkInput {
+                path: "entities.ts".into(),
+                source: include_str!("../../../../fixtures/javascript-entities.ts").into(),
+            },
+            BenchmarkInput { path: "empty.jsx".into(), source: "// no named declarations".into() },
+        ];
+        for backend in [Backend::Oxc, Backend::SwcNext] {
+            let report = single_benchmark(&inputs, NonZeroUsize::new(2).unwrap(), backend).unwrap();
+            assert_eq!(report.backend, backend);
+            assert!(!report.claim_grade);
+            assert_eq!(report.preflight_passes, 1);
+            assert_eq!(report.warmup_passes, 1);
+            assert_eq!(report.samples.len(), 2);
+            assert_eq!(report.files.len(), inputs.len());
+            for (file, input) in report.files.iter().zip(&inputs) {
+                let expected = project_entities(&input.source, &input.path).unwrap();
+                assert_eq!(file.source.path, input.path);
+                assert_eq!(file.source.bytes, input.source.len());
+                assert_eq!(
+                    file.source.source_checksum,
+                    benchmark_checksum(input.source.as_bytes())
+                );
+                assert_eq!(file.entity_count, expected.entities.len());
+                assert_eq!(
+                    file.entity_checksum,
+                    benchmark_checksum(&serde_json::to_vec(&expected).unwrap())
+                );
+            }
+            assert_eq!(report.files[1].entity_count, 0);
+            let encoded = serde_json::to_value(&report).unwrap();
+            assert_eq!(encoded["scope"], "native-single-backend-authored-entities-instrument");
+            assert_eq!(
+                encoded["backend"],
+                match backend {
+                    Backend::Oxc => "oxc",
+                    Backend::SwcNext => "swcNext",
+                }
+            );
+            assert!(encoded.get("pairs").is_none());
+        }
+    }
+
+    #[test]
+    fn single_frontend_refusal_cannot_return_a_partial_report() {
+        let inputs = [
+            BenchmarkInput { path: "valid.ts".into(), source: "function before() {}".into() },
+            BenchmarkInput {
+                path: "broken.ts".into(),
+                source: "function validPrefix() {} function broken(".into(),
+            },
+        ];
+        for backend in [Backend::Oxc, Backend::SwcNext] {
+            let error = single_benchmark(&inputs, NonZeroUsize::MIN, backend).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().starts_with("broken.ts: single-backend preflight refused"));
+        }
+    }
+
+    #[test]
+    fn single_frontend_command_requires_an_explicit_supported_backend() {
+        assert_eq!(backend_argument(Some("oxc".into())).unwrap(), Backend::Oxc);
+        assert_eq!(backend_argument(Some("swc-next".into())).unwrap(), Backend::SwcNext);
+        for argument in [None, Some("both".into()), Some("swcNext".into())] {
+            assert!(backend_argument(argument).is_err());
         }
     }
 }

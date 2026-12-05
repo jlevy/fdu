@@ -953,6 +953,10 @@ fn run() -> io::Result<()> {
     if first.as_ref().is_some_and(|argument| argument == "--benchmark-entity-pair") {
         return parser_pair::projected::run(arguments);
     }
+    #[cfg(feature = "swc-next-benchmark")]
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark-entity-arm") {
+        return parser_pair::projected::run_arm(arguments);
+    }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),
         #[cfg(feature = "swc-next-benchmark")]
@@ -987,7 +991,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
             ));
         }
     };
