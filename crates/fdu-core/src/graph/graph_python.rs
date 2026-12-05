@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    CaptureToken, PythonAdmissionLimits, PythonDeclaration, PythonProducer, PythonRefusal,
+    CaptureToken, GraphInventory, InventoryEntry, PythonAdmissionLimits, PythonDeclaration,
+    PythonProducer, PythonRefusal,
 };
 use crate::content::content_python_declarations::{
     PythonObservation, PythonPreparation, PythonUsage,
@@ -191,6 +192,23 @@ impl PreparedCapture {
         mut visitor: impl FnMut(PythonFileOutcome) -> Result<(), E>,
     ) -> Result<PythonPreparationReport, E> {
         let identity = provider.identity();
+        self.prepare_python_graph_for(
+            &self.graph_inventory(),
+            provider,
+            identity,
+            limits,
+            |_, outcome| visitor(outcome),
+        )
+    }
+
+    pub(super) fn prepare_python_graph_for<E>(
+        &self,
+        inventory: &GraphInventory<'_>,
+        provider: &mut dyn PythonSourceProvider,
+        identity: PythonProducer,
+        limits: PythonAdmissionLimits,
+        mut visitor: impl FnMut(&InventoryEntry<'_>, PythonFileOutcome) -> Result<(), E>,
+    ) -> Result<PythonPreparationReport, E> {
         let prepared = PythonPreparation::new(identity, limits);
         let mut usage = PythonUsage::default();
         let mut report = PythonPreparationReport {
@@ -205,7 +223,7 @@ impl PreparedCapture {
             admitted_bytes: 0,
             declarations: 0,
         };
-        self.graph_inventory().visit(|entry| {
+        inventory.visit(|entry| {
             if entry.kind != EntryKind::File {
                 return Ok(());
             }
@@ -296,7 +314,7 @@ impl PreparedCapture {
                 }
             };
             report.files += 1;
-            visitor(PythonFileOutcome {
+            let outcome = PythonFileOutcome {
                 producer: identity,
                 snapshot: *self.snapshot(),
                 root_key: entry.root.key.clone(),
@@ -306,7 +324,8 @@ impl PreparedCapture {
                 revision: candidate.revision,
                 fingerprint: candidate.attrs.fingerprint(),
                 status,
-            })
+            };
+            visitor(&entry, outcome)
         })?;
         report.admitted_bytes = usage.bytes;
         report.declarations = usage.declarations;
