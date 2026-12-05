@@ -2208,6 +2208,36 @@ If using CI evidence, open the **Lean native syntax** run for the exact tested c
 and download the `lean-header-corpus` artifact.
 A different commit can reproduce an older baseline but cannot verify the landed change.
 
+### Lean Declaration Bodies
+
+The declaration corpus uses four original Init/Data modules with 48 direct definitions
+and 42 direct theorems.
+Lean syntax and the bundled `.ilean` metadata independently supply the authored name
+ranges. The bounded FDU observer receives the same original bytes.
+Its test replays two input schedules and compares ordinary code metrics with and without
+the observer.
+
+Use the test binary from the tested revision and the source directory reported by
+`lean --print-prefix`. The native body report comes from the Lean workflow artifact or a
+local
+`test_lean_native_oracle.py --lean "$LEAN_BIN" --body-corpus-report "$native_report"`
+run. The [Lean workflow](../../../.github/workflows/lean-native.yml) shows how to make
+the FDU test binary available to this comparison.
+
+```shell
+python3 -I -B explorations/code-structure/compare_lean_body_observer.py \
+  --source-root "$("$LEAN_BIN" --print-prefix)/src/lean" \
+  --native-report "$native_report" --fdu-test "$scanner" \
+  --fdu-commit "$scanner_commit" --output-dir "$evidence/lean-body"
+```
+
+Keep `lean-body-observer.json` with the raw replay log and the native body receipt.
+Missing declarations and the first scanner stop are retained even when the legacy
+observer emits no rows.
+The initial replay stops at `module` in all four files and matches zero of 90 names.
+Add `--require-exact` when evaluating a candidate for qualification.
+Its failure retains the same report.
+
 ## 4. Decide What the Results Establish
 
 Check the [acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md) for

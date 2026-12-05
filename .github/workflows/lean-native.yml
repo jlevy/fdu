@@ -8,6 +8,7 @@ on:
       - scripts/check-supply-chain*
       - explorations/code-structure/lean-native-oracle.lean
       - explorations/code-structure/test_lean_native_oracle.py
+      - explorations/code-structure/compare_lean_body_observer.py
       - explorations/code-structure/benchmark_lean_headers.py
       - explorations/code-structure/fixtures/lean-native/**
       - explorations/code-structure/fixtures/expectations/Lean.lean
@@ -82,6 +83,11 @@ jobs:
                 .target.name == "fdu_core" and .profile.test and .executable != null) |
                 .executable] | if length == 1 then .[0] else error("expected one fdu-core test") end'
           )"
+          python3 -I -B explorations/code-structure/compare_lean_body_observer.py \
+            --source-root "$lean_tmp/lean-4.36.0-linux/src/lean" \
+            --native-report "$RUNNER_TEMP/fdu-lean-corpus/lean-body-corpus-report.json" \
+            --fdu-test "$scanner" --fdu-commit "$(git rev-parse HEAD)" \
+            --output-dir "$RUNNER_TEMP/fdu-lean-corpus"
           python3 -B explorations/code-structure/benchmark_lean_headers.py \
             --lean "$lean_tmp/lean-4.36.0-linux/bin/lean" \
             --fdu-test "$scanner" --fdu-commit "$(git rev-parse HEAD)" \
@@ -102,5 +108,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lean-body-corpus
-          path: ${{ runner.temp }}/fdu-lean-corpus/lean-body-corpus-report.json
+          path: |
+            ${{ runner.temp }}/fdu-lean-corpus/lean-body-corpus-report.json
+            ${{ runner.temp }}/fdu-lean-corpus/lean-body-observer.json
+            ${{ runner.temp }}/fdu-lean-corpus/lean-body-observer.log
           if-no-files-found: ignore
