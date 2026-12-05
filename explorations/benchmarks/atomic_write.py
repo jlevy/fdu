@@ -129,6 +129,33 @@ def open_atomic(
         raise
 
 
+@contextlib.contextmanager
+def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
+    """Publish a new private file in an open directory, using an exclusive hard link."""
+    if name in ("", ".", "..") or name != os.path.basename(name):
+        raise ValueError("private publication needs a single leaf name")
+    try:
+        os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name)
+    descriptor, temporary = _create_temporary(name, directory_fd=directory_fd, permissions=0o600)
+    try:
+        try:
+            handle = os.fdopen(descriptor, "wb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with handle:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    finally:
+        _discard(temporary, directory_fd=directory_fd)
+
+
 def _publish_exclusive(temporary: str, target: str) -> None:
     """Give ``temporary``'s file the name ``target``, failing if that name exists.
 
@@ -153,15 +180,18 @@ def _publish_exclusive(temporary: str, target: str) -> None:
         raise
 
 
-def _create_temporary(target: str) -> tuple[int, str]:
+def _create_temporary(
+    target: str, *, directory_fd: int | None = None, permissions: int = 0o666
+) -> tuple[int, str]:
     """Create a new temporary beside ``target``, as ``open`` would create the target."""
     directory, name = os.path.split(target)
+    options = {} if directory_fd is None else {"dir_fd": directory_fd}
     for _ in range(_CREATE_ATTEMPTS):
         temporary = os.path.join(directory, f".{name}.tmp.{os.getpid()}.{secrets.token_hex(8)}")
         try:
             # 0o666 under the umask is what ``open`` gives a new file.
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-            return os.open(temporary, flags, 0o666), temporary
+            return os.open(temporary, flags, permissions, **options), temporary
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "could not reserve a unique temporary", target)
@@ -178,6 +208,7 @@ def _keep_permissions(descriptor: int, target: str) -> None:
     os.fchmod(descriptor, stat.S_IMODE(existing.st_mode))
 
 
-def _discard(temporary: str) -> None:
+def _discard(temporary: str, *, directory_fd: int | None = None) -> None:
+    options = {} if directory_fd is None else {"dir_fd": directory_fd}
     with contextlib.suppress(FileNotFoundError):
-        os.unlink(temporary)
+        os.unlink(temporary, **options)

@@ -1996,6 +1996,14 @@ A separate end-to-end run includes file reads, linking, and output.
 Keep process startup and cache setup explicit in that run.
 A parser-only baseline cannot decide the performance of the whole command.
 
+For paired process comparisons, retain original stdout and stderr bytes and native wait
+counters outside the measured tree.
+Bind the private observations to the comparison and its setup, warmup and timed schedule
+so a later replay can verify output identity and derived statistics.
+[The benchmark guide](../../guides/scanner-performance-benchmarks.md#preserve-original-tool-output-for-replay)
+describes capture. Independent workload validation and host qualification decide whether
+the replay supports a performance claim.
+
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
 Start with a rough comparable run, then profile any material gap.
