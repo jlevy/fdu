@@ -21,6 +21,7 @@ from compare_explicit_python_graph_corpus import (
     file_hash,
     limits_for,
     relative_path,
+    retained_declaration_charge,
     stage_originals,
 )
 from compare_explicit_python_graph_wire_corpus import CAP, qualify_document_facts
@@ -72,7 +73,28 @@ def path_inventory(document):
     }
 
 
-def check_unit(document, facts, limits):
+def declaration_row_bytes(receipt):
+    outputs = receipt["encodings"]
+    require(
+        exact(receipt["schema"], 1) and receipt["mode"] == "metadata" and len(outputs) == 2,
+        "expected both Rust metadata-capture writer receipts",
+    )
+    stride = outputs[0]["row_bytes"]
+    require(
+        type(stride) is int
+        and stride > 0
+        and all(
+            output["producer"] == PRODUCER
+            and exact(output["version"], 1)
+            and exact(output["row_bytes"], stride)
+            for output in outputs
+        ),
+        "Rust writer receipts disagree on the selected declaration representation",
+    )
+    return stride
+
+
+def check_unit(document, facts, sources, limits, row_bytes):
     producers = document["inventory"]["producers"]
     identity = {"id": PRODUCER, "version": 1, "options_fingerprint": 0}
     require(
@@ -81,10 +103,10 @@ def check_unit(document, facts, limits):
     )
     units = document["summary"]["coverage"]["units"]
     require(len(units) == 1, "graph did not emit one Python coverage summary")
-    admitted = units[0]["admitted_bytes"]
+    admitted = retained_declaration_charge(sources, facts["declarations"], row_bytes)
     require(
-        type(admitted) is int and facts["bytes_read"] <= admitted <= limits["retained_bytes"],
-        "graph reported impossible admitted bytes",
+        admitted is not None and admitted <= limits["retained_bytes"],
+        "independent declaration charge exceeds the requested limit",
     )
     expected_unit = {
         **{
@@ -97,10 +119,13 @@ def check_unit(document, facts, limits):
         "complete": facts["refused"] == 0,
         "admitted_bytes": admitted,
     }
-    require(exact(units[0], expected_unit), "graph totals differ from admitted originals")
+    require(
+        exact(units[0], expected_unit),
+        "graph totals or admitted byte charge differ from the independent calculation",
+    )
 
 
-def graph_mode(directory, base, source, metadata, originals, expected, limits, probe):
+def graph_mode(directory, base, source, metadata, originals, expected, limits, probe, row_bytes):
     directory.mkdir()
     complete = all(len(data) <= limits["source_bytes"] for data in originals.values())
     args = [
@@ -137,8 +162,8 @@ def graph_mode(directory, base, source, metadata, originals, expected, limits, p
             exact(path_inventory(observed), whole_inventory),
             f"{encoding}: Python and metadata paths or retained file attributes differ",
         )
-        _, facts = qualify_document_facts(observed, originals, expected, limits)
-        check_unit(observed, facts, limits)
+        sources, facts = qualify_document_facts(observed, originals, expected, limits)
+        check_unit(observed, facts, sources, limits, row_bytes)
         mismatches.extend({"encoding": encoding, **row} for row in facts["mismatches"])
     return {
         **facts,
@@ -181,6 +206,7 @@ def main():
     parser.add_argument("--cohort", choices=COHORTS, required=True)
     for name in ("repo", "qualification", "probe", "executable", "scratch", "output", "raw-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--rust-writer-receipt", type=Path, required=True)
     args = parser.parse_args()
     for executable in (args.executable, args.probe):
         if (
@@ -195,6 +221,9 @@ def main():
     item = COHORTS[args.cohort]
     qualification = strict_json(args.qualification.read_bytes())
     check_receipt(qualification, item)
+    writer_raw = args.rust_writer_receipt.read_bytes()
+    row_bytes = declaration_row_bytes(strict_json(writer_raw))
+    writer_sha256 = hashlib.sha256(writer_raw).hexdigest()
     probe_sha256 = file_hash(args.probe)
     executable_sha256 = file_hash(args.executable)
     require(qualification["candidate_executable_sha256"] == probe_sha256, "probe digest differs")
@@ -212,6 +241,8 @@ def main():
         "fdu_executable_sha256": executable_sha256,
         "worker_sha256": probe_sha256,
         "qualification_sha256": file_hash(args.qualification),
+        "rust_writer_sha256": writer_sha256,
+        "declaration_row_bytes": row_bytes,
         "cohort": args.cohort,
         "source_commit": item["commit"],
         "source_manifest_sha256": item["inventory"],
@@ -246,7 +277,15 @@ def main():
             directory = args.raw_dir / mode
             try:
                 observed = graph_mode(
-                    directory, base, source, metadata, originals, expected, limits, args.probe
+                    directory,
+                    base,
+                    source,
+                    metadata,
+                    originals,
+                    expected,
+                    limits,
+                    args.probe,
+                    row_bytes,
                 )
             except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
                 observed = {
@@ -264,6 +303,7 @@ def main():
         file_hash(args.executable) == executable_sha256 and file_hash(args.probe) == probe_sha256,
         "an executable changed during qualification",
     )
+    require(file_hash(args.rust_writer_receipt) == writer_sha256, "Rust writer receipt changed")
     require(git("rev-parse", "HEAD") == result["candidate_commit"], "source commit changed")
     result["source_clean"] &= not git("status", "--porcelain", "--untracked-files=normal")
     result["exact"] = result["source_clean"] and all(

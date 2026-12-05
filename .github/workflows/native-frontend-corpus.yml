@@ -869,6 +869,7 @@ jobs:
             fi
           done
       - name: Replay Python projects through the explicit production provider
+        id: explicit-python-graph
         if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -951,7 +952,7 @@ jobs:
           done
           exit "$status"
       - name: Replay native and installed command-line graph extraction on original projects
-        if: ${{ !cancelled() && steps.installed-python-graph.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.explicit-python-graph.outcome == 'success' && steps.installed-python-graph.outcome == 'success' }}
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
@@ -973,6 +974,7 @@ jobs:
               "$environment/bin/python" -I -B explorations/code-structure/compare_cli_graph_corpus.py \
                 --cohort "$cohort" --repo "$repo" \
                 --qualification "$work/results/python-$cohort-declarations.json" \
+                --rust-writer-receipt "$work/results/explicit-python-wire-$cohort/metadata/writer.json" \
                 --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --executable "$executable" \
                 --scratch "$work" --output "$work/results/$label.json" \
                 --raw-dir "$work/results/$label" || status=$?
