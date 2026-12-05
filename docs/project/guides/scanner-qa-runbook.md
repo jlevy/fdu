@@ -674,6 +674,54 @@ Leave the option out to reproduce the historical 128-record run.
 The low-cap library fixture checks explicit incomplete behavior separately.
 Incomplete coverage still needs the strict test in step 4.
 
+### Python Written Type Aliases
+
+Use CPython 3.12.13 and the built Ruff 0.0.23 Python probe.
+The independent oracle parses and compiles original bytes, then uses `tokenize` to
+recover the full written RHS, including outer grouping.
+It does not execute a project or infer type aliases from assignments.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_written_type_aliases.py "$python_probe"
+python3.12 -I -B explorations/code-structure/compare_python_native_candidate.py \
+  --candidate "$python_probe" --projection type-aliases --repo "$fdu_repo" \
+  --commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
+  --source-manifest-sha256 4a5006cc3e6ed59936f04be194ef584a4b0d4b7b7af505fac823d2ffae60dbfd \
+  --output "$evidence/python-fdu-type-aliases.json" \
+  crates/fdu-py/python/fdu explorations tests scripts
+```
+
+The native workflow compares both complete registered populations.
+
+| Corpus | Original files | Alias-positive files | Aliases | Zero-alias files |
+| --- | ---: | ---: | ---: | ---: |
+| FDU | 181 | 2 | 8 | 179 |
+| Metabrowser | 269 | 71 | 182 | 198 |
+| CPython positive witnesses | 4 | 4 | 37 | 0 |
+
+The CPython witnesses use commit `3bb231a6a5dc02b95658877318bf61501a7209e9` and manifest
+`2439d219a1874bc1e6b0b583063f11a0de329d53e4b45805bee4bed930165287`:
+`Lib/test/test_type_aliases.py`, `Lib/test/test_type_params.py`,
+`Lib/test/typinganndata/mod_generics_cache.py`, and `Lib/typing.py`. These are actual
+AST statements, including 27 nested class/function owners.
+Syntax inside string fixtures contributes no alias record.
+Async ownership has separate labelled controls.
+
+Keep the broader CPython population intact when auditing admission.
+At this pin all 1,807 Lib originals have Git-blob manifest
+`f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9` under the
+comparator’s inventory convention.
+Its alias replay has 1,787 exact files and all 37 exact aliases, 12 matching source
+refusals, and eight retained compiler/parser disagreements in the `badsyntax_future`
+fixtures. It exits nonzero and does not qualify the full language profile.
+The controls also retain unrelated module-return and implicit async-comprehension
+admission evidence. A new disagreement must remain visible alongside its original source
+identity.
+
+Classic assignments, `TypeAlias` annotations and annotation reference targets are
+separate projections.
+This proof does not change public producer registration or the declaration worker.
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The

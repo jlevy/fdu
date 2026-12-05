@@ -221,6 +221,37 @@ The ordinary declaration and function-signature projections keep their existing 
 This separate projection does not change the production reader or framed worker
 protocol.
 
+### Python Written Type Aliases
+
+The opt-in `--type-aliases` probe projects authored Python 3.12 `type` statements.
+Each ordered record is
+`[kind, written_name, parent, statement_span, name_span, written_rhs_span]`, with
+`kind: type_alias` and half-open original UTF-8 byte spans.
+Names keep their source spelling even when CPython normalizes the identifier.
+The parent is the defining keyword of the nearest authored class or function, including
+`async`; a module-owned alias has a `null` parent.
+Compound suites preserve that owner.
+
+The written RHS starts at the first syntax token after `=` and ends with the statement.
+It preserves outer grouping, internal whitespace and comments, and excludes a trailing
+semicolon or comment.
+CPython’s independent tokenizer establishes this interval because its expression AST can
+omit outer parentheses.
+The existing type-parameter projection identifies alias parameters with the same
+statement-start owner anchor.
+
+The registered FDU and Metabrowser populations match all 190 aliases across 450 original
+files, including all 377 zero-alias files.
+Four pinned CPython originals add 37 aliases, including 27 with class or function
+owners. The full 1,807-file CPython Lib replay retains eight compiler/parser
+disagreements and remains unqualified as a whole-language profile.
+The controls separately exercise annotation-scope restrictions and accepted nested
+lambda and generator scopes.
+Classic assignment aliases, resolved annotation references and public graph admission
+require separate qualification.
+The declaration, association and framed worker projections retain their existing forms.
+[Written alias replay](scanner-qa-runbook.md#python-written-type-aliases)
+
 ### Python Bindings and Private Retention
 
 Base lookup and target identity have separate proofs.
