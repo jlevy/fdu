@@ -87,12 +87,28 @@ test("discovery preserves discrepancies and rejects damaged inputs or operationa
   };
   assert.equal(report.summary.disagreement, 1);
   verifyExpandedReceipt(report, "neighbors", executableSha256);
+  const alteredRecord = structuredClone(report);
+  const entity = alteredRecord.files.find((file) => file.status === "exact").candidate.entities[0];
+  entity.name += "Changed";
+  assert.throws(() => verifyExpandedReceipt(alteredRecord, "neighbors", executableSha256),
+    /status differs from original outcomes/u);
+  const hiddenError = structuredClone(report);
+  const changedFile = hiddenError.files.find((file) => file.status === "exact");
+  changedFile.candidate = { status: "native_error", diagnostics: "", reason: "timeout", entities: [] };
+  hiddenError.candidateSummary = summarizeProjection(hiddenError.files, "candidate");
+  assert.throws(() => verifyExpandedReceipt(hiddenError, "neighbors", executableSha256),
+    /status differs from original outcomes/u);
+  const partialRefusal = structuredClone(report);
+  const declared = partialRefusal.files.find((file) => file.status === "exact").candidate.entities;
+  partialRefusal.files.find((file) => file.status === "agreed_refusal").candidate.entities = declared;
+  assert.throws(() => verifyExpandedReceipt(partialRefusal, "neighbors", executableSha256),
+    /invalid candidate outcome/u);
   const altered = structuredClone(report);
   altered.files[0].sourceText += " ";
   assert.throws(() => verifyExpandedReceipt(altered, "neighbors", executableSha256));
   assert.throws(() => verifyExpandedReceipt(report, "neighbors", "b".repeat(64)));
   files[0].status = "native_error";
-  files[0].candidate.status = "native_error";
+  files[0].candidate = { status: "native_error", diagnostics: "", reason: "timeout", entities: [] };
   report.summary = summarizeEntityComparison(files);
   report.candidateSummary = summarizeProjection(files, "candidate");
   assert.throws(() => verifyExpandedReceipt(report, "neighbors", executableSha256), /process or output failures/u);
