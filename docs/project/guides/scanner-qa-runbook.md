@@ -177,7 +177,9 @@ Prepare the capture before staging the output, even when it is inside the scanne
 A complete file can still report partial source coverage.
 Use a directory that supports hard links for atomic creation, or supply your own stream
 writer. Check an existing destination and a staged write failure.
-Neither may expose a truncated graph or leave a temporary file.
+Neither may publish a truncated graph.
+In a writable directory, verify that the private staging file is also removed.
+Filesystem failures during cleanup can leave a private sibling for later removal.
 
 ### Installed Wheel Graph Export
 
