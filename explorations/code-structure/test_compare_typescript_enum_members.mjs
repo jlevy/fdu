@@ -97,6 +97,24 @@ test("ambient resource declarations refuse before publishing enum members", () =
   assert.equal(check("declare namespace N { const using: Missing; } using resource = missing; enum E { A }").length, 1);
 });
 
+test("ambient initializers and implementations refuse before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare namespace N { var [value] = source; }"],
+    ["named.d.ts", "const value: T = source;"],
+    ["ordinary.ts", 'declare module "quoted" { export default function f() {} }'],
+    ["named.d.mts", "class C { method() {} }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } declare module "quoted" { export default function f(): T; const [value] = source; }').length, 1);
+  assert.equal(check("enum E { A } const value: T = source; export default function f() {}", ".d.ts").length, 1);
+});
+
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],

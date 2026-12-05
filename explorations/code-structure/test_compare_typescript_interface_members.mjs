@@ -375,6 +375,64 @@ test("const admission uses the native ambient filename and explicit declarations
   ]) assert.equal(check(`${member} ${declaration}`, ".d.ts").length, 1);
 });
 
+test("ambient variable initializers require an unannotated const binding", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare namespace Outer.Inner { var [value] = source; }"],
+    ["ordinary.ts", 'declare module "quoted" { let {value} = source; }'],
+    ["ordinary.ts", 'declare module "quoted" { for (var value = source;;) {} }'],
+    ["ordinary.ts", "export {}; declare global { const [value]: T = source; }"],
+    ["ordinary.ts", "export declare const first = 1, second: T = source;"],
+    ["named.d.ts", "var value = 1;"],
+    ["named.d.mts", "export let value = 1;"],
+    ["named.d.cts", "const {value}: T = source;"],
+    ["theme.d.css.ts", "const value: T = source;"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename);
+
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare namespace Outer.Inner { const [value] = source; }"],
+    ["ordinary.ts", 'declare module "quoted" { const {value} = makeValue(); }'],
+    ["ordinary.ts", 'declare module "quoted" { for (const [value] of source) {} }'],
+    ["ordinary.ts", "export {}; declare global { const value: T; var [binding]: T; }"],
+    ["named.d.ts", "const first = 1, second = makeValue(); let {value}: T;"],
+    ["named.d.mts", "const {value}: T; var other: T;"],
+    [".d.ts", "var [value]: T = source;"],
+    [".d.mts", "let {value}: T = source;"],
+    [".d.cts", "const value: T = source;"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
+test("ambient declarations refuse implementations but admit overload signatures", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare function f() {}"],
+    ["ordinary.ts", "declare namespace Outer.Inner { export function f() {} }"],
+    ["ordinary.ts", 'declare module "quoted" { export default function f() {} }'],
+    ["ordinary.ts", 'declare module "quoted" { export default async function() {} }'],
+    ["ordinary.ts", 'declare module "quoted" { export default function* f() {} }'],
+    ["ordinary.ts", "export {}; declare global { function f() {} }"],
+    ["named.d.mts", "export default function() {}"],
+    ["ordinary.ts", 'declare module "quoted" { export default class C { method() {} } }'],
+    ["named.d.ts", "class C { constructor() {} }"],
+    ["named.d.cts", "class C { get value() { return 1; } }"],
+    ["theme.d.css.ts", "class C { set value(x: T) {} }"],
+    ["ordinary.ts", "declare const C = class { method() {} };"],
+    ["ordinary.ts", "@dec export declare class C { method() {} }"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename);
+
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare function f(): T;"],
+    ["ordinary.ts", 'declare module "quoted" { export default function f(): T; }'],
+    ["ordinary.ts", 'declare module "quoted" { export default function(): T; }'],
+    ["named.d.ts", "function f(x: A): B; function f(x: B): A;"],
+    ["named.d.cts", "class C { constructor(); method(): T; get x(): T; set x(v: T); static {} }"],
+    ["named.d.ts", "const f = function() {}; const o = { method() {}, get x() { return 1; }, set x(v: T) {} };"],
+    [".d.ts", "export default function() {}"],
+    ["ordinary.ts", "@dec declare class C { method() {} }"],
+    ["ordinary.ts", "export @dec declare class C { method() {} }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

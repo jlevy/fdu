@@ -122,6 +122,8 @@ function nativeDeclarationFile(filename) {
 }
 
 const ambientStatementError = "Statements are not allowed in ambient contexts";
+const ambientInitializerError = "Initializers are not allowed in ambient contexts";
+const ambientImplementationError = "An implementation cannot be declared in ambient contexts";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -155,7 +157,13 @@ function typeScriptModuleStatements(ts, node, ambient) {
 
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
-function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareIndex) {
+function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) {
+  if (ambient && node.body) {
+    const classMethod = parent && ts.isClassLike(parent) &&
+      (ts.isConstructorDeclaration(node) || ts.isMethodDeclaration(node) ||
+        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
+    if (ts.isFunctionDeclaration(node) || classMethod) return ambientImplementationError;
+  }
   if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
       !ts.isExternalModuleReference(node.moduleReference)) return typeOnlyAliasError;
   if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && !ambient) {
@@ -211,10 +219,15 @@ function typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed) 
   if (ts.isForInStatement(node) && using) {
     return "A for-in left side cannot declare a using binding";
   }
+  const constant = list.flags & ts.NodeFlags.Const;
   // The compiler flags bare .d.ts as ambient. Use the native filename and
   // declaration contexts already computed while walking this same source.
-  if (forEach || ambient) return null;
-  const requiresInitializer = using || (list.flags & ts.NodeFlags.Const);
+  if (ambient) {
+    return list.declarations.some((declaration) => declaration.initializer && (!constant || declaration.type))
+      ? ambientInitializerError : null;
+  }
+  if (forEach) return null;
+  const requiresInitializer = using || constant;
   for (const declaration of list.declarations) {
     if (declaration.initializer) continue;
     if (!ts.isIdentifier(declaration.name)) return "A destructuring declaration requires an initializer";
@@ -273,14 +286,25 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     parent.left === node;
   if (node.type === "TSImportEqualsDeclaration" && node.importKind === "type" &&
       node.moduleReference.type !== "TSExternalModuleReference") return typeOnlyAliasError;
-  if (!ambient && node.type === "VariableDeclaration" && !forEachBinding) {
-    for (const { id, init } of node.declarations) {
-      if (init) continue;
-      if (id.type !== "Identifier") return "A destructuring declaration requires an initializer";
-      if (node.kind === "const") return "A const declaration requires an initializer";
+  if (node.type === "VariableDeclaration") {
+    if (ambient) {
+      if (oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
+      if (node.declarations.some(({ id, init }) => init && (node.kind !== "const" || id.typeAnnotation))) {
+        return ambientInitializerError;
+      }
+    } else if (!forEachBinding) {
+      for (const { id, init } of node.declarations) {
+        if (init) continue;
+        if (id.type !== "Identifier") return "A destructuring declaration requires an initializer";
+        if (node.kind === "const") return "A const declaration requires an initializer";
+      }
     }
   }
-  if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
+  if (ambient) {
+    const functionBody = (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body;
+    const classMethodBody = node.type === "MethodDefinition" && node.value.body;
+    if (functionBody || classMethodBody) return ambientImplementationError;
+  }
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
     return "An await using declaration is not allowed in this parser context";
   }
@@ -406,7 +430,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
-      typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareIndex) ??
+      typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
