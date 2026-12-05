@@ -465,3 +465,10 @@ mod tests {
         assert_eq!(worker.starts(), MAX_START_ATTEMPTS);
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a pinned runtime, verified source pack and new receipt output path"]
+fn replay_compiler_verified_originals() {
+    graph_python_worker_compiler::replay_verified_originals();
+}

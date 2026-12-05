@@ -814,6 +814,32 @@ independent byte receipt.
 The pinned-runtime test is opt-in so ordinary Rust tests require no Python runtime.
 Installed graph requests still use their separately selected provider.
 
+To replay verified compiler originals through the Rust supervisor, use an immutable QA
+pack and a fresh receipt path in the task’s scratch directory.
+Build the test executable from the checkout under review.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" FDU_QA_COMPILER_PACK="$pack" \
+  FDU_QA_COMPILER_RECEIPTS="$receipts" \
+  cargo test --locked -p fdu-core --lib --no-default-features \
+  graph::graph_python_worker::replay_compiler_verified_originals \
+  -- --exact --ignored --test-threads=1
+```
+
+The pack starts with a bounded JSON header identified by
+`fdu.python-compiler-supervisor-replay/1`. Each case stores a sequence number, byte
+count, SHA-256 and the expected direct compiler result, followed by its exact source
+bytes. Check the pack against pinned Git blobs and record its digest before replay.
+A mismatch produces a retained failing row.
+A malformed pack withholds the receipt.
+
+The separate Rust replay matches all 2,257 pinned originals in one worker session with
+2,240 admissions and 17 refusals.
+Each reply’s byte count and digest match the original.
+Keep graph encoding eligibility and compiler admission as separate observations.
+Use the hosted smoke test for the real-process, timeout and protocol fault controls, and
+the full replay for original populations.
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
