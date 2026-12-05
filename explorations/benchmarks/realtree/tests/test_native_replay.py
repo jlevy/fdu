@@ -209,6 +209,46 @@ class NativeReplayTests(unittest.TestCase):
         self.assertTrue(result.collector_hook_checked)
         self.assertFalse(result.claim_grade)
 
+    def test_serial_native_wall_endpoints_cannot_exceed_the_child(self):
+        def change(fixture, observed):
+            if len(fixture.calls) == 3:
+                probe = json.loads(observed["stdout"])
+                for sample in probe["samples"]:
+                    sample["parseAndEntitiesAndAstDropNs"] = 101
+                observed["stdout"] = json.dumps(probe).encode()
+
+        document = run(change=change, trials=4)
+        self.assertEqual(check(document).cell_status, "inconclusive")
+        sample = document["samples"][2]
+        self.assertEqual(sample["reasons"], [collector.NATIVE_WALL_BOUND_REASON])
+        self.assertEqual(sample["probe"]["samples"][0]["parseAndEntitiesAndAstDropNs"], 101)
+        self.assertEqual(document["invalid_samples"], 2)
+
+        fabricated = run()
+        for sample in fabricated["samples"][2]["probe"]["samples"]:
+            sample["parseAndEntitiesAndAstDropNs"] = 101
+        with self.assertRaises(replay.ReplayError):
+            check(fabricated)
+
+    def test_impossible_sample_pressure_quarantines_the_whole_ordinal(self):
+        calls = 0
+
+        def snapshot(regime):
+            nonlocal calls
+            calls += 1
+            return {**regime.initial, "cpu_busy_pct": -1 if calls == 5 else 1}
+
+        document = run(snapshot=snapshot, trials=4)
+        self.assertEqual(check(document).cell_status, "inconclusive")
+        self.assertEqual(document["invalid_samples"], 2)
+        self.assertIn("quiet-host cpu_busy_pct was out of range before the sample",
+            document["samples"][2]["reasons"])
+
+        fabricated = run()
+        fabricated["samples"][2]["host_pressure"]["before"]["cpu_busy_pct"] = -1
+        with self.assertRaises(replay.ReplayError):
+            check(fabricated)
+
     def test_cpu_above_wall_preserves_unknown_blocked_time(self):
         def parallel(fixture, observed):
             observed["resources"]["user_cpu_ns"] = 300
