@@ -41,7 +41,7 @@ def entity_facts(rows, file_key):
     ]
 
 
-def cpython_facts(source):
+def cpython_facts(source, filename="source.py"):
     require(
         sys.implementation.name == "cpython"
         and sys.version_info[:3] == (3, 12, 13)
@@ -49,8 +49,11 @@ def cpython_facts(source):
         and sys.flags.optimize == 0,
         "the declaration oracle requires CPython 3.12.13 with assertions enabled",
     )
-    rows, failure, count = native(source, "source.py")
-    require(failure is None and count == 5, f"native fixture changed: {failure or count}")
+    rows, failure, count = native(source, filename)
+    require(
+        failure is None and count == len(rows),
+        f"{filename}: independent declaration replay failed: {failure or count}",
+    )
     kinds = {start: kind for kind, _, _, start, *_ in rows}
     projected = []
     for kind, name, owner, *ranges in rows:
@@ -80,8 +83,7 @@ def compare_capture_scope(python_scope, metadata_scope):
     )
 
 
-def qualify(phase, document_raw, lines, metadata_raw, source, facts):
-    complete = phase == "complete"
+def compare_capture_encodings(document_raw, lines, metadata_raw, complete):
     document = strict_json(document_raw)
     metadata = strict_json(metadata_raw)
     require(verify_document(metadata) is True, "metadata inventory lost completeness")
@@ -119,6 +121,12 @@ def qualify(phase, document_raw, lines, metadata_raw, source, facts):
         == {node["key"]: node for node in metadata["nodes"]},
         "Python and metadata paths or retained file facts differ",
     )
+    return document
+
+
+def qualify(phase, document_raw, lines, metadata_raw, source, facts):
+    complete = phase == "complete"
+    document = compare_capture_encodings(document_raw, lines, metadata_raw, complete)
     files = {node["path"]: node for node in document["nodes"] if node["kind"] == "file"}
     require(set(files) == {"source.py", "notes.txt"}, "unexpected fixture inventory")
     require(files["source.py"]["attrs"]["size"] == len(source), "source byte size differs")
@@ -172,6 +180,7 @@ def main():
     validate_export_shapes(exports)
     source = (args.exports / "source.py").read_bytes()
     facts = cpython_facts(source)
+    require(len(facts) == 5, "native control fixture changed")
     result = {
         "schema": 1,
         "source_sha256": digest(source),

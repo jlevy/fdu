@@ -359,7 +359,7 @@ def validate_controls(lines):
     }
 
 
-def run_request(reader, probe, root, output, pin, mode, limits):
+def run_request(reader, probe, root, output, pin, mode, limits, *, test=TEST):
     env = os.environ | {
         "FDU_VERIFIED_PYTHON_PROBE": str(probe),
         "FDU_EXPLICIT_PYTHON_ROOT": str(root),
@@ -372,7 +372,7 @@ def run_request(reader, probe, root, output, pin, mode, limits):
     }
     try:
         run = subprocess.run(
-            [str(reader), "--ignored", "--exact", TEST, "--nocapture"],
+            [str(reader), "--ignored", "--exact", test, "--nocapture"],
             env=env,
             capture_output=True,
             text=True,
@@ -382,7 +382,7 @@ def run_request(reader, probe, root, output, pin, mode, limits):
         error = (
             None
             if run.returncode == 0
-            and f"test {TEST} ... ok" in run.stdout
+            and f"test {test} ... ok" in run.stdout
             and "1 passed" in run.stdout
             else "reader failed or did not execute the exact test"
         )
