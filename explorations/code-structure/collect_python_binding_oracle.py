@@ -124,7 +124,8 @@ def instruction_position(node):
 
 
 def class_base_loads(source, name):
-    encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+    lines = source.splitlines(keepends=True)
+    encoding, _ = tokenize.detect_encoding(iter(lines).__next__)
     if encoding not in {"utf-8", "utf-8-sig"}:
         raise UnsupportedSourceEncoding(
             f"original UTF-8 lookup positions unavailable for {encoding}"
@@ -134,7 +135,7 @@ def class_base_loads(source, name):
         warnings.simplefilter("ignore", SyntaxWarning)
         code = compile(source, name, "exec", dont_inherit=True, optimize=0)
     starts = [0]
-    for line in source.splitlines(keepends=True):
+    for line in lines:
         starts.append(starts[-1] + len(line))
     bom = len(codecs.BOM_UTF8) if source.startswith(codecs.BOM_UTF8) else 0
     classes = sorted(
