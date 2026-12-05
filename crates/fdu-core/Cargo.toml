@@ -52,6 +52,9 @@ watch = ["dep:notify"]
 [dependencies]
 thiserror = "2.0"
 
+# Explicit graph captures mint a fresh opaque identity using system entropy.
+getrandom = "0.4.3"
+
 # The renderer names three ANSI colours and nothing else. It took them from
 # `clap::builder::styling`, which is this crate re-exported -- so the library pulled the
 # whole argument parser to spell "bright black", and `report_format` had to hide behind
