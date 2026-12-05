@@ -13,12 +13,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_native_candidate import compare, native_syntax_records
 
 
+def annotation_scope_controls(candidate):
+    # Compile without evaluating aliases: names and awaitables are intentionally unbound.
+    cases = {
+        True: [
+            "((await f()) for x in xs)",
+            "(x for x in xs if await f())",
+            "(x for x in xs for y in await f())",
+            "((x for x in await f()) for y in ys)",
+            "(x for x in ((await f()) for y in ys))",
+            "([await f() for y in ys] for x in xs)",
+            "((lambda y=await f(): y) for x in xs)",
+            "(lambda y=((await f()) for x in xs): y)",
+            "((lambda: (v := int)) for x in xs)",
+            "((lambda: (yield int)) for x in xs)",
+            "((lambda: (yield from xs)) for x in xs)",
+        ],
+        False: [
+            "(x for x in await f())",
+            "(x for x in (y for y in await f()))",
+            "(x for x in [await f() for y in ys])",
+            "[await f() for x in xs]",
+            "{await f() for x in xs}",
+            "{x: await f() for x in xs}",
+            "(((await f()) for x in xs), await f())",
+            "((v := int) for x in xs)",
+            "(x for x in xs if (v := int))",
+            "(x for x in xs for y in (v := int))",
+            "((yield int) for x in xs)",
+            "((yield from xs) for x in xs)",
+            "((lambda y=(v := int): y) for x in xs)",
+            "((lambda y=(yield int): y) for x in xs)",
+            "((await (v := f())) for x in xs)",
+            "((await (yield int)) for x in xs)",
+            "((await (yield from xs)) for x in xs)",
+        ],
+    }
+    count = 0
+    for accepted, expressions in cases.items():
+        for expression in expressions:
+            for statement in (
+                f"type A = {expression}",
+                f"type A[T: {expression}] = list[T]",
+                f"type A[T: (int, {expression})] = list[T]",
+            ):
+                source = f"type Good = int\n{statement}\n".encode()
+                rows, error, _ = native_syntax_records(
+                    source, "annotation-scope.py", "type-aliases"
+                )
+                assert (error is None) == accepted, (source, error)
+                result = compare(candidate, source, rows, error, "type-aliases")
+                assert result["status"] == ("exact" if accepted else "source_refused"), (
+                    source,
+                    result,
+                )
+                count += 1
+    print(
+        f"Annotation scopes: {count} paired CPython/native RHS, bound and constraint controls passed"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
     if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("requires CPython 3.12.13 without optimization")
+    annotation_scope_controls(args.candidate)
     projection = "type-aliases"
     text = (
         "# café 🦀\n"
