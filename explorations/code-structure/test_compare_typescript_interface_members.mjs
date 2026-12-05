@@ -675,6 +675,34 @@ test("constructor parameter properties cannot be rest parameters", () => {
   assert.equal(check(`${member} declare class C { constructor(readonly value: T, ...args: T[],); }`).length, 1);
 });
 
+test("native parameter decorators are limited to class methods and constructors", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const filename of ["ordinary.ts", ".d.ts", "ordinary.cts"]) {
+    for (const declaration of ["function f(@dec value:T) {}", "function f(@dec ...args:T[]) {}",
+      "export default function f(@dec ...args:T[]) {}", "const f = function(@dec ...args:T[]) {};",
+      "const f = (@dec ...args:T[]) => 1;", "const o = { m(@dec value:T) {} };",
+      "const o = { m(@dec ...args:T[]) {} };", "const o = { set x(@dec value:T) {} };",
+      "class C { field = function(@dec value:T) {}; }"]) {
+      checkAdmissionRefusal(`${member} ${declaration}`, filename);
+    }
+  }
+  for (const declaration of ["class C { m(@dec value:T) {} }", "class C { constructor(@dec public value:T) {} }",
+    "class C { set x(@dec value:T) {} }", "const C = class { m(@dec value:T) {} };",
+    "declare class C { constructor(@dec value:T); }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+  // The pinned older Oxc parser refuses decorated class rest parameters before extraction.
+  // Native and TypeScript still admit these inputs with their decorators intact.
+  for (const declaration of ["class C { constructor(@dec ...args:T[]) {} }",
+    "class C { m(@dec ...args:T[]) {} }", "declare class C { m(@dec ...args:T[],): T; }"]) {
+    const source = `${member} ${declaration}`;
+    const result = projectTypeScriptInterfaceMembers(ts, "ordinary.ts", Buffer.from(source));
+    assert.equal(result.status, "accepted", declaration);
+    assert.equal(result.interfaceMembers.length, 1);
+    checkNativeSyntax("ordinary.ts", source, "accepted");
+  }
+});
+
 test("native formal rest parameters refuse optionality and initializers", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["function f(...x?: T[]): T;", "function f(...x: T[] = []): T;",
