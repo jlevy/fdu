@@ -309,24 +309,17 @@ jobs:
           jq -e '.summary == {files:4,exact_files:4,native_records:37,exact_records:37,
             files_with_aliases:4,zero_alias_files:0,owned_aliases:27}' \
             "$work/results/python-cpython-type-aliases.json"
-          # Keep the full population audit explicitly unqualified while its known
-          # compiler-admission gaps remain. Unexpected outcomes or paths fail.
-          alias_audit_status=0
+          # Require exact records or matching refusals on the complete Lib inventory.
           "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
             --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
             --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
             --source-manifest-sha256 f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9 \
-            --output "$work/results/python-cpython-type-aliases-full-lib-audit.json" Lib \
-            || alias_audit_status=$?
-          test "$alias_audit_status" = 1
-          jq -e '.summary == {files:1807,exact_files:1787,native_records:37,exact_records:37,
-              files_with_aliases:4,zero_alias_files:1783,owned_aliases:27,
-              source_refused_files:12,oracle_unavailable_files:8}
-            and ([.files[] | select(.status == "oracle_unavailable") | .path] | sort) ==
-              (["10","3","4","5","6","7","8","9"] |
-                map("Lib/test/test_future_stmt/badsyntax_future" + . + ".py"))
-            and all(.files[] | select(.status == "oracle_unavailable");
-              .native_error.kind == "SyntaxError" and .extra == [])' \
+            --output "$work/results/python-cpython-type-aliases-full-lib-audit.json" Lib
+          jq -e --slurpfile expected "$tools/python-cpython-lib-refusals.json" '
+            .summary == {files:1807,exact_files:1787,native_records:37,exact_records:37,
+              files_with_aliases:4,zero_alias_files:1783,owned_aliases:27,source_refused_files:20}
+            and ([.files[] | select(.status == "source_refused") | {path,git_blob}] | sort_by(.path)) ==
+              ($expected[0].refusals | map({path,git_blob}) | sort_by(.path))' \
             "$work/results/python-cpython-type-aliases-full-lib-audit.json"
           git init --bare "$work/pydantic.git"
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \

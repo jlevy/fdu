@@ -252,9 +252,14 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                     let span = arguments.span(ast);
                     if arguments.params(ast).is_empty()
                         && span.end > span.start
-                        && self
-                            .spelling(span)
-                            .is_some_and(|text| text.starts_with('<') && text.ends_with('>'))
+                        && self.spelling(span).is_some_and(|text| {
+                            text.starts_with('<')
+                                    && text.ends_with('>')
+                                    // The compiler scans adjacent `</` as a closing-tag
+                                    // token unless it begins a block comment. A space
+                                    // before `//` is different and remains valid trivia.
+                                    && (!text.starts_with("</") || text.starts_with("</*"))
+                        })
                     {
                         self.add_exception(
                             Span::new(span.end - 1, span.end),

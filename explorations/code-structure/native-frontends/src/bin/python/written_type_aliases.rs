@@ -2,44 +2,93 @@
 
 use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_ast::visitor::{Visitor, walk_expr};
-use ruff_python_ast::{Expr, StmtTypeAlias};
+use ruff_python_ast::{Comprehension, Expr, StmtTypeAlias};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{TypeAliasRecord, written};
 
-// PEP 695 annotation scopes reset these permissions even inside async or
-// generator functions. Generator expressions allow await in their implicit inner
-// scope. Lambda defaults use the outer scope; bodies use their own.
+// Alias annotation scopes and implicit expression scopes have different
+// permissions. In particular a lambda body is synchronous even inside a
+// generator, and a comprehension evaluates its first iterable in its parent.
+#[derive(Clone, Copy)]
+struct ExpressionScope {
+    annotation: bool,
+    allow_await: bool,
+    allow_yield: bool,
+    in_iterable: bool,
+}
+
+impl Default for ExpressionScope {
+    fn default() -> Self {
+        Self { annotation: true, allow_await: false, allow_yield: false, in_iterable: false }
+    }
+}
+
 #[derive(Default)]
 struct AnnotationScope {
     invalid: bool,
-    allow_await: bool,
+    scope: ExpressionScope,
+}
+
+impl AnnotationScope {
+    fn visit_comprehension<'ast>(
+        &mut self,
+        generators: &'ast [Comprehension],
+        values: impl IntoIterator<Item = &'ast Expr>,
+        is_generator: bool,
+    ) {
+        let outer = self.scope;
+        let inner = ExpressionScope {
+            allow_await: outer.allow_await || is_generator,
+            allow_yield: false,
+            ..outer
+        };
+        for clause in generators {
+            if clause.is_async && !inner.allow_await {
+                self.invalid = true;
+                break;
+            }
+            self.scope.in_iterable = true;
+            self.visit_expr(&clause.iter);
+            self.scope = inner;
+            self.visit_expr(&clause.target);
+            for condition in &clause.ifs {
+                self.visit_expr(condition);
+            }
+        }
+        for value in values {
+            self.visit_expr(value);
+        }
+        self.scope = outer;
+    }
 }
 
 impl<'ast> Visitor<'ast> for AnnotationScope {
     fn visit_expr(&mut self, expression: &'ast Expr) {
+        if self.invalid {
+            return;
+        }
         match expression {
-            Expr::Await(await_expression) => {
-                if !self.allow_await {
-                    self.invalid = true;
-                }
-                self.visit_expr(&await_expression.value);
+            Expr::Await(_) if !self.scope.allow_await => self.invalid = true,
+            Expr::Yield(_) | Expr::YieldFrom(_) if !self.scope.allow_yield => self.invalid = true,
+            Expr::Named(_) if self.scope.annotation || self.scope.in_iterable => {
+                self.invalid = true;
             }
-            Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Named(_) => self.invalid = true,
-            Expr::Generator(generator) => {
-                let outer_await = self.allow_await;
-                for comprehension in &generator.generators {
-                    // Only the first iterable runs in the enclosing scope. The
-                    // filters, later iterables and element run inside the generator.
-                    self.visit_expr(&comprehension.iter);
-                    self.allow_await = true;
-                    self.visit_expr(&comprehension.target);
-                    for condition in &comprehension.ifs {
-                        self.visit_expr(condition);
-                    }
-                }
-                self.visit_expr(&generator.elt);
-                self.allow_await = outer_await;
+            Expr::Generator(comprehension) => {
+                self.visit_comprehension(&comprehension.generators, [&*comprehension.elt], true);
+            }
+            Expr::ListComp(comprehension) => {
+                self.visit_comprehension(&comprehension.generators, [&*comprehension.elt], false);
+            }
+            Expr::SetComp(comprehension) => {
+                self.visit_comprehension(&comprehension.generators, [&*comprehension.elt], false);
+            }
+            Expr::DictComp(comprehension) => {
+                self.visit_comprehension(
+                    &comprehension.generators,
+                    comprehension.key.as_deref().into_iter().chain([comprehension.value.as_ref()]),
+                    false,
+                );
             }
             Expr::Lambda(lambda) => {
                 if let Some(parameters) = lambda.parameters.as_deref() {
@@ -49,6 +98,15 @@ impl<'ast> Visitor<'ast> for AnnotationScope {
                         }
                     }
                 }
+                let outer = self.scope;
+                self.scope = ExpressionScope {
+                    annotation: false,
+                    allow_await: false,
+                    allow_yield: true,
+                    ..outer
+                };
+                self.visit_expr(&lambda.body);
+                self.scope = outer;
             }
             _ => walk_expr(self, expression),
         }

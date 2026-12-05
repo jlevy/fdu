@@ -37,7 +37,7 @@ from typing import (
 
 from benchmarks.atomic_write import write_text_atomic
 from benchmarks.realtree import installed_command, measure, provenance, tree
-from benchmarks.realtree.tool_observations import ObservationStore
+from benchmarks.realtree.tool_observations import ObservationError, ObservationStore
 
 SCHEMA = "fdu-tool-comparison-v3"
 DEFAULT_RESULTS = Path(tempfile.gettempdir()) / "fdu-tool-comparison" / "results"
@@ -567,6 +567,13 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--timeout", type=float, default=measure.DEFAULT_TIMEOUT_SECONDS)
     arguments = parser.parse_args(list(argv))
 
+    with contextlib.ExitStack() as resources:
+        return _run_arguments(arguments, parser, resources)
+
+
+def _run_arguments(
+    arguments: argparse.Namespace, parser: argparse.ArgumentParser, resources: contextlib.ExitStack
+) -> int:
     try:
         _require_external_output(arguments.root, arguments.output_dir)
         if arguments.baseline_output is not None:
@@ -610,7 +617,9 @@ def main(argv: Sequence[str]) -> int:
         observations = None
         if arguments.observations_dir is not None:
             _require_external_output(arguments.root, arguments.observations_dir)
-            observations = ObservationStore(arguments.observations_dir)
+            observations = resources.enter_context(
+                contextlib.closing(ObservationStore(arguments.observations_dir))
+            )
         document = run(
             root=arguments.root,
             label=arguments.label,
@@ -633,6 +642,7 @@ def main(argv: Sequence[str]) -> int:
         ComparisonError,
         installed_command.InstallationError,
         measure.MeasureError,
+        ObservationError,
         OSError,
         provenance.ProvenanceError,
         tree.ReferenceTreeError,
