@@ -87,6 +87,49 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "type": "object",
+                "required": [
+                  "projection"
+                ],
+                "properties": {
+                  "projection": {
+                    "const": "retained-directories-and-regular-files-with-python-declarations"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "snapshot"
+            ],
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/python_scope"
+              },
+              "roots": {
+                "items": {
+                  "$ref": "#/$defs/metadata_root"
+                }
+              },
+              "producers": {
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "$ref": "#/$defs/python_producer"
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -129,29 +172,7 @@
             "coverage": {
               "type": "array",
               "items": {
-                "type": "object",
-                "required": [
-                  "producer",
-                  "outcome"
-                ],
-                "properties": {
-                  "producer": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "outcome": {
-                    "enum": [
-                      "complete",
-                      "truncated",
-                      "capped",
-                      "unreliable",
-                      "unsupported",
-                      "unread"
-                    ]
-                  }
-                }
+                "$ref": "#/$defs/file_coverage"
               }
             },
             "attrs": {
@@ -191,6 +212,24 @@
             },
             "producer": {
               "$ref": "#/$defs/key"
+            },
+            "start": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "end": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "name_start": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "name_end": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "header_end": {
+              "$ref": "#/$defs/nonnegative"
+            },
+            "async": {
+              "type": "boolean"
             }
           }
         }
@@ -319,7 +358,23 @@
             },
             "units": {
               "type": "array",
-              "description": "The metadata writer emits an empty list; semantic unit entries are not defined by this draft."
+              "description": "Requested unit outcomes; tagged Python declaration summaries carry explicit preparation accounting.",
+              "items": {
+                "if": {
+                  "type": "object",
+                  "required": [
+                    "unit"
+                  ],
+                  "properties": {
+                    "unit": {
+                      "const": "python-declarations"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "#/$defs/python_unit_summary"
+                }
+              }
             },
             "links": {
               "type": "array",
@@ -365,7 +420,49 @@
         "required": [
           "record"
         ]
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "inventory": {
+                "type": "object",
+                "required": [
+                  "scope"
+                ],
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "required": [
+                      "projection"
+                    ],
+                    "properties": {
+                      "projection": {
+                        "const": "retained-directories-and-regular-files-with-python-declarations"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "nodes": {
+                "items": {
+                  "$ref": "#/$defs/python_node"
+                }
+              },
+              "edges": {
+                "maxItems": 0
+              },
+              "summary": {
+                "$ref": "#/$defs/python_summary"
+              }
+            }
+          }
+        }
+      ]
     },
     "record": {
       "oneOf": [
@@ -782,7 +879,33 @@
         }
       ]
     },
-    "metadata_scope": {
+    "attrs": {
+      "type": "object",
+      "required": [
+        "size",
+        "allocated",
+        "mtime_ns",
+        "changed_ns"
+      ],
+      "properties": {
+        "size": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "allocated": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "mtime_ns": {
+          "type": "integer"
+        },
+        "changed_ns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "captured_scope": {
       "type": "object",
       "required": [
         "projection",
@@ -803,7 +926,7 @@
       ],
       "properties": {
         "projection": {
-          "const": "retained-directories-and-regular-files"
+          "type": "string"
         },
         "max_depth": {
           "type": [
@@ -853,8 +976,7 @@
           "const": "all-retained"
         },
         "analyze": {
-          "type": "array",
-          "maxItems": 0
+          "type": "array"
         },
         "roots": {
           "type": "integer",
@@ -862,31 +984,620 @@
         }
       }
     },
-    "attrs": {
+    "metadata_scope": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/captured_scope"
+        },
+        {
+          "properties": {
+            "projection": {
+              "const": "retained-directories-and-regular-files"
+            },
+            "analyze": {
+              "maxItems": 0
+            }
+          }
+        }
+      ]
+    },
+    "python_scope": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/captured_scope"
+        },
+        {
+          "required": [
+            "offsets",
+            "declaration_kinds",
+            "links",
+            "admission_limits"
+          ],
+          "properties": {
+            "projection": {
+              "const": "retained-directories-and-regular-files-with-python-declarations"
+            },
+            "analyze": {
+              "const": [
+                "python-declarations"
+              ]
+            },
+            "offsets": {
+              "const": "original-source-bytes"
+            },
+            "declaration_kinds": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "class",
+                  "function",
+                  "method",
+                  "constructor"
+                ]
+              }
+            },
+            "links": {
+              "type": "array",
+              "maxItems": 0
+            },
+            "admission_limits": {
+              "$ref": "#/$defs/python_admission_limits"
+            }
+          }
+        }
+      ]
+    },
+    "python_admission_limits": {
       "type": "object",
       "required": [
-        "size",
-        "allocated",
-        "mtime_ns",
-        "changed_ns"
+        "source_bytes",
+        "declarations",
+        "retained_bytes",
+        "retained_files",
+        "retained_declarations"
       ],
       "properties": {
-        "size": {
+        "source_bytes": {
           "$ref": "#/$defs/nonnegative"
         },
-        "allocated": {
+        "declarations": {
           "$ref": "#/$defs/nonnegative"
         },
-        "mtime_ns": {
-          "type": "integer"
+        "retained_bytes": {
+          "$ref": "#/$defs/nonnegative"
         },
-        "changed_ns": {
-          "type": [
-            "integer",
-            "null"
+        "retained_files": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "retained_declarations": {
+          "$ref": "#/$defs/nonnegative"
+        }
+      },
+      "description": "Whole-file admission bounds supplied explicitly by the caller, including zero-valued bounds. They do not imply an accepted prefix."
+    },
+    "python_producer": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "options_fingerprint",
+        "dialect",
+        "contract",
+        "inputs"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/key"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "options_fingerprint": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "dialect": {
+          "const": "python"
+        },
+        "contract": {
+          "const": "class-def-async-def"
+        },
+        "inputs": {
+          "const": [
+            "source-bytes"
           ]
         }
-      }
+      },
+      "description": "Caller-selected declaration contract identity. Structural validation does not qualify parser accuracy."
+    },
+    "file_coverage": {
+      "type": "object",
+      "required": [
+        "producer",
+        "outcome"
+      ],
+      "properties": {
+        "producer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "complete",
+            "truncated",
+            "capped",
+            "unreliable",
+            "unsupported",
+            "unread",
+            "inapplicable"
+          ]
+        },
+        "unit": {
+          "$ref": "#/$defs/key"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "unit"
+            ],
+            "properties": {
+              "unit": {
+                "const": "python-declarations"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/python_file_coverage"
+          },
+          "else": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "complete",
+                  "truncated",
+                  "capped",
+                  "unreliable",
+                  "unsupported",
+                  "unread"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "python_file_coverage": {
+      "type": "object",
+      "required": [
+        "producer",
+        "unit",
+        "outcome"
+      ],
+      "properties": {
+        "producer": {
+          "$ref": "#/$defs/key"
+        },
+        "unit": {
+          "const": "python-declarations"
+        },
+        "outcome": {
+          "enum": [
+            "complete",
+            "inapplicable",
+            "unread",
+            "unsupported",
+            "capped",
+            "unreliable"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "outcome": {
+              "enum": [
+                "complete",
+                "inapplicable"
+              ]
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "stage"
+                ]
+              },
+              {
+                "required": [
+                  "reason"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unreliable"
+            },
+            "stage": {
+              "const": "population"
+            },
+            "reason": {
+              "enum": [
+                "population_unknown"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unread"
+            },
+            "stage": {
+              "const": "source"
+            },
+            "reason": {
+              "enum": [
+                "io_error"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unsupported"
+            },
+            "stage": {
+              "const": "source"
+            },
+            "reason": {
+              "enum": [
+                "binary",
+                "invalid_utf8",
+                "unsupported_encoding",
+                "unsupported"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unreliable"
+            },
+            "stage": {
+              "const": "source"
+            },
+            "reason": {
+              "enum": [
+                "changed_during_read",
+                "analyzed",
+                "text_only"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unsupported"
+            },
+            "stage": {
+              "const": "provider"
+            },
+            "reason": {
+              "enum": [
+                "unsupported"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unreliable"
+            },
+            "stage": {
+              "const": "provider"
+            },
+            "reason": {
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "capped"
+            },
+            "stage": {
+              "const": "admission"
+            },
+            "reason": {
+              "enum": [
+                "source_bytes",
+                "declarations",
+                "retained_bytes",
+                "retained_files",
+                "retained_declarations",
+                "allocation"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "stage",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "unreliable"
+            },
+            "stage": {
+              "const": "admission"
+            },
+            "reason": {
+              "enum": [
+                "not_prepared",
+                "identity",
+                "input",
+                "invalid_declaration"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "One whole-file declaration outcome. Refusal stage and reason retain the typed preparation failure; no declarations are admitted from refused source."
+    },
+    "python_entity": {
+      "type": "object",
+      "required": [
+        "async",
+        "start",
+        "end",
+        "name_start",
+        "name_end",
+        "header_end"
+      ],
+      "properties": {
+        "entity_kind": {
+          "enum": [
+            "class",
+            "function",
+            "method",
+            "constructor"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "entity_kind"
+            ],
+            "properties": {
+              "entity_kind": {
+                "const": "class"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "async": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "entity_kind"
+            ],
+            "properties": {
+              "entity_kind": {
+                "const": "constructor"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "const": "__init__"
+              }
+            }
+          }
+        }
+      ],
+      "description": "Original-byte declaration offsets and the role derived from the admitted owner witness. Span ordering, source bounds, names and lexical owners require source-aware replay."
+    },
+    "python_node": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "entity"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/python_entity"
+          },
+          "else": {
+            "required": [
+              "attrs"
+            ],
+            "if": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "file"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "coverage"
+              ],
+              "properties": {
+                "coverage": {
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/python_file_coverage"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "python_unit_summary": {
+      "type": "object",
+      "required": [
+        "unit",
+        "producer",
+        "complete",
+        "files",
+        "prepared",
+        "inapplicable",
+        "refused",
+        "bytes_read",
+        "admitted_bytes",
+        "declarations"
+      ],
+      "properties": {
+        "unit": {
+          "const": "python-declarations"
+        },
+        "producer": {
+          "$ref": "#/$defs/key"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "files": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "prepared": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "inapplicable": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "refused": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "bytes_read": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "admitted_bytes": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "declarations": {
+          "$ref": "#/$defs/nonnegative"
+        }
+      },
+      "description": "Preparation accounting over retained regular files. File and byte reconciliation, admission bounds, and completeness arithmetic require stateful replay."
+    },
+    "python_summary": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/summary"
+        },
+        {
+          "properties": {
+            "edges": {
+              "const": 0
+            },
+            "coverage": {
+              "required": [
+                "inventory_complete",
+                "controls_complete",
+                "unseen_files",
+                "units",
+                "links"
+              ],
+              "properties": {
+                "truncated_files": {
+                  "const": 0
+                },
+                "units": {
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/python_unit_summary"
+                  }
+                },
+                "links": {
+                  "maxItems": 0
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
