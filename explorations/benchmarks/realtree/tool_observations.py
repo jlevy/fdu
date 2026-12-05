@@ -52,7 +52,8 @@ def verify_blob(root: Path, blob: dict[str, Any], original: bytes) -> None:
         raise ValueError("retained output differs from its original byte size")
     with gzip.open(root / expected, "rb") as source:
         for chunk in output_chunks(original):
-            if source.read(len(chunk)) != chunk:
+            # Compare bytes on both sides to use Python's native bulk equality.
+            if source.read(len(chunk)) != bytes(chunk):
                 raise ValueError("retained output differs from its original bytes")
         if source.read(1):
             raise ValueError("retained output differs from its original byte size")
