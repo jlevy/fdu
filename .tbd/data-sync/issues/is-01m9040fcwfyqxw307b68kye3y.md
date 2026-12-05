@@ -5,7 +5,7 @@ title: Ship code structure only after exact whole-source qualification
 kind: epic
 status: in_progress
 priority: 1
-version: 22
+version: 23
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -31,11 +31,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:51:21.627Z
-updated_at: 2026-12-05T17:55:54.014Z
+updated_at: 2026-12-05T21:58:44.627Z
 started_at: 2026-12-04T08:52:06.483Z
 ---
 Release criterion: exact agreement on every supported, predeclared language/dialect/entity/attribute/relationship projection in the registered whole-file corpora and adversarial fixtures. Zero missing, extra, mismatched, or incomplete supported records, with honest unsupported and unresolved outcomes. Finish cross-surface graph export/cache parity, performance, independent review and final release evidence.
 
 ## Notes
 
-Formal draft stack #357 is current through #443 at 06dac3c4, with its guided review mirrored in #365. Earlier #439 through #442 exact heads passed all 23 applicable hosted checks. #441 private capture also passed its full local gate and Astra follow-up. #442 closes the scoped JSX adjacency mismatch while later contextual admission and class-role gaps stay open. #443 has its class-owned annotation-scope correction and 144 focused controls. Full local, hosted and independent verification apply to this corrected head. The remaining release gates are whole-file compiler bindings, all declared dialect/facet projections, production row/export equivalence, broader Rust and Lean, controlled timing and installed smoke. v0.7.0 is the stability baseline.
+Formal semantic stack continues through #459 in stack #458, following #240 and #357. #450 exact TypeScript repair closed; #451 exact hosted graph archives independently validated. Private CPython #456 now has independent A/B/C and full 2,257-original admission/identity proof. #457 passed pinned Rust supervisor tests and full private 2,257-original replay is being sealed with defensive controls. #459 resolves a scoped TS generator-method admission and role gap, preserving JavaScript and all registered TS original outputs. Lean fdu-9ikl candidate restores original CRLF source positions and names with unchanged 508 LF originals and 40 independent newline controls; integration is active. Python QA fdu-ezt1 E1 repair preserves all 4,514 original observations and has independent local tests; published owner closure remains open. Production all-language relationships, installed provider and downstream Metabrowser, controlled performance and release authorization remain separate.
