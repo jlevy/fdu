@@ -1080,9 +1080,25 @@ class HostRegimeTests(unittest.TestCase):
         self.assertEqual(events, ["killed", "reaped", "completed"])
         self.assertEqual(process.returncode, -9)
 
-    def test_failed_waiter_start_still_reaps_the_launched_child(self) -> None:
-        for error in (RuntimeError("can't start new thread"), KeyboardInterrupt()):
-            with self.subTest(error=type(error).__name__):
+    def test_interrupted_wait_state_allocation_precedes_process_launch(self) -> None:
+        native_os = SimpleNamespace(name="posix", wait4=mock.Mock())
+        with (
+            mock.patch.object(measure, "os", native_os),
+            mock.patch.object(measure, "_WaitState", side_effect=KeyboardInterrupt()),
+            mock.patch.object(measure.subprocess, "Popen") as launch,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                measure._spawn(["/fixture-probe"], timeout_seconds=5)
+        launch.assert_not_called()
+
+    def test_failed_waiter_setup_still_reaps_the_launched_child(self) -> None:
+        setups = (
+            ("construct", KeyboardInterrupt()),
+            ("start", RuntimeError("can't start new thread")),
+            ("start", KeyboardInterrupt()),
+        )
+        for phase, error in setups:
+            with self.subTest(phase=phase, error=type(error).__name__):
                 process = mock.Mock(pid=12345, returncode=None)
                 waiter = mock.Mock()
                 waiter.start.side_effect = error
@@ -1098,14 +1114,20 @@ class HostRegimeTests(unittest.TestCase):
                     mock.patch.object(Path, "open", side_effect=lambda *args, **kwargs: io.BytesIO()),
                     mock.patch.object(measure, "os", native_os),
                     mock.patch.object(measure.subprocess, "Popen", return_value=process),
-                    mock.patch.object(measure.threading, "Thread", return_value=waiter) as thread,
+                    mock.patch.object(
+                        measure.threading,
+                        "Thread",
+                        return_value=waiter,
+                        side_effect=error if phase == "construct" else None,
+                    ) as thread,
                     mock.patch.object(measure, "_kill_group") as kill,
                 ):
                     with self.assertRaises(type(error)) as raised:
                         measure._spawn(["/fixture-probe"], timeout_seconds=5)
-                    # A waiter whose OS thread did start may reach its target late.
-                    invocation = thread.call_args.kwargs
-                    invocation["target"](*invocation["args"])
+                    if phase == "start":
+                        # A waiter whose OS thread did start may reach its target late.
+                        invocation = thread.call_args.kwargs
+                        invocation["target"](*invocation["args"])
 
                 self.assertIs(raised.exception, error)
                 kill.assert_called_once_with(process)
