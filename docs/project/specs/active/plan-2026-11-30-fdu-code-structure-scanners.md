@@ -2061,6 +2061,13 @@ The opt-in written alias projection checks both extraction and source admission.
 Use the complete pinned CPython Lib inventory, including the files the compiler refuses,
 and compare the ordered written records on admitted files.
 Future directives and alias-expression scopes have independent compiler controls.
+The explicit compiler-admission QA mode records CPython syntax and binding refusal,
+UTF-8 eligibility, raw extraction and operational failure separately (`fdu-irim`). This
+keeps a compiler-accepted file outside the UTF-8 projection distinct from a compiler
+refusal, even when both produce zero records.
+It also records an extraction failure after compiler admission.
+Production runtime selection and admission remain separate.
+[Compiler admission QA](../../guides/scanner-qa-runbook.md#python-compiler-admission-and-extraction)
 The tentative whole-file admission backend is an explicit persistent CPython 3.12.13
 worker that compiles the same bytes supplied to the native projection.
 The targeted controls show that AST parsing and symbol-table construction alone miss

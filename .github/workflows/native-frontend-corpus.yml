@@ -43,6 +43,8 @@ on:
       - explorations/code-structure/test_python_native_signatures.py
       - explorations/code-structure/test_python_native_type_parameters.py
       - explorations/code-structure/test_python_written_type_aliases.py
+      - explorations/code-structure/python_compiler_admission.py
+      - explorations/code-structure/test_python_compiler_admission.py
       - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
@@ -323,6 +325,24 @@ jobs:
             and ([.files[] | select(.status == "source_refused") | {path,git_blob}] | sort_by(.path)) ==
               ($expected[0].refusals | map({path,git_blob}) | sort_by(.path))' \
             "$work/results/python-cpython-type-aliases-full-lib-audit.json"
+          "$PYTHON312" -I -B explorations/code-structure/test_python_compiler_admission.py
+          # The legacy qualification remains unchanged. This separate audit distinguishes
+          # compiler refusals from inputs excluded by the native UTF-8 byte profile.
+          compiler_status=0
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --compiler-admission --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9 \
+            --output "$work/results/python-cpython-compiler-admission.json" Lib || compiler_status=$?
+          test "$compiler_status" -eq 1
+          jq -e --slurpfile expected "$tools/python-cpython-lib-refusals.json" '
+            .summary.files == 1807 and .summary.exact_records == 37
+            and .combined_counts == {exact:1787,compiler_refused:17,encoding_unavailable:3}
+            and ([.files[] | select(.combined != "exact") | {path,git_blob,reason:
+              (if .combined == "encoding_unavailable" then "unsupported_encoding" else .combined end)
+            }] | sort_by(.path)) == ($expected[0].refusals | sort_by(.path))' \
+            "$work/results/python-cpython-compiler-admission.json"
           git init --bare "$work/pydantic.git"
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
             https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690

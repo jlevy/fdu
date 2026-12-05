@@ -736,6 +736,39 @@ Classic assignments, `TypeAlias` annotations and annotation reference targets ar
 separate projections.
 This proof does not change public producer registration or the declaration worker.
 
+### Python Compiler Admission and Extraction
+
+Add `--compiler-admission` to the pinned Python declaration or written-alias replay to
+record compile-only admission separately from encoding eligibility and raw extraction.
+The reference compiles the original bytes with CPython 3.12.13 in `exec` mode, using
+`flags=0`, `dont_inherit=True`, and `optimize=0`. It discards the code object.
+The replay records whether the bytes fit the UTF-8 projection and retains the
+candidate’s ordered records even when the compiler would prevent them from being
+published. This diagnostic mode does not change the installed provider.
+
+On the 1,807-file CPython `Lib` alias replay, 1,787 files match the combined profile and
+contain all 37 alias records.
+CPython refuses 17 files.
+Three more compile successfully under other encodings and remain outside the UTF-8 byte
+projection. The command returns nonzero for those encoding exclusions.
+CI checks their exact paths and blob identities against the registered refusal
+inventory. An operational candidate error remains visible even when CPython refuses the
+source. [Native corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
+
+On the same inputs, the raw class and function projection accepts eight compiler-refused
+future-directive controls.
+Seven of them emit 14 records in total.
+The combined QA status keeps them compiler-refused even when the raw projection matches
+the AST reference. The declared UTF-8 comparison matches all 75,455 class and function
+records in the 1,787 admitted files.
+These are standalone probe results.
+
+Run the separate byte, no-execution, and profile controls with the pinned interpreter.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_compiler_admission.py
+```
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
