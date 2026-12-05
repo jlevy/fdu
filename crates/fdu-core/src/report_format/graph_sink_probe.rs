@@ -57,7 +57,7 @@ impl RetainedClasses<'_> {
 
 const GRAPH_SCHEMA: &str = "fdu.graph/1";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GraphEncoding {
     JsonLines,
     Document,
