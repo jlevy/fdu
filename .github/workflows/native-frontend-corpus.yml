@@ -982,6 +982,20 @@ jobs:
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             node --test "$tools/compiler-profile-expanded.test.mjs"
           node "$tools/compiler-profile-expanded.mjs" check "$results"
+      - name: Qualify the bounded TypeScript ambient compiler candidate
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+          SWC_COMPILER_PROFILE_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+          TYPESCRIPT_NEIGHBOR_RECEIPT="$results/typescript-neighbors-swc-compiler-profile-entities.json" \
+            node --test "$tools/typescript-ambient-candidate.test.mjs"
+          node "$tools/qualify-typescript-ambient.mjs" \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            "$results/typescript-neighbors-swc-compiler-profile-entities.json" "$results"
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

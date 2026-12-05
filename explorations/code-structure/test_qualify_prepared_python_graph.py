@@ -44,6 +44,16 @@ class PreparedPythonGraphQualificationTest(unittest.TestCase):
                 compare_capture_scope({**python, key: value}, metadata)
         with self.assertRaisesRegex(ValueError, "captured scope differs"):
             compare_capture_scope(python, {**metadata, "later_scope_field": 10})
+        for scope in (
+            {key: value for key, value in python.items() if key != "projection"},
+            {**python, "projection": "unrecognized-projection"},
+            {**python, "analyze": []},
+        ):
+            with (
+                self.subTest(scope=scope),
+                self.assertRaisesRegex(ValueError, "Python declaration projection"),
+            ):
+                compare_capture_scope(scope, metadata)
 
     def test_unpinned_version_or_disabled_assertions_cannot_supply_oracle_facts(self):
         for field, value in (
