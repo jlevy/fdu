@@ -5,7 +5,7 @@ title: Qualify scanner performance against code-only and native frontend baselin
 kind: task
 status: in_progress
 priority: 2
-version: 19
+version: 20
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -27,7 +27,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-03T18:41:24.701Z
-updated_at: 2026-12-05T00:20:43.664Z
+updated_at: 2026-12-05T00:54:40.773Z
 started_at: 2026-12-04T20:59:50.374Z
 ---
 Measure each language on the same pinned bytes and projected work. Compare FDU lexer and scanner stage CPU, throughput, allocations, memory and storage to code-only and a comparable native frontend. Use the standard paired FDU performance loop, register comparable measurements and margins first, and publish positive, negative and inconclusive evidence. Keep the +3% unrequested-path gate separate from provisional 2x cold code-only CPU and the comparable-frontend screen. Report warm-cache reuse, edit and rewrite costs, and protective limits. Start with Python and extend as each scanner becomes runnable.
@@ -47,3 +47,5 @@ Exact Lean hosted rerun 47434138877 at 5befaca8 passed with 508 sources and 2,78
 At stack head c61e51ce, verified all seven archive-bound timing receipts from hosted run 47444409152, artifact 15900815096. Two-pair adapter medians in ms: Python Ruff/CPython FDU 74.1/1628.4 and Metabrowser 100.1/1911.0; JavaScript Oxc/TypeScript 259.7/2078.1; TypeScript Oxc/TypeScript 78.2/436.2; Rust Syn/rust-analyzer with rustfmt and full-tree transport 1506.4/16371.2. Separate Lean 47434138877 adapter pair medians 96.0/758.6 over 508 originals. The pinned workloads have exact records and executable smoke replays. Treat shared hosts and unequal work boundaries as adapter engineering evidence. Compare independently qualified stage-equivalent native tools before setting a speed target. Register separate syntax-only, exact projection, and complete command cells. Record wall, CPU, throughput, memory and raw paired trials. Recheck ordinary-request overhead against the +3% guard separately.
 
 Performance-loop integration: register public cold graph, warm reuse, one-edit and streamed export in the existing realtree measure registry and bench probe when production routes exist. Reuse the verified source/answer binding, ordinary aggregate-summary and content jobs, paired invalid-sample logic and experiment artifact generator. Preserve raw pair and tool provenance for all five equivalent native comparison stages. Adapt the qualified parser and validator receipts into experiment evidence through a typed validation boundary. Do not copy shared-runner medians into the controlled performance ledger. Verify make perf-record, perf-ledger, and perf-report accept and regenerate the evidence.
+
+Final #386 head f4a49020 passes all 23 hosted checks and scope/lock audits. Exact native run 47455456506 artifact 15905940350: verified archive, build parent and matching source/executable/full Oxc qualification digests. Shared runner parser ns summed over same preloaded bytes and two alternating raw pairs per language. JS 538 files 15,260,935 bytes medians Oxc/SWC 84.580/70.131 ms parse and 84.759/71.298 through drop; TS 391 files 4,755,522 bytes Oxc/SWC 18.662/12.298 and 18.697/12.326 ms. Raw pairs and process RSS are saved in swc-native-parser-pair-provenance.json. Scope is exact-input parser timing, with full SWC entity projection, controlled host and end-to-end graph gates outstanding.

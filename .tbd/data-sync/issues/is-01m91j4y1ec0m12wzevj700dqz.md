@@ -5,7 +5,7 @@ title: Qualify SWC Next as an independent JavaScript and TypeScript speed challe
 kind: task
 status: in_progress
 priority: 1
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -15,7 +15,7 @@ parent_id: is-01m8ykc5py5qfe3eadzp71fzmd
 hold: null
 hold_until: null
 created_at: 2026-12-04T22:17:42.181Z
-updated_at: 2026-12-05T00:36:48.606Z
+updated_at: 2026-12-05T00:54:40.204Z
 started_at: 2026-12-04T22:40:47.223Z
 ---
 Use the SWC Next 0.7.0 upstream speed result as a reason to test on FDU originals, not as FDU evidence. Pin a reviewed version outside the engine. Qualify separate JS/JSX and TS/TSX/declaration cohorts against exact name, kind, ordered UTF-8 range, owner, and refusal records before timing. Separate native AST lifetime, lazy Node decoding, admission, and output projections. Compare against the exact Oxc data and preserve raw pairs.
@@ -29,3 +29,5 @@ Verified package provenance at the exact published SWC Next 0.7.0 archive revisi
 Opened focused draft #386. Both parsers accept each file before recording paired parse and parse-through-drop samples, use identical preloaded bytes and explicit dialect and source modes, and report executable and corpus checksums. Hosted smoke is split by JavaScript and TypeScript. Initial exact audit exposed hashbrown optional default edges. Fixed by pinning foldhash 0.2.0 (Zlib, existing allowed license) and adding equivalent/foldhash edges, matching upstream Cargo resolution. Local make supply-chain passes on 195 Cargo packages. Repaired head 6c86fbb6, exact native audit/build/smoke run 47455103020, regular CI 47455102950. No comparative speed claim before receiving exact raw pairs, and no worker/entity performance claim until equal independent output and refusal scope are established.
 
 Second hosted attempt verified Cargo had no lock changes, then the newly added broad audit rejected the pre-existing private probe manifest without a license and existing Ruff Unicode-DFS-2016. At f4a49020 the probe declares its existing MIT license; isolate Cargo audit to --no-default-features --features swc-next-benchmark while using the existing FDU license policy. Native Clippy, tests and release-mode build keep all probe build features. Exact native run 47455456506 and general CI 47455456368. Prior benchmark timing pilot host remains shared-runner only.
+
+Final #386 head f4a49020 passes all 23 hosted checks and scope/lock audits. Exact native run 47455456506 artifact 15905940350: verified archive, build parent and matching source/executable/full Oxc qualification digests. Shared runner parser ns summed over same preloaded bytes and two alternating raw pairs per language. JS 538 files 15,260,935 bytes medians Oxc/SWC 84.580/70.131 ms parse and 84.759/71.298 through drop; TS 391 files 4,755,522 bytes Oxc/SWC 18.662/12.298 and 18.697/12.326 ms. Raw pairs and process RSS are saved in swc-native-parser-pair-provenance.json. Scope is exact-input parser timing, with full SWC entity projection, controlled host and end-to-end graph gates outstanding.
