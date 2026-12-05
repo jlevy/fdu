@@ -5,7 +5,7 @@ title: Replay Python logical lines and suites against CPython
 kind: task
 status: closed
 priority: 2
-version: 7
+version: 9
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -16,11 +16,13 @@ dependencies:
 parent_id: is-01m8yffqk35b52fx94drgjgccw
 child_order_hints:
   - is-01m8z2rtrn9kh1rpe23amxpp4c
+  - is-01m93wanf8vrkh4semc5wxjjd5
+  - is-01m93wanx5fk7vmepdzctrrjqz
 hold: null
 hold_until: null
 review: null
 created_at: 2026-12-03T21:50:51.172Z
-updated_at: 2026-12-04T00:35:47.636Z
+updated_at: 2026-12-05T19:54:05.092Z
 started_at: 2026-12-03T23:29:44.028Z
 closed_at: 2026-12-04T00:35:47.635Z
 close_reason: "Draft #284 at ef1bf22a passed all 21 hosted CI jobs, run 47234882754, and Astra follow-up. Layout replays 55 CPython fixture events under all endings, BOM and byte splits and 64 events on the pinned FDU example. Boundary tests distinguish confirmed dedents from an open group. Production recognition and recovery remain in fdu-7osi."
