@@ -5,7 +5,7 @@ title: Bind exact equal-work native timing to the controlled performance loop
 kind: task
 status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels:
@@ -15,7 +15,7 @@ parent_id: is-01m8ykc5py5qfe3eadzp71fzmd
 hold: null
 hold_until: null
 created_at: 2026-12-05T02:26:51.748Z
-updated_at: 2026-12-05T02:59:34.216Z
+updated_at: 2026-12-05T03:38:20.987Z
 started_at: 2026-12-05T02:28:46.436Z
 ---
 Draft #398 exact 35cac4f8 adds a same-work native Oxc/SWC declaration timing command with full ordered preflight and post-arm equality and explicit per-file wall endpoints. First verify hosted Rust tests and independent review. Build a collector that binds the exact executable digest, independently qualified source and result records, and raw alternating pairs. Record per-arm CPU and peak RSS with honest process boundaries and controlled host/sample attestations before recording performance-loop results. Legacy parser-only and shared-runner receipts remain exploratory.
@@ -25,3 +25,5 @@ Draft #398 exact 35cac4f8 adds a same-work native Oxc/SWC declaration timing com
 Draft #399 exact 15e5380f passes all 23 checks and Astra A. Verified archive 15911117018 binds both original and independent candidate records and has two same-work pairs per language. Shared-runner medians in ms for parse+entities: JS Oxc/SWC 110.600/88.757, TS 21.771/15.123. Preserve raw stages and whole-child CPU/RSS; the next single-arm process supports resource attribution and the controlled realtree collector remains open.
 
 #405 exact 28272fd1 adds an isolated single-backend process mode for Oxc or SWC projected declarations using the same source/row digests and staged wall timings. Scope remains exploratory until a controlled collector verifies exact whole-source qualification and separate per-frontend CPU/RSS. Review and hosted Rust checks active.
+
+Exact #405 28272fd1 native run 47470474075 passed, including all four isolated Rust probe tests. Verified archive 15911483034 and build merge parent. Controlled collector candidate 51f64b28 is in source review with malformed report/receipt and shared cancellation repairs in progress. There is still no qualifying controlled measurement or performance ledger entry for this native arm comparison.
