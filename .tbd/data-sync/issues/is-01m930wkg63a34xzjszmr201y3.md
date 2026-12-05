@@ -5,7 +5,7 @@ title: Qualify non-JSX empty TypeScript type-argument admission
 kind: bug
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -14,11 +14,11 @@ parent_id: is-01m9041npr2dnnm5zcq82rsccb
 hold: null
 hold_until: null
 created_at: 2026-12-05T11:54:32.320Z
-updated_at: 2026-12-05T18:34:53.808Z
+updated_at: 2026-12-05T18:48:41.040Z
 started_at: 2026-12-05T18:28:14.985Z
 ---
 The frozen TypeScript 5.9.3 syntactic profile admits four retained type-reference and call-context controls with empty type arguments which the native candidate refuses. Keep the resolved JSX spelling exception separate. Compare complete native AST records for type references, calls and new expressions under the pinned compiler, and retain disagreement for any form whose authored entity or ownership differs.
 
 ## Notes
 
-Pinned TypeScript 5.9.3 replay expanded to 203 outcome controls. The baseline produced 33 exact projections, 44 matching refusals and 126 false refusals. A scoped native AST-witnessed prototype recovers all 117 empty type-argument cases across 13 non-JSX contexts and retains all 44 original refusals. The nine empty declaration type-parameter cases have a different diagnostic and are tracked separately. Draft publication depends on adversarial controls, exact replay of the registered source corpora, and independent review. Raw baseline, prototype and replay script are retained in the task evidence directory typescript-empty-non-jsx-type-arguments.
+Published as formal draft FDU #448 at 16d59befa9a85a6617840efab9515925dac1b2d6 over #447. The 203-case TypeScript 5.9.3 replay restores 117 empty argument cases and preserves 44 refusals; nine distinct declaration type-parameter cases remain open under fdu-7t7x. Independent controls also found valid combined closing tokens >=, >>= and >>>= and JSX text starting with equals, now covered. After consolidating the redundant JSX visitor, 63 native tests, 41 Node tests, Clippy, all 622 registered TS/TSX originals, the 409 strict controls, and exact exit/stdout/stderr across 945 JavaScript originals in two modes pass. Full make check and exact hosted/independent review remain pending. Evidence: typescript-empty-non-jsx-type-arguments on ext3.
