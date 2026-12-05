@@ -5,7 +5,7 @@ title: Qualify compiler binding checks around written Python aliases
 kind: task
 status: in_progress
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -15,10 +15,11 @@ child_order_hints:
   - is-01m93ywgrv7tvt1px4ae30xfn0
   - is-01m93znfz8hsn82ftd8hkw1fgc
   - is-01m9413wm3zqg25k5rzc1hhr2c
+  - is-01m944s12g2nqk1hgd4pnffd1r
 hold: null
 hold_until: null
 created_at: 2026-12-05T10:46:05.625Z
-updated_at: 2026-12-05T21:17:45.474Z
+updated_at: 2026-12-05T22:21:43.887Z
 started_at: 2026-12-05T11:57:58.920Z
 ---
 Follow the isolated async/annotation admission and future-directive fixes. Independent controls still reproduce CPython refusals where the candidate admits comprehension iteration-variable rebinding inside a nested lambda, an assignment to __debug__, duplicate lambda parameters, and module-level return elsewhere in the source. Keep exact whole-file admission distinct from written alias facts. Evaluate the pinned Ruff semantic syntax checker and CPython symtable as reusable paths, and replay the full retained populations without hiding mismatch rows.
