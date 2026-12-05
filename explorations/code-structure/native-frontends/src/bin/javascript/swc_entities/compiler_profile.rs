@@ -115,18 +115,32 @@ pub(super) fn generator_constructor_span(
     if kind != MethodDefinitionKind::Constructor || computed || !generator {
         return None;
     }
+    let span = key.span(ast);
+    let spelling = ast.source().get(span.start as usize..span.end as usize)?;
     let constructor_key = match ast.property_key_data(key) {
         PropertyKeyData::IdentifierName(identifier) => {
             ast.get_utf8(identifier.name(ast)) == "constructor"
         }
         PropertyKeyData::Expr(expression) => matches!(
             ast.expr_data(expression),
-            ExprData::StringLiteral(literal) if ast.get_wtf8(literal.value(ast)) == "constructor"
+            ExprData::StringLiteral(literal)
+                if ast.get_wtf8(literal.value(ast)) == "constructor"
+                    && !contains_numeric_string_escape(spelling)
         ),
     };
-    let span = key.span(ast);
-    let spelling = ast.source().get(span.start as usize..span.end as usize)?;
     (constructor_key && !spelling.is_empty()).then_some(span)
+}
+
+// The decoded literal can hide a legacy octal escape rejected by TypeScript.
+// The pinned compiler profile requires a valid written spelling of the decoded key.
+fn contains_numeric_string_escape(spelling: &str) -> bool {
+    let mut bytes = spelling.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' && bytes.next().is_some_and(|escaped| escaped.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Witnesses<'ast, 'source> {
