@@ -209,7 +209,7 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
     let allocator = Allocator::default();
     let program = admission::parse(&allocator, source, path)?;
     let mut collector = Collector { source, comments: &program.comments, ..Collector::default() };
-    collector.visit_program(&program);
+    collector.visit_program(program);
     if let Some(error) = collector.error {
         return Err(error);
     }

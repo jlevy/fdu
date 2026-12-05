@@ -79,7 +79,7 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
     let allocator = Allocator::default();
     let program = admission::parse(&allocator, source, path)?;
     let mut census = Census::default();
-    census.visit_program(&program);
+    census.visit_program(program);
     let mut arrows = Vec::new();
     // Traversal is intentionally limited to this statement list. A missing projected
     // declaration owner does not distinguish a module statement from a nested callback.

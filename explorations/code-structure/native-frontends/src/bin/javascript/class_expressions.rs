@@ -134,7 +134,7 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<Projection> {
     let allocator = Allocator::default();
     let program = admission::parse(&allocator, source, path)?;
     let mut collector = Collector::default();
-    collector.visit_program(&program);
+    collector.visit_program(program);
     debug_assert!(collector.owners.is_empty() && collector.bindings.is_empty());
     let mut expressions = collector.expressions;
     expressions.sort_unstable_by_key(|item| item.span.0);

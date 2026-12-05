@@ -44,7 +44,9 @@ export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
   }
   const source = raw.toString("utf8");
   const script = extname(filename) === ".cjs";
-  const parsed = oxc.parseSync(filename, source, { ...options, lang: "jsx", sourceType: script ? "script" : "module" });
+  const parsed = oxc.parseSync(filename, source, {
+    ...options, lang: "jsx", sourceType: script ? "script" : "module", showSemanticErrors: true,
+  });
   if (parsed.errors.length) return { status: "source_refused", diagnostics: parsed.errors };
   const kinds = new Set(["var", "let", "const"]);
   const moduleDeclarations = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration"]);
@@ -176,7 +178,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
     nativeExecutableSha256: candidate ? createHash("sha256").update(readFileSync(candidate)).digest("hex") : null,
     scope: {
       grammar: ".js/.mjs/.jsx modules and .cjs scripts; JSX enabled; no CommonJS wrapper",
-      diagnostics: "parser diagnostics plus scoped await, yield, using and module-placement checks; general early-error equivalence is unqualified",
+      diagnostics: "Oxc parser and semantic diagnostics plus scoped await, yield, using and module-placement checks; Node witnesses the plain-JavaScript held-out cases",
       admission: "immediate identifier and arrow initializer children of a direct source variable statement, optionally named-exported",
       parentheses: "initializer wrappers excluded; expression-body parentheses retained",
       jsx: "labelled positive controls; the 12 pinned Preact test originals have zero module bindings; the separate pinned demo original has one",

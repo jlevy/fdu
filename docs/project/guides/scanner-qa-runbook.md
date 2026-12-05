@@ -834,11 +834,26 @@ facets.
 #### JavaScript Module Arrow Bindings
 
 The private arrow, class-expression and function-expression comparisons share whole-file
-admission checks. The syntax controls use Node’s check mode for await and yield within
-formal parameters and class static blocks.
-A nested function body gets its own context, and computed class keys are evaluated in
+admission checks. Oxc checks the binding, reference, label, and property-name roles
+before a file can contribute records.
+The existing contextual checks also cover await and yield in formal parameters and class
+static blocks. A nested function body gets its own context, and computed class keys use
 the enclosing context.
+
+The held-out suite checks plain script and module admission independently with Node
+24.18.0. It compares extracted records with TypeScript and the pinned Oxc reference for
+accepted inputs. JSX has separate syntax controls.
 A refused file emits no occurrence rows.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$qa/native-target/release/javascript-probe" \
+  node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
+```
+
+The separate named-entity and parser timing commands keep their existing workloads.
+Measure the added semantic admission pass explicitly when comparing optional extraction
+costs.
 
 Compare the full arrow census as well as the admitted records.
 An admitted arrow immediately initializes one identifier in a variable statement in the

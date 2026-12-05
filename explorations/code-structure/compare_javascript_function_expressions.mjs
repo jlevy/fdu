@@ -133,7 +133,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
       spans: "original expression, braced body and authored function keyword; internal name is never inferred from binding or export",
       binding: "immediate identifier and function initializer children of var/let/const at any depth; no wrapper or assignment inference",
       owner: "nearest enclosing named function/class declaration by syntax containment; methods, expressions and anonymous declarations do not establish owners",
-      grammar: ".js/.mjs/.jsx modules and .cjs scripts with JSX; existing arrow admission checks; general parser early-error equivalence unqualified",
+      grammar: ".js/.mjs/.jsx modules and .cjs scripts with JSX; reuses the Oxc parser and semantic admission checks for arrows",
       witnesses: "Preact has one expression in a JSX original; JSX markup expressions and async generators have held-out controls but zero original witnesses",
       exclusions: "function declarations, Oxc method function values, arrows, binding resolution and graph admission",
     },

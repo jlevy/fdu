@@ -1,7 +1,7 @@
 //! Contextual admission for the three opt-in JavaScript expression projections.
 //!
 //! Oxc's fast parser omits some await/yield restrictions in static blocks and
-//! formal parameters. This supplements parsing; it does not claim all early errors.
+//! formal parameters. The semantic checker also covers binding and reference roles.
 
 use std::{ffi::OsStr, io, path::Path};
 
@@ -11,6 +11,7 @@ use oxc_ast::{
     ast::{Program, VariableDeclarationKind},
 };
 use oxc_ast_visit::Visit;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType};
 
 #[derive(Clone, Copy, Default)]
@@ -84,18 +85,24 @@ pub(super) fn parse<'source>(
     allocator: &'source Allocator,
     source: &'source str,
     path: &Path,
-) -> io::Result<Program<'source>> {
+) -> io::Result<&'source Program<'source>> {
     let source_type = match path.extension().and_then(OsStr::to_str) {
         Some("cjs") => SourceType::jsx().with_script(true),
         Some("js" | "jsx" | "mjs") => SourceType::jsx().with_module(true),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected JavaScript source")),
     };
-    let program = super::parse_as(allocator, source, source_type)?;
+    let program: &Program<'_> = allocator.alloc(super::parse_as(allocator, source, source_type)?);
     let mut admission = Admission::default();
-    admission.visit_program(&program);
+    admission.visit_program(program);
     debug_assert!(admission.parents.is_empty());
     if let Some(refusal) = admission.refusal {
         return Err(io::Error::new(io::ErrorKind::InvalidData, refusal));
+    }
+    // Request syntax diagnostics without a stored AST-node index. These callers
+    // emit source occurrences and do not use the computed binding graph.
+    let semantic = SemanticBuilder::new_compiler().build(program);
+    if let Some(diagnostic) = semantic.diagnostics.first() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, diagnostic.to_string()));
     }
     Ok(program)
 }
