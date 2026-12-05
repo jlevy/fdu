@@ -27,6 +27,7 @@ impl Default for ExpressionScope {
 #[derive(Default)]
 struct AnnotationScope {
     invalid: bool,
+    class_scope: bool,
     scope: ExpressionScope,
 }
 
@@ -37,6 +38,10 @@ impl AnnotationScope {
         values: impl IntoIterator<Item = &'ast Expr>,
         is_generator: bool,
     ) {
+        if self.class_scope {
+            self.invalid = true;
+            return;
+        }
         let outer = self.scope;
         let inner = ExpressionScope {
             allow_await: outer.allow_await || is_generator,
@@ -91,6 +96,10 @@ impl<'ast> Visitor<'ast> for AnnotationScope {
                 );
             }
             Expr::Lambda(lambda) => {
+                if self.class_scope {
+                    self.invalid = true;
+                    return;
+                }
                 if let Some(parameters) = lambda.parameters.as_deref() {
                     for parameter in parameters.iter_non_variadic_params() {
                         if let Some(default) = parameter.default() {
@@ -118,8 +127,11 @@ pub(super) fn record<'source>(
     alias: &StmtTypeAlias,
     tokens: &[Token],
     parent: Option<u32>,
+    parent_is_class: bool,
 ) -> Result<TypeAliasRecord<'source>, &'static str> {
-    let mut scope = AnnotationScope::default();
+    // An alias and its bounds can see an immediate class namespace.
+    // CPython 3.12 excludes lambdas and comprehensions from that scope.
+    let mut scope = AnnotationScope { class_scope: parent_is_class, ..AnnotationScope::default() };
     scope.visit_expr(&alias.value);
     if let Some(parameters) = alias.type_params.as_deref() {
         scope.visit_type_params(parameters);
