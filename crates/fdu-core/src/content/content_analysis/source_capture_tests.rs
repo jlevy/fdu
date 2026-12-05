@@ -6,6 +6,7 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
+mod explicit_python_corpus;
 #[cfg(any(unix, windows))]
 mod retained_python_authored_targets;
 #[cfg(any(unix, windows))]
