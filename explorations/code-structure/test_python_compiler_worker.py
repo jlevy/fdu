@@ -28,10 +28,11 @@ HELLO = {
         "isolated": True,
         "noSite": True,
         "writeBytecode": False,
+        "intMaxStrDigits": 4300,
     },
     "limits": {
         "sourceBytes": 2 * 1024 * 1024,
-        "requestBytes": 2 * 1024 * 1024,
+        "requestBytes": 2 * 1024 * 1024 + 4,
         "responseBytes": 512,
     },
 }
@@ -61,16 +62,8 @@ def raw_frame(payload):
     return struct.pack(">I", len(payload)) + payload
 
 
-def request(raw, ident=1, **changes):
-    value = {
-        "id": ident,
-        "profile": PROFILE,
-        "sourceBytes": len(raw),
-        "source": raw.decode("utf-8"),
-    }
-    value.update(changes)
-    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return raw_frame(payload)
+def request(raw, ident=1):
+    return raw_frame(struct.pack(">I", ident) + raw)
 
 
 def invoke(wire=b"", flags=("-I", "-B", "-S")):
@@ -239,59 +232,63 @@ class CompilerWorkerTest(unittest.TestCase):
                     child.kill()
                 child.wait(timeout=5)
 
-    def test_unknown_missing_duplicate_and_wrongly_typed_fields_fail_closed(self):
-        valid = {"id": 1, "profile": PROFILE, "sourceBytes": 5, "source": "pass\n"}
-        values = [[], None, {**valid, "unknown": 1}]
-        values += [
-            {key: value for key, value in valid.items() if key != missing} for missing in valid
-        ]
-        changes = (
-            [("id", value) for value in (0, -1, 2**32, True, 1.0, "1", None)]
-            + [
-                ("sourceBytes", value)
-                for value in (-1, 2 * 1024 * 1024 + 1, True, 5.0, "5", None, 4)
-            ]
-            + [("profile", value) for value in ("other-profile", None, {}, True)]
-            + [("source", value) for value in (None, {}, [], 1, "\ud800")]
-        )
-        values += [{**valid, key: value} for key, value in changes]
-        payloads = [json.dumps(value).encode() for value in values]
-        original = json.dumps(valid).encode()
-        payloads += [original[:-1] + b',"id":1}', original[:-1] + b',"\\u0069d":1}']
-        for payload in payloads:
-            with self.subTest(payload=payload):
-                result = invoke(raw_frame(payload))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(frames(result.stdout), [HELLO])
-                self.assertEqual(result.stderr, b"")
+    def test_request_id_is_validated_before_reading_source(self):
+        module = endpoint()
+        for first_id, invalid_id in ((None, 0), (1, 1), (2, 1), (0xFFFFFFFF, 1)):
+            with self.subTest(first_id=first_id, invalid_id=invalid_id):
+                prefix = b"" if first_id is None else request(b"", first_id)
+                wire = prefix + struct.pack(">II", 2 * 1024 * 1024 + 4, invalid_id)
+                source = io.BytesIO(wire + b"unread source sentinel")
+                output = io.BytesIO()
+                with self.assertRaises(ValueError):
+                    module.serve(source, output)
+                self.assertEqual(source.tell(), len(wire))
+                rows = frames(output.getvalue())
+                self.assertEqual(len(rows), 1 if first_id is None else 2)
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-S", str(WORKER)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                child.stdin.write(struct.pack(">II", 2 * 1024 * 1024 + 4, 0))
+                child.stdin.flush()
+                self.assertNotEqual(child.wait(timeout=5), 0)
+                self.assertEqual(frames(child.stdout.read()), [HELLO])
+                self.assertEqual(child.stderr.read(), b"")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
 
     def test_malformed_frames_do_not_produce_an_admission_or_resume(self):
         valid = request(b"pass\n")
-        payloads = [
-            b"",
-            b"{",
-            b"null",
-            b"[]",
-            b"{} {}",
-            b"\xff",
-            b"\xef\xbb\xbf{}",
-            '{"id":1}'.encode("utf-16"),
-            b"[" * 2000 + b"]" * 2000,
-            b'{"id":NaN}',
-            b'{"id":Infinity}',
-            b'{"id":-Infinity}',
+        wires = [raw_frame(b"x" * size) for size in range(4)]
+        wires += [
+            b"\x00",
+            b"\x00\x00\x00",
+            struct.pack(">I", 4),
+            struct.pack(">I", 4) + b"\x00\x00\x00",
+            struct.pack(">II", 9, 1) + b"pass",
+            struct.pack(">I", 2 * 1024 * 1024 + 5),
+            struct.pack(">I", 0xFFFFFFFF),
+            valid[:-1],
+            request(b"pass\n", 0),
         ]
-        wires = [raw_frame(payload) for payload in payloads]
-        wires += [b"\x00", b"\x00\x00\x00", struct.pack(">I", 2 * 1024 * 1024 + 1), valid[:-1]]
         for wire in wires:
             with self.subTest(wire=wire[:80]):
                 result = invoke(wire)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(frames(result.stdout), [HELLO])
                 self.assertEqual(result.stderr, b"")
-        result = invoke(raw_frame(b"{}") + valid)
+        result = invoke(raw_frame(b"bad") + valid)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(frames(result.stdout), [HELLO])
+        result = invoke(valid + b"\x00")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(frames(result.stdout)), 2)
+        self.assertEqual(frames(result.stdout)[1]["status"], "accepted")
 
     def test_duplicate_or_reversed_ids_stop_before_the_next_source(self):
         for ids in ((1, 1), (2, 1), (0xFFFFFFFF, 1)):
@@ -304,25 +301,38 @@ class CompilerWorkerTest(unittest.TestCase):
                 self.assertEqual(rows[1]["status"], "accepted")
                 self.assertEqual(result.stderr, b"")
 
-    def test_encoded_frame_cap_is_independent_of_original_byte_count(self):
+    def test_raw_cap_preserves_near_and_full_sized_utf8_sources(self):
         maximum = 2 * 1024 * 1024
-        raw = b"#" + b"x" * (maximum - 200)
-        for _ in range(3):
-            difference = maximum - (len(request(raw)) - 4)
-            raw = raw + b"x" * difference if difference >= 0 else raw[:difference]
-        wire = request(raw)
-        self.assertEqual(len(wire), maximum + 4)
-        result = invoke(wire)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(frames(result.stdout)[1]["sourceSha256"], hashlib.sha256(raw).hexdigest())
-        result = invoke(request(raw + b"x"))
+        originals = (
+            b"#" + b"x" * (maximum - 2),
+            b"#" + b"x" * (maximum - 1),
+            b"#" + b'"' * (maximum - 1),
+            b"#" + b"x" * (maximum - 3) + b"\r\n",
+            b"#" + "é".encode() * ((maximum - 2) // 2) + b"\n",
+        )
+        for index, raw in enumerate(originals):
+            with self.subTest(index=index):
+                raw.decode("utf-8")
+                self.assertIn(len(raw), (maximum - 1, maximum))
+                wire = request(raw)
+                self.assertEqual(len(wire), len(raw) + 8)
+                result = invoke(wire)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(
+                    frames(result.stdout)[1],
+                    {
+                        "id": 1,
+                        "profile": PROFILE,
+                        "sourceBytes": len(raw),
+                        "sourceSha256": hashlib.sha256(raw).hexdigest(),
+                        "status": "accepted",
+                    },
+                )
+        result = invoke(request(b"#" + b"x" * maximum))
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(frames(result.stdout), [HELLO])
         self.assertEqual(result.stderr, b"")
-        text = "#" + "é" * 10
-        result = invoke(request(text.encode(), sourceBytes=len(text)))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(frames(result.stdout), [HELLO])
 
     def test_wrong_runtime_or_isolation_flags_emit_no_hello(self):
         for flags in (("-I", "-B"), ("-I", "-S"), ("-B", "-S"), ("-I", "-B", "-S", "-O")):
@@ -382,7 +392,7 @@ class CompilerWorkerTest(unittest.TestCase):
         output = io.BytesIO()
         module.serve(Fragments(request(b"pass\n")), output)
         self.assertEqual(frames(output.getvalue())[1]["status"], "accepted")
-        for wire in (struct.pack(">I", 2 * 1024 * 1024 + 1), request(b"pass\n")[:-1]):
+        for wire in (struct.pack(">I", 2 * 1024 * 1024 + 5), request(b"pass\n")[:-1]):
             output = io.BytesIO()
             with (
                 patch.object(module, "admission") as compiler,
@@ -396,6 +406,50 @@ class CompilerWorkerTest(unittest.TestCase):
             module.write_frame(output, {"unexpected": "x" * 512}, 512)
         self.assertEqual(output.getvalue(), b"")
 
+    def test_raw_request_preserves_encoding_cookies_and_invalid_utf8(self):
+        originals = (
+            (b"# coding: latin-1\nname = '\xe9'\n", "accepted"),
+            (b"# coding: koi8-r\nname = '\xd1'\n", "accepted"),
+            (b"# coding: latin-1\r\nname = 'plain'\r\n", "accepted"),
+            (b"name = '\xff'\n", "refused"),
+            (b"\xef\xbb\xbf# coding: latin-1\npass\n", "refused"),
+        )
+        for raw, expected in originals:
+            with self.subTest(digest=hashlib.sha256(raw).hexdigest()):
+                result = invoke(request(raw))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, b"")
+                reply = frames(result.stdout)[1]
+                self.assertEqual(reply["status"], expected)
+                self.assertEqual(reply["sourceBytes"], len(raw))
+                self.assertEqual(reply["sourceSha256"], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(
+                    set(reply),
+                    {"id", "profile", "sourceBytes", "sourceSha256", "status"}
+                    | ({"error"} if expected == "refused" else set()),
+                )
+
+    def test_changed_effective_integer_limits_refuse_before_hello(self):
+        for limit, digits in ((0, 4301), (640, 641)):
+            with self.subTest(limit=limit):
+                result = invoke(
+                    request(b"value = " + b"1" * digits + b"\n"),
+                    flags=("-I", "-B", "-S", "-X", f"int_max_str_digits={limit}"),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"")
+        sources = (b"value = " + b"1" * 641 + b"\n", b"value = " + b"1" * 4301 + b"\n")
+        result = invoke(
+            b"".join(request(raw, index) for index, raw in enumerate(sources, 1)),
+            flags=("-I", "-B", "-S", "-X", "int_max_str_digits=4300"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(
+            [row["status"] for row in frames(result.stdout)[1:]], ["accepted", "refused"]
+        )
+
 
 if __name__ == "__main__":
     if (
@@ -403,6 +457,7 @@ if __name__ == "__main__":
         or sys.version_info[:5] != (3, 12, 13, "final", 0)
         or not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode)
         or sys.flags.optimize
+        or sys.get_int_max_str_digits() != 4300
     ):
         sys.exit("run compiler worker controls with CPython 3.12.13 -I -B -S")
     unittest.main()

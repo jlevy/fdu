@@ -779,14 +779,20 @@ uv run --no-project --python 3.12.13 python -I -B -S \
 
 The tests start the endpoint as a subprocess, check the versioned hello, and compare the
 admission result and byte receipt with direct compilation.
-Controls cover original UTF-8 with a BOM, CRLF, and non-ASCII characters, and verify
-that a refusal leaves the process available for the next file.
-Frame faults end the process without a result for that request.
-The byte receipt checks the test transfer, and process identity comes from selecting the
-executable.
-The native corpus workflow runs these controls on the same pinned interpreter
+Controls cover the default integer conversion limit and exact byte transfer for BOM,
+CRLF, non-ASCII and encoding-cookie inputs.
+A refusal leaves the process available for the next file.
+A frame fault ends the process without a result for that request.
+
+Compare compile admission and graph capture eligibility separately.
+A byte stream can compile successfully under its own encoding cookie and still fall
+outside the UTF-8 graph projection.
+The native corpus workflow runs these transport controls on the same pinned interpreter
 as the direct compiler comparison.
-The endpoint has no installed graph entry point.
+
+The standalone endpoint matches direct compilation on all 2,257 registered originals.
+The compiler accepts 2,240 and refuses 17. Count the three capture-encoding exclusions
+separately even though their bytes compile successfully.
 
 Run the private Rust supervisor checks against the same absolute trusted CPython path.
 
