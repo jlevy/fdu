@@ -12,6 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest import mock
+
+from benchmarks.realtree import timeline
 
 from benchmarks.realtree.report_html import (
     _numbered_builds,
@@ -112,9 +115,9 @@ def _index_cell(
 
 
 def metric(
-    control: float,
-    candidate: float,
-    change: float,
+    control: float | None,
+    candidate: float | None,
+    change: float | None,
     low: float | None = None,
     high: float | None = None,
 ) -> Dict[str, Any]:
@@ -338,6 +341,154 @@ class SyntheticSubjectTests(unittest.TestCase):
             ]
         )
         self.assertTrue(all(subject["synthetic"] for subject in dataset["subjects"]))
+
+
+def native_experiment(identifier: str) -> Dict[str, Any]:
+    return {
+        "id": identifier,
+        "title": "Authored TypeScript entities <exact>",
+        "phase": "controlled-exploratory",
+        "claim_grade": False,
+        "subject": {
+            "language": "typescript",
+            "projection": "authored-entities",
+            "source_manifest_sha256": "e" * 64,
+            "files": 12,
+            "source_bytes": 100_000,
+            "entities": 300,
+            "zero_entity_files": 2,
+            "corpus_provenance": "Pinned source checkout",
+            "host": {
+                "system": "Linux",
+                "release": "6.18",
+                "arch": "x86_64",
+                "cpu_model": "Fixture CPU",
+            },
+        },
+        "method": {
+            "control_parser": {"name": "oxc", "version": "0.159.0"},
+            "candidate_parser": {"name": "swcNext", "version": "0.7.0"},
+            "executable_sha256": "f" * 64,
+            "build_binding": "externally-pinned-at-start",
+            "build": {"source_revision": "a" * 40, "target": "x86_64-unknown-linux-gnu"},
+            "host_regime": "quiet",
+            "os_cache": "warm-steady",
+            "trials": 3,
+            "warmups": 1,
+            "inner_rounds": 8,
+            "resource_scope": "Whole child process with startup and verification",
+        },
+        "results": [{
+            "job": "native-authored-entity-process",
+            "cell_status": "inconclusive",
+            "quarantine": "whole-cell",
+            "invalid_samples": 6,
+            "invalid_warmups": 2,
+            "scheduled_samples": 8,
+            "observed_samples": 8,
+            "invalidation_reasons": ["host, collector or harness provenance changed"],
+            "sample_reasons": [
+                "host, collector or harness provenance changed",
+                "peak RSS is censored by the inherited harness high-water mark",
+            ],
+            "metrics": {
+                name: metric(None, None, None) | {"pairs": 0}
+                for name in ("wall_ns", "cpu_ns", "peak_rss_bytes")
+            },
+        }],
+        "verdict": {"decision": "in-progress", "reason": "Repeat on a quiet host"},
+        "_path": f"docs/project/experiments/{identifier}-native.md",
+    }
+
+
+class NativeComponentTests(unittest.TestCase):
+    def test_native_rows_leave_engine_projection_unchanged(self) -> None:
+        engine = [experiment("exp-001", control=f"main @ {BASELINE_COMMIT}")]
+        current = project(engine)
+        self.assertEqual(project(engine, native_components=[]), current)
+        native_records = [native_experiment("exp-013"), native_experiment("exp-012")]
+        combined = project(engine, native_components=native_records)
+        native_rows = combined.pop("native_components")
+        self.assertEqual(combined, current)
+        self.assertEqual([row["id"] for row in native_rows], ["exp-012", "exp-013"])
+        self.assertEqual(native_rows[0]["path"], "exp-012-native.md")
+
+
+
+    def test_timeline_cli_accepts_native_only_corpus_without_scoring_the_native_job(self) -> None:
+        source = Path("test-native-corpus")
+        out = Path("timeline-check-only.json")
+        with (
+            mock.patch.object(
+                timeline.summary, "load_experiment_corpus", return_value=([], [native_experiment("exp-012")]),
+                create=True,
+            ) as load,
+            mock.patch.object(timeline, "check_cells", return_value=[]),
+            mock.patch.object(timeline, "load_history", return_value=[]),
+            mock.patch.object(timeline, "_check", return_value=0) as check,
+        ):
+            status = timeline.main([
+                "--experiments", str(source), "--out", str(out), "--check",
+                "--prepared", "2026-12-05",
+            ])
+        self.assertEqual(status, 0)
+        load.assert_called_once_with(source)
+        destination, rendered = check.call_args.args
+        self.assertEqual(destination, out)
+        data = json.loads(rendered)
+        self.assertEqual(data["experiments"], [])
+        self.assertEqual(data["totals"]["experiments"], 0)
+        self.assertNotIn("native-authored-entity-process", data["index_jobs"])
+        self.assertEqual(data["native_components"][0]["id"], "exp-012")
+
+    def test_native_only_report_displays_inconclusive_evidence_and_censored_metrics(self) -> None:
+        page = render(project([], native_components=[native_experiment("exp-012")]))
+        self.assertIn('<h2 id="native-components">Native Frontend Measurements</h2>', page)
+        self.assertNotIn('id="every"', page)
+        self.assertIn("controlled exploratory", page.lower())
+        self.assertIn('content="Controlled exploratory native parser experiments', page)
+        self.assertIn("Authored TypeScript entities &lt;exact&gt;", page)
+        self.assertIn("Inconclusive", page)
+        self.assertIn("whole cell", page)
+        self.assertIn("Oxc 0.159.0", page)
+        self.assertIn("SWC Next 0.7.0", page)
+        self.assertIn("Whole child process with startup and verification", page)
+        self.assertIn("Peak RSS", page)
+        self.assertEqual(page.count("host, collector or harness provenance changed"), 1)
+        self.assertIn("peak RSS is censored by the inherited harness high-water mark", page)
+        self.assertNotIn("+0.0%", page)
+        self.assertIn("exp-012-native.md", page)
+        self.assertIn("e" * 64, page)
+        self.assertIn("f" * 64, page)
+
+    def test_native_measurements_keep_the_paired_interval_per_metric(self) -> None:
+        component = native_experiment("exp-012")
+        component["results"][0].update(
+            cell_status="complete",
+            quarantine="none",
+            invalid_samples=0,
+            invalid_warmups=0,
+            invalidation_reasons=[],
+            sample_reasons=[],
+            metrics={
+                "wall_ns": metric(700_000, 550_000, -20.0, -27.0, -14.0) | {"pairs": 3},
+                "cpu_ns": metric(390_000, 320_000, -15.0, -20.0, -12.0) | {"pairs": 3},
+                "peak_rss_bytes": metric(
+                    24 * 1024 * 1024, 12 * 1024 * 1024, -51.0, -55.0, -46.0,
+                ) | {"pairs": 3},
+            },
+        )
+        engine = [experiment("exp-001")]
+        page = render(project(engine, native_components=[component]))
+        self.assertIn("0.700 ms", page)
+        self.assertIn("0.550 ms", page)
+        self.assertIn("24.0 MiB", page)
+        self.assertIn("12.0 MiB", page)
+        self.assertIn("-51.0%", page)
+        self.assertIn("-55.0% to -46.0%", page)
+        self.assertIn('<h2 id="every">FDU Engine Experiments</h2>', page)
+        self.assertIn('href="#native-components"', page)
+        self.assertEqual(render(project(engine, native_components=[])), render(project(engine)))
 
 
 class ProjectionTests(unittest.TestCase):
