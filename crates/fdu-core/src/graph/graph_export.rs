@@ -527,14 +527,9 @@ mod tests {
         let root = &document["inventory"]["roots"][0];
         assert_eq!(root["status"]["complete"], false);
         assert_eq!(root["status"]["coverage"]["kind"], "partial");
-        assert!(!root["status"]["errors"].as_array().expect("errors").is_empty());
-        assert!(
-            root["status"]["errors"]
-                .as_array()
-                .expect("errors")
-                .iter()
-                .all(|issue| issue["root"] == "r0")
-        );
+        let errors = root["status"]["errors"].as_array().expect("errors");
+        assert_ne!(errors.as_slice(), &[] as &[Value]);
+        assert!(errors.iter().all(|issue| issue["root"] == "r0"));
         assert_eq!(document["summary"]["complete"], false);
         assert_eq!(document["summary"]["coverage"]["unseen_files"], Value::Null);
         assert_eq!(

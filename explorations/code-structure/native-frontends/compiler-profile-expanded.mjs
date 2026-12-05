@@ -6,7 +6,7 @@ import { resolve, sep } from "node:path";
 import { writeFileAtomicSync } from "../../../scripts/atomic-write.mjs";
 import { loadTypeScript } from "../collect_typescript_declaration_oracle.mjs";
 import {
-  compareEntitySource, compareOriginals, mode, profile, projection, summarizeEntityComparison,
+  compareEntitySource, compareOriginals, mode, profile, projection, summarizeEntityComparison, verifyEntityComparisons,
 } from "./compiler-profile-entities.mjs";
 import { neighborRegistration, syntaxNeighborFixtures } from "./typescript-syntax-neighbors.mjs";
 
@@ -92,6 +92,7 @@ export function verifyExpandedReceipt(report, cohort, executableSha256) {
     assert.deepEqual(report.files.map(({ source, bytes, sha256 }) => ({ source, bytes, sha256 })),
       registration.files);
   }
+  verifyEntityComparisons(report.files);
   assert.deepEqual(report.summary, summarizeEntityComparison(report.files));
   assert.deepEqual(report.referenceSummary, summarizeProjection(report.files, "oracle"));
   assert.deepEqual(report.referenceSummary, registration.oracle);

@@ -2537,9 +2537,8 @@ Neither freshness nor completeness establishes accuracy against an oracle.
 | Fail the sink before the summary, then separately fail the last write or flush after the summary bytes are visible | The writer returns an error in both cases. A detected early failure leaves no summary. In the late case the reader may verify framing, while the writer still reports failure. |
 
 These decisions set requirements for the final report/extract contract and writer
-(`fdu-nfox`, `fdu-ijee`). The prototype example and verifier below still exercise the
-earlier draft grammar.
-Replay and validate both schemas after adopting the shared capture fields.
+(`fdu-nfox`, `fdu-ijee`). The prototype example below exercises the diagnostic grammar.
+Replay and validate both schema roots when adopting shared capture fields.
 
 #### Bulk Graph Format
 
@@ -2552,6 +2551,25 @@ Use `--profile pure-yaml`, `--status permissive` and `--require structural` for 
 JSON and YAML encode the same document containing `inventory`, `nodes`, `edges`, and
 `summary`. JSON Lines writes one header, then nodes and edges, then one terminal
 summary. A batch reader validates each line and checks the stream as a whole.
+
+The prepared metadata writer identifies its scope with
+`projection: retained-directories-and-regular-files`. That projection requires a
+`snapshot`, normalized metadata scope, and root paths, `report_position`, status,
+provenance and ignore-control evidence in the inventory.
+It requests no content analyzers or producers.
+The schemas type native identities, retained node `attrs`, and summary inventory and
+control completeness, including a nullable `unseen_files` count.
+The writer emits empty unit and link coverage lists; this draft defines no semantic
+coverage entries. Diagnostic receipts without that projection keep their existing
+required fields.
+
+Structural validation checks each value in isolation.
+Prepared-export replay must also compare the document and stream inventories, `snapshot`
+and `revision`, root identities and report positions, status, provenance and controls,
+node attributes, and summary coverage.
+Only provenance’s `generated_at` is observational between writes of one capture.
+Reference integrity, count equality and complete-evidence conditions require the
+stateful verifier; the schemas do not establish them.
 
 | Data | Meaning |
 | --- | --- |
