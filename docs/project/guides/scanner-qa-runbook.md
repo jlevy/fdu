@@ -1029,6 +1029,21 @@ In an already ambient namespace or module, a redundant direct `declare` is refus
 The native parser handles export and decorator forms through their own declaration
 rules.
 
+The focused tests put valid member declarations after syntax controls in the same file.
+An invalid declaration elsewhere in the file must prevent the member records from being
+published. Controls cover ambient variable and class field initializers, bodyless
+overloads versus implementations, generators, abstract members, field definite
+assignment, static `prototype`, and trailing commas after rest parameters.
+They also include accepted counterparts such as unannotated ambient `const`
+initializers, auto-accessor initializers, and ordinary generators with bodies.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+JAVASCRIPT_PROBE="$qa/native-target/release/javascript-probe" \
+  node --test explorations/code-structure/test_compare_typescript_interface_members.mjs \
+    explorations/code-structure/test_compare_typescript_enum_members.mjs
+```
+
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.
