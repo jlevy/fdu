@@ -261,14 +261,15 @@ mod tests {
 
     #[test]
     fn checks_canonical_importer_selection_without_discarding_source_keys() {
-        let (fixture, report) = fixture();
+        let (_fixture, report) = fixture();
         let root = Path::new("src");
-        let resolver = CapturedModuleRoot::new(report.index(), root, 64).expect("root");
+        let index = report.index();
+        let resolver = CapturedModuleRoot::new(index, root, 64).expect("root");
         // Filesystems can return a decomposed spelling for this path.
-        let native_name = std::fs::read_dir(fixture.path().join(root))
-            .expect("source directory")
-            .map(|entry| entry.expect("source entry").file_name())
-            .find(|name| name.to_string_lossy().starts_with("caf"))
+        let (native_name, _) = index
+            .children(root)
+            .expect("captured source directory")
+            .find(|(name, _)| name.to_str().is_some_and(|name| name.starts_with("caf")))
             .expect("Unicode source name");
         let unicode_file = root.join(native_name);
         for (file, name, kind, coverage) in [
