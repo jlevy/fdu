@@ -208,6 +208,20 @@ test("invalid order and readonly method modifiers refuse before publishing enum 
   assert.equal(check("enum E { A } abstract class C { abstract override f(): T; }").length, 1);
 });
 
+test("invalid class index signatures refuse before publishing enum members", () => {
+  const prior = "enum E { A }";
+  for (const member of ["[first: string, second: string]: T;", "[public key: string]: T;",
+    "[key?: string]: T;", "[...key: string]: T;", "[key: string = value]: T;", "[key: string,]: T;",
+    "[key: string];", "public [key: string]: T;", "readonly static [key: string]: T;"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`${prior} class C { ${member} }`));
+      assert.equal(result.status, "native_rejected", member);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check(`${prior} class C { static readonly [constructor: string]: T; [public: string]: T; }`).length, 1);
+});
+
 test("formal rest commas refuse ordinary files before publishing enum members", () => {
   const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
   for (const filename of ["ordinary.ts", ".d.ts"]) {
