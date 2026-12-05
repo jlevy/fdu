@@ -2371,6 +2371,10 @@ reference on all 39 written non-associated type aliases across the same 149 orig
 files, including 128 files with zero aliases.
 It compares complete original spans and lexical ownership.
 The reference records 26 associated aliases separately.
+An extern block’s foreign type has no alias right-hand side.
+Track it separately from both ordinary and associated aliases.
+The free-alias syntax profile follows pinned rustc for the position of the where clause
+and retains raw parser differences in its controls.
 Production alias emission, other Rust declaration kinds and resolved relationships still
 need separate evidence.
 [Rust alias QA](../../guides/scanner-qa-runbook.md#rust-written-type-aliases)

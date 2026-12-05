@@ -833,7 +833,11 @@ The registered comparison expects 149 original files, 39 complete records in 21 
 128 zero-record files, and 26 associated aliases counted separately.
 The fixture controls exercise raw and multibyte names, original ranges, nested owners,
 and malformed-source refusals.
-A whole-file refusal emits no partial records.
+Check that an extern type alone yields zero alias rows and that one beside an ordinary
+alias preserves the ordinary record.
+Rustc 1.100.0 is the control for a free alias with a post-RHS where clause.
+Report its compiler-syntax profile refusal separately from the raw rust-analyzer and
+rustfmt acceptance. A whole-file refusal emits no partial records.
 The unchanged default function projection supplies a separate regression check.
 Follow the
 [extraction reference](scanner-extraction-reference.md#written-non-associated-type-aliases)
