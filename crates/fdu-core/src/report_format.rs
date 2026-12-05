@@ -72,6 +72,7 @@ use crate::content::{ContentDetection, CoverageReason, METRICS};
 use crate::control::ControlCoverage;
 use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink, YamlSink};
 use crate::engine_contract::{Coverage, EntryKind, Freshness, Source, TimeBasis, Times};
+use crate::path_identity::raw_os_identity;
 use crate::query::{
     AgeProfile, AgeTally, CodeOverview, CodeTally, Estimate, FileRow, IgnoredEntries, IgnoredTally,
     MONTH_SECONDS, Measure, MetricGroup, MetricRow, MetricSummary, Report, ReportSource,
@@ -3307,46 +3308,6 @@ fn render_change_machine(
     });
     sink.event(Event::EndMap);
     sink.finish()
-}
-
-/// Lossless identity for a path that does not render as UTF-8.
-///
-/// `to_string_lossy` replaces undecodable bytes with U+FFFD, so a consumer reading only
-/// `root` cannot tell two different names apart. Machine output therefore carries the
-/// native bytes alongside, and only when they are actually needed.
-fn raw_os_identity(value: &std::ffi::OsStr) -> Option<(&'static str, String)> {
-    if value.to_str().is_some() {
-        return None;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-
-        Some(("unix-bytes", hex_bytes(value.as_bytes().iter().copied())))
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-
-        Some(("windows-wtf16le", hex_bytes(value.encode_wide().flat_map(u16::to_le_bytes))))
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
-    }
-}
-
-/// Hex-encode bytes for the raw identity field.
-#[cfg(any(unix, windows))]
-fn hex_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
-    let mut out = String::new();
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// Render cache status in any format.

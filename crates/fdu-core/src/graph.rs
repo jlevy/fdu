@@ -1,0 +1,488 @@
+//! Ordered file and directory identities over one immutable prepared capture.
+//!
+//! Keys identify paths within a root manifest. They do not establish that independently
+//! prepared captures contain the same facts; a future capture join token is a separate
+//! identity. This module does not read source files or publish a graph wire format.
+
+use std::path::{Path, PathBuf};
+
+use crate::path_identity::{hex_bytes, native_root_identity, raw_os_identity};
+use crate::query::NamedRoot;
+use crate::{Attrs, EntryId, EntryKind, Index, PreparedCapture};
+
+/// One root in a capture's canonical graph manifest.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct InventoryRoot<'capture> {
+    /// Manifest ordinal as `r0`, `r1`, and so on, independent of argument order.
+    /// Adding or removing a root can change these ordinals.
+    pub key: String,
+    /// The root position carried by report rows (zero for a single-root report).
+    pub report_position: usize,
+    /// Caller label and validated canonical path; labels do not determine identity.
+    pub named: &'capture NamedRoot,
+    index: &'capture Index,
+}
+
+impl<'capture> InventoryRoot<'capture> {
+    /// The immutable retained index shared with the capture's report reader.
+    pub fn index(&self) -> &'capture Index {
+        self.index
+    }
+}
+
+/// A borrowed directory or regular file from the capture.
+///
+/// The path buffer is valid only during the visitor call. Copy values explicitly when
+/// they must outlive that call; traversal does not retain a second inventory.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct InventoryEntry<'visit> {
+    /// The owning manifest root, including its report position.
+    pub root: &'visit InventoryRoot<'visit>,
+    /// The entry's handle in that root's retained index.
+    pub id: EntryId,
+    /// Always [`EntryKind::Dir`] or [`EntryKind::File`].
+    pub kind: EntryKind,
+    /// Exact native path relative to the root; the root's path is empty.
+    pub path: &'visit Path,
+    /// Captured inode attributes, unchanged by later filesystem mutations.
+    pub attrs: &'visit Attrs,
+}
+
+impl InventoryEntry<'_> {
+    /// Lossless path key using the report's path encoding, without normalization.
+    pub fn key(&self) -> String {
+        path_key(&self.root.key, self.kind, self.path)
+    }
+
+    /// The owning directory's key; the root itself has no parent.
+    pub fn parent_key(&self) -> Option<String> {
+        self.path.parent().map(|parent| path_key(&self.root.key, EntryKind::Dir, parent))
+    }
+}
+
+/// A graph inventory facade borrowing the same state as [`PreparedCapture::report`].
+///
+/// Construction retains only a manifest proportional to the number of roots, borrowing
+/// their labels and indexes. It neither copies retained entries nor acquires live locks.
+#[derive(Debug)]
+pub struct GraphInventory<'capture> {
+    roots: Vec<InventoryRoot<'capture>>,
+}
+
+impl<'capture> GraphInventory<'capture> {
+    pub(crate) fn new(capture: &'capture PreparedCapture) -> Self {
+        let mut roots: Vec<_> = capture
+            .request()
+            .roots()
+            .into_iter()
+            .zip(capture.indexes())
+            .enumerate()
+            .map(|(report_position, (named, index))| InventoryRoot {
+                key: String::new(),
+                report_position,
+                named,
+                index,
+            })
+            .collect();
+        roots.sort_by_cached_key(|root| native_root_identity(&root.named.path));
+        for (ordinal, root) in roots.iter_mut().enumerate() {
+            root.key = format!("r{ordinal}");
+        }
+        Self { roots }
+    }
+
+    /// Canonical manifest order, sorted by platform-tagged native canonical paths.
+    pub fn roots(&self) -> &[InventoryRoot<'capture>] {
+        &self.roots
+    }
+
+    /// Visit every retained directory and regular file in manifest order.
+    ///
+    /// Within each root, traversal is depth-first pre-order using the index's native
+    /// name-ordered children. Symlinks and other filesystem objects are outside this
+    /// projection and are skipped without following them. This is the full retained
+    /// inventory, independent of report selection or display limits; it makes no claim
+    /// about entries outside the capture's admitted scan scope or partial coverage.
+    ///
+    /// Traversal uses one child iterator per directory depth and one mutable relative
+    /// path, with no recursion, sibling buffer, or copied tree. Visitor allocations are
+    /// the caller's responsibility. Keys are allocated only when requested from a row.
+    ///
+    /// # Errors
+    /// Stops immediately at the first visitor error and returns that error unchanged.
+    pub fn visit<E>(
+        &self,
+        mut visitor: impl FnMut(InventoryEntry<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for root in &self.roots {
+            let index = root.index;
+            let mut path = PathBuf::new();
+            visitor(InventoryEntry {
+                root,
+                id: EntryId::ROOT,
+                kind: EntryKind::Dir,
+                path: &path,
+                attrs: index.attrs_of(EntryId::ROOT).expect("captured root"),
+            })?;
+            let mut frames = vec![index.children_of(EntryId::ROOT).expect("captured root")];
+            while let Some(frame) = frames.last_mut() {
+                let Some((name, id)) = frame.next() else {
+                    frames.pop();
+                    path.pop();
+                    continue;
+                };
+                let kind = index.kind_of(id).expect("captured child");
+                if !matches!(kind, EntryKind::Dir | EntryKind::File) {
+                    continue;
+                }
+                path.push(name);
+                visitor(InventoryEntry {
+                    root,
+                    id,
+                    kind,
+                    path: &path,
+                    attrs: index.attrs_of(id).expect("captured child"),
+                })?;
+                if kind == EntryKind::Dir {
+                    frames.push(index.children_of(id).expect("captured directory"));
+                } else {
+                    path.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
+    let (encoding, hex) = raw_os_identity(path.as_os_str())
+        .unwrap_or_else(|| ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())));
+    key_from_identity(root, kind, encoding, &hex)
+}
+
+pub(crate) fn key_from_identity(root: &str, kind: EntryKind, encoding: &str, hex: &str) -> String {
+    let kind = match kind {
+        EntryKind::Dir => "d",
+        EntryKind::File => "f",
+        _ => panic!("graph inventory key requires a file or directory"),
+    };
+    let tag = match encoding {
+        "utf8" => "u",
+        "unix-bytes" => "b",
+        "windows-wtf16le" => "w",
+        _ => panic!("unexpected report path encoding {encoding}"),
+    };
+    format!("{kind}:{root}:{tag}:{hex}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::time::UNIX_EPOCH;
+
+    use super::*;
+    use crate::content::AnalysisSet;
+    use crate::query::{
+        Basis, Bound, Delivery, Query, Request, Roots, RootsRequest, Scope, Section, Selection,
+        ViewSpec,
+    };
+    use crate::{CachePolicy, Observation, Op};
+
+    fn file_query(limit: Bound) -> Query {
+        Query {
+            views: vec![ViewSpec::Files],
+            selection: Selection {
+                kinds: vec![EntryKind::File],
+                limit: Some(limit),
+                ..Selection::default()
+            },
+            ..Query::default()
+        }
+    }
+
+    fn capture(paths: &[PathBuf], limit: Bound) -> PreparedCapture {
+        let roots = Roots::resolve(paths).expect("fixture roots");
+        let request = Request::new(
+            Basis::new(paths[0].clone(), Scope::default(), AnalysisSet::NONE),
+            file_query(limit),
+            UNIX_EPOCH,
+        );
+        let mut capture = crate::prepare_capture(
+            &RootsRequest::new(roots, request),
+            &Delivery::new(CachePolicy::Off, None),
+        )
+        .expect("prepare retained inventory");
+        capture.take_pending_save().join().expect("no pending writes");
+        capture
+    }
+
+    #[test]
+    fn canonical_manifest_maps_each_actual_root_to_reordered_report_positions() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let paths = ["alpha", "beta"].map(|name| temp.path().join(name));
+        for path in &paths {
+            fs::create_dir(path).expect("fixture root");
+            fs::write(path.join("same.txt"), b"source").expect("fixture file");
+        }
+        let forward = capture(&paths, Bound::Limit(1));
+        let reverse = capture(&[paths[1].clone(), paths[0].clone()], Bound::Limit(1));
+        let mut mappings = Vec::new();
+        for capture in [&forward, &reverse] {
+            let graph = capture.graph_inventory();
+            assert_eq!(
+                graph.roots().iter().map(|root| root.key.as_str()).collect::<Vec<_>>(),
+                ["r0", "r1"]
+            );
+            let mut files = BTreeMap::new();
+            graph
+                .visit(|entry| {
+                    assert!(std::ptr::eq(
+                        entry.root.index(),
+                        capture.indexes().nth(entry.root.report_position).expect("root index"),
+                    ));
+                    assert_eq!(
+                        entry.root.named,
+                        &capture.request().roots().as_slice()[entry.root.report_position]
+                    );
+                    if entry.kind == EntryKind::File {
+                        files.insert(
+                            entry.root.named.path.clone(),
+                            (entry.key(), entry.root.report_position),
+                        );
+                    }
+                    Ok::<_, ()>(())
+                })
+                .expect("visit full retained inventory");
+            assert_eq!(files.len(), 2, "the report limit does not bound graph inventory");
+            let report = capture.report().expect("same captured report");
+            let Section::Files { rows, total, .. } = &report.sections[0] else {
+                panic!("files report")
+            };
+            assert_eq!(*total, 2);
+            assert_eq!(rows.len(), 1);
+            for row in rows {
+                let root = graph
+                    .roots()
+                    .iter()
+                    .find(|root| root.report_position == row.root)
+                    .expect("manifest root");
+                assert_eq!(path_key(&root.key, row.kind, &row.path), files[&root.named.path].0);
+            }
+            mappings.push(files);
+        }
+        for (path, (key, position)) in &mappings[0] {
+            assert_eq!(
+                key, &mappings[1][path].0,
+                "keys identify the actual root, not an argument slot"
+            );
+            assert_eq!(*position, 1 - mappings[1][path].1);
+        }
+        assert_ne!(
+            mappings[0][&paths[0].canonicalize().expect("root")].0,
+            mappings[0][&paths[1].canonicalize().expect("root")].0
+        );
+    }
+
+    #[test]
+    fn nested_walk_stays_frozen_during_filesystem_mutation_and_stops_on_first_error() {
+        let temp = tempfile::tempdir().expect("fixture");
+        fs::create_dir_all(temp.path().join("a/deep/empty")).expect("nested directories");
+        for name in ["z.txt", "a/last.txt", "a/deep/first.txt", "b.txt"] {
+            fs::write(temp.path().join(name), b"held").expect("fixture file");
+        }
+        let capture = capture(&[temp.path().to_path_buf()], Bound::All);
+        let graph = capture.graph_inventory();
+        let expected: Vec<_> =
+            ["", "a", "a/deep", "a/deep/empty", "a/deep/first.txt", "a/last.txt", "b.txt", "z.txt"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+        let mut rows = Vec::new();
+        graph
+            .visit(|entry| {
+                if entry.id == EntryId::ROOT {
+                    fs::remove_dir_all(temp.path().join("a"))
+                        .expect("remove sources while reading");
+                    fs::write(temp.path().join("z.txt"), b"replacement is longer")
+                        .expect("replace source");
+                    fs::write(temp.path().join("new.txt"), b"new").expect("new source");
+                    assert_eq!(entry.key(), "d:r0:u:");
+                    assert_eq!(entry.parent_key(), None);
+                } else {
+                    assert_eq!(
+                        entry.parent_key(),
+                        Some(path_key("r0", EntryKind::Dir, entry.path.parent().expect("parent")))
+                    );
+                }
+                if entry.kind == EntryKind::File {
+                    assert_eq!(
+                        entry.attrs.size, 4,
+                        "read captured attributes, never stat live paths"
+                    );
+                }
+                rows.push(entry.path.to_path_buf());
+                Ok::<_, ()>(())
+            })
+            .expect("immutable walk");
+        assert_eq!(rows, expected);
+        let report = capture.report().expect("frozen report after sources change");
+        let Section::Files { rows, .. } = &report.sections[0] else { panic!("files report") };
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.bytes == 4));
+
+        let mut visited = Vec::new();
+        let failure = graph.visit(|entry| {
+            visited.push(entry.path.to_path_buf());
+            if entry.path == Path::new("a/deep") { Err("first visitor failure") } else { Ok(()) }
+        });
+        assert_eq!(failure, Err("first visitor failure"));
+        assert_eq!(visited, expected[..3]);
+    }
+
+    #[test]
+    fn mutable_inventory_keeps_native_child_order_and_skips_other_entry_kinds() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let named = NamedRoot {
+            label: temp.path().to_path_buf(),
+            path: temp.path().canonicalize().expect("root"),
+        };
+        let mut index = Index::new(named.path.clone());
+        let ops = [
+            ("z", EntryKind::File),
+            ("a", EntryKind::Dir),
+            ("a/z", EntryKind::File),
+            ("a/a", EntryKind::File),
+            ("b-link", EntryKind::Symlink),
+            ("c-socket", EntryKind::Other),
+            ("d", EntryKind::File),
+        ]
+        .into_iter()
+        .map(|(path, kind)| Op::Upsert { path: path.into(), kind, attrs: Attrs::default() })
+        .collect();
+        index.apply_ok(&Observation::new(ops));
+        assert_eq!(index.kind(Path::new("b-link")), Some(EntryKind::Symlink));
+        assert_eq!(index.kind(Path::new("c-socket")), Some(EntryKind::Other));
+        let graph = GraphInventory {
+            roots: vec![InventoryRoot {
+                key: "r0".into(),
+                report_position: 0,
+                named: &named,
+                index: &index,
+            }],
+        };
+        let mut paths = Vec::new();
+        graph
+            .visit(|entry| {
+                paths.push(entry.path.to_path_buf());
+                Ok::<_, ()>(())
+            })
+            .expect("all projected entries");
+        assert_eq!(paths, ["", "a", "a/a", "a/z", "d", "z"].map(PathBuf::from));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn native_names_keep_lossless_report_keys_and_native_parent_keys() {
+        #[cfg(unix)]
+        let (names, expected) = {
+            use std::os::unix::ffi::OsStringExt as _;
+            (
+                [b"x\xfe".as_slice(), b"x\xff", b"x\\y"]
+                    .map(|name| std::ffi::OsString::from_vec(name.to_vec()))
+                    .to_vec(),
+                vec!["f:r0:b:78fe", "f:r0:b:78ff", "f:r0:u:785c79"],
+            )
+        };
+        #[cfg(windows)]
+        let (names, expected) = {
+            use std::os::windows::ffi::OsStringExt as _;
+            (
+                [[0x78, 0xd800], [0x78, 0xd801]]
+                    .map(|name| std::ffi::OsString::from_wide(&name))
+                    .to_vec(),
+                vec!["f:r0:w:780000d8", "f:r0:w:780001d8"],
+            )
+        };
+        assert_eq!(names[0].to_string_lossy(), names[1].to_string_lossy());
+        // Some filesystems reject names that the engine must preserve when present in
+        // a retained inventory. Exercise both real readers over the same observations.
+        let temp = tempfile::tempdir().expect("fixture");
+        let fixture_root = NamedRoot {
+            label: temp.path().to_path_buf(),
+            path: temp.path().canonicalize().expect("root"),
+        };
+        let mut directory = names[0].clone();
+        directory.push(".dir");
+        let directory = PathBuf::from(directory);
+        let nested = directory.join("child.txt");
+        let mut index = Index::new(fixture_root.path.clone());
+        let ops = names
+            .iter()
+            .map(|name| (PathBuf::from(name), EntryKind::File))
+            .chain([(directory, EntryKind::Dir), (nested.clone(), EntryKind::File)])
+            .map(|(path, kind)| Op::Upsert {
+                path,
+                kind,
+                attrs: Attrs { size: 4, allocated: 4, ..Attrs::default() },
+            })
+            .collect();
+        index.apply_ok(&Observation::new(ops));
+        let graph = GraphInventory {
+            roots: vec![InventoryRoot {
+                key: "r0".into(),
+                report_position: 0,
+                named: &fixture_root,
+                index: &index,
+            }],
+        };
+        let mut files = BTreeMap::new();
+        graph
+            .visit(|entry| {
+                if entry.kind == EntryKind::File {
+                    files.insert(entry.key(), entry.parent_key());
+                }
+                Ok::<_, ()>(())
+            })
+            .expect("native walk");
+        for key in expected {
+            assert_eq!(files.get(key), Some(&Some("d:r0:u:".into())));
+        }
+        #[cfg(unix)]
+        let parent = "d:r0:b:78fe2e646972";
+        #[cfg(windows)]
+        let parent = "d:r0:w:780000d82e00640069007200";
+        assert_eq!(files[&path_key("r0", EntryKind::File, &nested)], Some(parent.into()));
+
+        let request = crate::test_support::read_of(&index, file_query(Bound::All));
+        let report =
+            crate::query::report(&index, &request, UNIX_EPOCH, None).expect("native report");
+        let json: serde_json::Value = serde_json::from_str(
+            &crate::report_format::render(&report, crate::report_format::Format::Json, false)
+                .expect("JSON"),
+        )
+        .expect("parse report");
+        let rows = json["reports"][0]["files"].as_array().expect("file rows");
+        assert_eq!(rows.len(), files.len());
+        for row in rows {
+            let key = if let Some(raw) = row.get("path_raw") {
+                key_from_identity(
+                    "r0",
+                    EntryKind::File,
+                    raw["encoding"].as_str().expect("encoding"),
+                    raw["hex"].as_str().expect("hex"),
+                )
+            } else {
+                key_from_identity(
+                    "r0",
+                    EntryKind::File,
+                    "utf8",
+                    &hex_bytes(row["path"].as_str().expect("path").bytes()),
+                )
+            };
+            assert!(files.contains_key(&key), "every report path has its exact graph identity");
+        }
+    }
+}

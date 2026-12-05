@@ -13,12 +13,12 @@ pub(crate) use super::graph_sink_probe::{
     AuthoredBaseLink, AuthoredBaseLinks, AuthoredBaseResolution, GraphEncoding,
     assert_document_matches_records,
 };
-use super::graph_sink_probe::{
-    CapturedClassGraph, assert_complete_records, key_from_identity, path_key, records,
-};
-use super::{Format, hex_bytes, render};
+use super::graph_sink_probe::{CapturedClassGraph, assert_complete_records, records};
+use super::{Format, render};
 use crate::content::content_python_declarations::PythonPreparation;
 use crate::content::{AnalysisRequest, AnalysisSet, analyze_index};
+use crate::graph::{key_from_identity, path_key};
+use crate::path_identity::{hex_bytes, native_root_identity};
 use crate::query::{Bound, Query, Report, Roots, Section, Selection, ViewSpec, report_roots};
 use crate::{Attrs, EntryId, EntryKind, Index, Observation, Op, ScanConfig};
 
@@ -49,7 +49,7 @@ impl Capture {
         let paths: Vec<_> = indexes.iter().map(|index| index.root_path()).collect();
         let roots = Roots::resolve(&paths).expect("validated roots");
         let mut order: Vec<_> = paths.iter().enumerate().collect();
-        order.sort_by_cached_key(|(_, path)| native_root_bytes(path));
+        order.sort_by_cached_key(|(_, path)| native_root_identity(path));
         let mut root_keys = vec![String::new(); indexes.len()];
         for (ordinal, (position, _)) in order.into_iter().enumerate() {
             root_keys[position] = format!("r{ordinal}");
@@ -263,19 +263,6 @@ impl RetainedPythonReportJoin {
             encoding,
             output,
         )
-    }
-}
-
-fn native_root_bytes(path: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        path.as_os_str().as_bytes().to_owned()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect()
     }
 }
 

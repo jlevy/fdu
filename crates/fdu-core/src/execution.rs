@@ -1043,6 +1043,14 @@ impl PreparedCapture {
         self.indexes.iter().map(AsRef::as_ref)
     }
 
+    /// Borrow a graph inventory over these same captured indexes.
+    ///
+    /// Graph keys identify paths, not capture equivalence. Independently prepared
+    /// captures can reuse keys while holding different facts.
+    pub fn graph_inventory(&self) -> crate::graph::GraphInventory<'_> {
+        crate::graph::GraphInventory::new(self)
+    }
+
     /// Each root's walk telemetry, in request order.
     pub fn performance(&self) -> &[PerformanceSummary] {
         &self.performance
