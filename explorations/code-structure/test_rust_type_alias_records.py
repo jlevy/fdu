@@ -2,7 +2,8 @@
 
 Supply existing pinned rust-analyzer/rustfmt tools; an optional rust-probe candidate
 uses --type-aliases --stdin. No build, macro expansion, binding or type resolution.
-Direct trait/impl associated types are counted separately, while item aliases inside
+Foreign type declarations are excluded. Direct trait/impl associated types are counted
+separately, while item aliases inside
 function and const bodies remain in the projection. Owners are the nearest original
 SOURCE_FILE, MODULE, IMPL, TRAIT or FN syntax nodes, as for the function projection.
 """
@@ -35,6 +36,10 @@ from test_rust_function_records import OWNERS, span, validate_tree_spans
 FIXTURE = Path(__file__).parent / "fixtures/rust-native/type-alias-records.expected.json"
 
 
+class AliasProfileRefusal(ValueError):
+    """Raw native parsers admitted syntax outside the shared alias profile."""
+
+
 def project(tree, source):
     validate_tree_spans(tree)
     previous = oracle.NAMED_KINDS
@@ -54,7 +59,11 @@ def project(tree, source):
             return
         children = node.get("children", [])
         if node["kind"] == "TYPE_ALIAS":
-            if parent_kind == "ASSOC_ITEM_LIST" and owner["kind"] in {"TRAIT", "IMPL"}:
+            if parent_kind == "EXTERN_ITEM_LIST":
+                # rust-analyzer uses TYPE_ALIAS for foreign declarations as well;
+                # their missing RHS does not turn them into item aliases.
+                pass
+            elif parent_kind == "ASSOC_ITEM_LIST" and owner["kind"] in {"TRAIT", "IMPL"}:
                 associated += 1
             else:
 
@@ -77,6 +86,13 @@ def project(tree, source):
                 ]
                 corpus.require(len(rhs) == 1, "Type alias needs one written RHS type")
                 rhs = span(rhs[0])
+                where_clause = part("WHERE_CLAUSE")
+                if where_clause is not None and where_clause[0] >= rhs[1]:
+                    # Pinned rustc rejects this placement for free aliases. Check
+                    # only that syntax boundary; do not typecheck the source.
+                    raise AliasProfileRefusal(
+                        "post-RHS where clause on a non-associated type alias"
+                    )
                 written = source[slice(*name)].decode("utf-8")
                 raw = written.startswith("r#")
                 if raw:
@@ -109,7 +125,7 @@ def project(tree, source):
                         "item": item,
                         "name_span": name,
                         "generics": part("GENERIC_PARAM_LIST"),
-                        "where_clause": part("WHERE_CLAUSE"),
+                        "where_clause": where_clause,
                         "visibility": part("VISIBILITY"),
                         "rhs": rhs,
                         "semicolon": semi,
@@ -152,13 +168,38 @@ def native(analyzer, rustfmt, source):
     return project(oracle.native_tree(analyzer, source), source)
 
 
-def self_test(analyzer, rustfmt, candidate):
+def self_test(analyzer, rustfmt, candidate, profile_results=None):
     passed = []
     fixtures = json.loads(FIXTURE.read_bytes())
     positive = fixtures["cases"][0]["records"]
     for case in fixtures["cases"]:
         source = case["source"].encode("utf-8")
-        if case["status"] == "source_refused":
+        if case["status"] == "profile_refused":
+            # Keep raw native acceptance distinct from exact profile agreement.
+            # project validates the complete native tree before applying the rule.
+            oracle.syntax_guard(rustfmt, source)
+            try:
+                project(oracle.native_tree(analyzer, source), source)
+            except AliasProfileRefusal as error:
+                reason = str(error)
+            else:
+                raise ValueError(f"Native profile admitted unsupported syntax: {case['id']}")
+            if candidate is not None:
+                rows, _ = invoke(candidate, source)
+                corpus.require(rows is None, "Candidate admitted post-RHS free-alias syntax")
+            if profile_results is not None:
+                profile_results.append(
+                    {
+                        "case": case["id"],
+                        "source_sha256": hashlib.sha256(source).hexdigest(),
+                        "raw_rustfmt": "accepted",
+                        "raw_rust_analyzer": "accepted",
+                        "profile": "refused",
+                        "candidate": "refused" if candidate is not None else "not_run",
+                        "reason": reason,
+                    }
+                )
+        elif case["status"] == "source_refused":
             try:
                 native(analyzer, rustfmt, source)
             except ValueError:
@@ -287,9 +328,16 @@ def main():
     checksums = {
         key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in binaries.items()
     }
-    controls = self_test(args.rust_analyzer, args.rustfmt, args.candidate) if args.self_test else []
+    profile_results = []
+    controls = (
+        self_test(args.rust_analyzer, args.rustfmt, args.candidate, profile_results)
+        if args.self_test
+        else []
+    )
     if not args.output:
-        print(json.dumps({"controls_passed": controls}, indent=2))
+        print(
+            json.dumps({"controls_passed": controls, "profile_refusals": profile_results}, indent=2)
+        )
         return 0
     repositories = {"fdu-core": args.repo, "eza-src": args.eza_repo}
     inputs, sources = [], []
@@ -337,6 +385,8 @@ def main():
                     row.update(compare_records(actual, expected), candidate=actual)
                     if row["status"] == "exact":
                         totals["exact_records"] += len(expected)
+        except AliasProfileRefusal as error:
+            row.update(status="profile_refused", raw_native_admission=True, diagnostic=str(error))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             row.update(status="unverified", diagnostic=str(error))
         totals.update(files=1, bytes=len(source))
@@ -363,7 +413,12 @@ def main():
     report = {
         "schema": 1,
         "projection": "rust-authored-non-associated-type-aliases-v1",
-        "scope": "Unexpanded item aliases and written spans; nearest source/module/impl/trait/function owner; associated items excluded and counted",
+        "scope": "Unexpanded item aliases and written spans; nearest source/module/impl/trait/function owner; associated items excluded and counted; foreign declarations excluded",
+        "syntax_profile": {
+            "free_alias_where_clause": "pre-RHS only",
+            "compiler_semantic_check": False,
+        },
+        "profile_refusals": profile_results,
         "tools": {
             "rust_analyzer": pins["rust_analyzer"],
             "rustfmt": pins["rustfmt"],
