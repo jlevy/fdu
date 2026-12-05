@@ -957,6 +957,130 @@
           }
         }
       ]
+    },
+    {
+      "id": "foreign_type_rhs_profile",
+      "source": "unsafe extern \"C\" { type X = u16; }\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "foreign_type_rhs_between_aliases_profile",
+      "source": "type Before = u8;\nunsafe extern \"C\" { type Foreign = u16; }\ntype After = u32;\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "foreign_type_rhs_nested_raw_profile",
+      "source": "// café 🦀\r\nmod outer { type Before = u8; unsafe extern \"C\" { #[doc = \"=\"] pub type r#type /* name = */ = u16; } type After = u16; }\r\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "foreign_type_attribute_equals_between_aliases",
+      "source": "type Before = u8;\nunsafe extern \"C\" { #[doc = \"type Fake = u8;\"] pub type r#type; }\ntype After = u16;\n",
+      "status": "accepted",
+      "records": [
+        {
+          "kind": "type_alias",
+          "name": "Before",
+          "raw": false,
+          "item": [
+            0,
+            17
+          ],
+          "name_span": [
+            5,
+            11
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            14,
+            16
+          ],
+          "semicolon": [
+            16,
+            17
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              102
+            ]
+          }
+        },
+        {
+          "kind": "type_alias",
+          "name": "After",
+          "raw": false,
+          "item": [
+            84,
+            101
+          ],
+          "name_span": [
+            89,
+            94
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            97,
+            100
+          ],
+          "semicolon": [
+            100,
+            101
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              102
+            ]
+          }
+        }
+      ],
+      "associated_types": 0
+    },
+    {
+      "id": "foreign_type_rhs_macro_and_string_lookalikes",
+      "source": "type Kept = u8;\nconst TEXT: &str = \"unsafe extern \\\"C\\\" { type Fake = u8; }\";\nmacro_rules! fake { () => { unsafe extern \"C\" { type MacroOnly = u16; } }; }\n",
+      "status": "accepted",
+      "records": [
+        {
+          "kind": "type_alias",
+          "name": "Kept",
+          "raw": false,
+          "item": [
+            0,
+            15
+          ],
+          "name_span": [
+            5,
+            9
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            12,
+            14
+          ],
+          "semicolon": [
+            14,
+            15
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              155
+            ]
+          }
+        }
+      ],
+      "associated_types": 0
     }
   ],
   "corpus": {
