@@ -60,12 +60,17 @@ export function projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw) {
   return materializeExpressionMembers(source, expressions);
 }
 
-export function compareSource(ts, oxc, candidate, filename, raw) {
+export function projectSource(ts, oxc, candidate, filename, raw) {
   const reference = projectTypeScriptClassExpressionMembers(ts, filename, raw);
   const second = projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw);
   const native = candidate ? classifyNativeRun(spawnSync(candidate, ["--typescript-class-expression-members", "--stdin", filename], {
     input: raw, timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
   })) : undefined;
+  return { reference, second, native };
+}
+
+export function compareSource(ts, oxc, candidate, filename, raw) {
+  const { reference, second, native } = projectSource(ts, oxc, candidate, filename, raw);
   return compareProjections(reference, second, native);
 }
 
@@ -123,7 +128,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
   };
 }
 
-function originalsAt(root) {
+export function originalsAt(root) {
   const files = [], pending = [""];
   while (pending.length) {
     const dir = pending.pop();

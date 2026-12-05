@@ -280,6 +280,33 @@ function compareTypeScriptClassExpressionWitnesses(work) {
   compareTypeScriptClassExpressionMembers(cohort, root, work);
 }
 
+function compareTypeScriptClassRootAudit(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-class-root-audit.json", import.meta.url)));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-class-root");
+  assert.equal(cohort.repository, "microsoft/TypeScript");
+  const fetched = spawnSync("gh", ["api", "--method", "GET",
+    `repos/${cohort.repository}/git/trees/${cohort.directoryTreeSha1}`], { encoding: "utf8", timeout: 30_000 });
+  if (fetched.error) throw fetched.error;
+  assert.equal(fetched.status, 0, fetched.stderr);
+  const tree = JSON.parse(fetched.stdout);
+  assert.equal(tree.sha, cohort.directoryTreeSha1);
+  assert.equal(tree.truncated, false);
+  const members = tree.tree.filter(({ type, path }) => type === "blob" && path.endsWith(".ts"))
+    .map(({ path, sha, size }) => ({ path: `${cohort.directory}/${path}`, gitBlobSha1: sha, bytes: size }));
+  assert.deepEqual(cohort.files.map(({ path, gitBlobSha1, bytes }) => ({ path, gitBlobSha1, bytes })), members,
+    "Class-root audit must include every immediate .ts original in the pinned Git tree");
+  assert.equal(members.length, 16);
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  const receipt = resolve(reports, "typescript-class-root-admission-audit.json");
+  assert.ok(replayNode("audit_typescript_class_expression_members.mjs", [
+    typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), root, receipt,
+  ], work), "TypeScript class-root admission audit changed");
+  assert.ok(replayNode("test_typescript_class_expression_admission_audit.mjs", [receipt], work),
+    "TypeScript class-root audit failure controls failed");
+}
+
 function compare(cohort, work) {
   const root = join(work, cohort.name);
   const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
@@ -527,6 +554,7 @@ try {
   compareAliasImportWitness(work);
   compareInterfaceLibraryWitness(work);
   compareTypeScriptClassExpressionWitnesses(work);
+  compareTypeScriptClassRootAudit(work);
 } finally {
   rmSync(work, { recursive: true });
 }

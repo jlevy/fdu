@@ -1207,7 +1207,7 @@ the existing `typescript-5.9.3-syntactic/1` admission profile.
 Build the qualification probe with its existing `swc-next-benchmark` build feature.
 The profile’s TypeScript 5.9.3 syntactic diagnostics remain normative; Oxc 0.95.0
 provides an independent AST witness without its semantic diagnostic pass.
-Any admission or ordered-record disagreement fails the comparison.
+Any admission or ordered-record disagreement fails the strict comparison.
 
 The pinned inventory is every immediate `.ts` original in TypeScript’s
 `tests/cases/conformance/classes/classExpressions` directory at commit
@@ -1238,14 +1238,47 @@ signature retains its span and prevents a complete-member verdict.
 No async or generator facet, type resolution, runtime behavior or public graph admission
 is qualified here. Existing JavaScript modes retain their output.
 
+A separate admission audit keeps every immediate `.ts` original from the parent
+`tests/cases/conformance/classes` directory at the same commit.
+`typescript-class-root-audit.json` pins the complete 16-file Git tree membership,
+original identities and per-frontend outcomes.
+Fourteen originals match exactly, with 10 carriers and 9 members; seven of those files
+have no carriers. `nestedClassDeclaration.ts` is jointly refused.
+`awaitAndYieldInProperty.ts` is accepted by the normative compiler, which retains one
+carrier and four computed fields, while Oxc and native refuse the source.
+The audit receipt retains all three frontend observations, including the compiler’s
+complete records for that disagreement.
+Its compiler totals are 11 carriers and 13 members across 15 admitted originals.
+
+```shell
+node explorations/code-structure/audit_typescript_class_expression_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  "$qa/typescript-class-root" "$qa/results/typescript-class-root-admission-audit.json"
+node explorations/code-structure/test_typescript_class_expression_admission_audit.mjs \
+  "$qa/results/typescript-class-root-admission-audit.json"
+```
+
+The dialect workflow replays this audit separately from the strict 409-file gate.
+`audit_matched` means the pinned exact, refusal and disagreement outcomes were
+reproduced; it is not an exact qualification.
+Each original pins all three ordered projections or diagnostic observations.
+The audit checks both file identity and normalized observation digests.
+Oxc codeframe rendering may vary while its diagnostic messages and byte labels must
+match. Missing refusal evidence and matching record omissions across all frontends fail
+the audit.
+
+Escaped generator keys such as `*\u0063onstructor()` remain ordinary methods under the
+compiler profile, with their original key bytes and nested class ownership.
+Oxc’s refusal of these controls remains visible independently of native/compiler record
+agreement.
+
 The mode accepts only `.ts`, `.mts` and `.cts`, including `.d.ts` names.
 TSX remains tracked in fdu-1f90: keep all 191 upstream JSX-directory originals,
 including the genuine class-expression witness and the empty-JSX-type-argument admission
 disagreement. TypeScript diagnostic 1099 on that source is semantic, not syntactic, so
 changing the normative profile to hide the disagreement is not permitted.
-A separate plain-TypeScript control with `await` in a class field also keeps the
-existing native-profile admission difference visible; it does not become a refused or
-skipped oracle row.
+The original class-root disagreement and the synthetic class-field `await` control
+remain visible; neither becomes a refused or skipped compiler row.
 
 #### JavaScript Function Expressions
 

@@ -8,17 +8,38 @@ use ruff_text_size::{Ranged, TextRange};
 use super::{TypeAliasRecord, written};
 
 // PEP 695 annotation scopes reset these permissions even inside async or
-// generator functions. Lambda defaults use the outer scope; bodies use their own.
+// generator functions. Generator expressions allow await in their implicit inner
+// scope. Lambda defaults use the outer scope; bodies use their own.
 #[derive(Default)]
 struct AnnotationScope {
     invalid: bool,
+    allow_await: bool,
 }
 
 impl<'ast> Visitor<'ast> for AnnotationScope {
     fn visit_expr(&mut self, expression: &'ast Expr) {
         match expression {
-            Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Named(_) => {
-                self.invalid = true
+            Expr::Await(await_expression) => {
+                if !self.allow_await {
+                    self.invalid = true;
+                }
+                self.visit_expr(&await_expression.value);
+            }
+            Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Named(_) => self.invalid = true,
+            Expr::Generator(generator) => {
+                let outer_await = self.allow_await;
+                for comprehension in &generator.generators {
+                    // Only the first iterable runs in the enclosing scope. The
+                    // filters, later iterables and element run inside the generator.
+                    self.visit_expr(&comprehension.iter);
+                    self.allow_await = true;
+                    self.visit_expr(&comprehension.target);
+                    for condition in &comprehension.ifs {
+                        self.visit_expr(condition);
+                    }
+                }
+                self.visit_expr(&generator.elt);
+                self.allow_await = outer_await;
             }
             Expr::Lambda(lambda) => {
                 if let Some(parameters) = lambda.parameters.as_deref() {

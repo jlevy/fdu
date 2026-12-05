@@ -72,6 +72,23 @@ impl Exception {
     }
 }
 
+/// Written escaped identifier witness shared by admission and projection.
+/// Quoted and computed keys are different syntax, even when they spell constructor.
+pub(super) fn escaped_constructor_span(
+    ast: &Ast<'_>,
+    key: PropertyKey,
+    computed: bool,
+) -> Option<Span> {
+    if computed {
+        return None;
+    }
+    let identifier = key.as_identifier_name(ast)?;
+    let span = identifier.span(ast);
+    (ast.get_utf8(identifier.name(ast)) == "constructor"
+        && ast.source().get(span.start as usize..span.end as usize)?.contains('\\'))
+    .then_some(span)
+}
+
 struct Witnesses<'ast, 'source> {
     ast: &'ast Ast<'source>,
     exceptions: HashMap<Span, Vec<Exception>>,
@@ -150,16 +167,7 @@ impl Witnesses<'_, '_> {
         computed: bool,
         generator: bool,
     ) {
-        if computed {
-            return;
-        }
-        let Some(key) = key.as_identifier_name(self.ast) else {
-            return;
-        };
-        let span = key.span(self.ast);
-        if self.ast.get_utf8(key.name(self.ast)) == "constructor"
-            && self.spelling(span).is_some_and(|spelling| spelling.contains('\\'))
-        {
+        if let Some(span) = escaped_constructor_span(self.ast, key, computed) {
             // Accessors retain their kind and generators retain their body and flag.
             // Only an ordinary bare method consumes the compiler's constructor keyword.
             if matches!(kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
