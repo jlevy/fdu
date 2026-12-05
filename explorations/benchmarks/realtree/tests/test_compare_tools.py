@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from benchmarks.realtree import compare_tools
@@ -1227,10 +1228,11 @@ class CacheScopeTests(unittest.TestCase):
         competitor: compare_tools.ToolContract,
         *,
         fail_setup: bool = False,
+        observation_sink=None,
     ) -> tuple:
         calls: list = []
 
-        def spawn(argv, *, timeout_seconds, environment_overrides=None):
+        def spawn(argv, *, timeout_seconds, environment_overrides=None, include_raw=False):
             home = (environment_overrides or {}).get("XDG_CACHE_HOME")
             found = sorted(path.name for path in Path(home).iterdir()) if home else None
             previous = calls[-1]["home"] if calls else None
@@ -1248,7 +1250,7 @@ class CacheScopeTests(unittest.TestCase):
             if home:
                 (Path(home) / f"written-{len(calls)}").write_text("x")
             setup = argv[1] == "setup"
-            return {
+            result = {
                 "exit_code": 1 if setup and fail_setup else 0,
                 "timed_out": False,
                 "wall_ns": 1_000_000 + len(calls),
@@ -1256,6 +1258,9 @@ class CacheScopeTests(unittest.TestCase):
                 "stderr": "",
                 "resources": {field: 1 for field in compare_tools.measure._RESOURCE_FIELDS},
             }
+            if include_raw:
+                result["raw_observation"] = {"stderr": b"", "environment": environment_overrides}
+            return result
 
         fingerprint = {
             "schema": "fixture",
@@ -1288,8 +1293,40 @@ class CacheScopeTests(unittest.TestCase):
                     baseline_fingerprint=None,
                     baseline_output=None,
                     storage="fixture",
+                    observation_sink=observation_sink,
                 )
         return document, calls
+
+    def test_sink_covers_both_arms_warmups_and_setups_without_changing_the_document(self) -> None:
+        contract = cache_contract("a", scope="sample", setup=("{binary}", "setup", "{root}"))
+        retained = []
+        with mock.patch.object(compare_tools.time, "time", return_value=0):
+            plain, _ = self.run_cell(contract, contract)
+            observed, _ = self.run_cell(
+                contract,
+                contract,
+                observation_sink=lambda context, raw: retained.append((context, raw)),
+            )
+        self.assertEqual(json.dumps(observed, sort_keys=True), json.dumps(plain, sort_keys=True))
+        expected = [
+            (sample["pair"], sample["tool"], sample["ordinal"], sample["warmup"], phase)
+            for sample in observed["samples"]
+            for phase in ("setup", "timed")
+        ]
+        actual = [
+            (
+                context["pair"],
+                context["tool"],
+                context["ordinal"],
+                context["warmup"],
+                context["phase"],
+            )
+            for context, raw in retained
+        ]
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(actual), len(set(actual)))
+        self.assertEqual(len(actual), 16)  # One warm-up + three pairs, both arms and phases.
+        self.assertTrue(all("raw_observation" in raw for context, raw in retained))
 
     def test_the_default_scope_shares_one_directory_as_before(self) -> None:
         document, calls = self.run_cell(cache_contract("a"), cache_contract("b"))
@@ -1414,6 +1451,322 @@ class CacheScopeTests(unittest.TestCase):
         component = cache_contract("a", stdout_metrics=read_component, primary_metric="component_ns")
         with self.assertRaisesRegex(compare_tools.ComparisonError, "the same metric"):
             self.run_cell(component, cache_contract("b"))
+
+
+class RawSpawnObservationTests(unittest.TestCase):
+    """Fixed wait4, output and clock values; no child or timing measurement is run."""
+
+    def spawn(self, *, include_raw=False, platform="linux", wait_error=None, supported=True):
+        measure = compare_tools.measure
+        usage = SimpleNamespace(
+            ru_utime=0.1234567891,
+            ru_stime=0.0000000004,
+            ru_maxrss=42,
+            ru_ixrss=1,
+            ru_idrss=2,
+            ru_isrss=3,
+            ru_minflt=4,
+            ru_majflt=5,
+            ru_nswap=6,
+            ru_inblock=7,
+            ru_oublock=8,
+            ru_msgsnd=9,
+            ru_msgrcv=10,
+            ru_nsignals=11,
+            ru_nvcsw=12,
+            ru_nivcsw=13,
+        )
+        process = mock.Mock(pid=12345, returncode=None)
+        process.wait.return_value = 7
+        fake_os = SimpleNamespace(
+            name="posix" if supported else "nt", getcwd=lambda: "/fixture-cwd"
+        )
+        if supported:
+            fake_os.wait4 = mock.Mock(return_value=(12345, 7 << 8, usage), side_effect=wait_error)
+            fake_os.waitstatus_to_exitcode = lambda status: status >> 8
+
+        def popen(argv, **kwargs):
+            kwargs["stdout"].write(b"out\xff\x00\r\n")
+            kwargs["stderr"].write(b"err\xfe\x00\r\n")
+            self.assertEqual(kwargs["env"], {**measure.BASE_ENVIRONMENT, "FIXTURE": "value"})
+            return process
+
+        def thread(*, target, args, **kwargs):
+            waiter = mock.Mock()
+            waiter.start.side_effect = lambda: target(*args)
+            waiter.is_alive.return_value = False
+            return waiter
+
+        with (
+            mock.patch.object(measure, "os", fake_os),
+            mock.patch.object(measure, "sys", SimpleNamespace(platform=platform)),
+            mock.patch.object(measure.subprocess, "Popen", side_effect=popen),
+            mock.patch.object(measure.threading, "Thread", side_effect=thread),
+            mock.patch.object(measure.time, "perf_counter_ns", side_effect=[1000, 1100]),
+            mock.patch.object(measure, "_inherited_rss_floor_bytes", return_value=43 * 1024),
+        ):
+            result = measure._spawn(
+                ["fixture", "arg"],
+                timeout_seconds=1,
+                environment_overrides={"FIXTURE": "value"},
+                include_raw=include_raw,
+            )
+        return result, usage
+
+    def test_raw_native_values_survive_rounding_censoring_and_stderr_decoding(self) -> None:
+        for platform, unit in (
+            ("linux", "KiB"),
+            ("darwin", "bytes"),
+            ("freebsd", "platform-native-unvalidated"),
+        ):
+            with self.subTest(platform=platform):
+                result, usage = self.spawn(include_raw=True, platform=platform)
+                raw = result["raw_observation"]
+                self.assertEqual(result["stdout"], b"out\xff\x00\r\n")
+                self.assertEqual(raw["stderr"], b"err\xfe\x00\r\n")
+                self.assertEqual(result["stderr"], "err\ufffd\x00\r\n")
+                self.assertEqual(result["wall_ns"], 100)
+                self.assertEqual(result["exit_code"], 7)
+                self.assertIsNone(result["resources"]["peak_rss_bytes"])
+                self.assertEqual(result["resources"]["system_cpu_ns"], 0)
+                self.assertEqual(raw["wait4"]["rusage"], vars(usage))
+                self.assertEqual(raw["wait4"]["status"], 7 << 8)
+                self.assertEqual(raw["wait4"]["ru_maxrss_unit"], unit)
+                self.assertTrue(raw["wait4"]["completed"])
+                self.assertIsNone(raw["wait4"]["error"])
+                self.assertEqual(raw["environment"]["FIXTURE"], "value")
+                self.assertEqual(raw["cwd"], "/fixture-cwd")
+                self.assertEqual(raw["pid"], 12345)
+
+    def test_default_spawn_retains_its_exact_result_shape_and_values(self) -> None:
+        plain, _ = self.spawn()
+        observed, _ = self.spawn(include_raw=True)
+        observed.pop("raw_observation")
+        self.assertEqual(plain, observed)
+        self.assertEqual(
+            set(plain),
+            {
+                "argv",
+                "exit_code",
+                "resources",
+                "peak_rss_floor_bytes",
+                "stderr",
+                "stdout",
+                "timed_out",
+                "wall_ns",
+            },
+        )
+
+    def test_failed_or_unsupported_wait4_keeps_absence_instead_of_zero(self) -> None:
+        for supported in (True, False):
+            with self.subTest(supported=supported):
+                result, _ = self.spawn(
+                    include_raw=True, supported=supported, wait_error=ChildProcessError("fixture")
+                )
+                raw = result["raw_observation"]["wait4"]
+                self.assertEqual(raw["available"], supported)
+                self.assertIsNone(raw["rusage"])
+                self.assertIsNone(raw["status"])
+                self.assertTrue(all(value is None for value in result["resources"].values()))
+                self.assertEqual(result["stdout"], b"out\xff\x00\r\n")
+                self.assertEqual(result["raw_observation"]["stderr"], b"err\xfe\x00\r\n")
+                if supported:
+                    self.assertIn("fixture", raw["error"])
+                    self.assertIsNone(result["exit_code"])
+                else:
+                    self.assertIsNone(raw["error"])
+                    self.assertIsNone(raw["completed"])
+                    self.assertEqual(result["exit_code"], 7)
+
+
+class RawObservationSinkTests(unittest.TestCase):
+    def run_sample(
+        self,
+        sink,
+        *,
+        setup=False,
+        timed_exit=0,
+        setup_exit=0,
+        timed_out=False,
+        output_failure=False,
+        validation_error=None,
+        mutation=False,
+        events=None,
+    ):
+        events = [] if events is None else events
+        results = []
+
+        def spawn(argv, *, timeout_seconds, environment_overrides=None, **kwargs):
+            phase = argv[1]
+            events.append(f"spawn:{phase}")
+            self.assertEqual(kwargs, {"include_raw": True} if sink is not None else {})
+            result = {
+                "argv": argv,
+                "exit_code": setup_exit if phase == "setup" else timed_exit,
+                "timed_out": timed_out if phase == "timed" else False,
+                "wall_ns": 100,
+                "stdout": b"payload\xff\x00",
+                "stderr": "err\ufffd",
+                "resources": {field: 1 for field in compare_tools.measure._RESOURCE_FIELDS},
+                "peak_rss_floor_bytes": 2,
+            }
+            result["resources"]["peak_rss_bytes"] = None
+            if kwargs:
+                result["raw_observation"] = {
+                    "stderr": b"err\xfe",
+                    "wait4": {"rusage": {"ru_maxrss": 2}},
+                }
+            results.append(result)
+            return result
+
+        def pressure(_regime):
+            phase = "before" if "pressure:before" not in events else "after"
+            events.append(f"pressure:{phase}")
+            return {"fixture": phase}
+
+        def validate(stdout, fingerprint):
+            events.append("validate")
+            self.assertEqual(stdout, b"payload\xff\x00")
+            if validation_error is not None:
+                raise validation_error
+            return {}, ["oracle rejects"] if output_failure else []
+
+        def retain(context, raw):
+            events.append(f"sink:{context['phase']}")
+            sink(context, raw)
+            if mutation:
+                context["tool"] = "forged"
+                if context["host_pressure"]:
+                    context["host_pressure"]["before"]["fixture"] = "forged"
+                raw["stdout"] = b"forged"
+                raw["resources"]["user_cpu_ns"] = 999
+                raw["raw_observation"]["wait4"]["rusage"]["ru_maxrss"] = 999
+
+        contract = compare_tools.ToolContract(
+            name="fixture",
+            work_class="fixture",
+            description="fixture",
+            argv=("{binary}", "timed"),
+            version_argv=(),
+            setup_argv=("{binary}", "setup") if setup else (),
+            stdout_metrics=validate,
+        )
+        with (
+            mock.patch.object(compare_tools.measure, "_spawn", side_effect=spawn),
+            mock.patch.object(
+                compare_tools.measure, "_host_pressure_snapshot", side_effect=pressure
+            ),
+        ):
+            sample = compare_tools._run_one(
+                compare_tools.Tool("arm", contract, Path("fixture")),
+                pair="other",
+                ordinal=-1,
+                warmup=True,
+                root=Path("fixture"),
+                summary_oracle={},
+                host_regime=compare_tools.measure.HostRegime("uncontrolled", {}),
+                timeout_seconds=1,
+                observation_sink=retain if sink is not None else None,
+            )
+        return sample, events, results
+
+    def test_callbacks_are_outside_pressure_observation_and_before_validation(self) -> None:
+        retained = []
+        sample, events, _ = self.run_sample(
+            lambda context, raw: retained.append((context, raw)), setup=True
+        )
+        self.assertTrue(sample["valid"])
+        self.assertEqual(
+            events,
+            [
+                "spawn:setup",
+                "sink:setup",
+                "pressure:before",
+                "spawn:timed",
+                "pressure:after",
+                "sink:timed",
+                "validate",
+            ],
+        )
+        self.assertEqual([context["phase"] for context, raw in retained], ["setup", "timed"])
+        for context, raw in retained:
+            self.assertEqual(context["pair"], "other")
+            self.assertEqual(context["tool"], "arm")
+            self.assertEqual(context["ordinal"], -1)
+            self.assertTrue(context["warmup"])
+            self.assertEqual(raw["raw_observation"]["stderr"], b"err\xfe")
+        self.assertIsNone(retained[0][0]["host_pressure"])
+        self.assertEqual(retained[1][0]["host_pressure"], sample["host_pressure"])
+
+    def test_invalid_samples_keep_raw_bytes_exit_and_uncensored_counters(self) -> None:
+        for options in (
+            {"timed_exit": 3},
+            {"timed_out": True},
+            {"output_failure": True},
+            {"setup": True, "setup_exit": 5},
+        ):
+            with self.subTest(options=options):
+                retained = []
+                sample, _, results = self.run_sample(
+                    lambda context, raw, retained=retained: retained.append((context, raw)),
+                    **options,
+                )
+                self.assertFalse(sample["valid"])
+                self.assertTrue(all(value is None for value in sample["metrics"].values()))
+                self.assertEqual([raw for context, raw in retained], results)
+                self.assertEqual(retained[-1][1]["resources"]["user_cpu_ns"], 1)
+                self.assertEqual(
+                    retained[-1][1]["raw_observation"]["wait4"]["rusage"]["ru_maxrss"], 2
+                )
+
+    def test_retention_errors_abort_instead_of_returning_a_sample(self) -> None:
+        for setup in (True, False):
+            with self.subTest(setup=setup):
+                observed = []
+                events = []
+                failure = OSError("retention unavailable")
+
+                def refusing(context, raw, observed=observed, failure=failure):
+                    observed.append(context["phase"])
+                    raise failure
+
+                phase = "setup" if setup else "timed"
+                with self.assertRaisesRegex(
+                    compare_tools.ComparisonError, f"cannot retain {phase}"
+                ) as caught:
+                    self.run_sample(refusing, setup=setup, events=events)
+                self.assertIs(caught.exception.__cause__, failure)
+                self.assertEqual(observed, [phase])
+                self.assertNotIn("validate", events)
+                if setup:
+                    self.assertEqual(events, ["spawn:setup", "sink:setup"])
+
+    def test_callback_mutations_cannot_change_validation_or_sample_values(self) -> None:
+        plain, _, _ = self.run_sample(None, setup=True)
+        observed, _, results = self.run_sample(lambda context, raw: None, setup=True, mutation=True)
+        self.assertEqual(observed, plain)
+        self.assertTrue(
+            all(
+                result["raw_observation"]["wait4"]["rusage"]["ru_maxrss"] == 2 for result in results
+            )
+        )
+
+    def test_validator_exception_leaves_the_raw_invocation_with_the_sink(self) -> None:
+        retained = []
+        with self.assertRaisesRegex(ValueError, "malformed output"):
+            self.run_sample(
+                lambda context, raw: retained.append((context, raw)),
+                validation_error=ValueError("malformed output"),
+            )
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(retained[0][1]["stdout"], b"payload\xff\x00")
+
+    def test_cancellation_is_not_swallowed(self) -> None:
+        def cancel(context, raw):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_sample(cancel)
 
 
 if __name__ == "__main__":

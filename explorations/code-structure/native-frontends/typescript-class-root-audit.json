@@ -28,7 +28,7 @@
         "status": "disagreement",
         "typescript": "projected",
         "oxc": "source_refused",
-        "native": "source_refused",
+        "native": "projected",
         "census": {
           "expressions": 1,
           "named": 0,
@@ -101,7 +101,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "dc014bf5dc988f1b651ec67f1990d725d7c8ebeaf50dd592e90884246e4e9d26"
     },
     {
       "path": "tests/cases/conformance/classes/classExpression.ts",
@@ -123,7 +124,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 3
         }
-      }
+      },
+      "observationSha256": "60487683fe752c417efa28e067419d6f17314ee51d0c008873a935405e5a20ea"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAbstractClasses.2.ts",
@@ -145,7 +147,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAbstractClasses.ts",
@@ -167,7 +170,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAbstractClassesReturnTypeInference.ts",
@@ -189,7 +193,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessModifiers.ts",
@@ -211,7 +216,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessors1.ts",
@@ -233,7 +239,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "8955d0d5d5164a879bf1c8e76543aff94eb3c9067da985ce0325a126ca47ad15"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessors2.ts",
@@ -255,7 +262,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "197a84a0f467a5f6963b2a65189ea43e9ef764c79b272fc7da4acc308838c6ed"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessors3.ts",
@@ -277,7 +285,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "5cbac1104be1a09d165dcce227fbe86deea408db5471d292cf0a7eb7c94bb9e7"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessors4.ts",
@@ -299,7 +308,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "016f8a5b1050fe36e0a7b51869dbf86e1af770fe7433ee100167583e7bffa99f"
     },
     {
       "path": "tests/cases/conformance/classes/mixinAccessors5.ts",
@@ -321,7 +331,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinClassesAnnotated.ts",
@@ -343,7 +354,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "2ca70844b46f6ad2da3ab4e72ffccad51cb10ad9822ec14103625ee690f5916a"
     },
     {
       "path": "tests/cases/conformance/classes/mixinClassesAnonymous.ts",
@@ -365,7 +377,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "265f9656eec3fbdd483caab84c4a41b7161f6433c28fa6fefb9c4c4784821453"
     },
     {
       "path": "tests/cases/conformance/classes/mixinClassesMembers.ts",
@@ -387,7 +400,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/mixinWithBaseDependingOnSelfNoCrash1.ts",
@@ -409,7 +423,8 @@
           "otherMembers": 0,
           "zeroMemberExpressions": 0
         }
-      }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
     },
     {
       "path": "tests/cases/conformance/classes/nestedClassDeclaration.ts",
@@ -422,7 +437,8 @@
         "oxc": "source_refused",
         "native": "source_refused",
         "census": null
-      }
+      },
+      "observationSha256": "9f5c5f78dae5cd53c4a42572299bc0753c307fd7d4708d4e1f8f5b9fe0a7e63d"
     }
   ]
 }

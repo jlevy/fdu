@@ -1996,6 +1996,14 @@ A separate end-to-end run includes file reads, linking, and output.
 Keep process startup and cache setup explicit in that run.
 A parser-only baseline cannot decide the performance of the whole command.
 
+For paired process comparisons, retain original stdout and stderr bytes and native wait
+counters outside the measured tree.
+Bind the private observations to the comparison and its setup, warmup and timed schedule
+so a later replay can verify output identity and derived statistics.
+[The benchmark guide](../../guides/scanner-performance-benchmarks.md#preserve-original-tool-output-for-replay)
+describes capture. Independent workload validation and host qualification decide whether
+the replay supports a performance claim.
+
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
 Start with a rough comparable run, then profile any material gap.
@@ -2090,10 +2098,18 @@ immediate written members; 394 existing non-TSX originals add zero witnesses.
 Signatures remain written occurrences, unsupported member shapes retain ranges, and
 strict comparisons reject admission differences.
 A separate 16-original class-root audit retains exact, refused and divergent outcomes,
-including the compiler’s records for an original that Oxc and native refuse.
-That audit does not extend the strict qualification population.
-This private proof is tracked in `fdu-db4f`; the full 191-file TSX syntax matrix and its
-unresolved admission cases remain under `fdu-1f90`, without a TSX or public graph claim.
+including the computed await/yield fields that compiler and native accept while Oxc
+refuses them. That audit preserves its per-original normalized observations and does not
+extend the strict 409-file three-parser population.
+The finite compiler-admission layer under `fdu-1f90` registers all 622 originals across
+seven cohorts, including every one of the 191 pinned JSX-directory TSX originals.
+It requires native/compiler agreement on 606 projections (34 carriers and 33 members)
+and 16 whole-file refusals; the TSX subset is 176 projections and 15 refusals.
+Oxc refusals and lazy serialization failure have a separate pinned audit verdict.
+Empty JSX type arguments follow the unchanged compiler syntactic profile; empty non-JSX
+type references and calls remain explicit admission gaps.
+The private proof under `fdu-db4f` and this finite TSX layer claim neither universal
+syntax admission nor public graph delivery.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
