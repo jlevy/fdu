@@ -5,17 +5,20 @@ title: Align ambient TypeScript using declaration admission
 kind: task
 status: closed
 priority: 2
-version: 4
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
   - structure
 dependencies: []
+child_order_hints:
+  - is-01m93wkc6s0pm01s4s7tje8hv1
+  - is-01m93wkczgdt2jyeha5v16ya4t
 hold: null
 hold_until: null
 review: null
 created_at: 2026-12-04T21:41:38.951Z
-updated_at: 2026-12-04T22:59:56.304Z
+updated_at: 2026-12-05T19:58:50.862Z
 started_at: 2026-12-04T21:59:46.117Z
 closed_at: 2026-12-04T22:59:56.301Z
 close_reason: "Draft #377 exact head 644b0f58 passed all 23 hosted checks and both independent corrective reviews. Related inherited grammar gaps continue in fdu-r37w."
