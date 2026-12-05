@@ -25,7 +25,7 @@ test("function projection parses once without measuring discarded arrow records"
   const countedTs = { ...ts, createSourceFile(...args) { tsParses++; return ts.createSourceFile(...args); } };
   const countedOxc = { parseSync(...args) {
     oxcParses++;
-    assert.deepEqual(args[2], { preserveParens: true, lang: "jsx", sourceType: "module" });
+    assert.deepEqual(args[2], { preserveParens: true, lang: "jsx", sourceType: "module", showSemanticErrors: true });
     return oxc.parseSync(...args);
   } };
   const projectors = [

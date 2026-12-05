@@ -119,7 +119,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
       internalName: "written class-expression identifier only; never synthesized from a binding or export",
       binding: "immediate identifier and class initializer children of a const/let/var declaration at any depth; no wrapper or assignment inference",
       owner: "nearest enclosing named function or class declaration, identified by its original name anchor; methods, expressions and anonymous declarations do not establish owners",
-      grammar: ".js/.mjs/.jsx modules and .cjs scripts with JSX; reuses the existing arrow admission checks; general early-error equivalence remains unqualified",
+      grammar: ".js/.mjs/.jsx modules and .cjs scripts with JSX; reuses the Oxc parser and semantic admission checks for arrows",
       exclusions: "class declarations, member projection, inferred names, binding resolution, runtime values and graph admission",
     },
     summary, expected, files,

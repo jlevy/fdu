@@ -144,6 +144,10 @@ jobs:
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
           cargo build --manifest-path "$tools/Cargo.toml" --locked --all-features --release
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
           node explorations/code-structure/test_typescript_declaration_oracle.mjs \
             "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
