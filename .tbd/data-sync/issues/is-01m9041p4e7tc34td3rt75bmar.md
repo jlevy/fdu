@@ -5,7 +5,7 @@ title: Qualify Rust structure and relationships beyond the exact name baseline
 kind: task
 status: in_progress
 priority: 1
-version: 8
+version: 9
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,10 +18,11 @@ child_order_hints:
   - is-01m90ehpp89az0s7j3k1x40z6x
   - is-01m90h3cznwzpy91nbjdpmf1kx
   - is-01m90j2t1nwcqwae5mdr5hk49m
+  - is-01m93v505j8wwssf333jpv9f4g
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:01.293Z
-updated_at: 2026-12-04T12:57:18.132Z
+updated_at: 2026-12-05T19:33:30.416Z
 started_at: 2026-12-04T09:20:33.940Z
 ---
 Retain 5,195 function-name matches and add full kinds, signatures, parentage, attributes and edge occurrences and targets. Use pinned Rust, FDU and eza sources with appropriate independent comparisons.
