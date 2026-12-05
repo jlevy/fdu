@@ -191,19 +191,23 @@ mod tests {
     };
     use crate::{CachePolicy, Observation, Op};
 
+    fn file_query(limit: Bound) -> Query {
+        Query {
+            views: vec![ViewSpec::Files],
+            selection: Selection {
+                kinds: vec![EntryKind::File],
+                limit: Some(limit),
+                ..Selection::default()
+            },
+            ..Query::default()
+        }
+    }
+
     fn capture(paths: &[PathBuf], limit: Bound) -> PreparedCapture {
         let roots = Roots::resolve(paths).expect("fixture roots");
         let request = Request::new(
             Basis::new(paths[0].clone(), Scope::default(), AnalysisSet::NONE),
-            Query {
-                views: vec![ViewSpec::Files],
-                selection: Selection {
-                    kinds: vec![EntryKind::File],
-                    limit: Some(limit),
-                    ..Selection::default()
-                },
-                ..Query::default()
-            },
+            file_query(limit),
             UNIX_EPOCH,
         );
         let mut capture = crate::prepare_capture(
@@ -403,17 +407,37 @@ mod tests {
             )
         };
         assert_eq!(names[0].to_string_lossy(), names[1].to_string_lossy());
+        // Some filesystems reject names that the engine must preserve when present in
+        // a retained inventory. Exercise both real readers over the same observations.
         let temp = tempfile::tempdir().expect("fixture");
-        for name in &names {
-            fs::write(temp.path().join(name), b"held").expect("native file");
-        }
+        let named = NamedRoot {
+            label: temp.path().to_path_buf(),
+            path: temp.path().canonicalize().expect("root"),
+        };
         let mut directory = names[0].clone();
         directory.push(".dir");
-        fs::create_dir(temp.path().join(&directory)).expect("native directory");
-        fs::write(temp.path().join(&directory).join("child.txt"), b"held")
-            .expect("nested native file");
-        let capture = capture(&[temp.path().to_path_buf()], Bound::All);
-        let graph = capture.graph_inventory();
+        let directory = PathBuf::from(directory);
+        let nested = directory.join("child.txt");
+        let mut index = Index::new(named.path.clone());
+        let ops = names
+            .iter()
+            .map(|name| (PathBuf::from(name), EntryKind::File))
+            .chain([(directory, EntryKind::Dir), (nested.clone(), EntryKind::File)])
+            .map(|(path, kind)| Op::Upsert {
+                path,
+                kind,
+                attrs: Attrs { size: 4, allocated: 4, ..Attrs::default() },
+            })
+            .collect();
+        index.apply_ok(&Observation::new(ops));
+        let graph = GraphInventory {
+            roots: vec![InventoryRoot {
+                key: "r0".into(),
+                report_position: 0,
+                named: &named,
+                index: &index,
+            }],
+        };
         let mut files = BTreeMap::new();
         graph
             .visit(|entry| {
@@ -426,14 +450,15 @@ mod tests {
         for key in expected {
             assert_eq!(files.get(key), Some(&Some("d:r0:u:".into())));
         }
-        let nested = PathBuf::from(&directory).join("child.txt");
         #[cfg(unix)]
         let parent = "d:r0:b:78fe2e646972";
         #[cfg(windows)]
         let parent = "d:r0:w:780000d82e00640069007200";
         assert_eq!(files[&path_key("r0", EntryKind::File, &nested)], Some(parent.into()));
 
-        let report = capture.report().expect("native report");
+        let request = crate::test_support::read_of(&index, file_query(Bound::All));
+        let report =
+            crate::query::report(&index, &request, UNIX_EPOCH, None).expect("native report");
         let json: serde_json::Value = serde_json::from_str(
             &crate::report_format::render(&report, crate::report_format::Format::Json, false)
                 .expect("JSON"),
