@@ -1201,6 +1201,23 @@ Its counts record extra admissions, extra refusals and unmeasured cases against 
 compiler for each family.
 A syntactic refusal must emit zero accepted records.
 
+The expanded comparison registers 170 neighboring syntax cases and all 102 declaration
+files in the TypeScript 5.9.3 package.
+The candidate preserves a separate receipt for each input, including the parser outcome
+and all ordered authored entities.
+After qualifying diagnostic spans against the recovered syntax tree, the SWC Next 0.7.0
+candidate matches 124 accepted neighbors and 45 refusals.
+It matches all 4,741 entities in the declaration package, including all 25 accepted
+zero-entity files.
+
+The remaining neighbor is `index/await-in-async-function/declaration-bom`. TypeScript
+accepts the declaration file under the isolated syntactic profile and retains the
+ambient function body.
+SWC discards that body while parsing.
+Suppressing its diagnostic would still omit nested declarations.
+The unresolved case remains a refusal in the candidate receipt until a frontend
+preserves its complete facts.
+
 To qualify the proposed profile, replay the original TypeScript and TSX files, the
 declaration library and the extension fixtures for `.ts`, `.tsx`, `.mts`, `.cts` and
 declaration files. Retain each original file and its admission even when it produces no
