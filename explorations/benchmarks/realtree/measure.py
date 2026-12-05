@@ -1820,21 +1820,43 @@ def _spawn(
                     name="fdu-realtree-wait4",
                 )
                 waiter.start()
-                waiter.join(timeout=timeout_seconds)
-                if waiter.is_alive():
-                    timed_out = True
+                try:
+                    waiter.join(timeout=timeout_seconds)
+                    if waiter.is_alive():
+                        timed_out = True
+                        _kill_group(process)
+                        waiter.join(timeout=10)
+                except BaseException:
                     _kill_group(process)
-                    waiter.join(timeout=10)
+                    # An interrupted Thread.join can report a stopped thread while
+                    # wait4 is still running. Only its completion event proves that
+                    # the reaper has finished; another Ctrl-C must not abandon it.
+                    while not state.completed.is_set():
+                        try:
+                            state.completed.wait()
+                        except KeyboardInterrupt:
+                            continue
+                    raise
+                finally:
+                    process.returncode = state.exit_code if state.exit_code is not None else -1
                 exit_code = state.exit_code
                 usage = state.usage
-                process.returncode = exit_code if exit_code is not None else -1
             else:
                 try:
-                    exit_code = process.wait(timeout=timeout_seconds)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                    try:
+                        exit_code = process.wait(timeout=timeout_seconds)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        _kill_group(process)
+                        exit_code = process.wait()
+                except BaseException:
                     _kill_group(process)
-                    exit_code = process.wait()
+                    while process.returncode is None:
+                        try:
+                            process.wait()
+                        except KeyboardInterrupt:
+                            continue
+                    raise
             wall_ns = time.perf_counter_ns() - start
             # Read after the child is reaped, outside the timed window. The child inherits
             # this process's high-water mark as its starting peak at the fork, and Popen
@@ -1863,6 +1885,7 @@ class _WaitState:
         self.exit_code: Optional[int] = None
         self.usage: Any = None
         self.error: Optional[str] = None
+        self.completed = threading.Event()
 
 
 def _wait_for_child(pid: int, state: _WaitState) -> None:
@@ -1872,6 +1895,8 @@ def _wait_for_child(pid: int, state: _WaitState) -> None:
         state.usage = usage
     except (ChildProcessError, OSError, ValueError) as error:
         state.error = f"cannot wait for child process: {error}"
+    finally:
+        state.completed.set()
 
 
 _RESOURCE_FIELDS = (
