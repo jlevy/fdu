@@ -57,6 +57,7 @@ on:
       - explorations/code-structure/test_rust_function_records.py
       - explorations/code-structure/test_rust_native_oracle.py
       - explorations/code-structure/test_rust_use_records.py
+      - explorations/code-structure/test_rust_type_alias_records.py
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
@@ -593,7 +594,7 @@ jobs:
             scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
             outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
           }' "$heritage"
-      - name: Compare Rust function and written use records on original files
+      - name: Compare Rust function, use, and type alias records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -636,6 +637,10 @@ jobs:
             --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
             --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
             --output "$work/results/rust-use-candidate.json"
+          python3 -I -B explorations/code-structure/test_rust_type_alias_records.py \
+            --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \
+            --self-test --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
+            --output "$work/results/rust-type-alias-candidate.json"
           benchmark="$work/results/rust-function-adapter-smoke.json"
           python3 -I -B explorations/code-structure/native-frontends/benchmark-rust-function-records.py \
             --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \

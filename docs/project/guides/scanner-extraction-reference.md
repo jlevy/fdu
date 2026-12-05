@@ -399,6 +399,23 @@ native comparison. Macro expansion, target resolution and production graph admis
 require separate evidence.
 [Whole-source comparison](../../../explorations/code-structure/test_rust_use_records.py)
 
+#### Written Non-Associated Type Aliases
+
+The opt-in Rust probe emits one `type_alias` per written `type` item that has a
+right-hand side. Each row contains the written identifier and raw-identifier flag, the
+item and name spans, the right-hand side and semicolon spans, and spans for explicit
+visibility, generic parameters and the where clause when present.
+The nearest source file, module, function, impl, or trait supplies the lexical owner.
+All spans are half-open UTF-8 byte ranges in the submitted source.
+The name span excludes the `r#` prefix, which is recorded by the flag.
+
+Whole-file comparison against pinned rust-analyzer matched 39 aliases in 21 of 149 FDU
+and eza files. The other 128 originals contain zero records.
+The reference separately counts 26 associated aliases.
+Associated types, macro expansion, right-hand-side target resolution, compiler
+validation of the project and production graph emission each need their own evidence.
+[Rust alias QA](scanner-qa-runbook.md#rust-written-type-aliases)
+
 ### Lean 4
 
 The header observer and pinned Lean parser agree on all 2,782 import occurrences in 508
