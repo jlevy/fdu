@@ -339,7 +339,9 @@ def from_run(
     primary_metric: PrimaryMetric = "wall_ns", complexity: Mapping[str, Any] | None = None,
     commit: str | None = None,
 ) -> dict[str, Any]:
-    """Promote the measured projection of this replay; caller owns replay/issuer validation."""
+    """Record the projection that the archived inputs alone can replay."""
+    if replay.collector_hook_checked:
+        raise ValueError("caller-supplied issuer hooks have no archived verification receipt")
     expected_roles = {"run", "original_qualification", "entity_qualification"}
     if primary_metric not in METRICS:
         raise ValueError("primary metric is not a native whole-child metric")
