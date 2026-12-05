@@ -1157,8 +1157,36 @@ Recheck whole-file members before changing the production qualification scope.
 
 Pass `--compare-swc-next` to include the independent SWC Next result from a probe built
 with the `swc-next-benchmark` build feature.
-Compare each parser’s raw admission and diagnostics before selecting a grammar rule for
-the advertised TypeScript dialect.
+Compare each parser’s raw admission and diagnostics before selecting a graph backend.
+For a combined report, pass both options.
+CI retains it as `typescript-parser-admission-aligned-oxc.json`.
+
+The [native replay from PR #405](https://github.com/jlevy/fdu/actions/runs/47470474075)
+covers 20 deliberate agreement and disagreement cases.
+TypeScript 5.9.3 defines the proposed syntax profile.
+
+| Parser | Cases agreeing with the compiler |
+| --- | ---: |
+| SWC Next 0.7.0 | 19 of 20 |
+| Native Oxc 0.159.0 | 10 of 20 |
+| npm Oxc 0.159.0 | 10 of 20 |
+| npm Oxc 0.95.0 | 5 of 20 |
+
+The two Oxc 0.159.0 bindings agree on all 20. Both admit definite-assignment markers in
+two loop bindings and reserved names in four class index parameters that the compiler
+and SWC reject. Both refuse decorated rest parameters in three free functions that the
+compiler and SWC admit under syntactic diagnostics.
+A bare escaped constructor name is the remaining case where SWC admits a file the
+compiler rejects.
+
+These fixtures target parser differences.
+To qualify the proposed profile, replay the original TypeScript and TSX files, the
+declaration library and the extension fixtures for `.ts`, `.tsx`, `.mts`, `.cts` and
+declaration files. Retain each original file and its admission even when it produces no
+records. A passing fixture for an admitted file compares complete projected records with
+byte ranges, owners and edges.
+A passing refusal preserves the diagnostic and produces zero records.
+Keep the syntax, checker and projection outcomes in their own fields.
 
 #### TypeScript Enum Members
 

@@ -23,7 +23,7 @@ const reject = (message, status) => refused([{ message }], status);
 
 // Only coordinate conversion is shared. Selection, kinds, flags and ranges come
 // independently from each frontend. No declaration or member names are resolved.
-function materialize(source, records) {
+export function materializeInterfaceMemberRecords(source, records) {
   const positions = [];
   for (const record of records) {
     positions.push(record.owner, ...record.span);
@@ -37,6 +37,27 @@ function materialize(source, records) {
     key: record.key ? { ...record.key, span: span(record.key.span), raw: source.slice(...record.key.span) } : null,
     typeSpan: span(record.typeSpan),
   }));
+}
+
+/** Map the finite member shape without applying either profile's admission rules. */
+export function typeScriptInterfaceMemberRecord(ts, sourceFile, declaration, member, index) {
+  const kind = ts.isPropertySignature(member) ? "property" : ts.isMethodSignature(member) ? "method"
+    : ts.isCallSignatureDeclaration(member) ? "call" : ts.isConstructSignatureDeclaration(member) ? "construct"
+      : ts.isIndexSignatureDeclaration(member) ? "index" : null;
+  if (!kind) return null;
+  const computed = member.name && ts.isComputedPropertyName(member.name);
+  const key = computed ? member.name.expression : member.name;
+  const keyKind = !key ? null : computed ? "computed" : ts.isIdentifier(key) ? "identifier"
+    : ts.isStringLiteral(key) ? "string" : ts.isNumericLiteral(key) ? "number" : null;
+  if (key && !keyKind) return null;
+  const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
+  return {
+    kind, owner: declaration.name.getStart(sourceFile), index, span: range(member),
+    key: key ? { kind: keyKind, span: range(key) } : null,
+    optional: !!member.questionToken,
+    readonly: !!ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.ReadonlyKeyword),
+    typeSpan: range(member.type),
+  };
 }
 
 function typeScriptIndexParameterGrammar(ts, member) {
@@ -719,12 +740,6 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   if (!extensions.has(extname(filename))) return reject("Interface member projection requires TypeScript");
   const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
   if (diagnostics.length) return refused(diagnostics);
-  const kinds = new Map([
-    [ts.SyntaxKind.PropertySignature, "property"], [ts.SyntaxKind.MethodSignature, "method"],
-    [ts.SyntaxKind.CallSignature, "call"], [ts.SyntaxKind.ConstructSignature, "construct"],
-    [ts.SyntaxKind.IndexSignature, "index"],
-  ]);
-  const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
   const pending = [[sourceFile, nativeDeclarationFile(filename), extname(filename) !== ".cts"]];
   const records = [];
   let unsupported = false;
@@ -760,26 +775,9 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
         const error = typeMemberGrammar(ts, member);
         if (error) return reject(error);
         if (!isInterface) continue;
-        const kind = kinds.get(member.kind);
-        if (!kind) {
-          unsupported = true;
-          continue;
-        }
-        const computed = member.name && ts.isComputedPropertyName(member.name);
-        const key = computed ? member.name.expression : member.name;
-        const keyKind = !key ? null : computed ? "computed" : ts.isIdentifier(key) ? "identifier"
-          : ts.isStringLiteral(key) ? "string" : ts.isNumericLiteral(key) ? "number" : null;
-        if (key && !keyKind) {
-          unsupported = true;
-          continue;
-        }
-        records.push({
-          kind, owner: node.name.getStart(sourceFile), index, span: range(member),
-          key: key ? { kind: keyKind, span: range(key) } : null,
-          optional: !!member.questionToken,
-          readonly: !!ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.ReadonlyKeyword),
-          typeSpan: range(member.type),
-        });
+        const record = typeScriptInterfaceMemberRecord(ts, sourceFile, node, member, index);
+        if (record) records.push(record);
+        else unsupported = true;
       }
     }
     // Decorator expressions are parsed before this declaration enters its
@@ -790,7 +788,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     });
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
-  return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
+  return { status: "accepted", diagnostics: [], interfaceMembers: materializeInterfaceMemberRecords(source, records) };
 }
 
 /** Oxc-only rehearsal for the future native candidate, with the same finite wire shape. */
@@ -863,7 +861,7 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     }
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
-  return { status: "accepted", diagnostics: [], interfaceMembers: materialize(source, records) };
+  return { status: "accepted", diagnostics: [], interfaceMembers: materializeInterfaceMemberRecords(source, records) };
 }
 
 /** Send unchanged original bytes to the native CLI; a refusal must have no stdout. */

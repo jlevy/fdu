@@ -22,7 +22,7 @@ const refused = (diagnostics) => ({ status: "native_rejected", diagnostics, enum
 const reject = (message) => refused([{ message }]);
 
 // Coordinate conversion is shared; every selected node and range is frontend-owned.
-function materialize(source, records) {
+export function materializeEnumMemberRecords(source, records) {
   const positions = records.flatMap((row) => [row.owner, ...row.span, ...row.key.span, ...(row.initializerSpan ?? [])]);
   const bytes = byteOffsets(source, positions);
   const span = (range) => range ? range.map((offset) => bytes.get(offset)) : null;
@@ -31,6 +31,19 @@ function materialize(source, records) {
     key: { ...row.key, span: span(row.key.span), raw: source.slice(...row.key.span) },
     initializerSpan: span(row.initializerSpan),
   }));
+}
+
+/** Map a written enum member without imposing native-parser admission rules. */
+export function typeScriptEnumMemberRecord(ts, sourceFile, declaration, member, index) {
+  const computed = ts.isComputedPropertyName(member.name);
+  const key = computed ? member.name.expression : member.name;
+  const kind = computed ? ts.isStringLiteral(key) ? "computed_string"
+    : ts.isNoSubstitutionTemplateLiteral(key) ? "computed_template" : null
+    : ts.isIdentifier(key) ? "identifier" : ts.isStringLiteral(key) ? "string" : null;
+  if (!kind) return null;
+  const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
+  return { owner: declaration.name.getStart(sourceFile), index, span: range(member),
+    key: { kind, span: range(key) }, initializerSpan: range(member.initializer) };
 }
 
 /**
@@ -49,7 +62,6 @@ export function projectTypeScriptEnumMembers(ts, filename, raw) {
   if (admission.status === "native_rejected") return refused(admission.diagnostics);
   const { source, sourceFile, diagnostics } = parseSource(ts, filename, raw);
   if (diagnostics.length) return refused(diagnostics);
-  const range = (node) => node ? [node.getStart(sourceFile), node.end] : null;
   const pending = [sourceFile], records = [];
   while (pending.length) {
     const node = pending.pop();
@@ -63,19 +75,14 @@ export function projectTypeScriptEnumMembers(ts, filename, raw) {
         return reject("Unsupported enum declaration modifier");
       }
       for (const [index, member] of node.members.entries()) {
-        const computed = ts.isComputedPropertyName(member.name);
-        const key = computed ? member.name.expression : member.name;
-        const kind = computed ? ts.isStringLiteral(key) ? "computed_string"
-          : ts.isNoSubstitutionTemplateLiteral(key) ? "computed_template" : null
-          : ts.isIdentifier(key) ? "identifier" : ts.isStringLiteral(key) ? "string" : null;
-        if (!kind) return reject("Enum keys require an identifier, string or computed literal string");
-        records.push({ owner: node.name.getStart(sourceFile), index, span: range(member),
-          key: { kind, span: range(key) }, initializerSpan: range(member.initializer) });
+        const record = typeScriptEnumMemberRecord(ts, sourceFile, node, member, index);
+        if (!record) return reject("Enum keys require an identifier, string or computed literal string");
+        records.push(record);
       }
     }
     ts.forEachChild(node, (child) => { pending.push(child); });
   }
-  return { status: "accepted", diagnostics: [], enumMembers: materialize(source, records) };
+  return { status: "accepted", diagnostics: [], enumMembers: materializeEnumMemberRecords(source, records) };
 }
 
 /** Independent Oxc rehearsal for the native candidate's finite wire shape. */
@@ -113,7 +120,7 @@ export function projectOxcEnumMembers(oxc, filename, raw) {
       else if (value) pending.push(value);
     }
   }
-  return { status: "accepted", diagnostics: [], enumMembers: materialize(source, records) };
+  return { status: "accepted", diagnostics: [], enumMembers: materializeEnumMemberRecords(source, records) };
 }
 
 /** Send unchanged originals to the native candidate; refusals cannot emit facts. */

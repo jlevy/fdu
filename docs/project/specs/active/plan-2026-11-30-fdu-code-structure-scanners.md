@@ -1710,7 +1710,8 @@ record post-merge results.
 | Language | Reference for lexical facts | Reference for structure |
 | --- | --- | --- |
 | Python | [CPython’s tokenizer](https://docs.python.org/3.12/library/tokenize.html) for spans, lexical modes, logical lines and indentation. Use the Python input fixtures for byte mapping and recovery. | CPython `ast` and `symtable`, with the source-declaration and binding rules from this plan. |
-| JavaScript, JSX, TypeScript, TSX | The pinned oxc parser used by the [fixture probe](#typescript-oracle-fixture), with the relevant source type. Take comment, string, regular expression, template and JSX ranges from its parsed source wherever the adapter can establish them. | The same parser’s AST, with the source dialect kept in the result. |
+| JavaScript, JSX | The pinned Oxc parser used by the [fixture probe](#typescript-oracle-fixture), with the relevant source type. Take comment, string, regular expression, template and JSX ranges from its parsed source wherever the adapter can establish them. | The same parser’s AST, with the source dialect kept in the result. |
+| TypeScript, TSX | Pinned Oxc lexical witnesses where the adapter can establish the span. | The pinned TypeScript compiler for syntax admission and supported structure projections, as described in the [proposed syntax profile](#proposed-typescript-syntax-profile). Preserve the Oxc comparison to quantify candidate grammar differences. |
 | Rust | [`rustc_lexer`](https://github.com/rust-lang/rust/blob/main/compiler/rustc_lexer/src/lib.rs) for source token kinds and lengths on supported text. | Rust-analyzer’s `ra_ap_syntax` for declarations and containment. |
 | Lean 4 | The Lean parser’s [original token positions](https://lean-lang.org/doc/reference/latest/Notations-and-Macros/Defining-New-Syntax/#source-positions), with hand-labelled comment and literal cases where its output does not expose a distinction. | Original syntax for source-declared kinds and spans, with the separately labelled `.ilean` evidence below. |
 
@@ -1739,6 +1740,47 @@ Use hand-labelled recovery fixtures where the reference frontend cannot
 give a trustworthy span.
 Keep lexical agreement separate from the measured entity and edge accuracy below.
 
+#### Proposed TypeScript Syntax Profile
+
+Use the pinned TypeScript compiler to define raw TypeScript admission.
+The qualification adapter calls TypeScript 5.9.3’s syntactic diagnostic API on the
+original bytes with the file’s real extension and an isolated program.
+This keeps a file’s admission reproducible without resolving its imports or reading
+project configuration.
+Use `ScriptTarget.Latest`, JSX preservation, `noLib`, `noResolve` and `allowJs` as in
+the
+[compiler adapter](../../../../explorations/code-structure/collect_typescript_declaration_oracle.mjs).
+A checker diagnostic belongs to a separate test.
+For accepted files, the entity and relationship contracts define what the graph must
+extract and report.
+
+The
+[parser admission replay](../../guides/scanner-qa-runbook.md#typescript-parser-admission-differences)
+shows disagreement in both directions.
+A filter over Oxc can reject a tree the compiler would refuse, but it cannot recover a
+tree that Oxc refused to parse.
+Qualify SWC Next against the compiler profile as another candidate.
+Run the original corpora and held-out fixtures before choosing a backend.
+The backend choice also requires the controlled performance results below.
+
+For each candidate, compare the raw admission verdict, then compare each declared
+projection on the same admitted source.
+Record parser recovery, unsupported projections and checker diagnostics as separate
+outcomes. Keep the prior Oxc compatibility projection available to reproduce earlier
+comparisons, and derive the compiler profile’s projection exclusions from the declared
+entity contract. Include empty files and verify that a syntax refusal publishes no
+recovered records even when valid declarations precede the error.
+Verify the complete sorted or source-ordered records with the facet’s specified ordering
+and compare resolved graph edges against their independent reference.
+
+In the graph adapter, parse each admitted file once and use that result for all
+requested declaration and relationship facets.
+A separate member extractor cannot change the file’s syntax verdict.
+The profile and the producer identity belong to retained analysis compatibility so a
+cached file cannot carry a result from a different admission rule.
+Keep the compiler adapter in qualification and include ordinary requests in the
+end-to-end performance comparison.
+
 #### Corpora and Structure Accuracy
 
 The end-to-end corpora come first.
@@ -1755,7 +1797,7 @@ chosen for permissive licenses, size, and coverage of the language’s modern sy
 | Language | Corpora | Why these | Oracle |
 | --- | --- | --- | --- |
 | JavaScript | Node.js `lib/`; Preact | CommonJS and ES modules at scale; JSX | oxc, JavaScript and JSX source types; `oxc_resolver` for imports |
-| TypeScript | TypeScript `src/compiler/`; Excalidraw | the language’s own compiler, with overloads and namespaces; a TSX application | oxc, TypeScript and TSX source types; `oxc_resolver` for imports |
+| TypeScript | TypeScript `src/compiler/`; Excalidraw | the language’s own compiler, with overloads and namespaces; a TSX application | The TypeScript compiler for proposed syntax and structure projections; `oxc_resolver` for the existing import comparison. |
 | Python | CPython `Lib/`; Pydantic | the standard library, with every era of syntax; typed modern code | Python’s `ast`, with `symtable` for in-file edges and the import system for imports |
 | Rust | this repository; Rust `library/`; ripgrep | fdu’s own style; `core` and `std`, with heavy macros and traits; an application | `ra_ap_syntax`; hand-labelled samples for edges |
 | Lean 4 | Mathlib; Lean core `src/Init/` | the largest Lean corpus; the core library’s notation and attributes | `.ilean` declarations, references, and imports; a hand-labelled sample for kinds |
@@ -2250,7 +2292,7 @@ when each choice affects users.
 | --- | --- | --- |
 | Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
 | Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
-| Decide TypeScript admission where the pinned parsers disagree. | Compare native Oxc, its version-aligned npm binding, and the TypeScript compiler on class rest decorators, definite assignments in loop bindings, escaped constructor names, and contextual index names. Keep each parser’s admission and any missing rows visible until the supported grammar is recorded. | `fdu-fxsj`, `fdu-koba` |
+| Qualify the proposed compiler-defined TypeScript syntax profile. | Replay the original inventories and held-out dialect fixtures against the compiler and each candidate. Require whole-file admission, complete records and cross-file edges for the declared facets, then compare candidate resource use. See [Proposed TypeScript Syntax Profile](#proposed-typescript-syntax-profile). | `fdu-fxsj`, `fdu-koba` |
 | Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare an extraction prototype against independent native evidence, write the tier 1 fixture expectations, and qualify ordinary-request performance. If the delivery exposes shared-lexer events, verify code-only performance with the empty token sink. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
 | Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |
