@@ -136,6 +136,13 @@ pub(crate) struct RetainedPythonReportJoin {
     pending: BTreeMap<String, usize>,
 }
 
+// Hold the exact immutable index revision that qualified these source/target anchors.
+// A later revision may reuse both anchors for different authored declarations.
+pub(crate) struct CapturedAuthoredBaseLinks {
+    index: Arc<Index>,
+    links: AuthoredBaseLinks,
+}
+
 impl RetainedPythonReportJoin {
     pub(crate) fn new(index: Index) -> io::Result<Self> {
         Self::from_snapshot(Arc::new(index))
@@ -203,13 +210,29 @@ impl RetainedPythonReportJoin {
         )
     }
 
+    pub(crate) fn capture_authored_links(
+        &self,
+        links: AuthoredBaseLinks,
+    ) -> CapturedAuthoredBaseLinks {
+        CapturedAuthoredBaseLinks { index: Arc::clone(&self.capture.indexes[0]), links }
+    }
+
     pub(crate) fn write_captured_class_graph(
         self,
         prepared: &PythonPreparation,
         paths: impl Iterator<Item = impl AsRef<Path>>,
-        links: AuthoredBaseLinks,
+        links: Option<CapturedAuthoredBaseLinks>,
         output: &mut dyn io::Write,
     ) -> io::Result<()> {
+        let links = match links {
+            Some(links) if Arc::ptr_eq(&self.capture.indexes[0], &links.index) => links.links,
+            Some(_) => {
+                return Err(io::Error::other(
+                    "authored graph links belong to a different retained capture",
+                ));
+            }
+            None => AuthoredBaseLinks::new(),
+        };
         let mut files = BTreeSet::new();
         for path in paths {
             if !files.insert(self.verify_file_key(path.as_ref())?) {
