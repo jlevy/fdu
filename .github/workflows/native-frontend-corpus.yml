@@ -52,6 +52,7 @@ on:
       - explorations/code-structure/*qualify_captured_python_module_cycles.py
       - explorations/code-structure/*qualify_captured_python_authored_base_targets.py
       - explorations/code-structure/*qualify_captured_python_cross_file_graph.py
+      - explorations/code-structure/*qualify_captured_python_graph_revisions.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
       - crates/fdu-core/**
@@ -539,6 +540,7 @@ jobs:
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_authored_base_targets.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_cross_file_graph.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_graph_revisions.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -585,6 +587,21 @@ jobs:
               .import_dependencies.counts.alias == ({fdu:2373,metabrowser:6570}[$cohort])' \
               "$work/results/retained-python-$cohort.json"
           done
+          revisions_raw="$work/results/retained-python-graph-revisions.jsonl"
+          revisions_result="$work/results/retained-python-graph-revisions-qualification.json"
+          FDU_VERIFIED_SOURCE_OUTPUT="$revisions_raw" \
+            "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
+          "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
+            --runner-output "$revisions_raw" --output "$revisions_result"
+          jq -e '
+            .exact and
+            ([.phases.cold,.phases.warm,.phases.edited,.phases.deleted,.phases.frozen]
+              | map(.source_reads | length)) == [3,0,1,0,0] and
+            .phases.cold.graph_sha256 == .phases.warm.graph_sha256 and
+            .phases.cold.graph_sha256 == .phases.frozen.graph_sha256 and
+            .phases.edited.authored_outcome == "no_unique_source_class" and
+            .phases.deleted.authored_outcome == "missing_local"' "$revisions_result"
           module_qa=explorations/code-structure/qualify_captured_python_module_inventory.py
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
@@ -759,5 +776,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-cycles-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
