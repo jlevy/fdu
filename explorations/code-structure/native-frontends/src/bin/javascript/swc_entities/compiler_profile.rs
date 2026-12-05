@@ -5,7 +5,7 @@
 //! in the program AST. The profile also rejects escaped constructor tokens
 //! which SWC accepts as bare class method names.
 
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, path::Path};
 
 use swc_next_ecma_ast::{
     Ast, Diagnostic, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey, Severity, Span,
@@ -366,9 +366,9 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
     }
 }
 
-pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> {
+pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic], path: &Path) -> io::Result<()> {
     admit_witnessed(ast, diagnostics)?;
-    contextual_computed_keys::admit(ast)
+    contextual_computed_keys::admit(ast, path)
 }
 
 // Reparsed keys share the retained-AST checks without recursively invoking

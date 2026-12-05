@@ -163,3 +163,19 @@ test("export assignment expressions explicitly retain their await context", () =
     check("export {};class Outer{static{const C=class{[await !x](){}};}}", filename, true);
   }
 });
+
+test("compiler-profile declaration identity includes bare and dotted hidden filenames", () => {
+  for (const filename of [".d.ts", ".d.mts", ".d.cts", ".d.css.ts", ".d..ts", "nested/.d.ts"]) {
+    for (const key of ["await !x", "await {x}", "await /x/", "await\nx"]) {
+      check("export {};const C=class{[" + key + "](){}};", filename, false);
+    }
+  }
+  for (const filename of [".d.ts", ".d.mts", ".d.css.ts"]) {
+    check("export default (class{[await !x](){}});", filename, true);
+  }
+  for (const filename of ["d.ts", ".D.ts", ".d.tsx", "file.d.css.mts",
+    "folder.d.ts/ordinary.ts", "folder.d.ts\\ordinary.ts"]) {
+    check("export {};const C=class{[await\nx](){}};", filename, true);
+  }
+  check("export {};const C=class{[await !+x](){}};", ".d.css.cts", true);
+});

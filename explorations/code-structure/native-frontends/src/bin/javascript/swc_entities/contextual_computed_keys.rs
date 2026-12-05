@@ -12,10 +12,10 @@
 //! bytes. One reparse arena is live at a time; its diagnostic admission does not
 //! invoke this pass recursively.
 
-use std::{cmp::Reverse, io};
+use std::{cmp::Reverse, io, path::Path};
 
 use swc_next_allocator::Allocator;
-use swc_next_ecma_ast::{Ast, GetSpan, Lang, NodeKindData, SourceType, Span, Visit};
+use swc_next_ecma_ast::{Ast, GetSpan, NodeKindData, SourceType, Span, Visit};
 use swc_next_ecma_parser::{
     CommentMode, NoTokenParserConfig, Options, Parser, TokenReader, TokenTag,
 };
@@ -274,7 +274,19 @@ fn admit_source_key(ast: &Ast<'_>, span: Span) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn admit(ast: &Ast<'_>) -> io::Result<()> {
+fn compiler_declaration_file(path: &Path) -> bool {
+    // TypeScript 5.9.3's isDeclarationFileName includes bare .d.ts/.d.mts/.d.cts
+    // and arbitrary-extension .d.*.ts names. Oxc's native predicate deliberately
+    // differs on a leading .d.; keep the original parser dialect unchanged.
+    let Some(name) = path.to_str().and_then(|path| path.rsplit(['/', '\\']).next()) else {
+        return false;
+    };
+    name.ends_with(".d.mts")
+        || name.ends_with(".d.cts")
+        || (name.ends_with(".ts") && name.contains(".d."))
+}
+
+pub(super) fn admit(ast: &Ast<'_>, path: &Path) -> io::Result<()> {
     let allocator = Allocator::new();
     let mut keys = Keys {
         ast,
@@ -289,8 +301,9 @@ pub(super) fn admit(ast: &Ast<'_>) -> io::Result<()> {
     // Declaration files skip the compiler's top-level-await reparse, even when
     // they contain an external-module indicator. An exported class still has
     // its explicit AwaitContext, handled while visiting that class.
+    let declaration_file = compiler_declaration_file(path);
     let source_refusal =
-        (!keys.external_module || ast.lang() == Lang::Dts).then_some(keys.source_refusal).flatten();
+        (!keys.external_module || declaration_file).then_some(keys.source_refusal).flatten();
     let refusal = match (keys.ordinary_refusal, source_refusal) {
         (Some(left), Some(right)) => Some(if left.start <= right.start { left } else { right }),
         (left, right) => left.or(right),
@@ -309,7 +322,7 @@ pub(super) fn admit(ast: &Ast<'_>) -> io::Result<()> {
     // Declaration files skip TypeScript's external-module await reparse.
     // Explicit exported classes and export-assignment expressions establish
     // their own AwaitContext above; ordinary modules keep that module context.
-    if !keys.external_module || ast.lang() == Lang::Dts {
+    if !keys.external_module || declaration_file {
         for span in disjoint_source_keys(keys.source_keys)? {
             // Each arena and witness table is dropped before the next key.
             admit_source_key(ast, span)?;
