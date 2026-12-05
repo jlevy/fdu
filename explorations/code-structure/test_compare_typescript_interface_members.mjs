@@ -732,6 +732,21 @@ test("native parameter decorators are limited to class methods and constructors"
   }
 });
 
+test("index signature parameters retain the native parameter-list syntax checks", () => {
+  const prior = "interface Prior { p: T }";
+  for (const declaration of ["class C", "interface Shape"]) {
+    checkAdmissionRefusal(`${prior} ${declaration} { [first: string, @dec second: string]: T; }`, "ordinary.ts");
+  }
+  for (const parameters of [
+    "first?: string, second: string",
+    "first: string, ...second: string,",
+    "first: string, second?: string = value",
+  ]) {
+    checkAdmissionRefusal(`${prior} class C { [${parameters}]: T; }`, "ordinary.ts");
+  }
+  assert.equal(check(`${prior} class C { readonly [key: string]: T; }`, "ordinary.ts").length, 1);
+});
+
 test("the explicit this parameter occupies only the leading formal position", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["function f(value: T, this: C) {}", "class C { m(this: C, this: T) {} }",

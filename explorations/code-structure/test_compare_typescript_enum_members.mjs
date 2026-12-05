@@ -62,6 +62,15 @@ test("repeated declarations, names and nested enum owners remain distinct occurr
   assert.deepEqual(check("enum Empty {} interface I { x: T } const object = { key: 1 };"), []);
 });
 
+test("an enum is withheld when a later index parameter has a decorator", () => {
+  const source = "enum Prior { A } class C { [first: string, @dec second: string]: T; }";
+  for (const project of projectors) {
+    const result = project("ordinary.ts", Buffer.from(source));
+    assert.equal(result.status, "native_rejected");
+    assert.deepEqual(result.enumMembers, []);
+  }
+});
+
 test("the shared grammar gate applies before publishing enum rows", () => {
   const enumSource = "enum E { A }";
   for (const project of projectors) {
