@@ -405,35 +405,54 @@ def run_request(reader, probe, root, output, pin, mode, limits):
         }
 
 
-def build_provenance(reader, receipt_path):
-    artifacts = [json.loads(line) for line in receipt_path.read_text().splitlines()]
+def executable_artifact(rows, name, binary, manifest):
     artifacts = [
         row
-        for row in artifacts
+        for row in rows
         if row.get("reason") == "compiler-artifact"
-        and row.get("target", {}).get("name") == "fdu_core"
-        and row.get("profile", {}).get("test")
+        and row.get("target", {}).get("name") == name
         and row.get("executable")
-        and Path(row["executable"]).resolve() == reader.resolve()
+        and Path(row["executable"]).resolve() == binary.resolve()
+        and Path(row.get("manifest_path", "")).resolve() == manifest.resolve()
     ]
     if len(artifacts) != 1:
-        raise ValueError("build receipt must identify exactly this fdu_core test executable")
-    artifact = artifacts[0]
+        raise ValueError(f"build receipt must identify exactly this {name} executable and manifest")
+    return artifacts[0]
+
+
+def build_provenance(reader, reader_receipt, probe, native_receipt):
+    def artifact(path, name, binary, manifest):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        observed = executable_artifact(rows, name, binary, manifest)
+        return {
+            "executable_sha256": file_hash(binary),
+            "cargo_messages_sha256": file_hash(path),
+            "profile": observed["profile"],
+            "features": observed["features"],
+            "package_id": observed["package_id"],
+        }
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
 
-    return {
+    native_root = ROOT / "explorations/code-structure/native-frontends"
+    result = {
         "source_commit": git("rev-parse", "HEAD"),
-        "source_clean": not git("status", "--porcelain", "--untracked-files=no"),
         "source_tree": git("rev-parse", "HEAD^{tree}"),
+        "source_clean": not git("status", "--porcelain", "--untracked-files=no"),
         "cargo_lock_sha256": file_hash(ROOT / "Cargo.lock"),
-        "reader_build_sha256": file_hash(receipt_path),
-        "reader_sha256": file_hash(reader),
-        "profile": artifact["profile"],
-        "features": artifact["features"],
+        "native_manifest_sha256": file_hash(native_root / "Cargo.toml"),
+        "native_lock_sha256": file_hash(native_root / "Cargo.lock"),
+        "reader": artifact(reader_receipt, "fdu_core", reader, ROOT / "crates/fdu-core/Cargo.toml"),
+        "probe": artifact(native_receipt, "python-probe", probe, native_root / "Cargo.toml"),
         "rustc": subprocess.check_output(["rustc", "-Vv"], text=True).strip(),
     }
+    if (
+        result["reader"]["profile"].get("test") is not True
+        or result["probe"]["profile"].get("test") is not False
+    ):
+        raise ValueError("expected a reader test executable and a native parser binary")
+    return result
 
 
 def main():
@@ -467,11 +486,9 @@ def main():
     receipt = json.loads(qualification)
     cohort = COHORTS[args.cohort]
     check_receipt(receipt, cohort)
-    provenance = build_provenance(args.reader, args.reader_build)
-    provenance.update(
-        probe_sha256=file_hash(args.probe),
-        native_build_receipt_sha256=file_hash(args.native_build),
-    )
+    provenance = build_provenance(args.reader, args.reader_build, args.probe, args.native_build)
+    if receipt.get("candidate_executable_sha256") != provenance["probe"]["executable_sha256"]:
+        raise ValueError("selected probe differs from the source qualification executable")
     args.raw_dir.mkdir(parents=True)
     limits = limits_for(cohort)
     pin = receipt | {
@@ -532,7 +549,9 @@ def main():
             }
             checked["exact"] &= run["error"] is None
             result["modes"][mode] = checked
-    result["exact"] = all(mode["exact"] for mode in result["modes"].values())
+    result["exact"] = provenance["source_clean"] and all(
+        mode["exact"] for mode in result["modes"].values()
+    )
     first, second = (
         result["modes"]["metadata"].get("snapshot"),
         result["modes"]["metric-ready"].get("snapshot"),

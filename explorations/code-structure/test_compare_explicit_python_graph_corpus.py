@@ -20,6 +20,7 @@ from compare_explicit_python_graph_corpus import (
     PRODUCER,
     TEST,
     declaration_diff,
+    executable_artifact,
     run_request,
     validate_capture,
     validate_controls,
@@ -319,6 +320,25 @@ class ExplicitCorpusTest(unittest.TestCase):
         self.assertFalse(result["exact"])
         self.assertGreaterEqual(len(result["errors"]), 2)
         self.assertFalse(validate_controls(stream([*rows[:-2], rows[-1]]))["exact"])
+
+    def test_build_messages_must_bind_exact_binary_manifest_and_target(self):
+        row = {
+            "reason": "compiler-artifact",
+            "target": {"name": "fdu_core"},
+            "executable": "/reader",
+            "manifest_path": "/source/Cargo.toml",
+        }
+        args = ("fdu_core", Path("/reader"), Path("/source/Cargo.toml"))
+        self.assertEqual(executable_artifact([row], *args), row)
+        for rows in (
+            [],
+            [row, row],
+            [row | {"manifest_path": "/other/Cargo.toml"}],
+            [row | {"executable": "/other-reader"}],
+            [row | {"target": {"name": "other"}}],
+        ):
+            with self.assertRaises(ValueError):
+                executable_artifact(rows, *args)
 
     @patch("compare_explicit_python_graph_corpus.subprocess.run")
     def test_reader_zero_tests_and_deadline_failures_are_visible(self, run):

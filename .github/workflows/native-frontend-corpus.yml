@@ -868,6 +868,12 @@ jobs:
                 and .profile.test and .executable != null) | .executable]
             | if length == 1 then .[0] else error("expected one fdu_core test executable") end
           ' "$build")"
+          native_build="$work/results/explicit-python-native-build.jsonl"
+          native_target="$(rustc -Vv | sed -n 's/^host: //p')"
+          cargo build --locked --manifest-path explorations/code-structure/native-frontends/Cargo.toml \
+            --all-features --release --target "$native_target" \
+            --target-dir "$RUNNER_TEMP/fdu-native-frontend-target" \
+            --bin python-probe --message-format=json > "$native_build"
           status=0
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
@@ -876,7 +882,7 @@ jobs:
               --cohort "$cohort" --repo "$repo" \
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$reader" --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" \
-              --reader-build "$build" --native-build "$work/results/native-javascript-build.json" \
+              --reader-build "$build" --native-build "$native_build" \
               --scratch "$work" --output "$work/results/explicit-python-$cohort.json" \
               --raw-dir "$work/results/explicit-python-$cohort" || status=$?
           done
