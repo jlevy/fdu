@@ -109,7 +109,9 @@ pub(super) fn parse<'source>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{class_expressions, function_expressions, module_arrows};
+    use super::super::{
+        class_expression_members, class_expressions, function_expressions, module_arrows,
+    };
     use super::*;
 
     #[test]
@@ -139,6 +141,10 @@ mod tests {
                 let path = Path::new(&filename);
                 assert!(module_arrows::project(&source, path).is_err(), "{filename}: {source}");
                 assert!(class_expressions::project(&source, path).is_err(), "{filename}: {source}");
+                assert!(
+                    class_expression_members::project(&source, path).is_err(),
+                    "{filename}: {source}"
+                );
                 assert!(
                     function_expressions::project(&source, path).is_err(),
                     "{filename}: {source}"

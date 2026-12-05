@@ -1054,6 +1054,35 @@ The full workflow checks Metabrowser, ESLint, Preact, and the pinned Node fixtur
 separately. Require `status: exact` on each native receipt.
 The reference-only command accepts `-` as the probe and reports `reference_exact`.
 
+#### JavaScript Class Expression Members
+
+The member projection uses the same four pinned ordinary JavaScript and JSX cohorts.
+Match every immediate authored member against TypeScript 5.9.3 and Oxc 0.95.0, including
+the expression owner, written key and original half-open byte spans.
+The native Oxc 0.159 candidate keeps the surrounding class expression, including
+anonymous carriers and all zero-expression files.
+Static block spans sit alongside member records because a block has no written property
+key.
+
+| Corpus | Original files | Expressions | Written members | Static blocks |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser | 538 | 438 | 2,904 | 559 |
+| ESLint | 392 | 12 | 50 | 0 |
+| Preact JSX | 12 | 2 | 6 | 0 |
+| Node | 3 | 1 | 1 | 0 |
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR"   JAVASCRIPT_PROBE="$javascript_probe"   node --test explorations/code-structure/test_javascript_class_expression_members.mjs
+node explorations/code-structure/compare_javascript_class_expression_members.mjs   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe"   eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expression-members.json"
+```
+
+Require `status: exact` with the actual native probe on each source corpus.
+Preserve diagnostics, original hashes, all 837 zero-expression files, 14 carriers with
+no counted members, and the static block spans.
+A malformed source must not emit a prefix of a class.
+This replay qualifies authored JS and JSX membership.
+Public graph materialization and TSX have their own acceptance work.
+
 #### JavaScript Function Expressions
 
 This projection records every explicitly written function expression, including
