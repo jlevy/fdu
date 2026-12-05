@@ -551,6 +551,83 @@ $defs:
     - version
     title: ParserIdentity
     type: object
+  Stage:
+    additionalProperties: false
+    properties:
+      endpoint:
+        enum:
+        - parseNs
+        - parseAndEntitiesNs
+        - parseAndEntitiesAndAstDropNs
+        title: Endpoint
+        type: string
+      throughput_mib_s:
+        $ref: '#/$defs/Throughput'
+      wall_ns:
+        $ref: '#/$defs/Metric'
+    required:
+    - endpoint
+    - throughput_mib_s
+    - wall_ns
+    title: Stage
+    type: object
+  StageEvidence:
+    additionalProperties: false
+    properties:
+      aggregation:
+        const: serial-total-per-child-v1
+        title: Aggregation
+        type: string
+      cell_status:
+        enum:
+        - complete
+        - inconclusive
+        title: Cell Status
+        type: string
+      inner_rounds:
+        minimum: 1
+        title: Inner Rounds
+        type: integer
+      resource_scope:
+        title: Resource Scope
+        type: string
+      sample_unit:
+        const: valid-nonwarmup-child-ordinal-v1
+        title: Sample Unit
+        type: string
+      source_bytes_per_child:
+        minimum: 0
+        title: Source Bytes Per Child
+        type: integer
+      source_bytes_per_round:
+        minimum: 0
+        title: Source Bytes Per Round
+        type: integer
+      source_manifest_sha256:
+        pattern: ^[0-9a-f]{64}$
+        title: Source Manifest Sha256
+        type: string
+      stages:
+        additionalProperties:
+          $ref: '#/$defs/Stage'
+        title: Stages
+        type: object
+      wall_scope:
+        title: Wall Scope
+        type: string
+    required:
+    - aggregation
+    - cell_status
+    - inner_rounds
+    - resource_scope
+    - sample_unit
+    - source_bytes_per_child
+    - source_bytes_per_round
+    - source_manifest_sha256
+    - stages
+    - wall_scope
+    title: StageEvidence
+    type: object
   Subject:
     additionalProperties: false
     properties:
@@ -605,6 +682,37 @@ $defs:
     - source_manifest_sha256
     - zero_entity_files
     title: Subject
+    type: object
+  Throughput:
+    additionalProperties: false
+    description: Medians of each child's exact bytes / serial stage wall, in MiB/s.
+    properties:
+      candidate_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Candidate Median
+      candidate_samples:
+        minimum: 0
+        title: Candidate Samples
+        type: integer
+      control_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Control Median
+      control_samples:
+        minimum: 0
+        title: Control Samples
+        type: integer
+    required:
+    - candidate_median
+    - candidate_samples
+    - control_median
+    - control_samples
+    title: Throughput
     type: object
   Verdict:
     additionalProperties: false
@@ -700,6 +808,12 @@ properties:
       $ref: '#/$defs/JobResult'
     title: Results
     type: array
+  stage_evidence:
+    anyOf:
+    - $ref: '#/$defs/StageEvidence'
+    - type: 'null'
+    default: null
+    description: Replayed cumulative wall endpoints; absent on older compact records.
   subject:
     $ref: '#/$defs/Subject'
   title:
@@ -726,4 +840,4 @@ title: NativeComponentExperiment
 type: object
 x-softschema:
   contract: fdu.performance:NativeComponentExperiment/v1
-  schema_sha256: 2e79cdbb66dfef5d8bb0fc7e607b0989c585e0d0adc636ce4bf0192b08b52ca5
+  schema_sha256: 56067f280a1af5c5a971f67449f352daa8d54079003a500dc864474bcb92a86c

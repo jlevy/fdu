@@ -2459,10 +2459,50 @@ timed observations and {result["invalid_warmups"]} invalid warmup observations.<
 <th scope="col" class="n">Paired change</th><th scope="col" class="n">95% interval</th></tr></thead>
 <tbody>{"".join(rows)}</tbody>
 </table></div>
-{reasons}
+{_native_stage_measurements(record)}{reasons}
 <p>{esc(record["verdict"]["reason"])}</p>
 <details><summary>Build and workload evidence</summary><dl class="detail">{details}</dl>
 <p class="source"><a href="../../experiments/{artifact}">{esc(record["path"])}</a></p></details>
+"""
+
+
+def _native_stage_measurements(record: Mapping[str, Any]) -> str:
+    evidence = record.get("stage_evidence")
+    if evidence is None:
+        return ""
+    from benchmarks.realtree.native_experiment import STAGE_LABELS
+
+    rows = []
+    for name, label in STAGE_LABELS.items():
+        stage = evidence["stages"][name]
+        wall, rates = stage["wall_ns"], stage["throughput_mib_s"]
+        values = []
+        for arm in ("control", "candidate"):
+            value = wall[f"{arm}_median"]
+            values.append(f"{value / 1e6:,.6f} ms" if value is not None else "—")
+        for arm in ("control", "candidate"):
+            value = rates[f"{arm}_median"]
+            values.append(f"{value:,.3f}" if value is not None else "—")
+        low, high = wall["ci95_low_pct"], wall["ci95_high_pct"]
+        values.extend((str(wall["pairs"]), fmt_pct(wall["change_pct"]),
+            f"{fmt_pct(low)} to {fmt_pct(high)}" if low is not None and high is not None else "—"))
+        rows.append(f'<tr><th scope="row">{esc(label)}</th>'
+            + "".join(f'<td class="n">{esc(value)}</td>' for value in values) + "</tr>")
+    return f"""
+<h4>Native stage wall and throughput</h4>
+<p>Cell {esc(evidence["cell_status"])}. Each sample is one valid child ordinal:
+the serial total over {evidence["inner_rounds"]} timed passes, each processing the same
+{evidence["source_bytes_per_round"]:,} preloaded original source bytes. Inner passes are repeated work
+within a sample. Paired changes and 95% intervals describe stage wall; rates are medians
+of each child's {evidence["source_bytes_per_child"]:,} bytes divided by that child's stage wall.</p>
+<p>{esc(evidence["wall_scope"])}. {esc(evidence["resource_scope"])}.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Cumulative stage</th><th scope="col" class="n">Control wall</th>
+<th scope="col" class="n">Candidate wall</th><th scope="col" class="n">Control MiB/s</th>
+<th scope="col" class="n">Candidate MiB/s</th><th scope="col" class="n">Valid pairs</th>
+<th scope="col" class="n">Paired wall change</th><th scope="col" class="n">95% wall interval</th></tr></thead>
+<tbody>{"".join(rows)}</tbody>
+</table></div>
 """
 
 

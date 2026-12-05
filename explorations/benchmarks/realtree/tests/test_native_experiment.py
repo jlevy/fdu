@@ -46,6 +46,46 @@ def inputs(document=None, *, build_raw=None):
 
 
 class NativeExperimentTests(unittest.TestCase):
+    def test_stages_aggregate_inner_rounds_with_one_sample_per_child_and_exact_rates(self):
+        def change(fixture, observed):
+            arm = fixture.calls[-1][2]
+            occurrence = sum(call[2] == arm for call in fixture.calls)
+            # Warmup is deliberately different and must not enter either distribution.
+            totals = {"oxc": [2, 10, 40, 100, 200], "swc-next": [2, 20, 30, 50, 250]}[arm]
+            value = totals[occurrence - 1]
+            report = json.loads(observed["stdout"])
+            report["samples"] = [
+                {"parseNs": value // 2, "parseAndEntitiesNs": value,
+                    "parseAndEntitiesAndAstDropNs": value + 1},
+                {"parseNs": value - value // 2, "parseAndEntitiesNs": value,
+                    "parseAndEntitiesAndAstDropNs": value + 1},
+            ]
+            observed["wall_ns"] = 1000
+            observed["stdout"] = json.dumps(report).encode()
+
+        document, kwargs = inputs(run(change=change, trials=4))
+        payload = experiment.from_run(document, **kwargs)
+        evidence = payload["stage_evidence"]
+        self.assertEqual(evidence["aggregation"], "serial-total-per-child-v1")
+        self.assertEqual(evidence["inner_rounds"], 2)
+        source_bytes = sum(map(len, SOURCES.values()))
+        self.assertEqual(evidence["source_bytes_per_round"], source_bytes)
+        self.assertEqual(evidence["source_bytes_per_child"], 2 * source_bytes)
+        self.assertEqual(evidence["source_manifest_sha256"], payload["subject"]["source_manifest_sha256"])
+        stage = evidence["stages"]["parse"]
+        self.assertEqual(stage["endpoint"], "parseNs")
+        wall = stage["wall_ns"]
+        self.assertEqual((wall["control_median"], wall["candidate_median"]), (70, 40))
+        # Paired ratios [100%, -25%, -50%, 25%] differ from the ratio of arm medians.
+        self.assertEqual((wall["pairs"], wall["control_samples"], wall["change_pct"]), (4, 4, 0))
+        self.assertEqual((wall["ci95_low_pct"], wall["ci95_high_pct"]), (-50, 100))
+        rates = stage["throughput_mib_s"]
+        self.assertAlmostEqual(rates["control_median"], 2 * source_bytes * 1e9 / 2**20 * (1/40 + 1/100) / 2)
+        self.assertAlmostEqual(rates["candidate_median"], 2 * source_bytes * 1e9 / 2**20 * (1/30 + 1/50) / 2)
+        self.assertEqual((rates["control_samples"], rates["candidate_samples"]), (4, 4))
+        self.assertEqual(evidence["stages"]["parse_and_entities"]["wall_ns"]["control_median"], 140)
+        self.assertEqual(evidence["stages"]["through_ast_drop"]["wall_ns"]["control_median"], 142)
+
     def test_builder_is_deterministic_compact_and_binds_stored_and_payload_bytes(self):
         document, kwargs = inputs()
         first = experiment.from_run(document, **kwargs, commit="a" * 40)
@@ -87,6 +127,11 @@ class NativeExperimentTests(unittest.TestCase):
             for key in ("change_pct", "ci95_low_pct", "ci95_high_pct"):
                 self.assertIsNone(metric[key])
             self.assertIsNone(payload["verdict"]["change_pct"])
+            for stage in payload["stage_evidence"]["stages"].values():
+                self.assertEqual(stage["wall_ns"]["pairs"], trials)
+                self.assertIsNone(stage["wall_ns"]["change_pct"])
+                self.assertIsNone(stage["wall_ns"]["ci95_low_pct"])
+                self.assertEqual(stage["throughput_mib_s"]["control_samples"], trials)
             metric["change_pct"] = 0.0
             with self.assertRaises(ValidationError):
                 experiment.NativeComponentExperiment.model_validate(payload)
@@ -136,6 +181,10 @@ class NativeExperimentTests(unittest.TestCase):
         self.assertIsNotNone(result["metrics"]["wall_ns"]["change_pct"])
         self.assertIsNone(payload["verdict"]["change_pct"])
         self.assertTrue(any("censored" in reason for reason in result["sample_reasons"]))
+        self.assertEqual(payload["stage_evidence"]["cell_status"], "inconclusive")
+        for stage in payload["stage_evidence"]["stages"].values():
+            self.assertEqual(stage["wall_ns"]["pairs"], 3)
+            self.assertEqual(stage["throughput_mib_s"]["control_samples"], 3)
         payload["verdict"]["change_pct"] = result["metrics"]["wall_ns"]["change_pct"]
         with self.assertRaises(ValidationError):
             experiment.NativeComponentExperiment.model_validate(payload)
@@ -155,6 +204,10 @@ class NativeExperimentTests(unittest.TestCase):
         self.assertTrue(result["invalidation_reasons"])
         self.assertTrue(all(value["control_median"] is None for value in result["metrics"].values()))
         self.assertIsNone(payload["verdict"]["change_pct"])
+        for stage in payload["stage_evidence"]["stages"].values():
+            self.assertIsNone(stage["wall_ns"]["control_median"])
+            self.assertIsNone(stage["throughput_mib_s"]["candidate_median"])
+            self.assertEqual(stage["wall_ns"]["pairs"], 0)
 
     def test_optional_build_summary_and_gzip_reference_come_from_bound_receipt(self):
         raw = build_receipt()
@@ -224,6 +277,16 @@ class NativeExperimentTests(unittest.TestCase):
             lambda value: value["results"][0]["metrics"]["wall_ns"].update(ci95_low_pct=None),
             lambda value: value["results"][0]["metrics"]["wall_ns"].update(direction="regressed"),
             lambda value: value["results"][0]["metrics"]["wall_ns"].update(control_median=float("nan")),
+            lambda value: value["stage_evidence"].update(source_bytes_per_child=1),
+            lambda value: value["stage_evidence"].update(source_bytes_per_round=1, source_bytes_per_child=2),
+            lambda value: value["stage_evidence"].update(source_manifest_sha256="f" * 64),
+            lambda value: value["stage_evidence"].update(inner_rounds=1),
+            lambda value: value["stage_evidence"].update(cell_status="inconclusive"),
+            lambda value: value["stage_evidence"]["stages"]["parse"].update(endpoint="parseAndEntitiesNs"),
+            lambda value: value["stage_evidence"]["stages"]["parse"].update(cpu_ns=1),
+            lambda value: value["stage_evidence"]["stages"]["parse"]["wall_ns"].update(pairs=4),
+            lambda value: value["stage_evidence"]["stages"]["parse"]["throughput_mib_s"].update(control_samples=4),
+            lambda value: value["stage_evidence"]["stages"]["parse"]["throughput_mib_s"].update(candidate_median=None),
         ):
             altered = copy.deepcopy(payload)
             mutate(altered)
