@@ -81,10 +81,6 @@ function typeMemberGrammar(ts, member) {
     if (parameter.dotDotDotToken && (index !== parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
       return "A rest parameter must be last and cannot be optional or initialized";
     }
-    // Oxc permits a trailing rest comma in .d.ts files and declare contexts.
-    if (parameter.dotDotDotToken && parameters.hasTrailingComma && !(member.flags & ts.NodeFlags.Ambient)) {
-      return "A rest parameter cannot have a trailing comma outside an ambient context";
-    }
   }
   return null;
 }
@@ -100,7 +96,12 @@ function invalidIndexParameterType(ts, type) {
   ].includes(type.kind);
 }
 
-function typeScriptParameterOrder(node) {
+const restParameterCommaError = "A rest parameter or binding pattern may not have a trailing comma";
+
+function typeScriptParameterGrammar(node, ambient) {
+  if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
+    return restParameterCommaError;
+  }
   let optional = false;
   for (const parameter of node.parameters ?? []) {
     if (parameter.dotDotDotToken) continue;
@@ -124,6 +125,9 @@ function nativeDeclarationFile(filename) {
 const ambientStatementError = "Statements are not allowed in ambient contexts";
 const ambientInitializerError = "Initializers are not allowed in ambient contexts";
 const ambientImplementationError = "An implementation cannot be declared in ambient contexts";
+const ambientGeneratorError = "Generators are not allowed in an ambient context";
+const generatorOverloadError = "An overload signature cannot be declared as a generator";
+const staticPrototypeError = "Classes may not have a static property named 'prototype'";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -155,14 +159,53 @@ function typeScriptModuleStatements(ts, node, ambient) {
   return null;
 }
 
+function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
+  if (initializer) return "Declarations with initializers cannot also have definite assignment assertions";
+  if (!typeAnnotation) return "Declarations with definite assignment assertions must also have type annotations";
+  return forbidden ? "A definite assignment assertion '!' is not permitted in this context" : null;
+}
+
+function typeScriptClassMemberGrammar(ts, node, ambient) {
+  const field = ts.isPropertyDeclaration(node);
+  const method = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+  if (!field && !method && !ts.isConstructorDeclaration(node)) return null;
+  const flags = ts.getCombinedModifierFlags(node);
+  const staticMember = flags & ts.ModifierFlags.Static;
+  const abstract = flags & ts.ModifierFlags.Abstract;
+  const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
+  if (!ambient && staticMember && !autoAccessor && node.name &&
+    (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "prototype") {
+    return staticPrototypeError;
+  }
+  if (field) {
+    if (!autoAccessor && node.initializer) {
+      if (abstract) return "An abstract property cannot have an initializer";
+      if (ambient && (!(flags & ts.ModifierFlags.Readonly) || node.type)) return ambientInitializerError;
+    }
+    if (node.exclamationToken && !(autoAccessor && (flags & ts.ModifierFlags.Ambient))) {
+      return definiteAssignmentGrammar(node.initializer, node.type, ambient || staticMember || abstract);
+    }
+  } else if (node.body) {
+    if (ambient) return ambientImplementationError;
+    if (method && abstract) return "An abstract method or accessor cannot have an implementation";
+  }
+  return null;
+}
+
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
 function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) {
-  if (ambient && node.body) {
-    const classMethod = parent && ts.isClassLike(parent) &&
-      (ts.isConstructorDeclaration(node) || ts.isMethodDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
-    if (ts.isFunctionDeclaration(node) || classMethod) return ambientImplementationError;
+  // The native function parser checks declaration bodies before generators.
+  // The class parser checks method bodies after the function parser returns.
+  if (ambient && node.body && ts.isFunctionDeclaration(node)) return ambientImplementationError;
+  if (node.asteriskToken &&
+    (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node))) {
+    if (ambient) return ambientGeneratorError;
+    if (!node.body) return generatorOverloadError;
+  }
+  if (parent && ts.isClassLike(parent)) {
+    const error = typeScriptClassMemberGrammar(ts, node, ambient);
+    if (error) return error;
   }
   if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
       !ts.isExternalModuleReference(node.moduleReference)) return typeOnlyAliasError;
@@ -272,6 +315,28 @@ function oxcNamespaceRefusal(statement) {
     statement.type === "ImportDeclaration";
 }
 
+// Parser comments are ordered and disjoint.
+function firstOxcCommentAfter(comments, offset) {
+  let first = 0, last = comments.length;
+  while (first < last) {
+    const middle = first + Math.floor((last - first) / 2);
+    if (comments[middle].end <= offset) first = middle + 1;
+    else last = middle;
+  }
+  return first;
+}
+
+function nextOxcSourceCharacter(source, comments, offset) {
+  const whitespace = /\s*/uy;
+  for (let index = firstOxcCommentAfter(comments, offset); ; index++) {
+    whitespace.lastIndex = offset;
+    whitespace.test(source);
+    const token = whitespace.lastIndex;
+    if (comments[index]?.start !== token) return source[token];
+    offset = comments[index].end;
+  }
+}
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed) {
@@ -300,10 +365,26 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       }
     }
   }
-  if (ambient) {
-    const functionBody = (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body;
-    const classMethodBody = node.type === "MethodDefinition" && node.value.body;
-    if (functionBody || classMethodBody) return ambientImplementationError;
+  const classMethod = node.type === "MethodDefinition" || node.type === "TSAbstractMethodDefinition";
+  if (ambient && (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body) {
+    return ambientImplementationError;
+  }
+  const functionNode = classMethod ? node.value : node;
+  if (functionNode.generator) {
+    if (ambient) return ambientGeneratorError;
+    if (!functionNode.body) return generatorOverloadError;
+  }
+  if (ambient && classMethod && node.value.body) return ambientImplementationError;
+  const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
+  const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
+  if (!ambient && (field || classMethod) && node.static && !node.computed &&
+    (node.key.type === "Identifier" && node.key.name === "prototype" ||
+      node.key.type === "Literal" && node.key.value === "prototype")) return staticPrototypeError;
+  if (field && ambient && node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
+  if ((field || autoAccessor) && node.definite && !(autoAccessor && node.declare)) {
+    const abstract = node.type === "TSAbstractPropertyDefinition" || node.type === "TSAbstractAccessorProperty";
+    const error = definiteAssignmentGrammar(node.value, node.typeAnnotation, ambient || node.static || abstract);
+    if (error) return error;
   }
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
     return "An await using declaration is not allowed in this parser context";
@@ -318,16 +399,8 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     // Declaration syntax can omit its name, including on an ambient class.
     const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ??
       node.implements?.[0]?.start ?? node.body.start;
-    // Parser comments are ordered and disjoint. Start at the first overlap
-    // so a file with many documented declarations does not rescan prior trivia.
-    let first = 0, last = comments.length;
-    while (first < last) {
-      const middle = first + Math.floor((last - first) / 2);
-      if (comments[middle].end <= start) first = middle + 1;
-      else last = middle;
-    }
     let header = "", cursor = start;
-    for (let index = first; index < comments.length; index++) {
+    for (let index = firstOxcCommentAfter(comments, start); index < comments.length; index++) {
       const comment = comments[index];
       if (comment.start >= end) break;
       header += source.slice(cursor, comment.start) + " ";
@@ -357,6 +430,10 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       return "A bare readonly property before an accessor requires an explicit separator";
     }
   }
+  const lastParameter = node.params?.at(-1);
+  // ESTree omits the trailing comma. Begin at the parsed rest parameter's end.
+  if (!ambient && lastParameter?.type === "RestElement" &&
+    nextOxcSourceCharacter(source, comments, lastParameter.end) === ",") return restParameterCommaError;
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
@@ -429,7 +506,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
-    const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
+    const grammarError = typeScriptParameterGrammar(node, ambient) ?? typeScriptVariance(ts, node) ??
       typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);

@@ -144,6 +144,7 @@ jobs:
               --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_python_declarations.py"
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_validate_python_declaration_timing.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
