@@ -109,6 +109,14 @@ compare_javascript() {
         node "$scripts/compare_typescript_class_expression_members.mjs" \
             "$references/typescript" "$oxc" "$binaries/javascript-probe" tbd "$root" \
             "$reports/tbd-typescript-class-expression-members.json" || return
+        TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
+            JAVASCRIPT_PROBE="$binaries/javascript-probe" \
+            node --test "$scripts/test_typescript_class_expression_tsx.mjs" || return
+        node "$scripts/compare_typescript_class_expression_admission.mjs" \
+            "$references/typescript" "$oxc" "$binaries/javascript-probe" tbd "$root" \
+            "$reports/tbd-class-expression-compiler-admission.json" || return
+        node "$scripts/test_typescript_class_expression_compiler_audit.mjs" \
+            "$reports/tbd-class-expression-compiler-admission.json" || return
         node "$scripts/compare_typescript_compiler_profile_corpus.mjs" \
             "$references/typescript" "$binaries/javascript-probe" "$root" "$source_inventory" \
             "$reports/tbd-typescript-compiler-profile-corpus.json" || return

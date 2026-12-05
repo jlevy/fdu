@@ -100,11 +100,10 @@ test("unsupported index signatures retain ranges and prevent a complete-member c
   assert.equal(result.reference.census.staticBlocks, 1);
 });
 
-test("whole-file refusal has no valid prefix, no TSX expansion and no invalid UTF-8 replacement", () => {
+test("whole-file refusal has no valid prefix or invalid UTF-8 replacement", () => {
   for (const [filename, raw] of [
     ["a.ts", Buffer.from("const C=class{valid(){}}; const =;")],
     ["a.ts", Buffer.from("const C=class{valid(){}}; const x=<div/>;")],
-    ["a.tsx", Buffer.from("const C=class{valid(){}};")],
     ["a.js", Buffer.from("const C=class{valid(){}};")],
     ["a.ts", Buffer.from([0xff])],
   ]) assert.equal(compareSource(ts, oxc, candidate, filename, raw).status, "source_refused");

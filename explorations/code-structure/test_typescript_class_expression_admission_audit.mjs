@@ -17,7 +17,7 @@ const changes = [
   (files) => files.push(files[0]),
   (files) => files.reverse(),
   (files) => { files[0].sha256 = "0".repeat(64); },
-  (files) => { divergent(files).native = structuredClone(divergent(files).reference); },
+  (files) => { divergent(files).native.status = "source_refused"; },
   (files) => { divergent(files).reference.census.members--; },
   (files) => { divergent(files).reference.expressions[0].members[0].owner++; },
   (files) => { divergent(files).reference.expressions[0].members.pop(); },

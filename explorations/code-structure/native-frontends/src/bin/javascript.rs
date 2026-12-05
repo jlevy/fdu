@@ -1013,7 +1013,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --class-expression-async | --typescript-class-expression-members (optional build; no TSX) | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --class-expression-async | --typescript-class-expression-members (optional build; TypeScript/TSX) | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
             ));
         }
     };

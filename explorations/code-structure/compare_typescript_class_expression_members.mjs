@@ -11,15 +11,22 @@ import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { materializeExpressionMembers } from "./collect_javascript_class_expression_members_oracle.mjs";
 import { classifyNativeRun, compareProjections } from "./compare_javascript_class_expression_members.mjs";
-import { classExpressionProfile, plainTypeScriptExtensions, projectTypeScriptClassExpressionMembers } from "./collect_typescript_class_expression_members_oracle.mjs";
+import { acceptsClassExpressionSource, classExpressionProfile, plainTypeScriptExtensions, projectTypeScriptClassExpressionMembers } from "./collect_typescript_class_expression_members_oracle.mjs";
 
-export function projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw) {
-  if (!plainTypeScriptExtensions.has(extname(filename))) return { status: "source_refused", reason: "plain TypeScript source required; TSX is not qualified" };
+export function projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw, { selector = "plain" } = {}) {
+  if (!acceptsClassExpressionSource(filename, selector)) return { status: "source_refused", reason: "source is outside the selected TypeScript dialect" };
   if (!isUtf8(raw)) return { status: "source_refused", reason: "invalid UTF-8" };
   const source = raw.toString("utf8");
   // Independent grammar witness, without Oxc's checker-like semantic pass.
   // Admission disagreements against the normative compiler profile remain failures.
-  const { program, errors } = oxc.parseSync(filename, source, { astType: "ts", showSemanticErrors: false });
+  let parsed, program, errors;
+  const failed = (stage, error) => ({ status: "frontend_error", stage, name: error.name, message: error.message });
+  try { parsed = oxc.parseSync(filename, source, { astType: "ts", showSemanticErrors: false }); }
+  catch (error) { return failed("parse", error); }
+  // Oxc serializes its AST lazily. Serialization failure is an operational observation,
+  // never a syntax refusal, even when a diagnostic was also available.
+  try { ({ program, errors } = parsed); }
+  catch (error) { return failed("serialize", error); }
   if (errors.length) return { status: "source_refused", diagnostics: errors };
   const span = (node) => [node.start, node.end];
   const expressions = [];
@@ -60,9 +67,9 @@ export function projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw) {
   return materializeExpressionMembers(source, expressions);
 }
 
-export function projectSource(ts, oxc, candidate, filename, raw) {
-  const reference = projectTypeScriptClassExpressionMembers(ts, filename, raw);
-  const second = projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw);
+export function projectSource(ts, oxc, candidate, filename, raw, options = {}) {
+  const reference = projectTypeScriptClassExpressionMembers(ts, filename, raw, options);
+  const second = projectOxcTypeScriptClassExpressionMembers(oxc, filename, raw, options);
   const native = candidate ? classifyNativeRun(spawnSync(candidate, ["--typescript-class-expression-members", "--stdin", filename], {
     input: raw, timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
   })) : undefined;
@@ -128,14 +135,14 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
   };
 }
 
-export function originalsAt(root) {
+export function originalsAt(root, extensions = plainTypeScriptExtensions) {
   const files = [], pending = [""];
   while (pending.length) {
     const dir = pending.pop();
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const path = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) pending.push(path);
-      else if (entry.isFile() && plainTypeScriptExtensions.has(extname(path))) files.push({ path, raw: readFileSync(join(root, path)) });
+      else if (entry.isFile() && extensions.has(extname(path))) files.push({ path, raw: readFileSync(join(root, path)) });
     }
   }
   return files;

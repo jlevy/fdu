@@ -307,6 +307,39 @@ function compareTypeScriptClassRootAudit(work) {
     "TypeScript class-root audit failure controls failed");
 }
 
+function compareTypeScriptCompilerAdmission(work) {
+  const registry = JSON.parse(readFileSync(new URL("typescript-class-expression-admission-corpus.json", import.meta.url)));
+  assert.equal(registry.schema, 1);
+  assert.equal(registry.cohorts.reduce((count, cohort) => count + cohort.files.length, 0), 622);
+  // The complete 391-file tbd cohort is replayed by compare-corpora.sh. Reuse the
+  // already staged dialect originals and add the entire pinned JSX directory here.
+  for (const cohort of registry.cohorts.filter(({ name }) => name !== "tbd")) {
+    const root = join(work, cohort.name);
+    if (cohort.name === "typescript-jsx-conformance") {
+      assert.equal(cohort.files.length, 191);
+      assert.equal(cohort.selector, "tsx");
+      const fetched = spawnSync("gh", ["api", "--method", "GET",
+        `repos/${cohort.repository}/git/trees/${cohort.directoryTreeSha1}`], { encoding: "utf8", timeout: 30_000 });
+      if (fetched.error) throw fetched.error;
+      assert.equal(fetched.status, 0, fetched.stderr);
+      const tree = JSON.parse(fetched.stdout);
+      assert.equal(tree.sha, cohort.directoryTreeSha1);
+      assert.equal(tree.truncated, false);
+      const members = tree.tree.filter(({ type, path }) => type === "blob" && path.endsWith(".tsx"))
+        .map(({ path, sha, size }) => ({ path: `${cohort.directory}/${path}`, gitBlobSha1: sha, bytes: size }));
+      assert.deepEqual(cohort.files.map(({ path, gitBlobSha1, bytes }) => ({ path, gitBlobSha1, bytes })), members,
+        "TSX admission must include every immediate .tsx original in the pinned Git tree");
+      stageSources(cohort, root);
+    }
+    const receipt = resolve(reports, `${cohort.name}-class-expression-compiler-admission.json`);
+    assert.ok(replayNode("compare_typescript_class_expression_admission.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), cohort.name, root, receipt,
+    ], work), `${cohort.name}: TypeScript compiler admission or pinned Oxc observations changed`);
+    assert.ok(replayNode("test_typescript_class_expression_compiler_audit.mjs", [receipt], work),
+      `${cohort.name}: compiler-admission audit failure controls failed`);
+  }
+}
+
 function compare(cohort, work) {
   const root = join(work, cohort.name);
   const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
@@ -555,6 +588,7 @@ try {
   compareInterfaceLibraryWitness(work);
   compareTypeScriptClassExpressionWitnesses(work);
   compareTypeScriptClassRootAudit(work);
+  compareTypeScriptCompilerAdmission(work);
 } finally {
   rmSync(work, { recursive: true });
 }

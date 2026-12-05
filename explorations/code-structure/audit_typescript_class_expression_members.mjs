@@ -89,7 +89,7 @@ export function auditOriginals(ts, oxc, candidate, originals) {
     frontends: { node: process.version, typescript: ts.version, oxc: "0.95.0", native: "swc-next-0.7.0" },
     scope: { population: admissionAudit.scope,
       counts: "expressions and members count the exact rows; referenceExpressions and referenceMembers include admitted compiler records from disagreement rows",
-      gap: "awaitAndYieldInProperty.ts remains compiler-admitted and Oxc/native-refused; nestedClassDeclaration.ts remains jointly refused; TSX is unqualified" },
+      gap: "awaitAndYieldInProperty.ts is compiler/native-exact and Oxc-refused; nestedClassDeclaration.ts remains jointly refused; the separate compiler-admission registry qualifies its finite TSX population" },
     expectedSummary: admissionAudit.expectedSummary, ...assessAdmissionAudit(files), files,
   };
 }
