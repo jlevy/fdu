@@ -1058,40 +1058,38 @@ fn verified_typescript_parser_returns_admitted_entity_witness() -> io::Result<()
     Ok(())
 }
 
+pub(super) struct SelectedPythonProvider(pub(super) Worker);
+impl crate::graph::PythonSourceProvider for SelectedPythonProvider {
+    fn identity(&self) -> crate::graph::PythonProducer {
+        PRODUCER
+    }
+
+    fn declarations(
+        &mut self,
+        source: crate::graph::PythonSource<'_>,
+        limits: crate::graph::PythonAdmissionLimits,
+    ) -> Result<Vec<PythonDeclaration>, crate::graph::PythonProviderRefusal> {
+        let rows = self
+            .0
+            .project::<PythonFacts>("source.py", source.bytes)
+            .map_err(|_| crate::graph::PythonProviderRefusal::Failed)?
+            .into_declarations();
+        if rows.len() > limits.declarations {
+            return Err(crate::graph::PythonProviderRefusal::Failed);
+        }
+        Ok(rows)
+    }
+}
+
 /// Qualify the production explicit-provider route using the existing bounded real-parser
 /// worker. Environment selection belongs only to this ignored test adapter.
 #[test]
 #[ignore = "requires FDU_VERIFIED_PYTHON_PROBE; production preparation boundary qualification (fdu-ovdc)"]
 fn explicit_python_graph_preparation_uses_the_selected_real_parser_on_metric_hits() -> io::Result<()>
 {
-    use crate::graph::{
-        PythonFileStatus, PythonProviderRefusal, PythonSource, PythonSourceProvider,
-    };
+    use crate::graph::PythonFileStatus;
     use crate::query::{NamedRoot, Query, Roots, RootsRequest};
     use std::sync::Arc;
-
-    struct SelectedProvider(Worker);
-    impl PythonSourceProvider for SelectedProvider {
-        fn identity(&self) -> crate::graph::PythonProducer {
-            PRODUCER
-        }
-
-        fn declarations(
-            &mut self,
-            source: PythonSource<'_>,
-            limits: crate::graph::PythonAdmissionLimits,
-        ) -> Result<Vec<PythonDeclaration>, PythonProviderRefusal> {
-            let rows = self
-                .0
-                .project::<PythonFacts>("source.py", source.bytes)
-                .map_err(|_| PythonProviderRefusal::Failed)?
-                .into_declarations();
-            if rows.len() > limits.declarations {
-                return Err(PythonProviderRefusal::Failed);
-            }
-            Ok(rows)
-        }
-    }
 
     let source = "\u{feff}# coding: UTF-8\r\ndef \u{212a}(): pass\r\n".as_bytes();
     let mut fixture = Fixture::new(source);
@@ -1114,7 +1112,7 @@ fn explicit_python_graph_preparation_uses_the_selected_real_parser_on_metric_hit
     );
     let capture =
         crate::PreparedCapture::from_retained_fixture(request, vec![Arc::new(fixture.index)]);
-    let mut selected = SelectedProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
+    let mut selected = SelectedPythonProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
     let mut outcomes = Vec::new();
     let report = capture.prepare_python_graph(&mut selected, RETAINED_LIMITS, |outcome| {
         outcomes.push(outcome);
