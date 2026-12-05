@@ -3,9 +3,9 @@ type: is
 id: is-01m92shcr6c4a0mmqbq5vnf276
 title: Qualify TypeScript class-expression carriers and written members
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -16,11 +16,15 @@ child_order_hints:
   - is-01m92vdas4z3pq7zpqqad1wsq1
 hold: null
 hold_until: null
-review: pending
-review_changed_at: 2026-12-05T10:04:03.268Z
+review: null
+review_changed_at: 2026-12-05T11:49:20.552Z
 created_at: 2026-12-05T09:46:04.933Z
-updated_at: 2026-12-05T10:18:48.995Z
+updated_at: 2026-12-05T11:49:20.552Z
 started_at: 2026-12-05T09:46:06.896Z
+closed_at: 2026-12-05T11:49:20.549Z
+close_reason: "Scoped plain TypeScript layer #440 verified on exact 2f57bbc2fe37b8c07928e4ebb33d8eb1e95e6efc: 409 strict files, full local make check, 23 applicable hosted checks and Astra approval. TSX and remaining frontend disagreements stay tracked under fdu-1f90."
+resolution: null
+duplicate_of: null
 ---
 Verify source-spelled class-expression names, original byte ranges, immediate authored members and lexical ownership. Use the complete pinned TypeScript classExpressions originals (15 files with 22 carriers and 19 members) and existing zero-carrier TypeScript cohorts. Keep the compiler syntax profile explicit and prior probes compatible. Keep the known TSX admission disagreements in the separately tracked gate.
 
