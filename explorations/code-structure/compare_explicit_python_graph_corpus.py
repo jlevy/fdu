@@ -59,6 +59,17 @@ def exact(left, right):
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
+def retained_declaration_charge(originals, declarations, row_bytes):
+    """Account for admitted source, declaration rows and both retained native paths."""
+    if type(row_bytes) is not int or row_bytes <= 0:
+        return None
+    return (
+        sum(map(len, originals.values()))
+        + declarations * row_bytes
+        + sum(2 * len(os.fsencode(Path(*relative_path(name).parts))) for name in originals)
+    )
+
+
 def declaration_diff(expected, observed):
     """Preserve every absent, additional, malformed, changed, and reordered witness."""
     missing = {identity(row): row for row in expected}
@@ -220,15 +231,8 @@ def validate_capture(lines, receipt, originals, mode, limits):
             }
         )
     count = sum(row["native_records"] for row in pins.values())
-    row_bytes = summary.get("row_bytes")
-    expected_bytes = sum(len(source) for source in originals.values())
-    charged = (
-        None
-        if type(row_bytes) is not int or row_bytes <= 0
-        else expected_bytes
-        + count * row_bytes
-        + sum(2 * len(os.fsencode(Path(*relative_path(name).parts))) for name in pins)
-    )
+    expected_bytes = sum(map(len, originals.values()))
+    charged = retained_declaration_charge(originals, count, summary.get("row_bytes"))
     summary_checks = {
         "snapshot": summary.get("snapshot") == header.get("snapshot"),
         "file accounting": (
@@ -396,7 +400,7 @@ def validate_controls(lines):
     }
 
 
-def run_request(reader, probe, root, output, pin, mode, limits):
+def run_request(reader, probe, root, output, pin, mode, limits, *, test=TEST):
     env = os.environ | {
         "FDU_VERIFIED_PYTHON_PROBE": str(probe),
         "FDU_EXPLICIT_PYTHON_ROOT": str(root),
@@ -409,7 +413,7 @@ def run_request(reader, probe, root, output, pin, mode, limits):
     }
     try:
         run = subprocess.run(
-            [str(reader), "--ignored", "--exact", TEST, "--nocapture"],
+            [str(reader), "--ignored", "--exact", test, "--nocapture"],
             env=env,
             capture_output=True,
             text=True,
@@ -419,7 +423,7 @@ def run_request(reader, probe, root, output, pin, mode, limits):
         error = (
             None
             if run.returncode == 0
-            and f"test {TEST} ... ok" in run.stdout
+            and f"test {test} ... ok" in run.stdout
             and "1 passed" in run.stdout
             else "reader failed or did not execute the exact test"
         )

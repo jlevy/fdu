@@ -25,11 +25,83 @@ from compare_explicit_python_graph_corpus import (
     validate_capture,
     validate_controls,
 )
+from compare_explicit_python_graph_wire_corpus import writer_accounting
 from compare_python_corpus import native
 
 
 def stream(rows):
     return io.StringIO("".join(json.dumps(row) + "\n" for row in rows))
+
+
+class ExplicitWireAccountingTest(unittest.TestCase):
+    def setUp(self):
+        self.admitted = {"pkg/x.py": b"x\n"}
+        self.limits = {"retained_bytes": 1024}
+        self.totals = {
+            "producer": PRODUCER,
+            "files": 2,
+            "prepared": 1,
+            "refused": 1,
+            "inapplicable": 0,
+            "bytes_read": 2,
+            "declarations": 1,
+        }
+        self.report = {
+            **self.totals,
+            "snapshot": "fdu-capture-fixture",
+            "record": "summary",
+            "version": 1,
+            "options": 0,
+            "worker_starts": 1,
+            "row_bytes": 32,
+            "retained_bytes": 50,
+            "limits": self.limits,
+        }
+        self.producer = {"id": PRODUCER, "version": 1, "options_fingerprint": 0}
+        self.coverage = {
+            **self.totals,
+            "unit": "python-declarations",
+            "complete": False,
+            "admitted_bytes": 50,
+        }
+        self.document = {
+            "inventory": {"snapshot": self.report["snapshot"], "producers": [self.producer]},
+            "summary": {"coverage": {"units": [self.coverage]}},
+        }
+
+    def compare(self):
+        return writer_accounting(self.document, self.report, self.admitted, 1, 1, self.limits)
+
+    def test_distinguishes_report_and_wire_charge_from_the_refused_file(self):
+        self.assertEqual(self.compare(), [])
+        self.report["retained_bytes"] = self.coverage["admitted_bytes"] = 0
+        self.assertEqual(
+            [row["error"] for row in self.compare()],
+            ["writer identity or workload totals differ", "wire coverage accounting differs"],
+        )
+
+    def test_requires_the_selected_identity_in_each_channel(self):
+        for key, value in (("id", "unselected"), ("version", True), ("options_fingerprint", 999)):
+            with (
+                self.subTest(key=key, value=value),
+                patch.dict(self.producer, {key: value}),
+                self.assertRaisesRegex(ValueError, "selected Ruff declaration producer"),
+            ):
+                self.compare()
+        for key, value in (("producer", "unselected"), ("version", True), ("options", 999)):
+            with self.subTest(key=key, value=value), patch.dict(self.report, {key: value}):
+                self.assertEqual(
+                    self.compare()[0]["error"], "writer identity or workload totals differ"
+                )
+
+    def test_refuses_forged_row_size_or_over_budget_charge(self):
+        for row_bytes in (0, -1, False, 1.0, 1024):
+            with (
+                self.subTest(row_bytes=row_bytes),
+                patch.dict(self.report, row_bytes=row_bytes),
+                self.assertRaisesRegex(ValueError, "invalid declaration row size"),
+            ):
+                self.compare()
 
 
 class ExplicitCorpusTest(unittest.TestCase):

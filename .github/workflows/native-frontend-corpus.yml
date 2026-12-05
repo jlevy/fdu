@@ -70,6 +70,7 @@ on:
       - explorations/code-structure/qualify_prepared_metadata_graph.py
       - explorations/code-structure/qualify_prepared_python_graph.py
       - explorations/code-structure/test_qualify_prepared_python_graph.py
+      - explorations/code-structure/compare_explicit_python_graph_wire_corpus.py
       - explorations/code-structure/test_graph_schema.py
       - docs/project/specs/active/schemas/graph-export.schema.json
       - explorations/benchmarks/pyproject.toml
@@ -883,6 +884,7 @@ jobs:
             --all-features --release --target "$native_target" \
             --target-dir "$RUNNER_TEMP/fdu-native-frontend-target" \
             --bin python-probe --message-format=json > "$native_build"
+          graph_python=(uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" python -I -B)
           status=0
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
@@ -894,6 +896,14 @@ jobs:
               --reader-build "$build" --native-build "$native_build" \
               --scratch "$work" --output "$work/results/explicit-python-$cohort.json" \
               --raw-dir "$work/results/explicit-python-$cohort" || status=$?
+            UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_python[@]}" \
+              explorations/code-structure/compare_explicit_python_graph_wire_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$reader" --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" \
+              --reader-build "$build" --native-build "$native_build" \
+              --scratch "$work" --output "$work/results/explicit-python-wire-$cohort.json" \
+              --raw-dir "$work/results/explicit-python-wire-$cohort" || status=$?
           done
           exit "$status"
       - name: Record benchmark build provenance
@@ -1004,7 +1014,10 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*/*
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-wire-*/*/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-exports/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/prepared-metadata-graph/*/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-python-graph/source.py
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-python-graph/*/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
