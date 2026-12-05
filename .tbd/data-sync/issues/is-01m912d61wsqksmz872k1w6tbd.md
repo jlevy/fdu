@@ -5,7 +5,7 @@ title: Join retained Python imported bases to captured class nodes
 kind: task
 status: in_progress
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -20,7 +20,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T17:42:35.323Z
-updated_at: 2026-12-04T23:18:52.808Z
+updated_at: 2026-12-05T00:11:43.750Z
 started_at: 2026-12-04T17:47:55.034Z
 ---
 Join direct Python from-import base identities to exported classes from the same immutable capture. Use explicit import roots, qualify source discovery independently with the CPython file finder, require verified file keys and unique class anchors, and keep missing, ambiguous, external, and out-of-scope cases explicit. Start with the exact FDU package and Metabrowser source cohorts whose graphs now preserve every base; preserve ordinary and unlinked graph behavior. Never follow runtime loaders, re-exports, extension modules or imports outside the declared captured scope.
@@ -34,3 +34,5 @@ FDU PR #364 is green at ba8e7352 and qualifies 252 source-module lookups over 66
 fdu-e040 owns the next dependency-cycle proof. The 22 preflight class targets are review witnesses pending that proof and exact retained graph emission.
 
 Next private graph gate: consume the typed authored-base values in #382 from the same report-joined Arc<Index>, pass an explicit optional link table into graph_sink_probe::write_edges and write_class_base, keyed by source file key, class start and base ordinal. Emit the target only for a qualified alias, matching original base span and emergent node anchor in the same graph. The captured import root contains non-Python metadata placeholders; keep report/metadata file identities and restrict Python class data to captured Python sources in this opt-in path. Preserve existing same-file graph bytes and unsuccessful outcomes. Require CPython comparison of all 22 cross-file links, one FDU and 21 Metabrowser, with every source/target field and zero extras. The separate qualification identifies authored declarations and leaves runtime availability unassessed. No public fdu.graph/1 field or relation choice has been made.
+
+Draft #383 is the first linked retained class graph replay. At 0bd3fb58 the graph consumes typed proofs from #382, checks the unchanged base span and both captured class endpoints, and writes a private authored_declaration stream. CPython independently recomputed the pinned FDU and Metabrowser sets with 191 and 1,582 nodes, 52 and 450 bases, and one and 21 imported links. Four focused comparator tests and schema checks passed. Review A found a Clippy assertion issue, fixed at 0bd3fb58. Exact native run 47451998752 and CI run 47451999104 were retried once after crates.io timeouts, with no workflow changes. Await Review B and native graph bytes before closing.
