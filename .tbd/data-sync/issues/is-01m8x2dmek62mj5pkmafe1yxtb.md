@@ -5,7 +5,7 @@ title: Implement the full-scope graph writer and export request
 kind: feature
 status: open
 priority: 2
-version: 11
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels: []
 dependencies:
@@ -22,7 +22,9 @@ child_order_hints:
   - is-01m92a7q0n4gh6tb1kryjgrsbz
   - is-01m92b5wm1amhnh7vq3n33vfaw
   - is-01m92cx6z57ymdzg88ar5kcv4f
+  - is-01m92jkhwg3egbxj6py8mm578c
+  - is-01m92jm83x5vepgp1aex44zm9t
 created_at: 2026-12-03T04:25:52.337Z
-updated_at: 2026-12-05T06:05:20.740Z
+updated_at: 2026-12-05T07:45:18.460Z
 ---
 Implement the explicit graph export request over the prepared inventory, with document/stream equivalence, portable joins, complete and partial outcomes, and bounded streaming as specified in the graph contract. Exercise both structural schemas and the cross-record verifier, measure large-dump memory and throughput, and cross-check response keys and totals with Rust, CLI, and Python report requests.
