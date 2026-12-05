@@ -463,6 +463,10 @@ and `.ilean` reference.
 Parsed `Name` components govern how nested and qualified scopes close.
 Written grouping preserves source labels and quoting, including when a qualified close
 removes only part of a group.
+The declaration candidate parses with Lean’s normal CRLF handling and validates each
+selected position back against the original file.
+It reconstructs written names and namespace prefixes from original slices, including
+newlines inside quoted identifiers.
 
 On 508 original Init/Data files, 487 sources provide 21,545 emitted declarations with
 exact independent name, kind, and byte-span evidence.

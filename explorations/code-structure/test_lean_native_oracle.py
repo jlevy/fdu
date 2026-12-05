@@ -6,7 +6,8 @@ The selected native tier installs nothing, writes no compiler outputs, and never
 Mathlib imports or elaborates the input fixtures. The optional corpus tier builds an
 ignored FDU unit test and compares import spans and written modifiers in whole upstream
 Init/Data files. A separate body cohort compares direct declaration syntax with the
-compiler's packaged .ilean selection ranges.
+compiler's packaged .ilean selection ranges. Self-authored newline controls compile
+into temporary .ilean files to check original-byte selections independently.
 """
 
 from __future__ import annotations
@@ -492,6 +493,181 @@ def verify_declaration_scope_controls(lean: Path, root: Path) -> None:
         )
 
 
+def verify_declaration_newline_controls(lean: Path, root: Path) -> None:
+    # The compiler normalizes CRLF even inside quoted names. Expected written
+    # facts still come from original bytes, independently of its UTF-16 ranges.
+    unicode_source = (
+        "/- 🦀 -/ namespace «\N{GREEK SMALL LETTER ALPHA}.😀».β\n"
+        "def \N{GREEK SMALL LETTER GAMMA} : Nat := 1\n"
+        "theorem «δ😀» : True := True.intro\n"
+        "end β\ndef ε : Nat := 2\nend «\N{GREEK SMALL LETTER ALPHA}.😀»\n"
+    )
+    unicode_facts = [
+        ("definition", "\N{GREEK SMALL LETTER GAMMA}", ["«\N{GREEK SMALL LETTER ALPHA}.😀».β"]),
+        ("theorem", "«δ😀»", ["«\N{GREEK SMALL LETTER ALPHA}.😀».β"]),
+        ("definition", "ε", ["«\N{GREEK SMALL LETTER ALPHA}.😀»"]),
+    ]
+    accepted = {
+        "lf": (unicode_source, unicode_facts),
+        "crlf": (unicode_source.replace("\n", "\r\n"), unicode_facts),
+        "mixed": (unicode_source.replace("\n", "\r\n", 3), unicode_facts),
+        "no-final-newline": (
+            unicode_source.replace("\n", "\r\n").removesuffix("\r\n"),
+            unicode_facts,
+        ),
+        "quoted-lf": ("def «a\nβ😀» : Nat := 1\n", [("definition", "«a\nβ😀»", [])]),
+        "quoted-crlf": ("def «a\r\nβ😀» : Nat := 1\n", [("definition", "«a\r\nβ😀»", [])]),
+        "quoted-partial-scope": (
+            "namespace «A\r\nβ😀».C\ndef inner : Nat := 1\nend C\ndef after : Nat := 2\n"
+            "end «A\nβ😀»\ndef outside : Nat := 3\n",
+            [
+                ("definition", "inner", ["«A\r\nβ😀».C"]),
+                ("definition", "after", ["«A\r\nβ😀»"]),
+                ("definition", "outside", []),
+            ],
+        ),
+        "lone-cr-data": (
+            '/- \N{GREEK SMALL LETTER ALPHA}\r😀 -/ def «a\rβ» : Nat := 1\n-- \N{GREEK SMALL LETTER ALPHA}\r😀\ndef text : String := "\N{GREEK SMALL LETTER ALPHA}\r😀"\n',
+            [("definition", "«a\rβ»", []), ("definition", "text", [])],
+        ),
+        "zero": ("namespace A\r\nsection\r\n", []),
+    }
+    rejected = {
+        "lone-cr-whitespace": b"def before := 1\rdef after : Nat := 2\n",
+        "bom-lf": b"\xef\xbb\xbfdef before := 1\n",
+        "bom-crlf": b"\xef\xbb\xbfdef before := 1\r\n",
+        "malformed-tail": b"def before := 1\r\ndef broken := (\r\n",
+        "different-lone-cr-scope": "namespace «A\rβ»\ndef before := 1\nend «A\nβ»\n".encode(),
+        "invalid-utf8": b"def before := 1\r\n\xff",
+    }
+    sources = {**{name: source.encode() for name, (source, _) in accepted.items()}, **rejected}
+    files = [f"Newline{index}.lean" for index in range(len(sources))]
+
+    def offset(raw: bytes, line: int, column: int) -> int:
+        lines = raw.split(b"\n")
+        require(0 <= line < len(lines) and column >= 0, "Invalid newline metadata position")
+        encoded = lines[line].decode().encode("utf-16-le")
+        require(2 * column <= len(encoded), "Invalid newline metadata UTF-16 column")
+        return sum(len(previous) + 1 for previous in lines[:line]) + len(
+            encoded[: 2 * column].decode("utf-16-le").encode()
+        )
+
+    compiled_selections = {}
+    for (name, raw), filename in zip(sources.items(), files, strict=True):
+        (root / filename).write_bytes(raw)
+        metadata = Path(filename).with_suffix(".ilean")
+        compiled = invoke(lean, "-i", str(metadata), filename, cwd=root)
+        require(
+            (compiled.returncode == 0) == (name in accepted),
+            f"Pinned Lean newline admission changed: {name}: {compiled.stdout!r} {compiled.stderr!r}",
+        )
+        if name in rejected:
+            require(not (root / metadata).exists(), f"Rejected Lean source wrote metadata: {name}")
+            continue
+        payload = json.loads((root / metadata).read_bytes())
+        require(
+            payload["version"] == 5 and payload["module"] == Path(filename).stem,
+            "Wrong Lean newline metadata identity",
+        )
+
+        selections = []
+        for positions in payload["decls"].values():
+            require(len(positions) == 8, "Invalid newline metadata range")
+            start, finish = offset(raw, *positions[4:6]), offset(raw, *positions[6:8])
+            require(0 <= start < finish <= len(raw), "Newline selection outside original")
+            selections.append((raw[start:finish].decode(), [start, finish]))
+        compiled_selections[name] = sorted(selections, key=lambda row: row[1])
+    rows = declaration_candidate(lean, root, files)
+    for (name, raw), row in zip(sources.items(), rows, strict=True):
+        if name in rejected:
+            require(
+                row["status"] == "unavailable" and row["declarations"] == [] and row["diagnostic"],
+                f"Lean newline refusal published partial declarations: {name}",
+            )
+            continue
+        expected = []
+        for kind, written, namespace in accepted[name][1]:
+            keyword = b"def " if kind == "definition" else b"theorem "
+            token = written.encode()
+            start = raw.index(keyword + token) + len(keyword)
+            expected.append(
+                {
+                    "kind": kind,
+                    "name": written,
+                    "name_span": [start, start + len(token)],
+                    "written_namespace": namespace,
+                    "written_qualified_name": ".".join([*namespace, written]),
+                }
+            )
+        require(
+            compiled_selections[name] == [(item["name"], item["name_span"]) for item in expected],
+            f"Compiler original-byte newline selections differ: {name}",
+        )
+        require(
+            row["status"] == "accepted"
+            and row["bytes"] == len(raw)
+            and row["declarations"] == expected,
+            f"Lean candidate original-byte newline facts changed: {name}: {row}",
+        )
+
+
+def verify_declaration_position_controls(lean: Path, root: Path) -> None:
+    # Exercise unreachable malformed parser positions without adding a public
+    # oracle mode. The copied module can call its own private mapping helpers.
+    checks = r"""
+#eval show IO Unit from do
+  let source : DeclarationSource := {
+    original := FileMap.ofString "α\r\n😀", normalized := FileMap.ofString "α\n😀" }
+  let position := fun mapping byte =>
+    match originalDeclarationPosition mapping ⟨byte⟩ with
+    | .ok mapped => toJson mapped.byteIdx
+    | .error _ => Json.null
+  let slice := fun mapping first last =>
+    match originalDeclarationSlice mapping ⟨first⟩ ⟨last⟩ with
+    | .ok (text, start, finish) => Json.mkObj [
+        ("text", toJson text), ("span", toJson #[start, finish])]
+    | .error _ => Json.null
+  let truncated : DeclarationSource := {
+    original := FileMap.ofString "α", normalized := source.normalized }
+  let changed : DeclarationSource := {
+    original := FileMap.ofString "β\r\n😀", normalized := source.normalized }
+  let empty : DeclarationSource := {
+    original := FileMap.ofString "", normalized := FileMap.ofString "" }
+  IO.println (Json.mkObj [
+    ("positions", toJson ((List.range 9).map (position source))),
+    ("slices", toJson [
+      slice source 0 2, slice source 2 3, slice source 3 7, slice source 0 7,
+      slice source 0 0, slice source 3 2, slice source 1 2, slice source 3 8, slice source 3 4]),
+    ("clamped", position truncated 3),
+    ("changed", slice changed 0 2),
+    ("empty_eof", position empty 0)]).compress
+"""  # noqa: RUF001 -- Intentional Unicode byte-boundary controls.
+    adapter = root / "PositionControls.lean"
+    adapter.write_text(ADAPTER.read_text() + checks)
+    completed = invoke(lean, str(adapter), cwd=root)
+    require(
+        completed.returncode == 0 and not completed.stderr,
+        f"Lean position controls failed: {completed.stdout!r} {completed.stderr!r}",
+    )
+    require(
+        json.loads(completed.stdout)
+        == {
+            "positions": [0, None, 2, 4, None, None, None, 8, None],
+            "slices": [
+                {"text": "\N{GREEK SMALL LETTER ALPHA}", "span": [0, 2]},
+                {"text": "\r\n", "span": [2, 4]},
+                {"text": "😀", "span": [4, 8]},
+                {"text": "\N{GREEK SMALL LETTER ALPHA}\r\n😀", "span": [0, 8]},
+                *[None] * 5,
+            ],
+            "clamped": None,
+            "changed": None,
+            "empty_eof": 0,
+        },
+        "Lean mapping accepted invalid positions or changed original byte slices",
+    )
+
+
 def verify_declaration_candidate_controls(lean: Path) -> None:
     name = "\N{GREEK SMALL LETTER ALPHA}"
     sources = {
@@ -506,6 +682,8 @@ def verify_declaration_candidate_controls(lean: Path) -> None:
             (root / filename).write_bytes(raw)
         positive, malformed, invalid_utf8, zero = declaration_candidate(lean, root, list(sources))
         verify_declaration_scope_controls(lean, root)
+        verify_declaration_newline_controls(lean, root)
+        verify_declaration_position_controls(lean, root)
     token = name.encode()
     start = sources["unicode.lean"].index(token)
     require(

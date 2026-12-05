@@ -2375,10 +2375,12 @@ It matched all 21,545 emitted direct names, kinds and byte spans against `.ilean
 definition references.
 These include 115 zero-record files.
 The remaining 21 sources need additional parser context.
-Keep CRLF separate from those parser-context refusals.
-The current adapter parses the original bytes with line-ending normalization off.
-Lean’s compiler accepts the CRLF control, and the adapter reports it unavailable.
-Qualify a mapping back to original byte spans before including these files (`fdu-9ikl`).
+The declaration candidate uses Lean’s CRLF normalization for parsing and maps validated
+positions back to the original file (`fdu-9ikl`). Names, namespace prefixes and byte
+spans refer to the original bytes, including CRLF inside quoted identifiers.
+The separate 40-source newline matrix matches 21 admissions and 19 refusals, with 47
+exact complete records.
+All 508 earlier LF outputs are unchanged.
 The comparison tracks 131 declarations inside wrappers or mutual groups separately.
 Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
 identity, source scope and publication boundaries.
