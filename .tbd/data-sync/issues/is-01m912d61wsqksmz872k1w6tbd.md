@@ -3,9 +3,9 @@ type: is
 id: is-01m912d61wsqksmz872k1w6tbd
 title: Join retained Python imported bases to captured class nodes
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 11
+version: 12
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -19,9 +19,14 @@ child_order_hints:
   - is-01m9175v31y4931a3apfs975m5
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T17:42:35.323Z
-updated_at: 2026-12-05T00:11:43.750Z
+updated_at: 2026-12-05T00:26:09.389Z
 started_at: 2026-12-04T17:47:55.034Z
+closed_at: 2026-12-05T00:26:09.388Z
+close_reason: "Draft #383 at 0bd3fb58 passes all 23 hosted checks and both Astra reviews. Exact native run 47451998752 attempt 2 artifact 15903162476 matches 22 authored cross-file links and all 502 edges in the private graph streams. Public route and runtime availability have separate scope."
+resolution: null
+duplicate_of: null
 ---
 Join direct Python from-import base identities to exported classes from the same immutable capture. Use explicit import roots, qualify source discovery independently with the CPython file finder, require verified file keys and unique class anchors, and keep missing, ambiguous, external, and out-of-scope cases explicit. Start with the exact FDU package and Metabrowser source cohorts whose graphs now preserve every base; preserve ordinary and unlinked graph behavior. Never follow runtime loaders, re-exports, extension modules or imports outside the declared captured scope.
 
