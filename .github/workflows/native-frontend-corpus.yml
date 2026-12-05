@@ -62,6 +62,11 @@ on:
       - explorations/code-structure/*qualify_captured_python_graph_revisions.py
       - explorations/code-structure/qualify_retained_python_graph.py
       - explorations/code-structure/graph_verify.py
+      - explorations/code-structure/graph_schema.py
+      - docs/project/specs/active/schemas/graph-export.schema.json
+      - explorations/benchmarks/pyproject.toml
+      - explorations/benchmarks/uv.lock
+      - explorations/benchmarks/uv.toml
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -610,7 +615,9 @@ jobs:
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_authored_base_targets.py
           "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_cross_file_graph.py
-          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_graph_revisions.py
+          graph_schema_python=(uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" python -I -B)
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_qualify_captured_python_graph_revisions.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -659,11 +666,14 @@ jobs:
           done
           revisions_raw="$work/results/retained-python-graph-revisions.jsonl"
           revisions_result="$work/results/retained-python-graph-revisions-qualification.json"
-          FDU_VERIFIED_SOURCE_OUTPUT="$revisions_raw" \
+          revisions_exports="$work/results/retained-python-graph-exports"
+          mkdir -p -- "$revisions_exports"
+          FDU_VERIFIED_SOURCE_OUTPUT="$revisions_raw" FDU_VERIFIED_GRAPH_EXPORTS="$revisions_exports" \
             "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
             content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
-          "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
-            --runner-output "$revisions_raw" --output "$revisions_result"
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_captured_python_graph_revisions.py \
+            --runner-output "$revisions_raw" --exports-dir "$revisions_exports" --output "$revisions_result"
           jq -e '
             .exact and
             ([.phases.cold,.phases.warm,.phases.edited,.phases.deleted,.phases.frozen]
@@ -864,5 +874,6 @@ jobs:
             ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
             ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-exports/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore

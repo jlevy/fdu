@@ -14,7 +14,7 @@ use crate::content::content_python_declarations::{
     PythonImportFacts, PythonPreparation, PythonProducer,
 };
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate, AnalyzerId, ContentIndex};
-use crate::report_format::shared_capture_probe::RetainedPythonReportJoin;
+use crate::report_format::shared_capture_probe::{GraphEncoding, RetainedPythonReportJoin};
 
 use super::retained_python_authored_targets::collect_authored_base_targets;
 use super::retained_python_module_cycles::{
@@ -86,7 +86,7 @@ enum ModuleProjection {
     Prerequisites,
     Cycles,
     AuthoredTargets,
-    AuthoredGraph,
+    AuthoredGraph(GraphEncoding),
     UnlinkedGraph,
 }
 
@@ -104,7 +104,7 @@ impl ModuleRequest {
             projection,
             ModuleProjection::Cycles
                 | ModuleProjection::AuthoredTargets
-                | ModuleProjection::AuthoredGraph
+                | ModuleProjection::AuthoredGraph(_)
         ) {
             Some(CycleLimits {
                 vertices: positive_limit("FDU_RETAINED_PYTHON_CYCLE_VERTICES")?,
@@ -269,7 +269,7 @@ fn write_import_modules(
         ModuleProjection::Prerequisites
             | ModuleProjection::Cycles
             | ModuleProjection::AuthoredTargets
-            | ModuleProjection::AuthoredGraph
+            | ModuleProjection::AuthoredGraph(_)
             | ModuleProjection::UnlinkedGraph
     )
     .then(|| RetainedPythonReportJoin::from_snapshot(Arc::clone(index)))
@@ -280,7 +280,7 @@ fn write_import_modules(
             .ok_or_else(|| io::Error::other("missing captured report"))?
             .write_captured_class_graph(prepared, graph_paths(), None, output);
     }
-    let linked_graph = request.projection == ModuleProjection::AuthoredGraph;
+    let linked_graph = matches!(request.projection, ModuleProjection::AuthoredGraph(_));
     let mut cycles = request.cycle_limits.map(CycleGraphBuilder::new);
     let metadata = resolver.metadata();
     let metadata_entries = metadata.len();
@@ -391,12 +391,13 @@ fn write_import_modules(
                 prepared,
                 candidates,
             )?;
-            if linked_graph {
+            if let ModuleProjection::AuthoredGraph(encoding) = request.projection {
                 let links = proof.into_graph_links()?;
-                return report.write_captured_class_graph(
+                return report.write_captured_graph_as(
                     prepared,
                     graph_paths(),
                     Some(links),
+                    encoding,
                     output,
                 );
             }
@@ -434,9 +435,9 @@ fn retained_python_corpus() -> io::Result<()> {
         Ok("authored-base-targets") => {
             Some(ModuleRequest::from_env(ModuleProjection::AuthoredTargets)?)
         }
-        Ok("authored-graph-jsonl") => {
-            Some(ModuleRequest::from_env(ModuleProjection::AuthoredGraph)?)
-        }
+        Ok("authored-graph-jsonl") => Some(ModuleRequest::from_env(
+            ModuleProjection::AuthoredGraph(GraphEncoding::JsonLines),
+        )?),
         Ok("unlinked-authored-graph-jsonl") => {
             Some(ModuleRequest::from_env(ModuleProjection::UnlinkedGraph)?)
         }
