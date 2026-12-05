@@ -5,7 +5,7 @@ title: Qualify remaining TypeScript modifier and assignment syntax
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels:
@@ -14,10 +14,11 @@ dependencies: []
 parent_id: is-01m91rnsjxr31dab6g6wgwpejt
 child_order_hints:
   - is-01m91yc9heq2mhqaef1ed05vyt
+  - is-01m91ydxdd1h8hxz7jkyfmk717
 hold: null
 hold_until: null
 created_at: 2026-12-05T01:31:39.849Z
-updated_at: 2026-12-05T01:51:26.254Z
+updated_at: 2026-12-05T01:52:19.372Z
 started_at: 2026-12-05T01:35:03.440Z
 ---
 The exact native Oxc 0.159 inventory after the class/rest repairs records 10 remaining parser-gap specimens and seven compiler-checker-only controls that parse successfully. Independent Astra Review C also identified inherited incompatible abstract modifiers, illegal declare member placement and constructor rest parameter properties in a 1,202-source matrix. Reduce each distinct parser predicate, preserve genuinely accepted syntax, and replay both interface and enum admission across prior independent matrices and complete original cohorts. Keep TypeScript whole-program checker diagnostics outside this grammar gate.
