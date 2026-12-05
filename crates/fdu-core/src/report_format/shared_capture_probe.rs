@@ -10,7 +10,8 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 
 pub(crate) use super::graph_sink_probe::{
-    AuthoredBaseLink, AuthoredBaseLinks, GraphEncoding, assert_document_matches_records,
+    AuthoredBaseLink, AuthoredBaseLinks, AuthoredBaseResolution, GraphEncoding,
+    assert_document_matches_records,
 };
 use super::graph_sink_probe::{
     CapturedClassGraph, assert_complete_records, key_from_identity, path_key, records,

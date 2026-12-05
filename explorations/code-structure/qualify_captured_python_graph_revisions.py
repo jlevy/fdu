@@ -89,15 +89,19 @@ def expected_phase(sources):
         files, lambda path: sources[path.as_posix()], PRODUCER
     )
     outcome, target = class_target(sources)
-    if target is None:
-        return outcome, nodes, edges
-
-    path, name = target
-    [target_node] = [
-        node
-        for node in nodes.values()
-        if node.get("file") == file_key(path) and node["name"] == name
-    ]
+    target_proof = None
+    if target is not None:
+        path, name = target
+        [target_node] = [
+            node
+            for node in nodes.values()
+            if node.get("file") == file_key(path) and node["name"] == name
+        ]
+        target_proof = {
+            "file": path.as_posix(),
+            "file_key": target_node["file"],
+            "class_start": target_node["start"],
+        }
     [(origin, ordinal)] = edges
     edge = edges[origin, ordinal]
     projection = {
@@ -110,11 +114,7 @@ def expected_phase(sources):
                         "base_ordinal": ordinal,
                         "span": [edge["start"], edge["end"]],
                         "outcome": outcome,
-                        "target": {
-                            "file": path.as_posix(),
-                            "file_key": target_node["file"],
-                            "class_start": target_node["start"],
-                        },
+                        "target": target_proof,
                     }
                 ],
             }
