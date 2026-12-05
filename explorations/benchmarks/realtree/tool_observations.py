@@ -6,7 +6,7 @@ import gzip
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from benchmarks.atomic_write import open_atomic
 
 SCHEMA = "fdu.tool-observations/1"
 IDENTITY_FIELDS = ("pair", "tool", "ordinal", "warmup", "phase")
+OUTPUT_CHUNK_BYTES = 128 * 1024
 
 
 def sha256(raw: bytes) -> str:
@@ -29,7 +30,13 @@ def exclusive_write(path: Path, raw: bytes) -> None:
         handle.write(raw)
 
 
-def read_blob(root: Path, blob: dict[str, Any]) -> bytes:
+def output_chunks(data: bytes) -> Iterator[memoryview]:
+    view = memoryview(data)
+    for offset in range(0, len(view), OUTPUT_CHUNK_BYTES):
+        yield view[offset : offset + OUTPUT_CHUNK_BYTES]
+
+
+def verify_blob(root: Path, blob: dict[str, Any], original: bytes) -> None:
     digest = blob["sha256"]
     size = blob["bytes"]
     if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
@@ -41,11 +48,14 @@ def read_blob(root: Path, blob: dict[str, Any]) -> bytes:
         raise ValueError("blob reference disagrees with its content address")
     if (root / "blobs").is_symlink() or (root / expected).is_symlink():
         raise ValueError("a retained blob must be stored inside the evidence directory")
+    if size != len(original):
+        raise ValueError("retained output differs from its original byte size")
     with gzip.open(root / expected, "rb") as source:
-        content = source.read(size + 1)
-    if len(content) != size or sha256(content) != digest:
-        raise ValueError("retained output differs from its digest or original byte size")
-    return content
+        for chunk in output_chunks(original):
+            if source.read(len(chunk)) != chunk:
+                raise ValueError("retained output differs from its original bytes")
+        if source.read(1):
+            raise ValueError("retained output differs from its original byte size")
 
 
 class ObservationStore:
@@ -71,12 +81,10 @@ class ObservationStore:
                 with gzip.GzipFile(
                     filename="", mode="wb", fileobj=output, compresslevel=4, mtime=0
                 ) as compressed:
-                    compressed.write(data)
+                    for chunk in output_chunks(data):
+                        compressed.write(chunk)
         except FileExistsError:
-            if read_blob(self.root, reference) != data:
-                raise ValueError(
-                    "a previous retained output no longer has the expected bytes"
-                ) from None
+            verify_blob(self.root, reference, data)
         return reference
 
     def __call__(self, context: Mapping[str, Any], result: Mapping[str, Any]) -> None:
@@ -119,7 +127,9 @@ class ObservationStore:
         payload = json_bytes(observation)
         path = f"records/{len(self.records):06d}.json"
         exclusive_write(self.root / path, payload)
-        self.records.append({"path": path, "sha256": sha256(payload), "bytes": len(payload)})
+        self.records.append(
+            {"path": path, "sha256": sha256(payload), "bytes": len(payload)}
+        )
         self.identities[identity] = None
 
     def seal(self, measurement: Path) -> Path:

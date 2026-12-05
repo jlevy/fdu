@@ -2,15 +2,28 @@ from __future__ import annotations
 
 import gzip
 import json
+import random
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 
-from benchmarks.realtree.tool_observations import ObservationStore, json_bytes, read_blob, sha256
+from benchmarks.realtree.tool_observations import (
+    ObservationStore,
+    json_bytes,
+    sha256,
+    verify_blob,
+)
 
 
 def sample(phase: str = "timed", ordinal: int = 0) -> dict:
-    return {"pair": "new", "tool": "old", "ordinal": ordinal, "warmup": ordinal < 0, "phase": phase}
+    return {
+        "pair": "new",
+        "tool": "old",
+        "ordinal": ordinal,
+        "warmup": ordinal < 0,
+        "phase": phase,
+    }
 
 
 def result(stderr: bytes = b"error\xff") -> dict:
@@ -59,8 +72,8 @@ class ObservationStoreTest(unittest.TestCase):
         self.assertEqual(manifest["measurement"]["observations"], 2)
         path = self.store.root / manifest["records"][1]["path"]
         record = json.loads(path.read_bytes())
-        self.assertEqual(read_blob(self.store.root, record["stderr"]), b"error\xff")
-        self.assertEqual(read_blob(self.store.root, record["stdout"]), b"graph\n")
+        verify_blob(self.store.root, record["stderr"], b"error\xff")
+        verify_blob(self.store.root, record["stdout"], b"graph\n")
         self.assertEqual(record["result"]["exit_code"], 2)
         self.assertIsNone(record["result"]["resources"]["peak_rss_bytes"])
         self.assertEqual(record["raw_observation"]["wait4"]["rusage"]["ru_maxrss"], 48)
@@ -75,12 +88,38 @@ class ObservationStoreTest(unittest.TestCase):
 
     def test_rejects_changed_gzip_and_malformed_reference(self):
         self.store(sample(), result())
-        record = json.loads((self.store.root / self.store.records[0]["path"]).read_bytes())
+        record = json.loads(
+            (self.store.root / self.store.records[0]["path"]).read_bytes()
+        )
         with self.assertRaisesRegex(ValueError, "content address"):
-            read_blob(self.store.root, {**record["stdout"], "path": "../unrelated"})
-        (self.store.root / record["stdout"]["path"]).write_bytes(gzip.compress(b"forged"))
-        with self.assertRaisesRegex(ValueError, "digest or original byte size"):
-            read_blob(self.store.root, record["stdout"])
+            verify_blob(
+                self.store.root,
+                {**record["stdout"], "path": "../unrelated"},
+                b"graph\n",
+            )
+        (self.store.root / record["stdout"]["path"]).write_bytes(
+            gzip.compress(b"forged")
+        )
+        with self.assertRaisesRegex(ValueError, "differs from its original bytes"):
+            verify_blob(self.store.root, record["stdout"], b"graph\n")
+
+    def test_first_and_repeated_outputs_use_bounded_temporary_memory(self):
+        payload = random.Random(42).randbytes(8 * 1024 * 1024)
+        observed = {**result(), "stdout": payload}
+        for ordinal in (0, 1):
+            with self.subTest(existing=bool(ordinal)):
+                already_tracing = tracemalloc.is_tracing()
+                if not already_tracing:
+                    tracemalloc.start()
+                try:
+                    baseline = tracemalloc.get_traced_memory()[0]
+                    tracemalloc.reset_peak()
+                    self.store(sample(ordinal=ordinal), observed)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    if not already_tracing:
+                        tracemalloc.stop()
+                self.assertLess(peak - baseline, len(payload) // 2)
 
 
 if __name__ == "__main__":
