@@ -199,19 +199,23 @@ fn admitted_original_byte_declarations_keep_lexical_parents_and_shared_entity_ki
 #[test]
 fn python_graph_file_keys_match_metadata_across_reordered_roots_and_do_not_mutate_capture() {
     let temp = tempfile::tempdir().expect("fixture");
-    let paths = ["alpha", "beta"].map(|name| temp.path().join(name));
+    let paths: Vec<_> = (0..16).map(|root| temp.path().join(format!("root-{root:02}"))).collect();
     for path in &paths {
         fs::create_dir(path).expect("root");
         fs::write(path.join("same.py"), SOURCE).expect("source");
     }
     let forward = capture(&paths, Scope::default());
-    let reverse = capture(&[paths[1].clone(), paths[0].clone()], Scope::default());
+    let reverse_paths: Vec<_> = paths.iter().rev().cloned().collect();
+    let reverse = capture(&reverse_paths, Scope::default());
+    let limits = PythonAdmissionLimits { retained_files: paths.len(), ..LIMITS };
     let mut file_keys = Vec::new();
     for capture in [&forward, &reverse] {
         let mut before = Vec::new();
         capture.write_metadata_graph(GraphEncoding::Document, &mut before).expect("metadata");
         let metadata: Value = serde_json::from_slice(&before).expect("metadata JSON");
-        let document = equivalent(capture, &mut Provider::new(vec![declaration()]), LIMITS);
+        let document = equivalent(capture, &mut Provider::new(vec![declaration()]), limits);
+        assert_eq!(document["summary"]["complete"], true);
+        assert_eq!(document["summary"]["coverage"]["units"][0]["prepared"], paths.len());
         let keys: BTreeSet<_> = document["nodes"]
             .as_array()
             .expect("nodes")
@@ -219,7 +223,7 @@ fn python_graph_file_keys_match_metadata_across_reordered_roots_and_do_not_mutat
             .filter(|row| row["kind"] == "file")
             .map(|row| row["key"].as_str().expect("key").to_owned())
             .collect();
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.len(), paths.len());
         for node in metadata["nodes"].as_array().expect("metadata nodes") {
             let actual = document["nodes"]
                 .as_array()

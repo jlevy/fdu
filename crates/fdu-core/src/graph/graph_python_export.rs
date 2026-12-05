@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use super::graph_export::{emit_entry, write_header};
 use super::graph_writer::{GraphWriter, Record};
 use super::{
-    GraphEncoding, InventoryEntry, PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
+    GraphEncoding, PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
     PythonFileOutcome, PythonFileStatus, PythonGraphRefusal, PythonPreparationReport,
     PythonProducer, PythonProviderRefusal, PythonRefusal, PythonSourceProvider,
 };
@@ -115,28 +115,18 @@ fn write_capture(
         Ok::<_, io::Error>(())
     })?;
     let mut coverage = [0_u64; 4];
-    let report =
-        capture.prepare_python_graph_for(provider, projection.producer, limits, |file| {
-            let root = inventory
-                .roots()
-                .iter()
-                .find(|root| root.report_position == file.report_position)
-                .expect("preparation uses the same capture manifest");
+    let report = capture.prepare_python_graph_for(
+        &inventory,
+        provider,
+        projection.producer,
+        limits,
+        |entry, file| {
             let outcome = outcome(&file.status);
             if let Some(index) = outcome.counter {
                 coverage[index] += 1;
             }
             writer.record(Record::Node, |sink| {
-                emit_entry(
-                    sink,
-                    &InventoryEntry {
-                        root,
-                        id: file.entry,
-                        kind: EntryKind::File,
-                        path: &file.path,
-                        attrs: root.index().attrs_of(file.entry).expect("captured file"),
-                    },
-                );
+                emit_entry(sink, entry);
                 sink.event(Event::Key("coverage"));
                 sink.event(Event::BeginSeq(Shape::Inline));
                 sink.event(Event::BeginMap(Shape::Inline));
@@ -152,7 +142,8 @@ fn write_capture(
             })?;
             nodes += 1;
             write_declarations(&file, &mut writer, &mut nodes)
-        })?;
+        },
+    )?;
     writer.begin_edges()?;
     writer.record(Record::Summary, |sink| {
         emit_bool_field(
@@ -347,4 +338,5 @@ fn emit_strings(sink: &mut impl Sink, values: &[&str]) {
 }
 
 #[cfg(test)]
+#[path = "graph_python_export_tests.rs"]
 mod tests;
