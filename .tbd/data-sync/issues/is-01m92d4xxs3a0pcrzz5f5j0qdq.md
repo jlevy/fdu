@@ -5,7 +5,7 @@ title: Bound verified source reads during concurrent growth
 kind: bug
 status: in_progress
 priority: 1
-version: 2
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -14,7 +14,11 @@ parent_id: is-01m92b5wm1amhnh7vq3n33vfaw
 hold: null
 hold_until: null
 created_at: 2026-12-05T06:09:33.625Z
-updated_at: 2026-12-05T06:10:25.109Z
+updated_at: 2026-12-05T06:31:21.752Z
 started_at: 2026-12-05T06:10:25.108Z
 ---
 Track PR #423 Astra review A1. Bound explicit capture to the verified size plus one EOF probe and refuse a growing source immediately. Preserve the ordinary analysis path and demonstrate the bound with a controlled reader.
+
+## Notes
+
+Draft #423 contains one-byte EOF probe and deterministic concurrent-growth regression. Earlier exact native run 47487720568 archive 15919991003 confirms the real Ruff provider fixture. Latest 73b71a3b passed the seven local preparation tests, capture suite with 40 passed and seven optional skips, and standard all-build-feature Clippy. Waiting on latest CI and independent follow-up.
