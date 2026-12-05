@@ -9,7 +9,8 @@ use serde_json::Value;
 use crate::content::content_python_declarations::{PythonAdmissionLimits, PythonPreparation};
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate};
 use crate::report_format::shared_capture_probe::{
-    AuthoredBaseLink, AuthoredBaseLinks, CapturedAuthoredBaseLinks, RetainedPythonReportJoin,
+    AuthoredBaseLink, AuthoredBaseLinks, CapturedAuthoredBaseLinks, GraphEncoding,
+    RetainedPythonReportJoin, assert_document_matches_records,
 };
 use crate::{Index, ScanConfig};
 
@@ -263,13 +264,15 @@ fn write_frozen_link(
     selected: &Arc<Index>,
     prepared: &PythonPreparation,
     graph: &RevisionGraph,
+    encoding: GraphEncoding,
     output: &mut Vec<u8>,
 ) -> io::Result<()> {
     let candidates = source_candidates(selected, &["py"])?;
-    RetainedPythonReportJoin::from_snapshot(Arc::clone(selected))?.write_captured_class_graph(
+    RetainedPythonReportJoin::from_snapshot(Arc::clone(selected))?.write_captured_graph_as(
         prepared,
         candidates.iter().map(|(_, row)| &row.relative_path),
         Some(frozen_link(original, graph)?),
+        encoding,
         output,
     )
 }
@@ -301,8 +304,25 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(warm.bytes, cold.bytes);
     assert_eq!(warm.outcome, cold.outcome);
     let mut replay = Vec::new();
-    write_frozen_link(&frozen_index, &index, &prepared, &cold, &mut replay)?;
+    write_frozen_link(
+        &frozen_index,
+        &index,
+        &prepared,
+        &cold,
+        GraphEncoding::JsonLines,
+        &mut replay,
+    )?;
     assert_eq!(replay, cold.bytes, "the cold control proof reproduces the accepted edge");
+    let mut document = Vec::new();
+    write_frozen_link(
+        &frozen_index,
+        &index,
+        &prepared,
+        &cold,
+        GraphEncoding::Document,
+        &mut document,
+    )?;
+    assert_document_matches_records(&document, &cold.rows);
 
     crate::snapshot::write_atomically(&root.join(BASE), REPLACEMENT).map_err(io::Error::other)?;
     reconcile_revision(&mut index)?;
@@ -324,10 +344,18 @@ pub(super) fn check() -> io::Result<()> {
     let edited = RevisionGraph::capture(&index, &prepared, &worker)?;
     edited.assert_unresolved(&cold, "no_unique_source_class");
     assert_eq!(edited.class("Replacement")["key"], cold.class("Base")["key"]);
-    let error = write_frozen_link(&frozen_index, &index, &prepared, &cold, &mut refused)
-        .expect_err("links cannot cross captured revisions even when their anchors still match");
-    assert_eq!(error.to_string(), "authored graph links belong to a different retained capture");
-    assert!(refused.is_empty(), "stale proof must not emit a graph prefix");
+    for encoding in [GraphEncoding::JsonLines, GraphEncoding::Document] {
+        let error =
+            write_frozen_link(&frozen_index, &index, &prepared, &cold, encoding, &mut refused)
+                .expect_err(
+                    "links cannot cross captured revisions even when their anchors still match",
+                );
+        assert_eq!(
+            error.to_string(),
+            "authored graph links belong to a different retained capture"
+        );
+        assert!(refused.is_empty(), "stale proof must not emit a graph prefix");
+    }
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
     assert_eq!(fresh_reads, [INITIALIZER, BASE, CHILD]);
     let fresh = RevisionGraph::capture(&fresh, &fresh_prepared, &worker)?;
@@ -352,6 +380,16 @@ pub(super) fn check() -> io::Result<()> {
     let frozen = RevisionGraph::capture(&frozen_index, &prepared, &worker)?;
     assert_eq!(frozen.bytes, cold.bytes);
     assert_eq!(frozen.outcome, cold.outcome);
+    let mut frozen_document = Vec::new();
+    write_frozen_link(
+        &frozen_index,
+        &frozen_index,
+        &prepared,
+        &cold,
+        GraphEncoding::Document,
+        &mut frozen_document,
+    )?;
+    assert_eq!(frozen_document, document);
     assert_eq!(worker.starts(), 1, "all analysis uses the same pinned worker process");
 
     let mut output = Vec::new();
