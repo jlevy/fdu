@@ -1511,6 +1511,11 @@ Verify that unrelated malformed syntax still withholds the entire projection and
 the strict SWC probe reports its original constructor diagnostics.
 
 The held-out matrix recovers 120 of 406 sources in both compiler-profile projections.
+Compare the written escape spellings separately from decoded key names.
+The constructor-key matrix checks 84 legacy octal refusals and 154 valid controls in
+both compiler projections, including declaration signatures, identity, hexadecimal and
+Unicode escapes, line continuations, and a doubled backslash.
+Other keys retain their separate lexer qualification.
 Keep ambient bodies and the remaining accessor and private-name disagreements in the
 inventory while qualifying them separately.
 The composition fixtures place TSX single-parameter arrows and TypeScript computed class

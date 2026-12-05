@@ -214,6 +214,20 @@ mod tests {
     }
 
     #[test]
+    fn quoted_generator_constructor_legacy_numeric_escapes_still_refuse() {
+        for spelling in [r#""construc\164or""#, r"'\143onstructor'"] {
+            for modifier in ["", "async "] {
+                let source = format!("const C=class{{{modifier}*{spelling}(){{}}}};");
+                assert!(project(&source, Path::new("a.tsx")).is_err(), "{source}");
+            }
+        }
+        for spelling in [r#""construc\x74or""#, r"'\u{63}onstructor'"] {
+            let source = format!("const C=class{{*{spelling}(){{}}}};");
+            assert!(project(&source, Path::new("a.tsx")).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
     fn unsupported_body_shapes_and_static_blocks_keep_separate_ranges() {
         let source = "const C=class{[key:string]:number; field=0; static{};;;};";
         let result = serde_json::to_value(project(source, Path::new("a.cts")).unwrap()).unwrap();

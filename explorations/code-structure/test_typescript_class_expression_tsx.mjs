@@ -145,6 +145,51 @@ test("generator constructor spelling retains compiler admission and exact author
   }
 });
 
+test("quoted constructor generator admission preserves TypeScript escape refusals", () => {
+  const slash = String.fromCharCode(92);
+  const refused = [
+    '"construc' + slash + '164or"',
+    '"' + slash + '143onstructor"',
+    '"constructo' + slash + '162"',
+    '"' + ["143", "157", "156", "163", "164", "162", "165", "143", "164", "157", "162"]
+      .map((digits) => slash + digits).join("") + '"',
+    '"' + slash + 'u0063onstruc' + slash + '164or"',
+    "'construc" + slash + "164or'",
+  ];
+  const admitted = [
+    "constructor", slash + "u0063onstructor", '"constructor"',
+    '"construc' + slash + 'u0074or"', '"construc' + slash + 'u{74}or"',
+    '"construc' + slash + 'x74or"', '"' + slash + 'constructor"',
+    ...["\n", "\r\n", "\r"].map((newline) => '"construc' + slash + newline + 'tor"'),
+    '"construc' + slash + slash + '164or"',
+  ];
+  const extensions = ["ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"];
+  for (const [keys, expected] of [[refused, "source_refused"], [admitted, "exact"]]) {
+    for (const key of keys) for (const modifier of ["", "async "]) for (const extension of extensions) {
+      const filename = "escaped-key." + extension;
+      const declaration = extension.startsWith("d.");
+      const source = (declaration ? "declare class C{" : "const C=class{")
+        + modifier + "*" + key + (declaration ? "();}" : "(){}};");
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), expected, source);
+      const entities = spawnSync(candidate, ["--swc-compiler-profile-entities", "--stdin", filename],
+        { input: source, encoding: "utf8", timeout: 5_000 });
+      assert.ok(!entities.error && !entities.signal, String(entities.error ?? entities.signal));
+      const entityReference = projectEntities(ts, filename, Buffer.from(source));
+      if (expected === "source_refused") {
+        assert.equal(entityReference.status, "native_rejected", source);
+        assert.equal(entities.status, 2, source);
+        assert.equal(entities.stdout, "");
+        assert.ok(entities.stderr.trim());
+      } else {
+        assert.equal(entityReference.status, "accepted", source);
+        assert.equal(entities.status, 0, entities.stderr);
+        assert.deepEqual(JSON.parse(entities.stdout).entities, entityReference.entities, source);
+      }
+    }
+  }
+});
+
 test("empty non-JSX type arguments preserve complete compiler-profile class records", () => {
   const prefix = "\ufeff// café 🦀\r\n";
   const tails = [
