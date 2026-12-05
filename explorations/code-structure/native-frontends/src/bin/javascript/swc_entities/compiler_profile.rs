@@ -16,6 +16,10 @@ use swc_next_ecma_ast::{
 enum Exception {
     ConstStatement,
     ConstForInitializer,
+    PatternStatement,
+    PatternForInitializer,
+    UsingBinding,
+    AwaitUsingBinding,
     AwaitIndexParameter,
 }
 
@@ -35,6 +39,25 @@ impl Exception {
             ("'const' declarations in for loop initializer must be initialized", None) => {
                 Some(Self::ConstForInitializer)
             }
+            (
+                "Destructuring declaration must have an initializer",
+                Some("Add '= value' to provide the object or array to destructure from."),
+            ) => Some(Self::PatternStatement),
+            ("Destructuring declaration in for loop initializer must be initialized", None) => {
+                Some(Self::PatternForInitializer)
+            }
+            (
+                "'using' declarations must be initialized",
+                Some(
+                    "Disposable resources require an initial value that implements the dispose protocol.",
+                ),
+            ) => Some(Self::UsingBinding),
+            (
+                "'await using' declarations must be initialized",
+                Some(
+                    "Disposable resources require an initial value that implements the dispose protocol.",
+                ),
+            ) => Some(Self::AwaitUsingBinding),
             ("'await' cannot be used as a binding identifier in this context", None) => {
                 Some(Self::AwaitIndexParameter)
             }
@@ -57,19 +80,38 @@ impl Witnesses<'_, '_> {
             .filter(|spelling| !spelling.is_empty())
     }
 
-    fn visit_const_declaration(&mut self, declaration: VariableDeclaration, exception: Exception) {
+    fn visit_declaration(
+        &mut self,
+        declaration: VariableDeclaration,
+        const_exception: Exception,
+        pattern_exception: Exception,
+    ) {
         let ast = self.ast;
-        if declaration.kind(ast) != VariableKind::Const {
-            return;
-        }
+        let kind = declaration.kind(ast);
         for item in declaration.declarators(ast).iter() {
             let declarator = ast.get_node_in_sub_range(item);
             let id = declarator.id(ast);
             let span = id.span(ast);
-            if declarator.init(ast).is_none()
-                && id.as_binding_identifier(ast).is_some()
-                && self.spelling(span).is_some()
+            if declarator.init(ast).is_some() || self.spelling(span).is_none() {
+                continue;
+            }
+            let exception = if id.is_binding_identifier(ast) {
+                match kind {
+                    VariableKind::Const => Some(const_exception),
+                    VariableKind::Using => Some(Exception::UsingBinding),
+                    VariableKind::AwaitUsing => Some(Exception::AwaitUsingBinding),
+                    VariableKind::Var | VariableKind::Let => None,
+                }
+            } else if (id.is_array_pattern(ast) || id.is_object_pattern(ast))
+                && matches!(kind, VariableKind::Const | VariableKind::Let | VariableKind::Var)
             {
+                Some(pattern_exception)
+            } else {
+                None
+            };
+            if let Some(exception) = exception {
+                // These grammar diagnostics leave the full binding pattern and its
+                // defaults in the AST, unlike an ambient function's discarded body.
                 // A regular for node is entered before its initializer declaration.
                 self.exceptions.entry(span).or_insert(exception);
             }
@@ -112,13 +154,21 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
         let ast = self.ast;
         match node {
             NodeKindData::VariableDeclaration(declaration) => {
-                self.visit_const_declaration(declaration, Exception::ConstStatement);
+                self.visit_declaration(
+                    declaration,
+                    Exception::ConstStatement,
+                    Exception::PatternStatement,
+                );
             }
             NodeKindData::ForStatement(statement) => {
                 if let Some(declaration) =
                     statement.init(ast).and_then(|init| init.as_variable_declaration(ast))
                 {
-                    self.visit_const_declaration(declaration, Exception::ConstForInitializer);
+                    self.visit_declaration(
+                        declaration,
+                        Exception::ConstForInitializer,
+                        Exception::PatternForInitializer,
+                    );
                 }
             }
             NodeKindData::TsIndexSignatureParameter(parameter) => {

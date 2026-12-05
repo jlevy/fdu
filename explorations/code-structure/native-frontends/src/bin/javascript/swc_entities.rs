@@ -156,6 +156,24 @@ mod tests {
         assert!(projection.entities.len() >= 2);
     }
 
+    fn top_level_facts(source: &str, names: Vec<(EntityKind, &str)>) -> EntityProjection {
+        EntityProjection {
+            entities: names
+                .into_iter()
+                .map(|(kind, name)| {
+                    let start = u32::try_from(source.find(name).unwrap()).unwrap();
+                    EntityFact {
+                        kind,
+                        name: name.to_owned(),
+                        start,
+                        end: start + u32::try_from(name.len()).unwrap(),
+                        owner: None,
+                    }
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn every_authored_field_matches_with_overloads_decorators_and_expression_containment() {
         let original = include_str!("../../../fixtures/javascript-entities.ts");
@@ -214,6 +232,80 @@ mod tests {
     }
 
     #[test]
+    fn compiler_profile_preserves_complete_rows_for_uninitialized_patterns_and_using_bindings() {
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts", "test.d.ts"] {
+            for tail in [
+                "const { value };",
+                "let [value];",
+                "var { value };",
+                "const { value }: Shape;",
+                "let [value]: Shape;",
+                "for (const { value }; condition;) {}",
+                "for (let [value]; condition;) {}",
+                "for (var { value }; condition;) {}",
+                "const pending: T; using resource;",
+                "using resource, other;",
+                "for (using resource; condition;) {}",
+            ] {
+                let source = format!("{PRIOR}{tail}\r\ntype After = number;");
+                let expected = top_level_facts(
+                    &source,
+                    vec![
+                        (EntityKind::Interface, "Prior"),
+                        (EntityKind::Enum, "PriorEnum"),
+                        (EntityKind::TypeAlias, "After"),
+                    ],
+                );
+                let projected = project_compiler_profile(&source, Path::new(filename))
+                    .unwrap_or_else(|error| panic!("{filename}: {tail}: {error}"));
+                assert_eq!(projected, expected, "{filename}: {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn compiler_profile_requires_retained_defaults_and_refuses_discarded_ambient_bodies() {
+        let source = format!(
+            "{PRIOR}const {{ handler = function () {{ function Nested() {{}} }} }};\r\ntype After = number;"
+        );
+        let expected = top_level_facts(
+            &source,
+            vec![
+                (EntityKind::Interface, "Prior"),
+                (EntityKind::Enum, "PriorEnum"),
+                (EntityKind::Function, "Nested"),
+                (EntityKind::TypeAlias, "After"),
+            ],
+        );
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts"] {
+            assert_eq!(project_compiler_profile(&source, Path::new(filename)).unwrap(), expected);
+            let using_source = format!(
+                "{PRIOR}async function Work() {{ await using resource; }}\r\ntype After = number;"
+            );
+            let using_expected = top_level_facts(
+                &using_source,
+                vec![
+                    (EntityKind::Interface, "Prior"),
+                    (EntityKind::Enum, "PriorEnum"),
+                    (EntityKind::Function, "Work"),
+                    (EntityKind::TypeAlias, "After"),
+                ],
+            );
+            assert_eq!(
+                project_compiler_profile(&using_source, Path::new(filename)).unwrap(),
+                using_expected
+            );
+        }
+        let path = Path::new("test.d.ts");
+        let ambient =
+            format!("{PRIOR}function Outer() {{ function Nested() {{}} }}\r\ntype After = number;");
+        let allocator = Allocator::new();
+        let parsed = parse(&allocator, &ambient, path).unwrap();
+        assert!(!entity_facts(&parsed.ast).entities.iter().any(|fact| fact.name == "Nested"));
+        assert!(project_compiler_profile(&ambient, path).is_err());
+    }
+
+    #[test]
     fn compiler_profile_checks_escaped_bare_class_constructor_byte_spans() {
         for filename in ["test.ts", "test.tsx", "test.mts", "test.cts", "test.d.ts"] {
             for (modifier, signature) in
@@ -261,9 +353,9 @@ mod tests {
         for tail in [
             "const value: T; function broken(",
             "const value: T; const await = 1;",
-            "const value: T; const { broken };",
-            "for (const value: T; condition; step()) {} for (const [broken]; ; ) {}",
-            "interface WithIndex { [await: string]: number } using disconnected;",
+            "const value: T; const { broken } = ;",
+            "for (const value: T; condition; step()) {} for (const [broken]! of values) {}",
+            "interface WithIndex { [await: string]: number } using disconnected; function broken(",
         ] {
             let source = format!("{PRIOR}{tail}");
             let result = project_compiler_profile(&source, Path::new("test.mts"));
