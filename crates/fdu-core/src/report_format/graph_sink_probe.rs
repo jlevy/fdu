@@ -11,14 +11,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{
-    emit_bool_field, emit_path_fields, emit_str_field, emit_u64_field, hex_bytes, raw_os_identity,
-};
+use super::{emit_bool_field, emit_path_fields, emit_str_field, emit_u64_field};
 use crate::content::content_python_declarations::{
     ClassBaseBinding, PythonClassBase, PythonDeclarationKind, PythonObservation, PythonPreparation,
     PythonProducer,
 };
 use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink};
+use crate::graph::path_key;
 use crate::{Attrs, EntryId, EntryKind, Index, IndexHandle, Observation, Op, ScanConfig};
 
 #[derive(Default, Debug)]
@@ -273,27 +272,6 @@ fn write_graph_scope(
         sink.event(Event::EndMap);
     })?;
     out.finish()
-}
-
-pub(super) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
-    let (encoding, hex) = raw_os_identity(path.as_os_str())
-        .unwrap_or_else(|| ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())));
-    key_from_identity(root, kind, encoding, &hex)
-}
-
-pub(super) fn key_from_identity(root: &str, kind: EntryKind, encoding: &str, hex: &str) -> String {
-    let kind = match kind {
-        EntryKind::Dir => "d",
-        EntryKind::File => "f",
-        _ => panic!("graph inventory key requires a file or directory"),
-    };
-    let tag = match encoding {
-        "utf8" => "u",
-        "unix-bytes" => "b",
-        "windows-wtf16le" => "w",
-        _ => panic!("unexpected report path encoding {encoding}"),
-    };
-    format!("{kind}:{root}:{tag}:{hex}")
 }
 
 fn write_node(
