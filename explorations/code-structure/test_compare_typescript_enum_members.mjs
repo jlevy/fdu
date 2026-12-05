@@ -224,6 +224,18 @@ test("invalid native constructor declarations refuse before publishing enum memb
   assert.equal(check("enum E { A } declare class C { constructor(); }").length, 1);
 });
 
+test("constructor-name and method accessor grammar refuses before publishing enum members", () => {
+  for (const declaration of ['class C { "constructor"<T>(); }', "class C { async constructor() {} }",
+    "class C { *constructor() {} }", "class C { accessor m(): T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check('enum E { A } class C { static *constructor() {} ["constructor"]<T>(): T; }').length, 1);
+});
+
 test("rest parameter properties refuse before publishing enum members", () => {
   for (const project of projectors) {
     const result = project("ordinary.ts", Buffer.from("enum E { A } class C { constructor(public ...x: T[]) {} }"));

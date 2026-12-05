@@ -664,6 +664,35 @@ test("constructor declarations apply their own modifier and signature grammar", 
   }
 });
 
+test("native constructor-name restrictions cover quoted methods and preserve computed and static names", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ['class C { "constructor"<T>(); }',
+    String.raw`class C { "construc\u0074or"<T>(); }`,
+    'abstract class C { abstract "constructor"<T>(); }',
+    'class C { async constructor() {} }', 'class C { async "constructor"() {} }',
+    'class C { *constructor() {} }', 'class C { *"constructor"() {} }']) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { static async "constructor"<T>() {} }',
+    'class C { static *constructor() {} }', 'class C { async ["constructor"]() {} }',
+    'class C { *["constructor"]() {} }', 'class C { ["constructor"]<T>(): T; }',
+    'class C { "constructor"(public x:T) {} }']) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
+test("auto-accessor modifiers are refused on class methods and constructors", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["accessor constructor();", 'accessor "constructor"<T>();',
+    "accessor /* written */ m<T>(): T;", 'accessor ["m"]() {}',
+    "accessor get x(): T;", "accessor set x(v: T);"]) {
+    checkAdmissionRefusal(`${member} class C { ${declaration} }`, "ordinary.ts",
+      "'accessor' modifier can only appear on a property declaration");
+  }
+  assert.equal(check(`${member} class C { accessor value:T; get accessor() { return 1; } ` +
+    '@dec("accessor") [key]() {} }', "ordinary.ts").length, 1);
+});
+
 test("constructor parameter properties cannot be rest parameters", () => {
   const member = "interface Prior { good: Unknown }";
   for (const modifiers of ["public", "private", "protected", "readonly", "protected readonly", "public override"]) {
