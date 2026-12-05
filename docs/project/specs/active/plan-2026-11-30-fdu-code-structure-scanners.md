@@ -2078,6 +2078,23 @@ bounds and installed throughput before deciding on production use (`fdu-a3b3`,
 available.
 [Written alias QA](../../guides/scanner-qa-runbook.md#python-written-type-aliases)
 
+The standalone endpoint under `fdu-0bd4` qualifies the private
+`fdu.python-compiler-worker/1` protocol independently of Rust integration.
+A bounded JSON hello identifies the compile profile, effective integer conversion limit
+and frame limits. A request is a big-endian payload length, a strictly increasing
+four-byte identifier and up to 2 MiB of original source.
+The endpoint compiles those bytes and discards the code object.
+Its JSON reply separates accepted source, refused source and operational unavailability,
+with a byte count and a digest for QA.
+
+Raw source framing makes capacity depend on source length alone.
+It preserves compiler observations for sources that the graph capture’s UTF-8
+eligibility rules exclude, and avoids escape-dependent frame overhead.
+Runtime trust comes from selecting and qualifying the executable and its standard
+library. The supervised Rust QA client (`fdu-oxvc`) still needs trusted runtime
+selection, deadlines and cleanup, exact original-file replay through the supervisor and
+measurement against direct compilation.
+
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
 It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted
