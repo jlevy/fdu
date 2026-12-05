@@ -885,6 +885,34 @@ jobs:
             "$references/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             "$results/typescript-contexts-swc-compiler-profile-entities.json"
           node "$tools/compiler-profile-entities.mjs" check "$results"
+      - name: Observe SWC compiler-profile neighboring syntax
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" neighbors \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Compare the complete pinned TypeScript declaration package
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" package-types \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Verify expanded SWC compiler-profile evidence
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            node --test "$tools/compiler-profile-expanded.test.mjs"
+          node "$tools/compiler-profile-expanded.mjs" check "$results"
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
