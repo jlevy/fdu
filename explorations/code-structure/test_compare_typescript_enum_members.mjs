@@ -150,6 +150,20 @@ test("class member grammar refuses before publishing enum members", () => {
   assert.equal(check('enum E { A } class C { field!: T; static ["prototype"]: T; }').length, 1);
 });
 
+test("incompatible class modifiers refuse before publishing enum members", () => {
+  for (const declaration of ["abstract class C { abstract static x: T; }",
+    "abstract class C { private abstract f(): T; }", "abstract class C { abstract #x: T; }",
+    "class C { declare f(): T; }", "class C { declare accessor x: T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check("enum E { A } abstract class C { protected abstract f(): T; abstract accessor #x: T; }").length, 1);
+});
+
 test("formal rest commas refuse ordinary files before publishing enum members", () => {
   const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
   for (const filename of ["ordinary.ts", ".d.ts"]) {
