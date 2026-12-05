@@ -16,6 +16,22 @@ export const admissionAudit = JSON.parse(readFileSync(new URL("./native-frontend
 const sha256 = (raw) => createHash("sha256").update(raw).digest("hex");
 const identity = ({ path, bytes, sha256, gitBlobSha1 }) => ({ path, bytes, sha256, gitBlobSha1 });
 
+/** Bind records and diagnostics to each pinned original, omitting Oxc display formatting. */
+export function fingerprintAuditObservation({ reference, second, native }) {
+  const oxc = Array.isArray(second?.diagnostics)
+    ? { ...second, diagnostics: second.diagnostics.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+      const { codeframe, ...diagnostic } = entry;
+      return diagnostic;
+    }) }
+    : second;
+  const canonical = JSON.stringify({ reference, oxc, native }, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  return sha256(canonical);
+}
+
 /** Compare actual frontend observations, never turn a known disagreement into exact. */
 export function assessAdmissionAudit(files) {
   const mismatches = [];
@@ -26,6 +42,10 @@ export function assessAdmissionAudit(files) {
   for (const file of files) {
     const expected = expectedFiles.find(({ path }) => path === file.path);
     const { reference, second, native } = file;
+    if (!reference || !second || !native || fingerprintAuditObservation(file) !== expected?.observationSha256) {
+      mismatches.push(file.path);
+      continue;
+    }
     const result = compareProjections(reference, second, native);
     const observation = { status: result.status, typescript: reference.status, oxc: second.status,
       native: native?.status ?? null, census: reference.census ?? null };

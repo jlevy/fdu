@@ -1261,8 +1261,11 @@ node explorations/code-structure/test_typescript_class_expression_admission_audi
 The dialect workflow replays this audit separately from the strict 409-file gate.
 `audit_matched` means the pinned exact, refusal and disagreement outcomes were
 reproduced; it is not an exact qualification.
-Changed source identities, admission statuses, counters or ordered records fail the
-audit, including changes to the compiler records on the unresolved original.
+Each original pins all three ordered projections or diagnostic observations.
+The audit checks both file identity and normalized observation digests.
+Oxc codeframe rendering may vary while its diagnostic messages and byte labels must
+match. Missing refusal evidence and matching record omissions across all frontends fail
+the audit.
 
 Escaped generator keys such as `*\u0063onstructor()` remain ordinary methods under the
 compiler profile, with their original key bytes and nested class ownership.
