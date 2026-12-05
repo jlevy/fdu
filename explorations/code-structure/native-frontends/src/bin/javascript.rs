@@ -42,6 +42,9 @@ mod enum_members;
 mod function_expressions;
 #[path = "javascript/interface_members.rs"]
 mod interface_members;
+#[cfg(feature = "swc-next-benchmark")]
+#[path = "javascript/parser_pair.rs"]
+mod parser_pair;
 
 #[path = "javascript/module_arrows.rs"]
 mod module_arrows;
@@ -855,11 +858,21 @@ fn benchmark_source_error(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+fn run_benchmark(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let (rounds, inputs) = benchmark_inputs(arguments, "--benchmark")?;
+    let report = benchmark(&inputs, rounds)?;
+    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{json}")
+}
+
+fn benchmark_inputs(
+    mut arguments: impl Iterator<Item = OsString>,
+    mode: &str,
+) -> io::Result<(NonZeroUsize, Vec<BenchmarkInput>)> {
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: javascript-probe --benchmark ROUNDS [--] FILE...",
+            format!("usage: javascript-probe {mode} ROUNDS [--] FILE..."),
         )
     };
     let rounds = arguments
@@ -881,9 +894,7 @@ fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()
     if inputs.is_empty() {
         return Err(usage());
     }
-    let report = benchmark(&inputs, rounds)?;
-    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
-    writeln!(io::stdout().lock(), "{json}")
+    Ok((rounds, inputs))
 }
 
 enum ProbeProjection {
@@ -926,6 +937,10 @@ fn run() -> io::Result<()> {
     }
     if first.as_ref().is_some_and(|argument| argument == "--benchmark") {
         return run_benchmark(arguments);
+    }
+    #[cfg(feature = "swc-next-benchmark")]
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark-parser-pair") {
+        return parser_pair::run(arguments);
     }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),

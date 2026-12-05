@@ -66,12 +66,35 @@ def verify_bytes(root, files, *, checksum_loaded=False):
     return checksums
 
 
+def verify_parser_pair(report):
+    if (
+        report["schema"] != 1
+        or report["scope"] != "native-syntax-parser-only"
+        or report["oxc"] != "0.159.0"
+        or report["swcNext"] != "0.7.0"
+        or report["warmupPairs"] != 1
+    ):
+        raise ValueError("benchmark did not report the pinned parser pair")
+    for index, pair in enumerate(report["pairs"]):
+        expected = "oxc" if index % 2 == 0 else "swcNext"
+        if pair["first"] != expected:
+            raise ValueError("native parser pair order did not alternate")
+        for backend in ("oxc", "swcNext"):
+            stage = pair[backend]
+            parse, complete = stage["parseNs"], stage["parseAndDropNs"]
+            if type(parse) is not int or type(complete) is not int or not 0 < parse <= complete:
+                raise ValueError(f"{backend} reported inconsistent native parser boundaries")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--qualification", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=15)
+    parser.add_argument(
+        "--parser-pair", action="store_true", help="measure the pinned Oxc and SWC Next parsers"
+    )
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("rounds must be positive")
@@ -88,14 +111,17 @@ def main():
         qualified_sha256 = qualification["candidate"]["executableSha256"]
         count_field = "entityCount"
     else:
+        if args.parser_pair:
+            parser.error("--parser-pair requires the JavaScript or TypeScript qualification")
         qualified_sha256 = qualification["candidate_executable_sha256"]
         count_field = "declarations"
     if executable_sha256 != qualified_sha256:
         raise ValueError("replay exactness with the same benchmark executable first")
     checksums = verify_bytes(root, files, checksum_loaded=True)
 
+    mode = "--benchmark-parser-pair" if args.parser_pair else "--benchmark"
     result = subprocess.run(
-        [probe, "--benchmark", str(args.rounds), "--", *(name for name, _, _, _ in files)],
+        [probe, mode, str(args.rounds), "--", *(name for name, _, _, _ in files)],
         cwd=root,
         check=True,
         capture_output=True,
@@ -114,7 +140,9 @@ def main():
         raise ValueError("benchmark loaded different bytes from the qualified corpus")
     if len(report["pairs"]) != args.rounds:
         raise ValueError("benchmark did not complete the requested pairs")
-    if [row[count_field] for row in report["files"]] != [count for _, _, _, count in files]:
+    if args.parser_pair:
+        verify_parser_pair(report)
+    elif [row[count_field] for row in report["files"]] != [count for _, _, _, count in files]:
         raise ValueError("benchmark projection differs from the qualified fact denominator")
 
     receipt = {
