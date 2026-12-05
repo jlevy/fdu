@@ -486,6 +486,60 @@ test("generators require a body and ordinary context", () => {
   ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
 });
 
+test("abstract class members refuse written implementations and ordinary field initializers", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "abstract class C { abstract readonly x = q; }"],
+    ["named.d.ts", "abstract class C { abstract readonly x = q; }"],
+    ["ordinary.ts", "abstract class C { abstract *f() {} }"],
+    ["ordinary.ts", "abstract class C { abstract f() {} }"],
+    ["ordinary.ts", "abstract class C { abstract get x() { return 1; } }"],
+    ["ordinary.ts", "abstract class C { abstract set x(v: T) {} }"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename);
+  for (const filename of ["ordinary.ts", "named.d.ts"]) {
+    const declaration = "abstract class C { abstract readonly x: T; abstract f(): T; " +
+      "abstract get y(): T; abstract set y(v: T); abstract accessor z: T = q; }";
+    assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+  }
+});
+
+test("class definite assignments require a typed ordinary instance field without an initializer", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["named.d.ts", "class C { field!: T; }"],
+    ["named.d.mts", "class C { accessor field!: T; }"],
+    ["ordinary.ts", "class C { static field!: T; }"],
+    ["ordinary.ts", "class C { static accessor field!: T; }"],
+    ["ordinary.ts", "class C { declare field!: T; }"],
+    ["ordinary.ts", "abstract class C { abstract field!: T; }"],
+    ["ordinary.ts", "abstract class C { abstract accessor field!: T; }"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename,
+    "A definite assignment assertion '!' is not permitted in this context");
+  for (const declaration of ["class C { field! = 1; }", "class C { accessor field! = 1; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts",
+      "Declarations with initializers cannot also have definite assignment assertions");
+  }
+  checkAdmissionRefusal(`${member} class C { field!; }`, "ordinary.ts",
+    "Declarations with definite assignment assertions must also have type annotations");
+  for (const filename of ["ordinary.ts", ".d.ts"]) {
+    assert.equal(check(`${member} class C { field!: T; accessor x!: T; }`, filename).length, 1);
+  }
+});
+
+test("direct static prototype names refuse ordinary fields and methods", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["class C { static prototype: T; }", 'class C { static "prototype"() {} }',
+    "class C { static get prototype() { return 1; } }", "class C { static pr\\u006ftotype: T; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const [filename, declaration] of [
+    ["named.d.ts", "class C { static prototype: T; }"],
+    ["ordinary.ts", "declare class C { static prototype(): T; }"],
+    ["ordinary.ts", 'class C { static ["prototype"]: T; static accessor prototype: T; }'],
+    ["ordinary.ts", "class C { prototype: T; static #prototype: T; }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

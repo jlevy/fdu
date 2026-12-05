@@ -157,6 +157,39 @@ function typeScriptModuleStatements(ts, node, ambient) {
   return null;
 }
 
+function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
+  if (initializer) return "Declarations with initializers cannot also have definite assignment assertions";
+  if (!typeAnnotation) return "Declarations with definite assignment assertions must also have type annotations";
+  return forbidden ? "A definite assignment assertion '!' is not permitted in this context" : null;
+}
+
+function typeScriptClassMemberGrammar(ts, node, ambient) {
+  const field = ts.isPropertyDeclaration(node);
+  const method = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+  if (!field && !method && !ts.isConstructorDeclaration(node)) return null;
+  const flags = ts.getCombinedModifierFlags(node);
+  const staticMember = flags & ts.ModifierFlags.Static;
+  const abstract = flags & ts.ModifierFlags.Abstract;
+  const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
+  if (!ambient && staticMember && !autoAccessor && node.name &&
+    (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "prototype") {
+    return "Classes may not have a static property named 'prototype'";
+  }
+  if (field) {
+    if (!autoAccessor && node.initializer) {
+      if (abstract) return "An abstract property cannot have an initializer";
+      if (ambient && (!(flags & ts.ModifierFlags.Readonly) || node.type)) return ambientInitializerError;
+    }
+    if (node.exclamationToken && !(autoAccessor && (flags & ts.ModifierFlags.Ambient))) {
+      return definiteAssignmentGrammar(node.initializer, node.type, ambient || staticMember || abstract);
+    }
+  } else if (node.body) {
+    if (ambient) return ambientImplementationError;
+    if (method && abstract) return "An abstract method or accessor cannot have an implementation";
+  }
+  return null;
+}
+
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
 function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) {
@@ -168,19 +201,9 @@ function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, dec
     if (ambient) return ambientGeneratorError;
     if (!node.body) return generatorOverloadError;
   }
-  if (ambient) {
-    if (node.body && parent && ts.isClassLike(parent) &&
-      (ts.isConstructorDeclaration(node) || ts.isMethodDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node))) {
-      return ambientImplementationError;
-    }
-    if (ts.isPropertyDeclaration(node) && node.initializer) {
-      const modifiers = ts.getModifiers(node) ?? [];
-      // The compiler uses PropertyDeclaration for auto-accessors too.
-      const accessor = modifiers.some(({ kind }) => kind === ts.SyntaxKind.AccessorKeyword);
-      const readonly = modifiers.some(({ kind }) => kind === ts.SyntaxKind.ReadonlyKeyword);
-      if (!accessor && (!readonly || node.type)) return ambientInitializerError;
-    }
+  if (parent && ts.isClassLike(parent)) {
+    const error = typeScriptClassMemberGrammar(ts, node, ambient);
+    if (error) return error;
   }
   if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
       !ts.isExternalModuleReference(node.moduleReference)) return typeOnlyAliasError;
@@ -327,10 +350,14 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     if (ambient) return ambientGeneratorError;
     if (!functionNode.body) return generatorOverloadError;
   }
-  if (ambient) {
-    if (classMethod && node.value.body) return ambientImplementationError;
-    if ((node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition") &&
-      node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
+  if (ambient && classMethod && node.value.body) return ambientImplementationError;
+  const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
+  const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
+  if (field && ambient && node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
+  if ((field || autoAccessor) && node.definite && !(autoAccessor && node.declare)) {
+    const abstract = node.type === "TSAbstractPropertyDefinition" || node.type === "TSAbstractAccessorProperty";
+    const error = definiteAssignmentGrammar(node.value, node.typeAnnotation, ambient || node.static || abstract);
+    if (error) return error;
   }
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
     return "An await using declaration is not allowed in this parser context";

@@ -133,6 +133,23 @@ test("ambient class fields and generators refuse before publishing enum members"
   assert.equal(check("enum E { A } const f = function* () {};", ".d.ts").length, 1);
 });
 
+test("class member grammar refuses before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "abstract class C { abstract readonly x = q; }"],
+    ["ordinary.ts", "abstract class C { abstract *f() {} }"],
+    ["named.d.ts", "class C { field!: T; }"],
+    ["ordinary.ts", "class C { static prototype: T; }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } class C { field!: T; static ["prototype"]: T; }').length, 1);
+});
+
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],
