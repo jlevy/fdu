@@ -251,6 +251,21 @@ def native_syntax_records(source, filename, projection, *, compile_aliases=True)
     return records, None, len(records)
 
 
+def reference_projection(source, filename, projection, *, compiler_qa=False):
+    try:
+        if projection == "declarations":
+            return native(source, filename)
+        return native_syntax_records(source, filename, projection, compile_aliases=not compiler_qa)
+    except (RecursionError, MemoryError, ValueError, IndexError, KeyError, StopIteration) as error:
+        if not compiler_qa:
+            raise
+        return (
+            None,
+            {"stage": "reference_extraction", "kind": type(error).__name__, "message": str(error)},
+            None,
+        )
+
+
 def compare(binary, source, expected, error, projection, *, retain_records=False):
     mode = [] if projection == "declarations" else [f"--{projection}"]
     result = subprocess.run(
@@ -432,15 +447,9 @@ def main():
             if args.compiler_admission:
                 compiler = compiler_admission(source, record["path"])
                 encoding = projection_encoding(source)
-            if args.projection == "declarations":
-                expected, error, native_count = native(source, record["path"])
-            else:
-                expected, error, native_count = native_syntax_records(
-                    source,
-                    record["path"],
-                    args.projection,
-                    compile_aliases=not args.compiler_admission,
-                )
+            expected, error, native_count = reference_projection(
+                source, record["path"], args.projection, compiler_qa=args.compiler_admission
+            )
             try:
                 outcome = compare(
                     binary,
@@ -473,8 +482,15 @@ def main():
                 totals["owned_aliases"] += sum(row[2] is not None for row in expected)
             record.update(bytes=len(source), sha256=hashlib.sha256(source).hexdigest(), **outcome)
             if args.compiler_admission:
+                reference_failed = (
+                    error is not None and error.get("stage") == "reference_extraction"
+                )
+                if reference_failed:
+                    record["reference_failure"] = error
                 combined = combined_outcome(
-                    compiler["status"], encoding["status"], outcome["status"]
+                    compiler["status"],
+                    encoding["status"],
+                    "reference_failed" if reference_failed else outcome["status"],
                 )
                 record.update(
                     compiler_admission=compiler, projection_encoding=encoding, combined=combined

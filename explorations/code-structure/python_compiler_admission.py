@@ -48,7 +48,7 @@ def projection_encoding(source: bytes) -> dict:
 
 
 def combined_outcome(compiler: str, encoding: str, extraction: str) -> str:
-    if compiler == "unavailable" or extraction == "candidate_failed":
+    if compiler == "unavailable" or extraction in {"candidate_failed", "reference_failed"}:
         return "unavailable"
     if compiler == "refused":
         return "compiler_refused"

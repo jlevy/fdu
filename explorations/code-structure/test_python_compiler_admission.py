@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_python_native_candidate import compare, native_syntax_records
+from compare_python_native_candidate import compare, native_syntax_records, reference_projection
 from python_compiler_admission import combined_outcome, compiler_admission, projection_encoding
 
 
@@ -72,6 +72,23 @@ class CompilerAdmissionTest(unittest.TestCase):
         }
         for inputs, expected in rows.items():
             self.assertEqual(combined_outcome(*inputs), expected)
+
+    def test_reference_extractor_failure_preserves_the_compiler_decision(self):
+        source = b"type Alias=int\nx=" + b"+".join([b"1"] * 1000) + b"\n"
+        compiler = compiler_admission(source, "deep.py")
+        self.assertEqual(compiler["status"], "accepted")
+        rows, error, count = reference_projection(
+            source, "deep.py", "type-aliases", compiler_qa=True
+        )
+        self.assertIsNone(rows)
+        self.assertIsNone(count)
+        self.assertEqual(error["stage"], "reference_extraction")
+        self.assertEqual(error["kind"], "RecursionError")
+        self.assertEqual(
+            combined_outcome(compiler["status"], "eligible", "reference_failed"), "unavailable"
+        )
+        with self.assertRaises(RecursionError):
+            reference_projection(source, "deep.py", "type-aliases")
 
     def test_retains_zero_records_without_changing_legacy_receipts(self):
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps([]).encode(), stderr=b"")
