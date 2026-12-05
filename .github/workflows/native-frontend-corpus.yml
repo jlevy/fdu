@@ -41,6 +41,8 @@ on:
       - explorations/code-structure/compare_python*.py
       - explorations/code-structure/test_python_native_signatures.py
       - explorations/code-structure/test_python_native_type_parameters.py
+      - explorations/code-structure/test_python_written_type_aliases.py
+      - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
       - explorations/code-structure/test_python_binding_oracle.py
@@ -296,6 +298,35 @@ jobs:
             --output "$work/results/python-cpython-type-parameters.json"
           jq -e '.summary == {files: 5, exact_files: 5, native_records: 118, exact_records: 118}' \
             "$work/results/python-cpython-type-parameters.json"
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 2439d219a1874bc1e6b0b583063f11a0de329d53e4b45805bee4bed930165287 \
+            --output "$work/results/python-cpython-type-aliases.json" \
+            Lib/test/test_type_aliases.py Lib/test/test_type_params.py \
+            Lib/test/typinganndata/mod_generics_cache.py Lib/typing.py
+          jq -e '.summary == {files:4,exact_files:4,native_records:37,exact_records:37,
+            files_with_aliases:4,zero_alias_files:0,owned_aliases:27}' \
+            "$work/results/python-cpython-type-aliases.json"
+          # Keep the full population audit explicitly unqualified while its known
+          # compiler-admission gaps remain. Unexpected outcomes or paths fail.
+          alias_audit_status=0
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9 \
+            --output "$work/results/python-cpython-type-aliases-full-lib-audit.json" Lib \
+            || alias_audit_status=$?
+          test "$alias_audit_status" = 1
+          jq -e '.summary == {files:1807,exact_files:1787,native_records:37,exact_records:37,
+              files_with_aliases:4,zero_alias_files:1783,owned_aliases:27,
+              source_refused_files:12,oracle_unavailable_files:8}
+            and ([.files[] | select(.status == "oracle_unavailable") | .path] | sort) ==
+              (["10","3","4","5","6","7","8","9"] |
+                map("Lib/test/test_future_stmt/badsyntax_future" + . + ".py"))
+            and all(.files[] | select(.status == "oracle_unavailable");
+              .native_error.kind == "SyntaxError" and .extra == [])' \
+            "$work/results/python-cpython-type-aliases-full-lib-audit.json"
           git init --bare "$work/pydantic.git"
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
             https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690

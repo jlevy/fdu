@@ -222,17 +222,24 @@ prepare_python_capture() {
 compare_javascript javascript "$js_inventory" || status=$?
 compare_javascript typescript "$ts_inventory" || status=$?
 "$python312" -I -B "$scripts/test_python_native_signatures.py" "$binaries/python-probe" || status=$?
+"$python312" -I -B "$scripts/test_python_written_type_aliases.py" "$binaries/python-probe" || status=$?
 if [[ -n "$verified_test" ]]; then
     prepare_python_capture fdu "$fdu_repo" "$fdu_commit" \
         crates/fdu-py/python/fdu explorations tests scripts
     prepare_python_capture metabrowser "$metabrowser_repo" "$metabrowser_commit" src/metabrowser
 fi
-for projection in declarations imports attributes members signatures; do
+for projection in declarations imports attributes members signatures type-aliases; do
     compare_python "$projection" fdu "$fdu_repo" "$fdu_commit" "$fdu_python_inventory" \
         crates/fdu-py/python/fdu explorations tests scripts || status=$?
     compare_python "$projection" metabrowser "$metabrowser_repo" "$metabrowser_commit" \
         "$metabrowser_python_inventory" src/metabrowser || status=$?
 done
+jq -e '.summary == {files:181,exact_files:181,native_records:8,exact_records:8,
+    files_with_aliases:2,zero_alias_files:179,owned_aliases:0}' \
+    "$reports/python-fdu-type-aliases.json" || status=$?
+jq -e '.summary == {files:269,exact_files:269,native_records:182,exact_records:182,
+    files_with_aliases:71,zero_alias_files:198,owned_aliases:0}' \
+    "$reports/python-metabrowser-type-aliases.json" || status=$?
 
 if [[ -n "$benchmark_rounds" && "$status" == 0 && -z "$verified_test" ]]; then
     tools="$scripts/native-frontends"

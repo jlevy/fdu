@@ -23,6 +23,8 @@ use serde::Serialize;
 
 #[path = "python/class_base_scope.rs"]
 mod class_base_scope;
+#[path = "python/written_type_aliases.rs"]
+mod written_type_aliases;
 
 type Record<'source> = (&'static str, &'source str, Option<u32>, u32, u32, u32, u32, u32);
 
@@ -30,6 +32,8 @@ type ImportAlias = (String, Option<String>, u32, u32);
 type ImportRecord = (&'static str, Option<String>, u32, Option<u32>, u32, u32, Vec<ImportAlias>);
 
 type Span = (u32, u32);
+// kind, written name, lexical parent, statement, name, written RHS.
+type TypeAliasRecord<'source> = (&'static str, &'source str, Option<u32>, Span, Span, Span);
 type Docstring<'source> = (u32, u32, &'source str);
 type AttributeRecord<'source> =
     (&'static str, &'source str, u32, Option<Docstring<'source>>, Vec<Span>, Vec<Span>);
@@ -56,6 +60,7 @@ enum Projection {
     Members,
     Signatures,
     TypeParameters,
+    TypeAliases,
     BaseLookups,
     ModuleClassLinks,
     ImportedClassLinks,
@@ -70,6 +75,7 @@ enum Records<'source> {
     Members(Vec<MemberRecord<'source>>),
     Signatures(Vec<SignatureRecord<'source>>),
     TypeParameters(Vec<TypeParameterRecord<'source>>),
+    TypeAliases(Vec<TypeAliasRecord<'source>>),
     BaseLookups(Vec<class_base_scope::BaseLookup<'source>>),
     ModuleClassLinks(Vec<class_base_scope::ModuleBase>),
     ImportedClassLinks(class_base_scope::ImportedClassEvidence),
@@ -437,6 +443,13 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
         if self.error.is_some() {
             return;
         }
+        if let (Stmt::TypeAlias(alias), Records::TypeAliases(records)) = (stmt, &mut self.records) {
+            match written_type_aliases::record(self.source, alias, self.tokens, self.parent) {
+                Ok(record) => records.push(record),
+                Err(error) => self.error = Some(error),
+            }
+            return;
+        }
         if let (Stmt::TypeAlias(alias), Records::TypeParameters(records)) =
             (stmt, &mut self.records)
         {
@@ -597,6 +610,7 @@ fn project<'source>(
             Projection::Members => Records::Members(Vec::new()),
             Projection::Signatures => Records::Signatures(Vec::new()),
             Projection::TypeParameters => Records::TypeParameters(Vec::new()),
+            Projection::TypeAliases => Records::TypeAliases(Vec::new()),
             Projection::BaseLookups => {
                 return class_base_scope::collect(source, &module.body, parsed.tokens())
                     .map(Records::BaseLookups)
@@ -625,6 +639,7 @@ fn project<'source>(
     }
     match &mut collector.records {
         Records::Declarations(records) => records.sort_unstable_by_key(|record| record.3),
+        Records::TypeAliases(records) => records.sort_unstable_by_key(|record| record.3.0),
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
@@ -898,6 +913,9 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
         (Some(flag), Some(path), None) if flag == "--members" => (Projection::Members, path),
         (Some(flag), Some(path), None) if flag == "--signatures" => (Projection::Signatures, path),
+        (Some(flag), Some(path), None) if flag == "--type-aliases" => {
+            (Projection::TypeAliases, path)
+        }
         (Some(flag), Some(path), None) if flag == "--type-parameters" => {
             (Projection::TypeParameters, path)
         }
@@ -916,6 +934,7 @@ fn main() -> ExitCode {
                 && path != "--members"
                 && path != "--signatures"
                 && path != "--type-parameters"
+                && path != "--type-aliases"
                 && path != "--base-lookups"
                 && path != "--module-class-links"
                 && path != "--imported-class-links" =>
@@ -924,7 +943,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --type-aliases | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!(
