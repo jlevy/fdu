@@ -338,5 +338,4 @@ fn emit_strings(sink: &mut impl Sink, values: &[&str]) {
 }
 
 #[cfg(test)]
-#[path = "graph_python_export_tests.rs"]
-mod tests;
+mod graph_python_export_tests;
