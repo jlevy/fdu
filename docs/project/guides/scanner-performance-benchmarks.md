@@ -163,21 +163,30 @@ and serialization.
 On a controlled Darwin or Linux host, collect alternating pairs on one qualified
 JavaScript or TypeScript cell at a time.
 Keep the quiet host and the approved scratch configuration in place throughout the run.
+Use the build receipt for this executable and the SHA-256 recorded when it was built.
+The native build helper prints that digest.
+The hosted benchmark manifest stores it in `native_javascript_build_receipt_sha256`.
 
 ```shell
 PYTHONPATH=explorations python3.12 -B -m benchmarks.realtree.native_frontends \
   --probe "$JAVASCRIPT_PROBE" --source "$corpus" \
   --qualification "$original_qualification" \
   --entity-qualification "$evidence/swc-entity-parity.json" \
+  --build-receipt "$evidence/native-javascript-build.json" \
+  --build-receipt-sha256 "$native_build_receipt_sha256" \
   --host-regime quiet --inner-rounds "$rounds" \
   > "$evidence/native-process-comparison.json"
 ```
 
 The collector binds the probe executable, both independent qualification receipts, the
 original file inventory and each file’s ordered record checksum.
-It records the raw observations, the child resources and the native wall stages.
+It verifies the build receipt and executable before sampling and rechecks their bytes at
+each identity boundary.
+Supply both build flags together.
+A diagnostic run that omits both flags records the missing build binding.
+The output retains raw observations, child resources and the native wall stages.
 A pressure violation or child failure excludes its entire pair.
-A source or executable identity change invalidates the cell.
+A source, executable or qualification change invalidates the cell.
 Exit 3 reports an inconclusive cell and preserves the observations for diagnosis.
 A complete cell is controlled exploratory evidence.
 The component run uses its own source-manifest digest, and still needs the ledger’s

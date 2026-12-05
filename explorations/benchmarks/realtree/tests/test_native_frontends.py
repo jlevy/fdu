@@ -60,6 +60,42 @@ def workload():
     return native.bind_qualifications(*receipts(), native._sha256(PROBE_BYTES), SOURCES.__getitem__)
 
 
+def build_receipt():
+    target = "aarch64-apple-darwin"
+    root, directory = Path("/fixture-build-source"), Path("/fixture-build-target")
+    state = {
+        "source": {
+            "revision": "a" * 40, "tree": "b" * 40, "native_tree": "c" * 40,
+            "clean": True, "url": "https://github.com/jlevy/fdu",
+        },
+        "native": {
+            "manifest_sha256": "d" * 64, "lock_sha256": "e" * 64,
+            "package": "fdu-native-frontend-probes", "version": "0.1.0",
+            "declared_features": ["javascript", "python", "rust", "swc-next-benchmark"],
+        },
+        "toolchain": {"rustc": f"rustc 1.100.0\nhost: {target}",
+            "cargo": "cargo 1.100.0", "host": target},
+    }
+    artifact = {
+        "reason": "compiler-artifact",
+        "target": {"name": "javascript-probe", "kind": ["bin"],
+            "src_path": str(root / native.native_build.NATIVE / "src/bin/javascript.rs")},
+        "executable": str(directory / target / "release/javascript-probe"),
+        "features": state["native"]["declared_features"], "fresh": False,
+        "profile": {"opt_level": "3", "debuginfo": 0, "debug_assertions": False,
+            "overflow_checks": False, "test": False},
+    }
+    document = native.native_build.build(root, directory, target=target,
+        observers=native.native_build.Observers(
+            lambda root: state,
+            lambda argv, root: '\n'.join(json.dumps(row) for row in (
+                artifact, {"reason": "build-finished", "success": True},
+            )),
+            lambda path: {"sha256": native._sha256(PROBE_BYTES), "size_bytes": len(PROBE_BYTES)},
+        ))
+    return json.dumps(document).encode()
+
+
 def pressure():
     return {"system": "Darwin", "cpu_busy_pct": 1.0, "power_source": "AC", "thermal_pressure": "normal"}
 
@@ -163,6 +199,8 @@ class NativeFrontendTests(unittest.TestCase):
         ])
         self.assertEqual(document["cell_status"], "complete")
         self.assertFalse(document["claim_grade"])
+        self.assertEqual(document["provenance"]["native_build"]["status"], "absent")
+        self.assertIsNone(document["provenance"]["native_build"]["receipt"])
         self.assertEqual(document["invalid_samples"], 0)
         self.assertEqual(len(document["samples"]), 8)
         self.assertEqual(document["conditions"]["native_passes_per_child"], 4)
@@ -171,6 +209,125 @@ class NativeFrontendTests(unittest.TestCase):
         comparison = document["statistics"][native.JOB]["comparisons"]["swcNext_vs_oxc"]
         self.assertEqual(comparison["metrics"]["wall_ns"]["pairs"], 3)
         self.assertFalse(comparison["qualification"]["confirmable"])
+
+    def test_pinned_build_receipt_is_retained_without_promoting_the_run(self):
+        fixture = Fixtures()
+        raw = build_receipt()
+        document = fixture.run(
+            build_receipt_raw=raw, build_receipt_sha256=native._sha256(raw),
+            executable_size_bytes=len(PROBE_BYTES),
+        )
+        binding = document["provenance"]["native_build"]
+        self.assertEqual(binding["status"], "externally-pinned-at-start")
+        self.assertEqual(binding["receipt_sha256"], native._sha256(raw))
+        self.assertEqual(binding["receipt"], json.loads(raw))
+        self.assertFalse(document["claim_grade"])
+        self.assertFalse(binding["receipt"]["claim_grade"])
+        self.assertEqual(document["evidence_class"], "controlled-exploratory")
+        self.assertEqual(document["cell_status"], "complete")
+        self.assertEqual(document["observations"][0]["raw_metrics"]["cpu_ns"], 120)
+        self.assertNotIn("/fixture-build-source", json.dumps(document))
+        self.assertNotIn("/fixture-build-target", json.dumps(document))
+
+    def test_bad_or_half_build_binding_refuses_before_any_observation(self):
+        raw = build_receipt()
+        for settings in (
+            {"build_receipt_raw": raw},
+            {"build_receipt_sha256": native._sha256(raw)},
+            {"build_receipt_raw": raw, "build_receipt_sha256": "f" * 64,
+                "executable_size_bytes": len(PROBE_BYTES)},
+            {"build_receipt_raw": raw, "build_receipt_sha256": native._sha256(raw)},
+            {"build_receipt_raw": raw, "build_receipt_sha256": native._sha256(raw),
+                "executable_size_bytes": len(PROBE_BYTES) + 1},
+        ):
+            with self.subTest(settings=settings.keys()):
+                fixture = Fixtures()
+                observed = mock.Mock(side_effect=AssertionError("observation started"))
+                with self.assertRaises(native.CollectionError):
+                    fixture.run(host=observed, verify=observed, **settings)
+                observed.assert_not_called()
+                self.assertEqual(fixture.calls, [])
+                self.assertEqual(fixture.pressure_calls, 0)
+        fixture = Fixtures()
+        altered = json.loads(raw)
+        altered["executable"]["sha256"] = "f" * 64
+        altered["manifest_id"] = native.provenance._manifest_id(altered)
+        altered_raw = json.dumps(altered).encode()
+        with self.assertRaises(native.CollectionError):
+            fixture.run(build_receipt_raw=altered_raw,
+                build_receipt_sha256=native._sha256(altered_raw),
+                executable_size_bytes=len(PROBE_BYTES))
+        self.assertEqual(fixture.calls, [])
+
+    def test_build_receipt_mutation_stops_collection_and_quarantines_the_cell(self):
+        original_raw, entity_raw = receipts()
+        raw = build_receipt()
+        build_path = Path("/fixture-build-receipt.json")
+        contents = {
+            str(PROBE): PROBE_BYTES, "/original.json": original_raw, "/entities.json": entity_raw,
+            str(build_path): raw, **{str(ROOT / name): value for name, value in SOURCES.items()},
+        }
+        fixture = Fixtures()
+        real_run = native.run_collector
+
+        def spawn(argv, **kwargs):
+            outcome = fixture.spawn(argv, **kwargs)
+            if len(fixture.calls) == 3:
+                contents[str(build_path)] = raw + b" "
+            return outcome
+
+        def run(corpus, **kwargs):
+            return real_run(corpus, **kwargs, observers=native.Observers(
+                spawn, fixture.snapshot, fixture.regime, lambda root: provenance(),
+            ))
+
+        with (
+            mock.patch.object(Path, "resolve", lambda path, **kwargs: path),
+            mock.patch.object(Path, "read_bytes", lambda path: contents[str(path)]),
+            mock.patch.object(Path, "is_file", lambda path: True),
+            mock.patch.object(native.os, "walk", return_value=[(str(ROOT), [], list(SOURCES))]),
+            mock.patch.object(native, "run_collector", side_effect=run),
+        ):
+            document = native.collect(
+                probe=PROBE, source=ROOT, qualification=Path("/original.json"),
+                entity_qualification=Path("/entities.json"), build_receipt=build_path,
+                build_receipt_sha256=native._sha256(raw), host_regime="quiet", inner_rounds=2,
+                warmups=1, trials=3,
+            )
+        self.assertEqual(len(fixture.calls), 3)
+        self.assertEqual(document["cell_status"], "inconclusive")
+        self.assertTrue(all(not row["valid"] for row in document["samples"]))
+        self.assertTrue(all(row["metrics"]["wall_ns"] is None for row in document["samples"]))
+        self.assertEqual(document["observations"][2]["raw_metrics"]["cpu_ns"], 120)
+        self.assertTrue(any("build receipt identity changed" in value
+            for value in document["invalidation_reasons"]))
+        self.assertEqual(document["provenance"]["native_build"]["receipt"], json.loads(raw))
+        self.assertNotIn(str(build_path), json.dumps(document))
+
+    def test_build_receipt_cli_pair_and_api_pair_are_explicit(self):
+        base = {
+            "probe": PROBE, "source": ROOT, "qualification": Path("/original.json"),
+            "entity_qualification": Path("/entities.json"), "host_regime": "quiet",
+            "inner_rounds": 2,
+        }
+        for settings in ({"build_receipt": Path("/build.json")},
+            {"build_receipt_sha256": "f" * 64}):
+            with mock.patch.object(Path, "resolve", side_effect=AssertionError("file observed")):
+                with self.assertRaises(native.CollectionError):
+                    native.collect(**base, **settings)
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(native, "collect", return_value={"cell_status": "complete"}) as collect,
+            mock.patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(native.main([
+                "--probe", str(PROBE), "--source", str(ROOT),
+                "--qualification", "/original.json", "--entity-qualification", "/entities.json",
+                "--host-regime", "quiet", "--inner-rounds", "2",
+                "--build-receipt", "/build.json", "--build-receipt-sha256", "f" * 64,
+            ]), 0)
+        self.assertEqual(collect.call_args.kwargs["build_receipt"], Path("/build.json"))
+        self.assertEqual(collect.call_args.kwargs["build_receipt_sha256"], "f" * 64)
 
     def test_unvalidated_native_extras_are_not_retained_or_serialized(self):
         fixture = Fixtures()

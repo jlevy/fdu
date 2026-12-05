@@ -22,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypedDict
 
-from benchmarks.realtree import measure, provenance
+from benchmarks.realtree import measure, native_build, provenance
 
 SCHEMA: Literal["fdu-native-frontend-process-run-v1"] = "fdu-native-frontend-process-run-v1"
 JOB = "native-authored-entity-process"
@@ -117,6 +117,39 @@ class Observers:
 
 def _sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
+
+
+def _build_provenance(
+    raw: bytes | None,
+    pinned_sha256: str | None,
+    *,
+    executable_sha256: str,
+    executable_size_bytes: int | None,
+) -> dict[str, Any]:
+    if raw is None and pinned_sha256 is None:
+        return {
+            "status": "absent",
+            "reason": "no externally pinned native build receipt was supplied",
+            "receipt_sha256": None,
+            "receipt": None,
+        }
+    if raw is None or pinned_sha256 is None:
+        raise CollectionError("build receipt and its externally pinned SHA-256 are required together")
+    if type(executable_size_bytes) is not int or executable_size_bytes < 1:
+        raise CollectionError("build receipt binding requires the observed executable size")
+    try:
+        document = native_build.verify(
+            raw,
+            receipt_sha256=pinned_sha256,
+            executable={"sha256": executable_sha256, "size_bytes": executable_size_bytes},
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        raise CollectionError(f"native build receipt did not verify: {error}") from error
+    return {
+        "status": "externally-pinned-at-start",
+        "receipt_sha256": pinned_sha256,
+        "receipt": document,
+    }
 
 
 @lru_cache(maxsize=1)
@@ -248,7 +281,8 @@ def _capture_provenance(root: Path) -> dict[str, Any]:
         "collector_sources": {
             path.name: _sha256(path.read_bytes())
             for path in (
-                Path(__file__), Path(measure.__file__), Path(provenance.__file__), RECEIPT_PATH
+                Path(__file__), Path(measure.__file__), Path(native_build.__file__),
+                Path(provenance.__file__), RECEIPT_PATH
             )
         },
     }
@@ -385,14 +419,22 @@ def run_collector(
     inner_rounds: int,
     timeout_seconds: float = measure.DEFAULT_TIMEOUT_SECONDS,
     observers: Observers | None = None,
+    build_receipt_raw: bytes | None = None,
+    build_receipt_sha256: str | None = None,
+    executable_size_bytes: int | None = None,
 ) -> NativeProcessRun:
-    """Retain every fixed-N observation; invalid ordinals never enter paired statistics."""
+    """Retain every observation; verify_state also checks any supplied receipt bytes."""
     if host_regime != "quiet":
         raise CollectionError("this collector supports only the quiet, warm-steady regime")
     if any(type(value) is not int or value < 1 for value in (trials, warmups, inner_rounds)):
         raise CollectionError("trials, warmups and inner rounds must be positive integers")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise CollectionError("timeout must be finite and positive")
+    build_provenance = _build_provenance(
+        build_receipt_raw, build_receipt_sha256,
+        executable_sha256=corpus.executable_sha256,
+        executable_size_bytes=executable_size_bytes,
+    )
     observers = observers or Observers(
         measure._spawn,
         measure._host_pressure_snapshot,
@@ -421,7 +463,9 @@ def run_collector(
             try:
                 verify_state()
             except (CollectionError, OSError, ValueError):
-                global_reasons.append("workload, executable or qualification identity changed")
+                global_reasons.append(
+                    "workload, executable, qualification or build receipt identity changed"
+                )
                 break
             pressure_before = observers.pressure(regime)
             selector = "oxc" if variant.name == "oxc" else "swc-next"
@@ -514,7 +558,9 @@ def run_collector(
             try:
                 verify_state()
             except (CollectionError, OSError, ValueError):
-                global_reasons.append("workload, executable or qualification identity changed")
+                global_reasons.append(
+                    "workload, executable, qualification or build receipt identity changed"
+                )
                 break
         final_pressure = observers.pressure(regime)
     try:
@@ -526,7 +572,9 @@ def run_collector(
     try:
         verify_state()
     except (CollectionError, OSError, ValueError):
-        global_reasons.append("final workload, executable or qualification identity changed")
+        global_reasons.append(
+            "final workload, executable, qualification or build receipt identity changed"
+        )
     bad_ordinals = {sample.ordinal for sample in samples if not sample.valid}
     for sample in samples:
         if global_reasons or sample.ordinal in bad_ordinals:
@@ -580,7 +628,7 @@ def run_collector(
         "duration_seconds": round(time.perf_counter() - clock, 3),
         "workload": asdict(corpus),
         "conditions": conditions,
-        "provenance": {"before": before, "after": after},
+        "provenance": {"before": before, "after": after, "native_build": build_provenance},
         "samples": serialized,
         "observations": observations,
         "statistics": statistics,
@@ -601,12 +649,21 @@ def collect(
     trials: int = measure.DEFAULT_TRIALS,
     warmups: int = measure.DEFAULT_WARMUPS,
     timeout_seconds: float = measure.DEFAULT_TIMEOUT_SECONDS,
+    build_receipt: Path | None = None,
+    build_receipt_sha256: str | None = None,
 ) -> NativeProcessRun:
     """Verify all on-disk identities before and after each measured child."""
+    if (build_receipt is None) != (build_receipt_sha256 is None):
+        raise CollectionError("build receipt and its externally pinned SHA-256 are required together")
     if sys.platform != "darwin" and not sys.platform.startswith("linux"):
         raise CollectionError("single-frontend process collection supports Darwin and Linux only")
     root, probe = source.resolve(strict=True), probe.resolve(strict=True)
     original_raw, entity_raw = qualification.read_bytes(), entity_qualification.read_bytes()
+    probe_raw = probe.read_bytes()
+    probe_sha256, probe_size = _sha256(probe_raw), len(probe_raw)
+    # Keep the executable's identity, not a second live payload during later rechecks.
+    del probe_raw
+    build_raw = None if build_receipt is None else build_receipt.read_bytes()
 
     def read_source(name: str) -> bytes:
         path = root / name
@@ -614,15 +671,16 @@ def collect(
             raise CollectionError(f"source is not an original regular file: {name}")
         return path.read_bytes()
 
-    corpus = bind_qualifications(original_raw, entity_raw, _sha256(probe.read_bytes()), read_source)
+    corpus = bind_qualifications(original_raw, entity_raw, probe_sha256, read_source)
 
     def verify_state() -> None:
         if (
             _sha256(probe.read_bytes()) != corpus.executable_sha256
             or qualification.read_bytes() != original_raw
             or entity_qualification.read_bytes() != entity_raw
+            or (build_receipt is not None and build_receipt.read_bytes() != build_raw)
         ):
-            raise CollectionError("executable or qualification changed")
+            raise CollectionError("executable, qualification or build receipt changed")
         actual = set()
 
         def unreadable(error: OSError) -> None:
@@ -650,6 +708,9 @@ def collect(
         warmups=warmups,
         inner_rounds=inner_rounds,
         timeout_seconds=timeout_seconds,
+        build_receipt_raw=build_raw,
+        build_receipt_sha256=build_receipt_sha256,
+        executable_size_bytes=probe_size,
     )
 
 
@@ -657,6 +718,14 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("probe", "source", "qualification", "entity-qualification"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument(
+        "--build-receipt", type=Path,
+        help="optional unsigned native build receipt; requires --build-receipt-sha256",
+    )
+    parser.add_argument(
+        "--build-receipt-sha256",
+        help="externally pinned SHA-256 of the exact receipt bytes; requires --build-receipt",
+    )
     parser.add_argument("--host-regime", choices=("quiet",), required=True)
     parser.add_argument("--inner-rounds", type=int, required=True)
     parser.add_argument("--trials", type=int, default=measure.DEFAULT_TRIALS)
