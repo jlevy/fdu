@@ -1,0 +1,16 @@
+---
+type: is
+id: is-01m93nj81p8grxckhpwe8cw04d
+title: "Publish independent review for graph encoding qualification PR #420"
+kind: task
+status: open
+priority: 2
+version: 1
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+labels: []
+dependencies: []
+parent_id: is-01m9040fcwfyqxw307b68kye3y
+created_at: 2026-12-05T17:55:53.011Z
+updated_at: 2026-12-05T17:55:53.011Z
+---
+PR #420 is formally stacked and CI passed, but current GitHub has no review or review comment. Perform pinned independent senior and any required dedicated tbd passes and track findings.
