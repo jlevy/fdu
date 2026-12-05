@@ -266,7 +266,10 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                 // The retained empty instantiation anchors its first closing byte.
                 let closing = span.end - 1;
                 for width in 1..=4 {
-                    let diagnostic = Span::new(closing, closing + width);
+                    let Some(end) = closing.checked_add(width) else {
+                        break;
+                    };
+                    let diagnostic = Span::new(closing, end);
                     if matches!(
                         self.spelling(diagnostic),
                         Some(">" | ">>" | ">>>" | ">=" | ">>=" | ">>>=")
