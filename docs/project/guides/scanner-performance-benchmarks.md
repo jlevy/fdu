@@ -104,9 +104,18 @@ node "$tools/entity-pair.mjs" "$TYPESCRIPT_PACKAGE_DIR" \
 ```
 
 Build that probe with the `swc-next-benchmark` build feature.
-Hosted qualification runs the held-out syntax and projection cases.
-Exact replay of the pinned original populations precedes any claim about comparative
-declaration extraction performance.
+For the original JavaScript and TypeScript populations, bind the comparison to the
+digest and complete file inventory from the existing native qualification.
+
+```shell
+node "$tools/entity-corpus.mjs" "$TYPESCRIPT_PACKAGE_DIR" \
+  "$binaries/javascript-probe" "$corpus" "$original_qualification" \
+  "$source_manifest_sha256" "$evidence/swc-entity-parity.json"
+```
+
+The report retains every original, including files with no entities.
+A disagreement retains the evidence and fails qualification.
+Comparative declaration timing requires complete equality first.
 
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
