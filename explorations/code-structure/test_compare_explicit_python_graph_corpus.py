@@ -184,6 +184,8 @@ class ExplicitCorpusTest(unittest.TestCase):
             lambda rows: rows[0]["declarations"].append(["malformed"]),
             lambda rows: rows[0].update(source_matches_original=False, source_sha256=None),
             lambda rows: rows[0].update(snapshot="another capture"),
+            lambda rows: rows[0].update(file=[]),
+            lambda rows: rows[0].update(fingerprint=[]),
             lambda rows: rows[0].update(
                 status="refused", refusal={"category": "provider", "reason": "Failed"}
             ),
@@ -254,17 +256,28 @@ class ExplicitCorpusTest(unittest.TestCase):
     def control_rows(self):
         rows = [{"record": "header", "schema": "fdu.explicit-python-preparation-controls/1"}]
         for case, (status, refusal) in CONTROL_STATUS.items():
+            name = "notes.txt" if case == "non-python" else "source.py"
+            source = CONTROL_SOURCES[case]
             value = {
                 "record": "file",
                 "case": case,
-                "file": "notes.txt" if case == "non-python" else "source.py",
+                "file": name,
+                "file_key": "f:r0:u:" + os.fsencode(name).hex(),
+                "root": "r0",
+                "report_position": 0,
                 "status": status,
-                "snapshot": case,
+                "snapshot": "fdu-capture-" + case,
+                "entry": "opaque fixture entry",
                 "producer": PRODUCER,
                 "version": 1,
                 "options": 0,
                 "revision": 0,
-                "expected_source_sha256": hashlib.sha256(CONTROL_SOURCES[case]).hexdigest(),
+                "bytes": len(source),
+                "fingerprint": {"size": len(source)},
+                "expected_source_sha256": hashlib.sha256(source).hexdigest(),
+                "declarations": [],
+                "source_matches_original": False,
+                "source_sha256": None,
             }
             if refusal is not None:
                 value["refusal"] = refusal
@@ -274,7 +287,6 @@ class ExplicitCorpusTest(unittest.TestCase):
                     source_matches_original=True,
                     source_sha256=hashlib.sha256(b"").hexdigest(),
                 )
-            rows.append(value)
             expected = (
                 (1, 0, 0)
                 if status == "prepared"
@@ -289,20 +301,56 @@ class ExplicitCorpusTest(unittest.TestCase):
                         "record": "file",
                         "case": case,
                         "file": ".gitignore",
+                        "file_key": "f:r0:u:" + b".gitignore".hex(),
                         "status": "inapplicable",
+                        **{
+                            key: value[key]
+                            for key in (
+                                "root",
+                                "report_position",
+                                "snapshot",
+                                "entry",
+                                "producer",
+                                "version",
+                                "options",
+                                "revision",
+                            )
+                        },
+                        "bytes": 5,
+                        "fingerprint": {"size": 5},
+                        "expected_source_sha256": None,
+                        "declarations": [],
+                        "source_matches_original": False,
+                        "source_sha256": None,
                     }
                 )
+            rows.append(value)
+            parser_required = case in {"empty", "syntax-refused", "retained-byte-limit"}
             rows.append(
                 {
                     "record": "case-summary",
                     "case": case,
-                    "snapshot": case,
+                    "snapshot": value["snapshot"],
                     "files": sum(expected),
                     "prepared": expected[0],
                     "refused": expected[1],
                     "inapplicable": expected[2],
-                    "bytes_read": 0,
-                    "worker_starts": 0,
+                    "bytes_read": len(source) if parser_required else 0,
+                    "worker_starts": int(parser_required),
+                    "declarations": 0,
+                    "retained_bytes": 18 if case == "empty" else 0,
+                    "producer": PRODUCER,
+                    "version": 1,
+                    "options": 0,
+                    "limits": {
+                        "source_bytes": len(source) - 1
+                        if case == "source-byte-limit"
+                        else 2 * 1024 * 1024,
+                        "declarations": 32768,
+                        "retained_bytes": 1 if case == "retained-byte-limit" else 8 * 1024 * 1024,
+                        "retained_files": 8,
+                        "retained_declarations": 32768,
+                    },
                 }
             )
         rows.append({"record": "summary", "cases": len(CONTROL_STATUS)})
@@ -320,6 +368,120 @@ class ExplicitCorpusTest(unittest.TestCase):
         self.assertFalse(result["exact"])
         self.assertGreaterEqual(len(result["errors"]), 2)
         self.assertFalse(validate_controls(stream([*rows[:-2], rows[-1]]))["exact"])
+
+    def test_prepared_rows_cannot_also_carry_a_refusal_or_source_text(self):
+        for payload in (
+            {"refusal": {"category": "provider", "reason": "Failed"}},
+            {"refusal": None},
+            {"source": "fabricated source text"},
+        ):
+            with self.subTest(payload=payload):
+                rows = copy.deepcopy(self.records)
+                rows[0].update(payload)
+                self.assertFalse(self.validate(rows)["exact"])
+
+    def test_each_unprepared_control_rejects_each_admitted_payload_field(self):
+        for case in CONTROL_STATUS:
+            for payload in (
+                {"declarations": [["function", "f", None, 0, 13, 4, 5, 8]]},
+                {"source_matches_original": True},
+                {"source_sha256": "f" * 64},
+                {"source": "def f(): pass\n"},
+            ):
+                rows = self.control_rows()
+                for row in rows:
+                    if row.get("record") != "file" or row.get("case") != case:
+                        continue
+                    if row["status"] == "prepared":
+                        continue
+                    with self.subTest(case=case, file=row["file"], payload=payload):
+                        changed = copy.deepcopy(rows)
+                        changed[rows.index(row)].update(payload)
+                        self.assertFalse(validate_controls(stream(changed))["exact"])
+
+    def test_control_summaries_cannot_admit_refused_facts_or_wrong_retained_bytes(self):
+        for case in CONTROL_STATUS:
+            for field in ("declarations", "retained_bytes"):
+                rows = self.control_rows()
+                summary = next(
+                    row
+                    for row in rows
+                    if row.get("case") == case and row.get("record") == "case-summary"
+                )
+                summary[field] += 1
+                with self.subTest(case=case, field=field):
+                    self.assertFalse(validate_controls(stream(rows))["exact"])
+
+    def test_prepared_and_inapplicable_controls_cannot_carry_a_refusal(self):
+        for case, name in (
+            ("empty", "source.py"),
+            ("non-python", "notes.txt"),
+            ("unknown-population", ".gitignore"),
+        ):
+            for refusal in (None, {"category": "provider", "reason": "Failed"}):
+                rows = self.control_rows()
+                row = next(
+                    row for row in rows if row.get("case") == case and row.get("file") == name
+                )
+                row["refusal"] = refusal
+                with self.subTest(case=case, file=name, refusal=refusal):
+                    self.assertFalse(validate_controls(stream(rows))["exact"])
+
+    def test_control_file_population_requires_the_observed_ignore_control(self):
+        rows = self.control_rows()
+        for name in ("source.py", ".gitignore"):
+            changed = [
+                row
+                for row in rows
+                if not (row.get("case") == "unknown-population" and row.get("file") == name)
+            ]
+            with self.subTest(missing=name):
+                self.assertFalse(validate_controls(stream(changed))["exact"])
+        for name in ("extra.py", [], None):
+            changed = copy.deepcopy(rows)
+            extra = next(row for row in changed if row.get("file") == ".gitignore")
+            extra["file"] = name
+            with self.subTest(unexpected=name):
+                self.assertFalse(validate_controls(stream(changed))["exact"])
+
+    def test_parser_required_controls_prove_exact_worker_and_read_activity(self):
+        for case in ("empty", "syntax-refused", "retained-byte-limit"):
+            for payload in (
+                {"worker_starts": 0, "bytes_read": 0},
+                {"worker_starts": 2},
+                {"bytes_read": len(CONTROL_SOURCES[case]) + 1},
+            ):
+                rows = self.control_rows()
+                summary = next(
+                    row
+                    for row in rows
+                    if row.get("case") == case and row.get("record") == "case-summary"
+                )
+                summary.update(payload)
+                with self.subTest(case=case, payload=payload):
+                    self.assertFalse(validate_controls(stream(rows))["exact"])
+
+    def test_control_proof_requires_exact_typed_admission_limits(self):
+        for case, field, replacement in (
+            ("source-byte-limit", "source_bytes", 2 * 1024 * 1024),
+            ("retained-byte-limit", "retained_bytes", 8 * 1024 * 1024),
+            ("retained-byte-limit", "retained_bytes", True),
+            ("empty", None, None),
+        ):
+            rows = self.control_rows()
+            summary = next(
+                row
+                for row in rows
+                if row.get("case") == case and row.get("record") == "case-summary"
+            )
+            if field is None:
+                del summary["limits"]
+            else:
+                summary["limits"][field] = replacement
+            with self.subTest(case=case, field=field):
+                result = validate_controls(stream(rows))
+                self.assertFalse(result["exact"])
+                self.assertIn({"case": case, "error": "admission limits"}, result["errors"])
 
     def test_build_messages_must_bind_exact_binary_manifest_and_target(self):
         row = {
