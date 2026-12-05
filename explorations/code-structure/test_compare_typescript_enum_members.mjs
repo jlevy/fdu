@@ -164,6 +164,41 @@ test("incompatible class modifiers refuse before publishing enum members", () =>
   assert.equal(check("enum E { A } abstract class C { protected abstract f(): T; abstract accessor #x: T; }").length, 1);
 });
 
+test("invalid variable definite assignments refuse before publishing enum members", () => {
+  for (const declaration of ["declare let value!: T;", "let value! = q;", "let value!;"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } let value!: T;").length, 1);
+});
+
+test("invalid abstract-field and private-name modifiers refuse before publishing enum members", () => {
+  for (const declaration of ["abstract class C { abstract async x: T; }",
+    "abstract class C { public abstract accessor #x: T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } abstract class C { abstract async: T; abstract accessor #x: T; }").length, 1);
+});
+
+test("invalid order and readonly method modifiers refuse before publishing enum members", () => {
+  for (const declaration of ["abstract class C { override abstract f(): T; }", "abstract class C { accessor abstract x: T; }",
+    "class C { readonly f(): T; }", "class C { readonly constructor(); }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } abstract class C { abstract override f(): T; }").length, 1);
+});
+
 test("formal rest commas refuse ordinary files before publishing enum members", () => {
   const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
   for (const filename of ["ordinary.ts", ".d.ts"]) {
@@ -177,6 +212,18 @@ test("formal rest commas refuse ordinary files before publishing enum members", 
   assert.equal(check(source, "named.d.ts").length, 1);
 });
 
+test("invalid native constructor declarations refuse before publishing enum members", () => {
+  for (const declaration of ["class C { declare constructor(); }", "abstract class C { abstract constructor(); }",
+    "class C { constructor(): T {} }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } declare class C { constructor(); }").length, 1);
+});
+
 test("rest parameter properties refuse before publishing enum members", () => {
   for (const project of projectors) {
     const result = project("ordinary.ts", Buffer.from("enum E { A } class C { constructor(public ...x: T[]) {} }"));
@@ -185,6 +232,29 @@ test("rest parameter properties refuse before publishing enum members", () => {
     assert.ok(result.diagnostics.length);
   }
   assert.equal(check("enum E { A } class C { constructor(public x: T, ...args: T[]) {} }").length, 1);
+});
+
+test("optional and initialized rest parameters refuse before publishing enum members", () => {
+  for (const params of ["...x?: T[]", "...x = []"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } function f(${params}) {}`));
+      assert.equal(result.status, "native_rejected", params);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } function f(...x: [value?: T]) {}").length, 1);
+});
+
+test("invalid class and object accessors refuse before publishing enum members", () => {
+  for (const declaration of ["class C { get x(v: T) {} }", "class C { set x(v: T): void {} }",
+    "const o = { set x(v?: T) {} };", "class C { accessor x?: T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } class C { get x(this: C) { return 1; } set x(this: C, v: T) {} }").length, 1);
 });
 
 test("inherited native declaration grammar refuses before publishing enum members", () => {
