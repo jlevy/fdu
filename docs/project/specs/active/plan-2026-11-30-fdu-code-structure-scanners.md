@@ -2001,8 +2001,12 @@ counters outside the measured tree.
 Bind the private observations to the comparison and its setup, warmup and timed schedule
 so a later replay can verify output identity and derived statistics.
 [The benchmark guide](../../guides/scanner-performance-benchmarks.md#preserve-original-tool-output-for-replay)
-describes capture. Independent workload validation and host qualification decide whether
-the replay supports a performance claim.
+describes capture. The
+[offline replay](../../guides/scanner-performance-benchmarks.md#replay-a-sealed-comparison-offline)
+checks hashes, sample order, resource conversion and reported statistics without running
+the recorded commands (`fdu-0aqo`). A performance claim also requires independent
+workload validation, host qualification and a registered comparison budget (`fdu-oup4`,
+`fdu-rf5d`, `fdu-fsan`).
 
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
@@ -2049,7 +2053,14 @@ The opt-in written alias projection checks both extraction and source admission.
 Use the complete pinned CPython Lib inventory, including the files the compiler refuses,
 and compare the ordered written records on admitted files.
 Future directives and alias-expression scopes have independent compiler controls.
-General compilation checks outside those scopes still need their own evidence.
+The tentative whole-file admission backend is an explicit persistent CPython 3.12.13
+worker that compiles the same bytes supplied to the native projection.
+The targeted controls show that AST parsing and symbol-table construction alone miss
+compiler refusals. Admission must finish before any projected records are published.
+Qualify trusted runtime selection, versioned request identity, source encoding, process
+bounds and installed throughput before deciding on production use (`fdu-a3b3`,
+`fdu-lrij`). Keep the independently measured extraction and ordinary request paths
+available.
 [Written alias QA](../../guides/scanner-qa-runbook.md#python-written-type-aliases)
 
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
@@ -2106,10 +2117,13 @@ seven cohorts, including every one of the 191 pinned JSX-directory TSX originals
 It requires native/compiler agreement on 606 projections (34 carriers and 33 members)
 and 16 whole-file refusals; the TSX subset is 176 projections and 15 refusals.
 Oxc refusals and lazy serialization failure have a separate pinned audit verdict.
-Empty JSX type arguments follow the unchanged compiler syntactic profile; empty non-JSX
-type references and calls remain explicit admission gaps.
-The private proof under `fdu-db4f` and this finite TSX layer claim neither universal
-syntax admission nor public graph delivery.
+Empty JSX type arguments follow the compiler syntactic profile, including its different
+tokenization at adjacent line comments.
+Open cases include context-dependent admission and class roles across await and yield
+line breaks (`fdu-01f8`, `fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), non-JSX empty
+arguments (`fdu-lkpz`), and bare generator methods named constructor (`fdu-ixe7`). The
+private proof under `fdu-db4f` and the finite TSX layer qualify those registered
+projections. Public graph delivery has its own acceptance checks.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
@@ -2228,6 +2242,31 @@ A separate check will evaluate which imported class links can use this topology.
 [Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
 The planned link describes an authored class identity.
 Runtime object identity and dynamic mutation have separate evidence requirements.
+
+#### Outstanding Parity Work
+
+A reproduced disagreement keeps the affected facet open until the independent oracle and
+the candidate agree on admission and every advertised fact.
+Keep the original Git source identity and the smallest control that exhibits the
+disagreement.
+When the candidate and its oracle use a similar adapter, check the compiler
+directly so a shared input or normalization error cannot hide a discrepancy.
+
+| Scope | Disagreement or missing evidence | Tracking |
+| --- | --- | --- |
+| Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
+| Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
+| JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
+| TypeScript and TSX | Contextual computed keys, class roles, empty type arguments, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-lkpz`, `fdu-oyrg`, `fdu-ixe7` |
+| Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
+| Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
+| Graph consumers | Exact row, JSON, JSONL and installed-surface parity on the same capture, plus downstream opened-root graph serving | `fdu-23kl`, `fdu-77wc` |
+
+The [QA runbook](../../guides/scanner-qa-runbook.md) and the acceptance beads hold the
+pinned corpora, test commands and per-projection receipts.
+The [guided review](https://github.com/jlevy/fdu/pull/365) follows the current stack
+heads. Add new discrepancies to their language or production bead and link the retained
+reproducer before considering a change in supported scope.
 
 #### Native Parser Resource Limits
 
@@ -2372,6 +2411,7 @@ when each choice affects users.
 | --- | --- | --- |
 | Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
 | Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
+| Choose Python whole-file compiler admission. | Prototype an explicit, persistent CPython worker over the same captured bytes as the native projection. Verify the runtime, scope and encoding behavior, failure handling and installed comparison cost. | `fdu-a3b3`, `fdu-lrij` |
 | Qualify the proposed compiler-defined TypeScript syntax profile. | Replay the original inventories and held-out dialect fixtures against the compiler and each candidate. Require whole-file admission, complete records and cross-file edges for the declared facets, then compare candidate resource use. See [Proposed TypeScript Syntax Profile](#proposed-typescript-syntax-profile). | `fdu-fxsj`, `fdu-koba` |
 | Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare an extraction prototype against independent native evidence, write the tier 1 fixture expectations, and qualify ordinary-request performance. If the delivery exposes shared-lexer events, verify code-only performance with the empty token sink. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |

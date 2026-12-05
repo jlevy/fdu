@@ -357,6 +357,27 @@ Peak RSS describes the largest individual process high-water value within the wa
 accounting scope.
 [Observation manifest contract](../specs/active/schemas/tool-observations.schema.json)
 
+### Replay a sealed comparison offline
+
+Run the verifier against the exact comparison JSON file and its private directory.
+Keep those files and their directory entries fixed until replay finishes.
+It rechecks observation and blob membership, native resource conversion, sample order,
+and the published comparison statistics.
+Pass explicit `--binary TOOL=PATH` mappings to verify every measured executable’s
+digest. The verifier reads the supplied artifacts without launching them.
+
+```shell
+PYTHONPATH=explorations python3.12 -B -m benchmarks.realtree.tool_observation_replay \
+  "$comparison_json" "$private_observations" \
+  --binary "baseline=$baseline_binary" --binary "candidate=$candidate_binary" \
+  > "$evidence/tool-observation-audit.json"
+```
+
+A `structurally-consistent` result establishes the binding and arithmetic for this
+capture. Use the independent workload oracle, host and cache evidence, and registered
+budgets when deciding whether to publish a performance result.
+[Audit result contract](../specs/active/schemas/tool-observation-audit.schema.json)
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->

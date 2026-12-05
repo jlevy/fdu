@@ -237,6 +237,51 @@ def encoding_cookie_controls(candidate):
     )
 
 
+def class_annotation_scope_controls(candidate):
+    # The nearest lexical body controls whether an alias sees a class namespace.
+    declarations = (
+        ("type A = {expression}", "RHS"),
+        ("type A[T: {expression}] = list[T]", "bound"),
+        ("type A[T: (int, {expression})] = list[T]", "constraint"),
+    )
+    owners = (
+        ("", "", True),
+        ("def outer():\n", "    ", True),
+        ("class C:\n    def method(self):\n", "        ", True),
+        ("class C:\n    async def method(self):\n", "        ", True),
+        ("class C:\n", "    ", False),
+        ("class C:\n    if True:\n", "        ", False),
+        ("class C:\n    class Nested:\n", "        ", False),
+        ("def outer():\n    class C:\n", "        ", False),
+    )
+    expressions = (
+        "(lambda: 1)",
+        "(x for x in values)",
+        "[x for x in values]",
+        "{x for x in values}",
+        "{x: int for x in values}",
+        "(lambda: 1 <> 2)",
+    )
+    projection = "type-aliases"
+    count = 0
+    for template, field in declarations:
+        for header, indent, admitted in owners:
+            for expression in expressions:
+                future = "from __future__ import barry_as_FLUFL\n" if "<>" in expression else ""
+                statement = template.format(expression=expression)
+                source = f"{future}type Good = int\n{header}{indent}{statement}\n".encode()
+                rows, error, _ = native_syntax_records(source, "class-annotation.py", projection)
+                assert (error is None) == admitted, (field, source, error)
+                result = compare(candidate, source, rows, error, projection)
+                assert result["status"] == ("exact" if admitted else "source_refused"), (
+                    field,
+                    source,
+                    result,
+                )
+                count += 1
+    print(f"Class annotation scopes: {count} paired compiler and native controls passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -245,6 +290,7 @@ def main():
         parser.error("requires CPython 3.12.13 without optimization")
     encoding_cookie_controls(args.candidate)
     annotation_scope_controls(args.candidate)
+    class_annotation_scope_controls(args.candidate)
     future_directive_controls(args.candidate)
     projection = "type-aliases"
     text = (
