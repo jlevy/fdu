@@ -192,6 +192,30 @@ jobs:
             --native-probe "$CARGO_TARGET_DIR/release/javascript-probe" --compare-swc-next \
             > "$reports/typescript-parser-admission-swc.json.partial"
           mv -- "$reports/typescript-parser-admission-swc.json.partial" "$reports/typescript-parser-admission-swc.json"
+      - name: Compare version-aligned npm Oxc syntax
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          NAPI_RS_ENFORCE_VERSION_CHECK: "1"
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/fdu-aligned-oxc-npm
+        run: |
+          set -euo pipefail
+          tools=explorations/code-structure/native-frontends
+          aligned="$tools/aligned-oxc-reference"
+          references="$tools/references/node_modules"
+          native_probe="$CARGO_TARGET_DIR/release/javascript-probe"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          mkdir -p "$results"
+          npm ci --ignore-scripts --no-audit --prefix "$aligned"
+          npm audit --audit-level=moderate --prefix "$aligned"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
+            --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
+            --compare-swc-next > "$results/typescript-parser-admission-aligned-oxc.json.partial"
+          mv -- "$results/typescript-parser-admission-aligned-oxc.json.partial" "$results/typescript-parser-admission-aligned-oxc.json"
+          TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$references/oxc-parser" \
+            JAVASCRIPT_SYNTAX_PROBE="$native_probe" ALIGNED_OXC_DIR="$aligned/node_modules/oxc-parser" \
+            node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs
       - name: Compare the original whole-file inputs
         id: original-corpora
         shell: bash

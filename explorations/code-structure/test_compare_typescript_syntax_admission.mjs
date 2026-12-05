@@ -107,3 +107,19 @@ test("native refusal requires an empty result and a diagnostic", () => {
 test("the optional package version check refuses the old parser as an aligned binding", async () => {
   await assert.rejects(loadOxc(process.env.OXC_DIR, "0.159.0"), { code: "ERR_ASSERTION" });
 });
+
+const alignedDirectory = process.env.ALIGNED_OXC_DIR;
+
+test("the audited npm binding matches native admission on the unchanged fixture", {
+  skip: !alignedDirectory,
+}, async () => {
+  assert.ok(nativeProbe, "Pass JAVASCRIPT_SYNTAX_PROBE with the aligned package");
+  const alignedOxc = await loadOxc(alignedDirectory, "0.159.0");
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc });
+  assert.equal(rows.length, 14);
+  for (const row of rows) {
+    assert.equal(row.alignedOxc.admitted, row.native.admitted, JSON.stringify({
+      id: row.id, filename: row.filename, native: row.native, alignedOxc: row.alignedOxc,
+    }));
+  }
+});
