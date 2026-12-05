@@ -5,7 +5,7 @@ title: Decide TypeScript admission where independent parsers disagree
 kind: task
 status: in_progress
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels:
@@ -17,7 +17,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T01:52:19.372Z
-updated_at: 2026-12-05T03:54:10.776Z
+updated_at: 2026-12-05T04:24:52.147Z
 started_at: 2026-12-05T01:54:43.412Z
 ---
 FDU’s native Oxc 0.159 accepts minimized for-of let and for-in var definite-assignment binding declarations that TypeScript 5.9.3 rejects with syntactic diagnostics. Older npm Oxc 0.95 also rejects class rest parameter decorators accepted natively, in a separate version-drift lane fdu-fxsj. Preserve complete records and refusals per parser. Establish the advertised TypeScript grammar and document which oracle validates admission before claiming exactness for disputed constructs. Keep checker-only findings separate. Confirm with independent primary-tool evidence.
@@ -29,3 +29,5 @@ FDU’s native Oxc 0.159 accepts minimized for-of let and for-in var definite-as
 Verified #405 exact head 28272fd1, native run 47470474075 and checksummed archive 15911483034. On 20 targeted syntax admissions, TypeScript 5.9.3 agrees with SWC Next 0.7.0 on 19 and with both aligned/native Oxc 0.159.0 on 10. SWC and the compiler differ on the bare escaped constructor. The compiler and SWC both admit three free-function decorated-rest specimens rejected by both Oxc bindings. The compiler and SWC both refuse two definite loop bindings and four class index-keyword specimens admitted by both Oxc bindings. Astra is reviewing a compiler-defined syntax profile and the full-record candidate replay; the production backend decision remains open.
 
 Draft #408 adds the separately named TypeScript 5.9.3 compiler syntax profile for interface and enum records. The compatibility lane remains reproducible. One shared parse separates raw refusal, unsupported facets and accepted empty records. Pinned local tests passed 96, with two optional native checks left for CI. A 365-case local focused admission matrix on preserved Oxc probes covers loop bindings, constructor spellings, class and type-member index roles across five filenames. Exact cases, diagnostics and probe digest retained in admission-context-controls.json. Use these controls plus original inventories to qualify the complete independent record projection and candidate backend. This does not close raw grammar, original-corpus parity, cross-file identity or performance.
+
+Exact #408 e1fc5e03 passed all required hosted checks. Native archive 15913539073 verified against run 47475870688 and build merge parent. The compiler profile retained complete ordered interface and enum rows for 13 admitted cases, and no members for 7 syntax refusals. #411 c60208f2 registers a 365-context matrix plus independent original-file comparisons on pinned tbd, TSX, compiler and declaration-library cohorts. 108 pinned focused tests passed, with two optional native checks left to CI. The local preserved Oxc replay agrees with the compiler on 209 of these targeted cases and retains 124 extra admissions and 32 extra refusals. The full comparator archive is local-context-compiler-records.json. Current SWC and aligned Oxc replay, original member qualification and production backend selection remain open.
