@@ -32,6 +32,8 @@ use serde_json::value::RawValue;
 
 #[path = "javascript/admission.rs"]
 mod admission;
+#[path = "javascript/class_expression_members.rs"]
+mod class_expression_members;
 #[path = "javascript/class_expressions.rs"]
 mod class_expressions;
 #[path = "javascript/commonjs.rs"]
@@ -916,6 +918,7 @@ enum ProbeProjection {
     CommonJsRequires,
     ModuleArrows,
     ClassExpressions,
+    ClassExpressionMembers,
     FunctionExpressions,
 }
 
@@ -979,6 +982,9 @@ fn run() -> io::Result<()> {
         Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
         Some("--module-arrows") => (ProbeProjection::ModuleArrows, arguments.next()),
         Some("--class-expressions") => (ProbeProjection::ClassExpressions, arguments.next()),
+        Some("--class-expression-members") => {
+            (ProbeProjection::ClassExpressionMembers, arguments.next())
+        }
         Some("--function-expressions") => (ProbeProjection::FunctionExpressions, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
@@ -997,7 +1003,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
             ));
         }
     };
@@ -1036,6 +1042,9 @@ fn run() -> io::Result<()> {
         }
         ProbeProjection::ClassExpressions => {
             serde_json::to_writer(&mut output, &class_expressions::project(&source, path)?)
+        }
+        ProbeProjection::ClassExpressionMembers => {
+            serde_json::to_writer(&mut output, &class_expression_members::project(&source, path)?)
         }
         ProbeProjection::FunctionExpressions => {
             serde_json::to_writer(&mut output, &function_expressions::project(&source, path)?)

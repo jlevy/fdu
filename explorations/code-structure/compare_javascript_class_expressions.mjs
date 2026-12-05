@@ -15,7 +15,7 @@ import { convertClassExpressionSpansToBytes, projectClassExpressions } from "./c
 
 // The source pins are the already registered whole-file populations. These counts
 // qualify a separate projection and include all zero-occurrence files.
-const expectations = {
+export const classExpressionExpectations = {
   metabrowser: { expressions: 438, named: 27, directIdentifierBindings: 350, withOwner: 47 },
   eslint: { expressions: 12, named: 11, directIdentifierBindings: 0, withOwner: 0 },
   preact: { expressions: 2, named: 2, directIdentifierBindings: 0, withOwner: 0 },
@@ -85,7 +85,7 @@ export function compareSource(ts, oxc, candidate, path, raw) {
 }
 
 export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
-  const counts = expectations[cohortName];
+  const counts = classExpressionExpectations[cohortName];
   assert.ok(counts, "Unknown frozen class-expression cohort");
   const cohort = cohorts[cohortName];
   const sorted = [...originals].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
