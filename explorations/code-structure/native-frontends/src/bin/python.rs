@@ -23,6 +23,8 @@ use serde::Serialize;
 
 #[path = "python/class_base_scope.rs"]
 mod class_base_scope;
+#[path = "python/future_directives.rs"]
+mod future_directives;
 #[path = "python/written_type_aliases.rs"]
 mod written_type_aliases;
 
@@ -572,6 +574,10 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
 }
 
 fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
+    parse_projection_source(source, Projection::Declarations)
+}
+
+fn parse_projection_source(source: &str, projection: Projection) -> Result<Parsed<Mod>, String> {
     validate_encoding(source)?;
     if source.as_bytes().contains(&0) {
         return Err("Python source cannot contain a null byte".into());
@@ -581,7 +587,12 @@ fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
     }
     let options =
         ParseOptions::from(PySourceType::Python).with_target_version(PythonVersion::PY312);
-    let parsed = parse_unchecked(source, options);
+    let parsed = parse_unchecked(source, options.clone());
+    let parsed = if matches!(projection, Projection::TypeAliases) {
+        future_directives::check_and_apply(source, parsed, options)?
+    } else {
+        parsed
+    };
     if let Some(error) = parsed.errors().first() {
         return Err(error.to_string());
     }
@@ -655,7 +666,7 @@ fn project<'source>(
 }
 
 fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> {
-    project(source, &parse_source(source)?, projection)
+    project(source, &parse_projection_source(source, projection)?, projection)
 }
 
 fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {

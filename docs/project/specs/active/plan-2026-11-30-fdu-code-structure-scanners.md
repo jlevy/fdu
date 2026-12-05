@@ -2037,6 +2037,13 @@ files. These projections can exercise the graph model before linking.
 Methods and fields, decoded docstrings, reference occurrences, and resolved targets
 still have separate gates.
 
+The opt-in written alias projection checks both extraction and source admission.
+Use the complete pinned CPython Lib inventory, including the files the compiler refuses,
+and compare the ordered written records on admitted files.
+Future directives and alias-expression scopes have independent compiler controls.
+General compilation checks outside those scopes still need their own evidence.
+[Written alias QA](../../guides/scanner-qa-runbook.md#python-written-type-aliases)
+
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
 It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted
