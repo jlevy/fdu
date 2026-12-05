@@ -8,8 +8,9 @@
 use std::{collections::HashMap, io, path::Path};
 
 use swc_next_ecma_ast::{
-    Ast, Diagnostic, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey, Severity, Span,
-    TsTypeParameterDeclaration, VariableDeclaration, VariableKind, Visit,
+    Ast, Diagnostic, ExprData, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey,
+    PropertyKeyData, Severity, Span, TsTypeParameterDeclaration, VariableDeclaration, VariableKind,
+    Visit,
 };
 
 #[path = "contextual_computed_keys.rs"]
@@ -25,7 +26,8 @@ enum Exception {
     AwaitUsingBinding,
     AwaitBindingIdentifier,
     EscapedConstructorAccessor,
-    EscapedConstructorGenerator,
+    ConstructorGenerator,
+    ConstructorAsyncGenerator,
     RecoveredAwaitExpression,
     RecoveredYieldExpression,
     EmptyTypeArguments,
@@ -73,7 +75,8 @@ impl Exception {
             ("Constructor can't have get/set modifier", None) => {
                 Some(Self::EscapedConstructorAccessor)
             }
-            ("Constructor cannot be a generator", None) => Some(Self::EscapedConstructorGenerator),
+            ("Constructor cannot be a generator", None) => Some(Self::ConstructorGenerator),
+            ("Constructor cannot be async", None) => Some(Self::ConstructorAsyncGenerator),
             (
                 "Await expressions are only allowed within async functions and at the top level of modules",
                 None,
@@ -88,13 +91,8 @@ impl Exception {
     }
 }
 
-/// Written escaped identifier witness shared by admission and projection.
-/// Quoted and computed keys are different syntax, even when they spell constructor.
-pub(super) fn escaped_constructor_span(
-    ast: &Ast<'_>,
-    key: PropertyKey,
-    computed: bool,
-) -> Option<Span> {
+/// Written escaped constructor identifier used for the accessor and keyword checks.
+fn escaped_constructor_span(ast: &Ast<'_>, key: PropertyKey, computed: bool) -> Option<Span> {
     if computed {
         return None;
     }
@@ -103,6 +101,32 @@ pub(super) fn escaped_constructor_span(
     (ast.get_utf8(identifier.name(ast)) == "constructor"
         && ast.source().get(span.start as usize..span.end as usize)?.contains('\\'))
     .then_some(span)
+}
+
+/// TypeScript retains a generator with this original key as a method. SWC
+/// assigns it constructor kind but still retains its flags, parameters and body.
+pub(super) fn generator_constructor_span(
+    ast: &Ast<'_>,
+    kind: MethodDefinitionKind,
+    key: PropertyKey,
+    computed: bool,
+    generator: bool,
+) -> Option<Span> {
+    if kind != MethodDefinitionKind::Constructor || computed || !generator {
+        return None;
+    }
+    let constructor_key = match ast.property_key_data(key) {
+        PropertyKeyData::IdentifierName(identifier) => {
+            ast.get_utf8(identifier.name(ast)) == "constructor"
+        }
+        PropertyKeyData::Expr(expression) => matches!(
+            ast.expr_data(expression),
+            ExprData::StringLiteral(literal) if ast.get_wtf8(literal.value(ast)) == "constructor"
+        ),
+    };
+    let span = key.span(ast);
+    let spelling = ast.source().get(span.start as usize..span.end as usize)?;
+    (constructor_key && !spelling.is_empty()).then_some(span)
 }
 
 struct Witnesses<'ast, 'source> {
@@ -264,17 +288,17 @@ impl Witnesses<'_, '_> {
         key: PropertyKey,
         computed: bool,
         generator: bool,
+        is_async: bool,
     ) {
-        if let Some(span) = escaped_constructor_span(self.ast, key, computed) {
-            // Accessors retain their kind and generators retain their body and flag.
-            // Only an ordinary bare method consumes the compiler's constructor keyword.
+        if let Some(span) = generator_constructor_span(self.ast, kind, key, computed, generator) {
+            self.add_exception(span, Exception::ConstructorGenerator);
+            if is_async {
+                self.add_exception(span, Exception::ConstructorAsyncGenerator);
+            }
+        } else if let Some(span) = escaped_constructor_span(self.ast, key, computed) {
             if matches!(kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
                 self.add_exception(span, Exception::EscapedConstructorAccessor);
-            } else if generator {
-                if kind == MethodDefinitionKind::Constructor {
-                    self.add_exception(span, Exception::EscapedConstructorGenerator);
-                }
-            } else {
+            } else if !generator {
                 self.escaped_constructor.get_or_insert(span);
             }
         }
@@ -318,12 +342,14 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                 method.key(ast),
                 method.computed(ast),
                 method.value(ast).generator(ast),
+                method.value(ast).r#async(ast),
             ),
             NodeKindData::TsMethodDefinition(method) => self.visit_class_method(
                 method.kind(ast),
                 method.key(ast),
                 method.computed(ast),
                 method.value(ast).generator(ast),
+                method.value(ast).r#async(ast),
             ),
             // These context diagnostics leave the complete expression in
             // the AST. Other diagnostics at this node remain disqualifying.

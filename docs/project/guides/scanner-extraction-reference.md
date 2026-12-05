@@ -205,8 +205,11 @@ JSX, references, calls and other type-argument positions.
 Native admission requires the corresponding retained empty AST node and pinned parser
 diagnostic. Empty declaration parameters use a separate AST witness and diagnostic.
 The profile still refuses empty generic arrows.
-This finite corpus does not establish universal TSX admission, async/generator facets,
-type resolution or public graph delivery.
+Generator declarations with a constructor-spelled key use the method kind on the
+qualified original-byte controls.
+This includes the tested escaped and quoted spellings and the async-generator form.
+Whole-dialect admission, async and generator attributes, type resolution and public
+graph delivery still have separate qualification requirements.
 [TypeScript and TSX replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 ### TypeScript Constructor Parameter Properties

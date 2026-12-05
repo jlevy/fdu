@@ -2172,9 +2172,21 @@ Declaration filenames retain that distinction without changing the strict fronte
 dialect, and explicit export expressions retain their separate await context.
 The extra parse covers each original key byte at most once, plus a pair of wrapper bytes
 per key. Measure the cost separately before promoting this approach.
-Class role recovery (`fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), ambient function
-bodies (`fdu-abeq`), and bare generator constructors (`fdu-ixe7`) remain open.
-Public graph delivery has its own acceptance checks.
+A written generator with a constructor-spelled key keeps the method role even when SWC
+initially labels it a constructor (`fdu-ixe7`). The compiler profile requires the
+original identifier or string key, retained generator flag and exact diagnostic span.
+A retained async generator can also account for the associated async diagnostic.
+Both native projections recover the same 120 of 406 held-out controls, with unchanged
+strict SWC results. The 622 registered originals keep 606 exact projections and 16
+matching refusals. These facts qualify the written member kind and source records.
+The full async or generator attribute census and public graph delivery have separate
+acceptance checks.
+
+Class role recovery (`fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), and ambient function
+bodies (`fdu-abeq`) remain open.
+The constructor accessors and non-generator async constructor controls remain under
+`fdu-miyi`. The private key spelled `#constructor` has its own syntactic qualification
+(`fdu-ptwa`).
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
@@ -2308,7 +2320,7 @@ directly so a shared input or normalization error cannot hide a discrepancy.
 | Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
 | Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
 | JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
-| TypeScript and TSX | Contextual computed keys, class roles, bare single-parameter TSX arrows, lexer trivia, ambient bodies, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-eg8k`, `fdu-oyrg`, `fdu-abeq`, `fdu-ixe7` |
+| TypeScript and TSX | Class roles, lexer trivia, ambient bodies, remaining constructor and private-name syntax, and the full declared entity and edge census | `fdu-cmer`, `fdu-jftg`, `fdu-oyrg`, `fdu-abeq`, `fdu-miyi`, `fdu-ptwa` |
 | Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
 | Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
 | Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |
