@@ -755,6 +755,12 @@ CI checks their exact paths and blob identities against the registered refusal
 inventory. An operational candidate error remains visible even when CPython refuses the
 source. [Native corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
 
+Reference projection failures use the same unavailable outcome even when the compiler
+refuses the file. A failed range assertion or token lookup yields evidence about the
+reference extractor, while the encoding decision remains separate.
+The returned faults have independent refusal and acceptance controls.
+The repair leaves all six registered reports byte-identical across 4,514 observations.
+
 On the same inputs, the raw class and function projection accepts eight compiler-refused
 future-directive controls.
 Seven of them emit 14 records in total.

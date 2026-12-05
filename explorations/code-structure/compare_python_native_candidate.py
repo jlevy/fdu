@@ -267,9 +267,15 @@ def reference_projection(source, filename, projection, *, compiler_qa=False):
 
 
 def reference_unavailable(error):
-    return error is not None and (
-        error.get("stage") == "reference_extraction"
-        or error.get("kind") in {"MemoryError", "RecursionError"}
+    if error is None:
+        return False
+    stage, kind = error.get("stage"), error.get("kind")
+    # The declaration oracle reports its own token-to-source projection failures here.
+    # NonUtf8 is an encoding eligibility result, independently recorded by the audit.
+    return (
+        stage == "reference_extraction"
+        or (stage == "projection" and kind != "NonUtf8")
+        or kind in {"MemoryError", "RecursionError"}
     )
 
 

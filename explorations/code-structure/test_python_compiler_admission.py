@@ -111,6 +111,33 @@ class CompilerAdmissionTest(unittest.TestCase):
                     combined_outcome(compiler_status, "eligible", "reference_failed"), "unavailable"
                 )
 
+    def test_reference_projection_failures_are_separate_from_input_refusals(self):
+        compiler = compiler_admission(b"return\n", "refused.py")
+        self.assertEqual(compiler["status"], "refused")
+        for kind in ("AssertionError", "IndexError", "StopIteration"):
+            with self.subTest(kind=kind):
+                returned = {"stage": "projection", "kind": kind, "message": "oracle fault"}
+                with patch(
+                    "compare_python_native_candidate.native", return_value=(None, returned, 1)
+                ):
+                    _, error, count = reference_projection(
+                        b"return\n", "refused.py", "declarations", compiler_qa=True
+                    )
+                self.assertEqual(count, 1)
+                self.assertEqual(error, returned)
+                self.assertTrue(reference_unavailable(error))
+                self.assertEqual(
+                    combined_outcome(compiler["status"], "eligible", "reference_failed"),
+                    "unavailable",
+                )
+        for stage, kind in (
+            ("projection", "NonUtf8"),
+            ("ast", "SyntaxError"),
+            ("tokenize", "TokenError"),
+        ):
+            with self.subTest(stage=stage, kind=kind):
+                self.assertFalse(reference_unavailable({"stage": stage, "kind": kind}))
+
     def test_retains_zero_records_without_changing_legacy_receipts(self):
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps([]).encode(), stderr=b"")
         with patch("compare_python_native_candidate.subprocess.run", return_value=result):
