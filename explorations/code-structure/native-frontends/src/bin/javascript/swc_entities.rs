@@ -10,7 +10,7 @@ use std::{io, path::Path};
 
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
-    Ast, BindingIdentifier, ClassType, FunctionType, GetSpan, NodeKindData, Visit,
+    Ast, AstCtx, BindingIdentifier, ClassType, FunctionType, GetSpan, NodeKindData, Visit,
 };
 use swc_next_ecma_parser::{NoTokenParserConfig, Parser};
 
@@ -90,17 +90,21 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<EntityProjection>
         ));
     }
 
-    // SAFETY: This context was just returned by the parser and is never mutated.
+    Ok(entity_facts(&parsed.ast))
+}
+
+pub(super) fn entity_facts(context: &AstCtx<'_>) -> EntityProjection {
+    // SAFETY: The immutable context borrow prevents mutation during traversal.
     // The visitor obtains every handle from this same AST, retains none across
-    // calls, and copies strings and offsets into owned facts before the AST and
-    // allocator are dropped. No handle can enter from or escape to another AST.
+    // calls, and copies strings and offsets into owned facts before returning.
+    // No handle can enter from or escape to another AST.
     #[expect(unsafe_code, reason = "SWC Next requires a read-only AST context borrow")]
-    let ast = unsafe { parsed.ast.ast() };
+    let ast = unsafe { context.ast() };
     let mut visitor = Entities { ast, owners: Vec::new(), facts: Vec::new() };
     visitor.visit_program(ast.root_program());
     debug_assert!(visitor.owners.is_empty());
     visitor.facts.sort_unstable_by_key(|fact| fact.start);
-    Ok(EntityProjection { entities: visitor.facts })
+    EntityProjection { entities: visitor.facts }
 }
 
 #[cfg(test)]
