@@ -1056,6 +1056,11 @@ The filename `.d.ts` alone uses ordinary source initialization rules in the nati
 parser. A file such as `package.d.ts` enters ambient context, as does an explicit
 `declare` form where the parser permits it.
 
+Type-only import aliases require an external module reference.
+In an already ambient namespace or module, a redundant direct `declare` is refused.
+The native parser handles export and decorator forms through their own declaration
+rules.
+
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.

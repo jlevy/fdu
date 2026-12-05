@@ -145,6 +145,9 @@ test("namespace exports and bare filename declarations refuse before enum output
     ["ordinary.cts", "declare namespace N.Inner { export as namespace Global; }"],
     ["ambient.d.mts", 'namespace N { export {value} from "external"; }'],
     [".d.ts", "const value: Unknown;"],
+    [".d.ts", "var [value]: Unknown;"],
+    ["ordinary.ts", "namespace N { import type Alias = Other.Value; }"],
+    ["ordinary.ts", 'declare module "outer" { declare module "inner" {} }'],
   ]) {
     for (const project of projectors) {
       const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
