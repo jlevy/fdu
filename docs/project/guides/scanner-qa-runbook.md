@@ -1794,6 +1794,11 @@ A different commit can reproduce an older baseline but cannot verify the landed 
 
 ## 4. Decide What the Results Establish
 
+Check the [acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md) for
+the current reference pins and exact results.
+Update the row for each capability after the replay and keep the original comparison
+receipt.
+
 For a qualification run, add `--require-exact` to the Python and JS/TS corpus commands,
 or `--require-exact-headers` to the Lean corpus command.
 The Rust corpus command already fails on an inexact file.
