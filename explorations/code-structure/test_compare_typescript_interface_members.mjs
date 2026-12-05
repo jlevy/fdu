@@ -540,6 +540,26 @@ test("direct static prototype names refuse ordinary fields and methods", () => {
   ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
 });
 
+test("formal rest trailing commas follow the native ambient context", () => {
+  const member = "interface Prior { good: Unknown }";
+  const declarations = ["function f(...x: T[],): T;", "type F = (...x: T[],) => T;",
+    "class C { m(...x: T[],): T; }", "interface I { m(...x: T[],): T; }",
+    "const f = (...x: T[],) => 1;", "const f = function(...x: T[],) {};",
+    "const o = { m(...x: T[],) {} };", "function f(...x: T[] /* ) */ // trivia\n ,): T;"];
+  for (const declaration of declarations) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} ${declaration}`, ".d.ts",
+      "A rest parameter or binding pattern may not have a trailing comma");
+    for (const filename of ["named.d.ts", "named.d.cts", "theme.d.css.ts"]) check(`${member} ${declaration}`, filename);
+  }
+  for (const declaration of ["declare function f(...x: T[],): T;", "declare class C { m(...x: T[],): T; }",
+    "declare namespace N { interface I { m(...x: T[],): T } }",
+    "function f(...x: T[] /* , ) */): T;", "function f(...x: T[] // , )\n): T;",
+    'function f(...x: [T, ",",]): T;', "function f(x: T,): T;"]) {
+    check(`${member} ${declaration}`, ".d.ts");
+  }
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

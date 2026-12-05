@@ -81,10 +81,6 @@ function typeMemberGrammar(ts, member) {
     if (parameter.dotDotDotToken && (index !== parameters.length - 1 || parameter.questionToken || parameter.initializer)) {
       return "A rest parameter must be last and cannot be optional or initialized";
     }
-    // Oxc permits a trailing rest comma in .d.ts files and declare contexts.
-    if (parameter.dotDotDotToken && parameters.hasTrailingComma && !(member.flags & ts.NodeFlags.Ambient)) {
-      return "A rest parameter cannot have a trailing comma outside an ambient context";
-    }
   }
   return null;
 }
@@ -100,7 +96,12 @@ function invalidIndexParameterType(ts, type) {
   ].includes(type.kind);
 }
 
-function typeScriptParameterOrder(node) {
+const restParameterCommaError = "A rest parameter or binding pattern may not have a trailing comma";
+
+function typeScriptParameterGrammar(node, ambient) {
+  if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
+    return restParameterCommaError;
+  }
   let optional = false;
   for (const parameter of node.parameters ?? []) {
     if (parameter.dotDotDotToken) continue;
@@ -313,6 +314,28 @@ function oxcNamespaceRefusal(statement) {
     statement.type === "ImportDeclaration";
 }
 
+// Parser comments are ordered and disjoint.
+function firstOxcCommentAfter(comments, offset) {
+  let first = 0, last = comments.length;
+  while (first < last) {
+    const middle = first + Math.floor((last - first) / 2);
+    if (comments[middle].end <= offset) first = middle + 1;
+    else last = middle;
+  }
+  return first;
+}
+
+function nextOxcSourceCharacter(source, comments, offset) {
+  const whitespace = /\s*/uy;
+  for (let index = firstOxcCommentAfter(comments, offset); ; index++) {
+    whitespace.lastIndex = offset;
+    whitespace.test(source);
+    const token = whitespace.lastIndex;
+    if (comments[index]?.start !== token) return source[token];
+    offset = comments[index].end;
+  }
+}
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed) {
@@ -372,16 +395,8 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     // Declaration syntax can omit its name, including on an ambient class.
     const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ??
       node.implements?.[0]?.start ?? node.body.start;
-    // Parser comments are ordered and disjoint. Start at the first overlap
-    // so a file with many documented declarations does not rescan prior trivia.
-    let first = 0, last = comments.length;
-    while (first < last) {
-      const middle = first + Math.floor((last - first) / 2);
-      if (comments[middle].end <= start) first = middle + 1;
-      else last = middle;
-    }
     let header = "", cursor = start;
-    for (let index = first; index < comments.length; index++) {
+    for (let index = firstOxcCommentAfter(comments, start); index < comments.length; index++) {
       const comment = comments[index];
       if (comment.start >= end) break;
       header += source.slice(cursor, comment.start) + " ";
@@ -411,6 +426,10 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       return "A bare readonly property before an accessor requires an explicit separator";
     }
   }
+  const lastParameter = node.params?.at(-1);
+  // ESTree omits the trailing comma. Begin at the parsed rest parameter's end.
+  if (!ambient && lastParameter?.type === "RestElement" &&
+    nextOxcSourceCharacter(source, comments, lastParameter.end) === ",") return restParameterCommaError;
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
@@ -483,7 +502,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
-    const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
+    const grammarError = typeScriptParameterGrammar(node, ambient) ?? typeScriptVariance(ts, node) ??
       typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
