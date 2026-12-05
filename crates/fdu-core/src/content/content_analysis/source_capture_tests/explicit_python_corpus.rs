@@ -10,16 +10,17 @@ use std::time::UNIX_EPOCH;
 use serde_json::{Value, json};
 
 use crate::content::{AnalysisRequest, AnalysisSet};
+use crate::graph::graph_python_worker::SOURCE_BYTES;
 use crate::graph::{
-    GraphEncoding, PythonAdmissionLimits, PythonDeclarationKind, PythonFileOutcome,
-    PythonFileStatus, PythonGraphRefusal, PythonPreparationReport,
+    GraphEncoding, PythonAdmissionLimits, PythonDeclarationKind, PythonDeclarationWorker,
+    PythonFileOutcome, PythonFileStatus, PythonGraphRefusal, PythonPreparationReport,
 };
 use crate::query::{
     Basis, Bound, Delivery, Query, Request, Roots, RootsRequest, Scope, Selection, ViewSpec,
 };
 use crate::{CachePolicy, PreparedCapture};
 
-use super::verified_parser_client::{MAX_FACTS, REQUEST_BYTES, SelectedPythonProvider};
+use super::verified_parser_client::{MAX_FACTS, selected_python_provider_from_env};
 use super::verified_source_replay::{required_path, source_name};
 
 const SOURCE: &[u8] = b"def f(): pass\n";
@@ -34,7 +35,7 @@ fn limit(variable: &str) -> io::Result<usize> {
 
 fn limits() -> io::Result<PythonAdmissionLimits> {
     Ok(PythonAdmissionLimits::new(
-        REQUEST_BYTES,
+        SOURCE_BYTES,
         MAX_FACTS,
         limit("FDU_EXPLICIT_PYTHON_BYTES")?,
         limit("FDU_EXPLICIT_PYTHON_FILES")?,
@@ -175,7 +176,7 @@ fn outcome_record(
     Ok(record)
 }
 
-fn summary(report: &PythonPreparationReport, provider: &SelectedPythonProvider) -> Value {
+fn summary(report: &PythonPreparationReport, provider: &PythonDeclarationWorker) -> Value {
     json!({"record":"summary","snapshot":report.snapshot.to_string(), "files":report.files,
         "prepared":report.prepared,"refused":report.refused,"inapplicable":report.inapplicable,
         "bytes_read":report.bytes_read,"retained_bytes":report.admitted_bytes,"declarations":report.declarations,
@@ -203,7 +204,7 @@ fn corpus(root: &Path, mode: &str, pin: &Value, output: &mut dyn io::Write) -> i
         "snapshot":capture.snapshot().to_string(),"metric_cache_ready":ready_before,
         "source_manifest_sha256":pin["source_manifest_sha256"],"limits":limits_json(limits)}),
     )?;
-    let mut provider = SelectedPythonProvider::from_env("FDU_VERIFIED_PYTHON_PROBE")?;
+    let mut provider = selected_python_provider_from_env("FDU_VERIFIED_PYTHON_PROBE")?;
     let mut original_matches = true;
     let report = capture.prepare_python_graph(&mut provider, limits, |outcome| {
         let name = source_name(&outcome.path)?;
@@ -265,14 +266,14 @@ fn controls(pin: &Value, output: &mut dyn io::Write) -> io::Result<()> {
             fs::write(root.path().join(path), b"changed after capture")?;
         }
         let mut limits =
-            PythonAdmissionLimits::new(REQUEST_BYTES, MAX_FACTS, 8 * 1024 * 1024, 8, MAX_FACTS);
+            PythonAdmissionLimits::new(SOURCE_BYTES, MAX_FACTS, 8 * 1024 * 1024, 8, MAX_FACTS);
         if case == "source-byte-limit" {
             limits.source_bytes = bytes.len() - 1;
         }
         if case == "retained-byte-limit" {
             limits.retained_bytes = 1;
         }
-        let mut provider = SelectedPythonProvider::from_env("FDU_VERIFIED_PYTHON_PROBE")?;
+        let mut provider = selected_python_provider_from_env("FDU_VERIFIED_PYTHON_PROBE")?;
         let report = capture.prepare_python_graph(&mut provider, limits, |outcome| {
             let mut record = outcome_record(
                 &outcome,
@@ -317,7 +318,7 @@ fn explicit_python_wire_corpus() -> io::Result<()> {
     let root = required_path("FDU_EXPLICIT_PYTHON_ROOT")?;
     let mode = env::var("FDU_EXPLICIT_PYTHON_MODE").map_err(io::Error::other)?;
     let source_limit = match mode.as_str() {
-        "metadata" | "metric-ready" => REQUEST_BYTES,
+        "metadata" | "metric-ready" => SOURCE_BYTES,
         "source-capped" => 4096,
         _ => return Err(io::Error::other("unknown explicit Python wire proof mode")),
     };
@@ -336,7 +337,7 @@ fn explicit_python_wire_corpus() -> io::Result<()> {
     for (filename, encoding) in
         [("graph.json", GraphEncoding::Document), ("graph.jsonl", GraphEncoding::JsonLines)]
     {
-        let mut provider = SelectedPythonProvider::from_env("FDU_VERIFIED_PYTHON_PROBE")?;
+        let mut provider = selected_python_provider_from_env("FDU_VERIFIED_PYTHON_PROBE")?;
         let report = write_proof_file(&destination.join(filename), |output| {
             capture.write_python_graph(&mut provider, limits, encoding, output)
         })?;

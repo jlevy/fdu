@@ -36,8 +36,9 @@ pub struct PythonSource<'source> {
 ///
 /// The engine discovers no parser through PATH or environment variables. The provider
 /// must keep its effective identity fixed for this preparation and bound its temporary
-/// memory, response allocation, and work. A future external adapter must enforce its own
-/// transport sizes and deadlines. The engine enforces source, returned-row, and cumulative
+/// memory, response allocation, and work. The explicitly selected
+/// [`super::PythonDeclarationWorker`] applies its own transport sizes and deadlines.
+/// The engine enforces source, returned-row, and cumulative
 /// admission bounds and validates spans; it cannot preempt arbitrary in-process code.
 /// A provider's syntax accuracy is its separately qualified contract, not established by
 /// these byte-span checks.

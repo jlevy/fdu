@@ -1,6 +1,7 @@
 //! Metadata graph export over a borrowed immutable capture.
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::time::SystemTime;
 
 use super::graph_python_export::PythonProjection;
@@ -38,6 +39,25 @@ impl PreparedCapture {
         output: &mut dyn Write,
     ) -> io::Result<()> {
         write_capture(self, encoding, output, SystemTime::now())
+    }
+
+    /// Create a new metadata graph file with the same projection as the stream writer.
+    ///
+    /// The parent directory must exist and support hard links within that directory.
+    /// Readers of the destination see the synced, complete serialization as one file.
+    /// An existing file or link is preserved, even if it appears during serialization.
+    /// Use [`Self::write_metadata_graph`] when the caller owns the output writer.
+    ///
+    /// # Errors
+    /// Returns an existing-destination, staging, serialization, sync or publication error.
+    pub fn create_metadata_graph_file(
+        &self,
+        encoding: GraphEncoding,
+        path: &Path,
+    ) -> io::Result<()> {
+        crate::snapshot::write_new_file_atomically(path, |output| {
+            self.write_metadata_graph(encoding, output)
+        })
     }
 }
 

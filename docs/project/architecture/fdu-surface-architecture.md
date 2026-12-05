@@ -15,13 +15,14 @@ second implementation.
 
 ## Choose a Python API
 
-The Python package exposes three entry-point groups over one Rust engine.
+The Python package exposes four entry-point groups over one Rust engine.
 They describe how a caller obtains and retains answers, separately from the three
 distribution surfaces below:
 
 | API | Choose it for |
 | --- | --- |
 | Report API: `fdu.report()` | One answer per invocation or job, from a summary to a detailed report |
+| Graph API: `fdu.prepare_graph()` | Reuse a prepared inventory for a file report and metadata or explicitly selected Python declarations in JSON or JSON Lines |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare an index once, reuse queries, and control refresh; supports content analysis and cache policy on open |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow changes; useful for offline jobs and interactive applications |
 
@@ -31,6 +32,15 @@ selected answers. New per-file capabilities belong in `fdu-core`, not Python tra
 aggregation, or per-entry callback loops.
 Minimize both boundary frequency and returned volume; a giant export is not justified
 merely by making one call.
+The graph API prepares an immutable inventory even when the same input could answer a
+stand-alone report without retaining it.
+The caller can join a report and several exports against one capture.
+Its file output methods stream from Rust into a new destination, so large graph exports
+avoid a Python object per record.
+A metadata export reads the retained facts.
+A declaration export accepts an explicit trusted worker and verifies each source against
+those facts before emitting its declarations and coverage.
+
 Complete Python materialization remains a supported deliberate choice for custom logic
 or small datasets.
 

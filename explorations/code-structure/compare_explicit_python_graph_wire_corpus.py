@@ -96,13 +96,9 @@ def writer_accounting(document, report, admitted, refused, declarations, limits)
     return mismatches
 
 
-def qualify_graph(directory, originals, expected, mode, limits):
+def qualify_wire_facts(raw, originals, expected, mode, limits):
     sources = {name: raw for name, raw in originals.items() if len(raw) <= limits["source_bytes"]}
     refused = len(originals) - len(sources)
-    raw = {
-        name: (directory / name).read_bytes()
-        for name in ("graph.json", "graph.jsonl", "metadata.json", "writer.json")
-    }
     validate_export_shapes({mode: (raw["graph.json"], raw["graph.jsonl"])})
     document = compare_capture_encodings(
         raw["graph.json"], raw["graph.jsonl"], raw["metadata.json"], refused == 0
@@ -149,12 +145,30 @@ def qualify_graph(directory, originals, expected, mode, limits):
             )
     declarations = sum(len(expected[name]) for name in sources)
     bytes_read = sum(len(originals[name]) for name in sources)
+    facts = {
+        "files": len(originals),
+        "prepared": len(sources),
+        "refused": refused,
+        "declarations": declarations,
+        "bytes_read": bytes_read,
+        "zero_entity_files": sum(not expected[name] for name in sources),
+        "mismatches": mismatches,
+    }
+    return document, sources, facts
+
+
+def qualify_graph(directory, originals, expected, mode, limits):
+    raw = {
+        name: (directory / name).read_bytes()
+        for name in ("graph.json", "graph.jsonl", "metadata.json", "writer.json")
+    }
+    document, sources, facts = qualify_wire_facts(raw, originals, expected, mode, limits)
     ready = mode == "metric-ready"
     receipt = strict_json(raw["writer.json"])
     require(
         exact(receipt["schema"], 1)
         and receipt["mode"] == mode
-        and receipt["snapshot"] == inventory["snapshot"]
+        and receipt["snapshot"] == document["inventory"]["snapshot"]
         and receipt["metric_report_preserved"] is True
         and receipt["metric_cache_ready_before"] is ready
         and receipt["metric_cache_ready_after"] is ready
@@ -166,18 +180,19 @@ def qualify_graph(directory, originals, expected, mode, limits):
         exact(receipt["encodings"][0], receipt["encodings"][1]),
         "writer outcomes differ by encoding",
     )
-    mismatches.extend(
-        writer_accounting(document, receipt["encodings"][0], sources, refused, declarations, limits)
+    facts["mismatches"].extend(
+        writer_accounting(
+            document,
+            receipt["encodings"][0],
+            sources,
+            facts["refused"],
+            facts["declarations"],
+            limits,
+        )
     )
     return {
-        "exact": not mismatches,
-        "files": len(originals),
-        "prepared": len(sources),
-        "refused": refused,
-        "declarations": declarations,
-        "bytes_read": bytes_read,
-        "zero_entity_files": sum(not expected[name] for name in sources),
-        "mismatches": mismatches,
+        "exact": not facts["mismatches"],
+        **facts,
         "raw_sha256": {name: hashlib.sha256(value).hexdigest() for name, value in raw.items()},
     }
 

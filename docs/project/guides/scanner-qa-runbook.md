@@ -169,6 +169,33 @@ A protocol, producer or options mismatch must refuse the source before any sourc
 is written. A negotiated worker must still finish a later valid source after a source
 refusal. The older diagnostic commands retain their own wire shapes.
 
+For file destinations, use the prepared graph creation methods and compare the result
+with the stream writer over the same capture.
+The methods publish a synced file under a new name, so a pre-existing file, symlink or
+concurrent writer keeps its destination.
+Prepare the capture before staging the output, even when it is inside the scanned root.
+A complete file can still report partial source coverage.
+Use a directory that supports hard links for atomic creation, or supply your own stream
+writer. Check an existing destination and a staged write failure.
+Neither may expose a truncated graph or leave a temporary file.
+
+### Installed Wheel Graph Export
+
+Install the candidate wheel in a fresh CPython 3.12.13 environment away from the
+checkout. The native frontend workflow’s installed Python graph step builds the wheel,
+selects the exact declaration probe and runs `compare_installed_python_graph_corpus.py`
+against the FDU and Metabrowser Git pins.
+Keep the wheel and both cohorts’ raw graph, metadata graph and ordinary reports.
+The driver checks the installed package against the wheel’s files and verifies that
+report sizes, graph keys and declaration byte ranges refer to the same originals.
+
+Use `fdu.prepare_graph(...)` to keep an immutable inventory.
+Read that capture’s ordinary file report with `report()` and write metadata or Python
+declarations to a new path with `write_metadata` or `write_python`. The latter requires
+an absolute path to the trusted declaration worker and all five `PythonAdmissionLimits`.
+Run both graph encodings, a warm ordinary metric capture and the source cap control.
+After an edit, check the held capture’s refusal and a fresh capture’s new declaration.
+
 ### Retained Python Declaration Handoff
 
 After changes to private producer admission or retained access, run the same original

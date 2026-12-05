@@ -2228,6 +2228,21 @@ This verifies protocol compatibility with a caller-selected trusted executable.
 The declaration identity is separate from filesystem isolation, child resource
 enforcement and package distribution.
 
+The Rust adapter takes a caller-selected absolute executable and owns at most one child
+at a time per export.
+It checks a hello before the child receives source, caps message and declaration sizes,
+and allows up to three launch attempts across the export.
+The worker knows the source dialect and bytes.
+It has no source path to reopen.
+This transport assumes a trusted executable that keeps its pipe handles in the direct
+child.
+
+The original-byte and JSON request budgets are separate.
+Escapes and the envelope count toward the wire limit, so a source can fit the byte
+budget and still exceed the frame budget.
+Refusing that file preserves the captured inventory and keeps its graph coverage
+distinct from an empty declaration list.
+
 The next installed Python operation is a full-retained declaration export over one
 prepared capture. It will stream from the Rust writer and accept the retained scope
 directly. Report preview limits apply to the report from a capture, so the export cannot
