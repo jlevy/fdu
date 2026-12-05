@@ -68,6 +68,12 @@ class GraphRevisionTests(unittest.TestCase):
         )
         self.assertEqual(summary["edited"]["authored_outcome"], "no_unique_source_class")
         self.assertEqual(summary["deleted"]["authored_outcome"], "missing_local")
+        for row in rows[2:4]:
+            edge = row["graph"][-2]["edge"]
+            self.assertEqual(edge["resolution"], "unresolved")
+            self.assertEqual(edge["binding_outcome"], row["authored_outcome"])
+            self.assertEqual(edge["runtime_availability"], "unassessed")
+            self.assertNotIn("to", edge)
         self.assertEqual([row["source_files"] for row in summary.values()], [3, 3, 3, 2, 3])
         for phase, (document, jsonl) in exports.items():
             self.assertEqual(summary[phase]["document_sha256"], digest(document))
@@ -86,6 +92,13 @@ class GraphRevisionTests(unittest.TestCase):
         ]
         self.assertEqual(replacement["name"], "Replacement")
         edited["graph"][-2]["edge"] = copy.deepcopy(old_edge)
+        with self.assertRaisesRegex(ValueError, "graph edge differs"):
+            qualify_rows(rows)
+
+    def test_rejects_old_refusal_even_when_the_source_occurrence_survives(self):
+        rows = revisions()
+        edited, deleted = rows[2:4]
+        deleted["graph"][-2]["edge"] = copy.deepcopy(edited["graph"][-2]["edge"])
         with self.assertRaisesRegex(ValueError, "graph edge differs"):
             qualify_rows(rows)
 

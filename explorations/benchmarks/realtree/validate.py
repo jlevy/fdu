@@ -28,7 +28,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from benchmarks.realtree import experiment as experiment_model
-from benchmarks.realtree.summary import EXPERIMENTS_DIR, SummaryError, load_experiments
+from benchmarks.realtree.summary import EXPERIMENTS_DIR, SummaryError, load_experiment_corpus
 
 
 class CorpusError(RuntimeError):
@@ -44,13 +44,17 @@ class CorpusReport:
     compared: int = 0
     #: Records that state `verdict.kept` rather than leaving it to the decision.
     stated_kept: int = 0
+    native_replayed: int = 0
     failures: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
-        return (
+        message = (
             f"validated {self.records} records: {self.compared} verdict figures compared "
             f"with their measurements, {self.stated_kept} kept arms stated explicitly"
         )
+        if self.native_replayed:
+            message += f", {self.native_replayed} native component runs replayed"
+        return message
 
 
 def validate_corpus(directory: Path) -> CorpusReport:
@@ -63,7 +67,7 @@ def validate_corpus(directory: Path) -> CorpusReport:
     """
     report = CorpusReport()
     try:
-        experiments = load_experiments(directory)
+        experiments, native = load_experiment_corpus(directory)
     except SummaryError as error:
         raise CorpusError(str(error)) from error
 
@@ -85,6 +89,10 @@ def validate_corpus(directory: Path) -> CorpusReport:
         if validated.verdict.kept is not None:
             report.stated_kept += 1
 
+    # The shared loader replays each native record against its archived evidence.
+    report.records += len(native)
+    report.native_replayed = len(native)
+
     if report.failures:
         raise CorpusError(
             "experiment records do not agree with their own measurements:\n  - "
@@ -92,7 +100,7 @@ def validate_corpus(directory: Path) -> CorpusReport:
         )
     if report.records == 0:
         raise CorpusError(f"validated no records under {directory}: nothing was checked")
-    if report.compared == 0:
+    if experiments and report.compared == 0:
         raise CorpusError(
             f"validated {report.records} records but none stated a verdict.change_pct, "
             "so no headline was compared with its measurement: nothing was checked"

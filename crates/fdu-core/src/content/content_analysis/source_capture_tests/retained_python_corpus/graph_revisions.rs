@@ -9,8 +9,8 @@ use serde_json::Value;
 use crate::content::content_python_declarations::{PythonAdmissionLimits, PythonPreparation};
 use crate::content::{AnalysisApplyOutcome, AnalysisCandidate};
 use crate::report_format::shared_capture_probe::{
-    AuthoredBaseLink, AuthoredBaseLinks, CapturedAuthoredBaseLinks, GraphEncoding,
-    RetainedPythonReportJoin, assert_document_matches_records,
+    AuthoredBaseLink, AuthoredBaseLinks, AuthoredBaseResolution, CapturedAuthoredBaseLinks,
+    GraphEncoding, RetainedPythonReportJoin, assert_document_matches_records,
 };
 use crate::{Index, ScanConfig};
 
@@ -229,7 +229,8 @@ impl RevisionGraph {
             assert_eq!(edge[field], cold.edge()[field], "retained child base {field}");
         }
         assert_eq!(edge["resolution"], "unresolved");
-        assert_eq!(edge["binding_outcome"], "no_prior_class");
+        assert_eq!(edge["binding_outcome"], outcome);
+        assert_eq!(edge["runtime_availability"], "unassessed");
         assert!(edge.get("to").is_none());
     }
 
@@ -258,31 +259,33 @@ impl RevisionGraph {
     }
 }
 
-// Reconstruct the accepted cold edge exactly, with its source and target anchors.
-// The edited capture still has a class at the target anchor.
-fn frozen_link(
+// Reconstruct a revision's checked edge with its original source anchor.
+fn revision_link(
     index: &Arc<Index>,
     original: &RevisionGraph,
 ) -> io::Result<CapturedAuthoredBaseLinks> {
     let report = RetainedPythonReportJoin::from_snapshot(Arc::clone(index))?;
     let source_key = report.verify_file_key(Path::new(CHILD))?;
-    let target_key = report.verify_file_key(Path::new(BASE))?;
     let offset =
         |value: &Value| u32::try_from(value.as_u64().expect("offset")).expect("u32 offset");
     let edge = original.edge();
+    let resolution = match original.outcome.as_str() {
+        "linked" => AuthoredBaseResolution::Target {
+            file_key: report.verify_file_key(Path::new(BASE))?,
+            class_start: offset(&original.class("Base")["start"]),
+        },
+        "no_unique_source_class" => AuthoredBaseResolution::Refused("no_unique_source_class"),
+        outcome => panic!("unexpected fixture proof: {outcome}"),
+    };
     let mut links = AuthoredBaseLinks::new();
     links.entry(source_key).or_default().insert(
         (offset(&original.class("Child")["start"]), offset(&edge["base_ordinal"])),
-        AuthoredBaseLink {
-            span: (offset(&edge["start"]), offset(&edge["end"])),
-            target_file: target_key,
-            target_class_start: offset(&original.class("Base")["start"]),
-        },
+        AuthoredBaseLink { span: (offset(&edge["start"]), offset(&edge["end"])), resolution },
     );
     Ok(report.capture_authored_links(links))
 }
 
-fn write_frozen_link(
+fn write_revision_link(
     original: &Arc<Index>,
     selected: &Arc<Index>,
     prepared: &PythonPreparation,
@@ -294,7 +297,7 @@ fn write_frozen_link(
     RetainedPythonReportJoin::from_snapshot(Arc::clone(selected))?.write_captured_graph_as(
         prepared,
         candidates.iter().map(|(_, row)| &row.relative_path),
-        Some(frozen_link(original, graph)?),
+        Some(revision_link(original, graph)?),
         encoding,
         output,
     )
@@ -334,7 +337,7 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(warm.document, cold.document);
     assert_eq!(warm.outcome, cold.outcome);
     let mut replay = Vec::new();
-    write_frozen_link(
+    write_revision_link(
         &frozen_index,
         &index,
         &prepared,
@@ -344,7 +347,7 @@ pub(super) fn check() -> io::Result<()> {
     )?;
     assert_eq!(replay, cold.jsonl, "the cold control proof reproduces the accepted edge");
     let mut document = Vec::new();
-    write_frozen_link(
+    write_revision_link(
         &frozen_index,
         &index,
         &prepared,
@@ -376,9 +379,11 @@ pub(super) fn check() -> io::Result<()> {
     let edited = RevisionGraph::capture(&index, &prepared, &worker)?;
     edited.assert_unresolved(&cold, "no_unique_source_class");
     assert_eq!(edited.class("Replacement")["key"], cold.class("Base")["key"]);
-    for encoding in [GraphEncoding::JsonLines, GraphEncoding::Document] {
+    for (encoding, bytes) in
+        [(GraphEncoding::JsonLines, &edited.jsonl), (GraphEncoding::Document, &edited.document)]
+    {
         let error =
-            write_frozen_link(&frozen_index, &index, &prepared, &cold, encoding, &mut refused)
+            write_revision_link(&frozen_index, &index, &prepared, &cold, encoding, &mut refused)
                 .expect_err(
                     "links cannot cross captured revisions even when their anchors still match",
                 );
@@ -387,6 +392,10 @@ pub(super) fn check() -> io::Result<()> {
             "authored graph links belong to a different retained capture"
         );
         assert!(refused.is_empty(), "stale proof must not emit a graph prefix");
+
+        let mut replay = Vec::new();
+        write_revision_link(&index, &index, &prepared, &edited, encoding, &mut replay)?;
+        assert_eq!(&replay, bytes, "the edited control proof reproduces the failed lookup");
     }
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
     assert_eq!(fresh_reads, [INITIALIZER, BASE, CHILD]);
@@ -395,6 +404,7 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(fresh.document, edited.document);
     assert_eq!(fresh.outcome, edited.outcome);
 
+    let edited_index = Arc::clone(&index);
     std::fs::remove_file(root.join(BASE))?;
     reconcile_revision(&mut index)?;
     assert_retained_importer(&frozen_index, &index, &prepared)?;
@@ -402,6 +412,16 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(deleted_reads, [] as [String; 0]);
     let deleted = RevisionGraph::capture(&index, &prepared, &worker)?;
     deleted.assert_unresolved(&cold, "missing_local");
+    for encoding in [GraphEncoding::JsonLines, GraphEncoding::Document] {
+        let error =
+            write_revision_link(&edited_index, &index, &prepared, &edited, encoding, &mut refused)
+                .expect_err("a checked refusal cannot cross captured revisions");
+        assert_eq!(
+            error.to_string(),
+            "authored graph links belong to a different retained capture"
+        );
+        assert!(refused.is_empty(), "stale refusal must not emit a graph prefix");
+    }
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
     assert_eq!(fresh_reads, [INITIALIZER, CHILD]);
     let fresh = RevisionGraph::capture(&fresh, &fresh_prepared, &worker)?;
@@ -416,7 +436,7 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(frozen.document, cold.document);
     assert_eq!(frozen.outcome, cold.outcome);
     let mut frozen_document = Vec::new();
-    write_frozen_link(
+    write_revision_link(
         &frozen_index,
         &frozen_index,
         &prepared,

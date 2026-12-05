@@ -189,9 +189,29 @@ A pressure violation or child failure excludes its entire pair.
 A source, executable or qualification change invalidates the cell.
 Exit 3 reports an inconclusive cell and preserves the observations for diagnosis.
 A complete cell is controlled exploratory evidence.
-The component run uses its own source-manifest digest, and still needs the ledger’s
-component-workload contract before it can enter the published evidence report.
-Run the ordinary-request guard separately on production FDU.
+Archive the run, original qualification, ordered entity qualification and any linked
+build receipt in the repository before recording.
+Use the standard `make perf-record` command with
+`--primary-job native-authored-entity-process` and name the original inventory recipe
+with `--corpus-provenance`. Pass both qualification paths and the build receipt when one
+was bound.
+
+```shell
+make perf-record ARGS="--run $archived_run --id $experiment_id \
+  --title 'Native TypeScript declaration comparison' --decision baseline \
+  --control Oxc --candidate 'SWC Next' --primary-job native-authored-entity-process \
+  --corpus-provenance '$corpus_recipe' --corpus-reconstructible \
+  --original-qualification $archived_original_qualification \
+  --entity-qualification $archived_entity_qualification \
+  --build-receipt $archived_build_receipt \
+  --reason 'Measure identical declarations under the quiet host regime'"
+```
+
+The recorder recomputes statistics and verifies all the retained receipt bindings.
+An inconclusive outcome keeps the invalid sample counts and reasons, with no headline
+comparison. A missing interval from too few valid pairs remains missing.
+The ledger and generated performance report display these workloads under the native
+component contract. Run the ordinary-request guard separately on production FDU.
 
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.

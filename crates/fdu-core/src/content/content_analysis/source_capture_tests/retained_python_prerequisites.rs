@@ -37,6 +37,10 @@ pub(super) struct ImporterIdentity {
 }
 
 impl ImporterIdentity {
+    pub(super) fn file_key(&self) -> &str {
+        &self.file_key
+    }
+
     pub(super) fn cycle_key(&self) -> Option<ModuleKey<'_>> {
         if self.coverage != ImporterCoverage::Qualified {
             return None;
