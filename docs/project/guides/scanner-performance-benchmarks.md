@@ -92,6 +92,22 @@ For in-process JavaScript and TypeScript timings, use the native benchmark comma
 after the QA replay on the exact binary.
 Time each language separately and preserve its qualification receipt.
 
+Before timing Oxc and SWC Next over projected declarations, compare both parsers with
+the pinned TypeScript reference.
+Compare each ordered entity kind, name, byte range and lexical owner.
+A parser refusal discards all records for the file.
+
+```shell
+tools=explorations/code-structure/native-frontends
+node "$tools/entity-pair.mjs" "$TYPESCRIPT_PACKAGE_DIR" \
+  "$binaries/javascript-probe" "$source1" "$source2"
+```
+
+Build that probe with the `swc-next-benchmark` build feature.
+Hosted qualification runs the held-out syntax and projection cases.
+Exact replay of the pinned original populations precedes any claim about comparative
+declaration extraction performance.
+
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
 Each pass starts one worker and includes framed request and reply transport, the
