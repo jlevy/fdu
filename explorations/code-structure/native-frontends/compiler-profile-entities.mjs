@@ -10,7 +10,7 @@ import { loadTypeScript, projectEntities } from "../collect_typescript_declarati
 import { sourceFiles } from "../compare_typescript_alias_references.mjs";
 import { pinInventory } from "../compare_typescript_compiler_profile_corpus.mjs";
 import { syntaxContextFixtures } from "../fixtures/typescript-syntax-contexts.mjs";
-import { classifyNativeRun } from "./entity-pair.mjs";
+import { classifyNativeRun, isAuthoredEntityArray } from "./entity-pair.mjs";
 import { difference } from "./record-comparison.mjs";
 
 export const mode = "--swc-compiler-profile-entities";
@@ -38,20 +38,53 @@ export function compareEntitySource(ts, probe, filename, raw, execute = spawnSyn
     diagnostics: run.stderr?.trim() ?? "",
     entities: outcome.entities ?? [],
   };
-  if (candidate.status === "native_error") return { status: "native_error", oracle, candidate };
+  return { oracle, candidate, ...compareEntityOutcomes(oracle, candidate) };
+}
+
+function compareEntityOutcomes(oracle, candidate) {
+  if (candidate.status === "native_error") return { status: "native_error" };
   if (oracle.status === "native_rejected" && candidate.status === "source_refused") {
-    return { status: "agreed_refusal", oracle, candidate };
+    return { status: "agreed_refusal" };
   }
   if (oracle.status !== "accepted" || candidate.status !== "accepted") {
-    return { status: "disagreement", oracle, candidate };
+    return { status: "disagreement" };
   }
   if (isDeepStrictEqual(candidate.entities, oracle.entities)) {
-    return { status: "exact", oracle, candidate };
+    return { status: "exact" };
   }
   return {
-    status: "disagreement", oracle, candidate,
+    status: "disagreement",
     difference: difference(oracle.entities, candidate.entities, Infinity, true),
   };
+}
+
+export function verifyEntityComparisons(files) {
+  for (const { source, bytes, oracle, candidate, status, difference: observedDifference } of files) {
+    const withinSource = (record) => {
+      assert.ok(isAuthoredEntityArray(record.entities) &&
+        record.entities.every(({ end, owner }) => end <= bytes && (owner === null || owner < bytes)),
+      `${source}: invalid original-byte entity records`);
+    };
+    assert.ok(Number.isSafeInteger(bytes) && bytes >= 0, `${source}: invalid source size`);
+    assert.ok(["accepted", "native_rejected"].includes(oracle.status) &&
+      Array.isArray(oracle.diagnostics) &&
+      (oracle.status === "accepted"
+        ? oracle.diagnostics.length === 0
+        : oracle.diagnostics.length > 0 && Array.isArray(oracle.entities) && oracle.entities.length === 0),
+    `${source}: invalid compiler outcome`);
+    assert.ok(["accepted", "source_refused", "native_error"].includes(candidate.status) &&
+      typeof candidate.diagnostics === "string" &&
+      (candidate.status === "accepted"
+        ? candidate.diagnostics === ""
+        : Array.isArray(candidate.entities) && candidate.entities.length === 0 &&
+          (candidate.status === "source_refused" ? candidate.diagnostics.trim() : candidate.reason)),
+    `${source}: invalid candidate outcome`);
+    withinSource(oracle);
+    withinSource(candidate);
+    const expected = compareEntityOutcomes(oracle, candidate);
+    assert.equal(status, expected.status, `${source}: status differs from original outcomes`);
+    assert.deepEqual(observedDifference, expected.difference, `${source}: record differences do not replay`);
+  }
 }
 
 export function compareOriginals(ts, probe, root, pin, expectedFiles) {
@@ -106,6 +139,7 @@ export function checkEntityReceipts(readReceipt, executableSha256) {
       assert.ok(summary.files === exact + agreed_refusal && summary.exact === exact &&
         summary.agreed_refusal === agreed_refusal && summary.disagreement === 0 &&
         summary.native_error === 0, "Admission or ordered entity records differ");
+      verifyEntityComparisons(report.files);
       assert.deepEqual(summary, summarizeEntityComparison(report.files), "Summary differs from file results");
     } catch (error) {
       failures.push(cohort + ": " + error.message);
