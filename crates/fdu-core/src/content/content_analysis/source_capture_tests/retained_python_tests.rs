@@ -435,6 +435,32 @@ fn retained_python_duplicate_and_foreign_owners_are_refused_as_whole_payloads() 
 }
 
 #[test]
+fn retained_python_declarations_require_the_nearest_lexical_owner() {
+    let source =
+        b"class Outer:\n    class Inner:\n        def f(): pass\n    def sibling(): pass\ndef detached(): pass\n";
+    let mut fixture = Fixture::new(source);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+    let rows = vec![
+        PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 75, 6, 11, 12),
+        PythonDeclaration::new(PythonDeclarationKind::Class, Some(0), 17, 51, 23, 28, 29),
+        PythonDeclaration::new(PythonDeclarationKind::Function, Some(17), 38, 51, 42, 43, 46),
+        PythonDeclaration::new(PythonDeclarationKind::Function, Some(0), 56, 75, 60, 67, 70),
+        PythonDeclaration::new(PythonDeclarationKind::Function, None, 76, 96, 80, 88, 91),
+    ];
+    let observe =
+        |rows| PythonObservation::capture(prepared.clone(), &fixture.candidate, source, rows);
+    assert_eq!(observe(rows.clone()).expect("lexical declarations").declarations(), rows);
+    for (item, owner, end) in
+        [(2, None, 51), (2, Some(0), 51), (2, Some(17), 52), (3, Some(17), 75)]
+    {
+        let mut malformed = rows.clone();
+        malformed[item].owner = owner;
+        malformed[item].end = end;
+        assert_eq!(observe(malformed), Err(PythonRefusal::InvalidDeclaration));
+    }
+}
+
+#[test]
 fn retained_python_class_bases_require_original_spans_and_earlier_file_owned_targets() {
     let source = "class A: pass\nclass B(A, Éx): pass\n".as_bytes();
     let mut fixture = Fixture::new(source);

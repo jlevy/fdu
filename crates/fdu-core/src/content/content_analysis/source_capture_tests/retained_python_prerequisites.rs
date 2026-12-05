@@ -263,15 +263,42 @@ mod tests {
     fn checks_canonical_importer_selection_without_discarding_source_keys() {
         let (_fixture, report) = fixture();
         let root = Path::new("src");
-        let resolver = CapturedModuleRoot::new(report.index(), root, 64).expect("root");
+        let index = report.index();
+        let resolver = CapturedModuleRoot::new(index, root, 64).expect("root");
+        // Filesystems can return a decomposed spelling for this path.
+        let (native_name, _) = index
+            .children(root)
+            .expect("captured source directory")
+            .find(|(name, _)| name.to_str().is_some_and(|name| name.starts_with("caf")))
+            .expect("Unicode source name");
+        let unicode_file = root.join(native_name);
         for (file, name, kind, coverage) in [
-            ("src/__init__.py", Some("__init__"), ModuleKind::Module, ImporterCoverage::Qualified),
-            ("src/pkg/__init__.py", Some("pkg"), ModuleKind::Package, ImporterCoverage::Qualified),
-            ("src/pkg.py", Some("pkg"), ModuleKind::Module, ImporterCoverage::Unselected),
-            ("src/with.dot.py", None, ModuleKind::Module, ImporterCoverage::UnsupportedName),
-            ("src/café.py", None, ModuleKind::Module, ImporterCoverage::UnsupportedName),
+            (
+                Path::new("src/__init__.py"),
+                Some("__init__"),
+                ModuleKind::Module,
+                ImporterCoverage::Qualified,
+            ),
+            (
+                Path::new("src/pkg/__init__.py"),
+                Some("pkg"),
+                ModuleKind::Package,
+                ImporterCoverage::Qualified,
+            ),
+            (
+                Path::new("src/pkg.py"),
+                Some("pkg"),
+                ModuleKind::Module,
+                ImporterCoverage::Unselected,
+            ),
+            (
+                Path::new("src/with.dot.py"),
+                None,
+                ModuleKind::Module,
+                ImporterCoverage::UnsupportedName,
+            ),
+            (unicode_file.as_path(), None, ModuleKind::Module, ImporterCoverage::UnsupportedName),
         ] {
-            let file = Path::new(file);
             let importer = importer_identity(&resolver, &report, root, file).expect("source");
             assert_eq!(importer.name.as_deref(), name);
             assert_eq!(importer.kind, kind);

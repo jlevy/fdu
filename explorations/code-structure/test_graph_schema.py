@@ -5,9 +5,12 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import sys
 import unittest
+from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph_schema import graph_schema
 from graph_verify import GraphError, verify_document
 from test_graph_verify import example, records
