@@ -7,6 +7,7 @@
 mod graph_capture_token;
 mod graph_export;
 mod graph_python;
+mod graph_python_export;
 pub(crate) mod graph_writer;
 
 pub use crate::content::content_python_declarations::{

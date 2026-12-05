@@ -14,14 +14,26 @@ def example() -> dict[str, Any]:
     return {
         "schema": "fdu.graph/1",
         "inventory": {
-            "roots": [{"key": "demo", "label": "Demo"}, {"key": "other", "label": "Other"}],
+            "roots": [
+                {"key": "demo", "label": "Demo"},
+                {"key": "other", "label": "Other"},
+            ],
             "revision": "demo-1",
             "scope": {},
-            "producers": [{"id": "typescript", "version": 1}, {"id": "other", "version": 2}],
+            "producers": [
+                {"id": "typescript", "version": 1},
+                {"id": "other", "version": 2},
+            ],
         },
         "nodes": [
             {"key": "demo:", "kind": "dir", "root": "demo", "path": "", "parent": None},
-            {"key": "other:", "kind": "dir", "root": "other", "path": "", "parent": None},
+            {
+                "key": "other:",
+                "kind": "dir",
+                "root": "other",
+                "path": "",
+                "parent": None,
+            },
             {
                 "key": "demo:api.ts",
                 "kind": "file",
@@ -100,6 +112,96 @@ def records(graph: dict[str, Any]) -> Iterator[str]:
     yield json.dumps({"record": "summary", "summary": graph["summary"]})
 
 
+def python_example() -> dict[str, Any]:
+    graph = example()
+    inventory = graph["inventory"]
+    inventory["roots"] = [
+        {**inventory["roots"][0], "status": {"complete": True}, "ignore_rules": None}
+    ]
+    inventory["snapshot"] = inventory["revision"]
+    inventory["scope"] = {
+        "projection": "retained-directories-and-regular-files-with-python-declarations",
+        "roots": 1,
+        "analyze": ["python-declarations"],
+        "links": [],
+        "admission_limits": {
+            "source_bytes": 128,
+            "declarations": 6,
+            "retained_files": 2,
+            "retained_bytes": 500,
+            "retained_declarations": 10,
+        },
+    }
+    inventory["producers"] = [{"id": "python", "version": 1}]
+    file = "demo:source.py"
+    root = graph["nodes"][0]
+    root["attrs"] = {"size": 0}
+    graph["nodes"] = [
+        root,
+        {
+            "key": file,
+            "kind": "file",
+            "root": "demo",
+            "path": "source.py",
+            "parent": root["key"],
+            "attrs": {"size": 96},
+            "coverage": [
+                {
+                    "unit": "python-declarations",
+                    "producer": "python",
+                    "outcome": "complete",
+                }
+            ],
+        },
+    ]
+    for start, end, parent, kind, name in [
+        (0, 96, file, "class", "C"),
+        (16, 81, f"e:{file}:0", "method", "m"),
+        (34, 64, f"e:{file}:16", "function", "inner"),
+    ]:
+        graph["nodes"].append(
+            {
+                "key": f"e:{file}:{start}",
+                "kind": "entity",
+                "file": file,
+                "parent": parent,
+                "producer": "python",
+                "entity_kind": kind,
+                "name": name,
+                "async": False,
+                "start": start,
+                "end": end,
+                "name_start": start + 6,
+                "name_end": start + 6 + len(name),
+                "header_end": start + 15,
+            }
+        )
+    graph["edges"].clear()
+    graph["summary"].update(nodes=5, edges=0)
+    graph["summary"]["coverage"].update(
+        unsupported_files=0,
+        inventory_complete=True,
+        controls_complete=True,
+        unseen_files=0,
+        links=[],
+        units=[
+            {
+                "unit": "python-declarations",
+                "producer": "python",
+                "complete": True,
+                "files": 1,
+                "prepared": 1,
+                "inapplicable": 0,
+                "refused": 0,
+                "declarations": 3,
+                "bytes_read": 96,
+                "admitted_bytes": 200,
+            }
+        ],
+    )
+    return graph
+
+
 class GraphVerifyTest(unittest.TestCase):
     def assert_rejected(self, graph: dict[str, Any], error: str) -> None:
         with self.assertRaisesRegex(GraphError, error):
@@ -138,6 +240,35 @@ class GraphVerifyTest(unittest.TestCase):
         graph["summary"]["edges"] = 0
         self.assertTrue(verify_document(graph))
         self.assertTrue(verify_json_lines(records(graph)))
+
+    def test_prepared_python_exports_check_scope_and_file_evidence(self) -> None:
+        graph = python_example()
+        self.assertTrue(verify_document(graph))
+        self.assertTrue(verify_json_lines(records(graph)))
+        for field, value, error in (
+            ("parent", "e:demo:source.py:0", "lexical owner"),
+            ("end", 82, "lexical owner"),
+            ("end", 97, "declaration range"),
+            ("entity_kind", "method", "declaration kind"),
+            ("key", "new", "declaration range"),
+            ("name", "", "declaration name"),
+        ):
+            with self.subTest(field=field, value=value):
+                graph = python_example()
+                graph["nodes"][-1][field] = value
+                self.assert_rejected(graph, error)
+        graph = python_example()
+        graph["nodes"][1]["coverage"].clear()
+        self.assert_rejected(graph, "one Python unit outcome")
+        graph = python_example()
+        graph["summary"]["coverage"]["units"][0]["prepared"] = 0
+        self.assert_rejected(graph, "Python unit outcomes")
+        graph = python_example()
+        graph["summary"]["coverage"]["units"][0]["bytes_read"] = 95
+        self.assert_rejected(graph, "Python source totals")
+        graph = python_example()
+        graph["summary"]["complete"] = False
+        self.assert_rejected(graph, "Python summary completeness")
 
     def test_duplicate_keys(self) -> None:
         for holder, field, error in (

@@ -1,4 +1,4 @@
-"""Check prepared metadata fields through both permissive draft graph schema roots."""
+"""Check prepared graph projections through both permissive draft schema roots."""
 
 from __future__ import annotations
 
@@ -66,6 +66,51 @@ def prepared_metadata() -> dict[str, Any]:
             },
         },
     }
+
+
+PYTHON_PROJECTION = "retained-directories-and-regular-files-with-python-declarations"
+PYTHON_UNIT = "python-declarations"
+
+
+def prepared_python() -> dict[str, Any]:
+    graph = prepared_metadata()
+    producer = "fixture-python-declarations"
+    graph["inventory"]["scope"].update(
+        projection=PYTHON_PROJECTION, analyze=[PYTHON_UNIT], offsets="original-source-bytes",
+        declaration_kinds=["class", "function", "method", "constructor"], links=[],
+        admission_limits={"source_bytes": 4096, "declarations": 16, "retained_bytes": 32768,
+            "retained_files": 8, "retained_declarations": 64},
+    )
+    graph["inventory"]["producers"] = [{"id": producer, "version": 1, "options_fingerprint": 7,
+        "dialect": "python", "contract": "class-def-async-def", "inputs": ["source-bytes"]}]
+    file_key = "f:r0:u:736f757263652e7079"
+    source = graph["nodes"][1]
+    source.update(key=file_key, path="source.py", coverage=[{
+        "producer": producer, "unit": PYTHON_UNIT, "outcome": "complete",
+    }])
+    source["attrs"]["size"] = 133
+    note = copy.deepcopy(source)
+    note.update(key="f:r0:u:6e6f7465732e747874", path="notes.txt")
+    note["attrs"]["size"] = 6
+    note["coverage"][0]["outcome"] = "inapplicable"
+    graph["nodes"].append(note)
+    for kind, name, asynchronous, owner, start, end, name_start, name_end, header_end in (
+        ("class", "C", False, None, 3, 114, 9, 10, 11),
+        ("constructor", "__init__", False, 3, 17, 41, 21, 29, 36),
+        ("method", "m", True, 3, 47, 114, 57, 58, 65),
+        ("function", "inner", False, 47, 75, 92, 79, 84, 87),
+        ("function", "top", False, None, 116, 131, 120, 123, 126),
+    ):
+        graph["nodes"].append({"key": f"e:{file_key}:{start}", "kind": "entity", "file": file_key,
+            "parent": file_key if owner is None else f"e:{file_key}:{owner}",
+            "entity_kind": kind, "name": name, "producer": producer, "async": asynchronous,
+            "start": start, "end": end, "name_start": name_start, "name_end": name_end,
+            "header_end": header_end})
+    graph["summary"]["nodes"] = len(graph["nodes"])
+    graph["summary"]["coverage"]["units"] = [{"unit": PYTHON_UNIT, "producer": producer,
+        "complete": True, "files": 2, "prepared": 1, "inapplicable": 1, "refused": 0,
+        "bytes_read": 133, "admitted_bytes": 311, "declarations": 5}]
+    return graph
 
 
 @unittest.skipUnless(importlib.util.find_spec("jsonschema") is not None, "requires the locked schema validator")
@@ -189,6 +234,181 @@ class GraphSchemaTest(unittest.TestCase):
         self.assert_valid(graph)
         with self.assertRaisesRegex(GraphError, "summary nodes"):
             verify_document(graph)
+
+
+    def test_prepared_python_contract_accepts_complete_inapplicable_and_typed_refusals(self) -> None:
+        self.assert_valid(prepared_python())
+        for outcome, stage, reason in (
+            ("inapplicable", None, None),
+            ("unreliable", "population", "population_unknown"),
+            ("unread", "source", "io_error"),
+            ("unsupported", "source", "invalid_utf8"),
+            ("unsupported", "source", "unsupported_encoding"),
+            ("unsupported", "source", "binary"),
+            ("unsupported", "source", "unsupported"),
+            ("unreliable", "source", "changed_during_read"),
+            ("unsupported", "provider", "unsupported"),
+            ("unreliable", "provider", "failed"),
+            *(("capped", "admission", reason) for reason in (
+                "source_bytes", "declarations", "retained_bytes", "retained_files",
+                "retained_declarations", "allocation")),
+            *(("unreliable", "admission", reason) for reason in (
+                "not_prepared", "identity", "input", "invalid_declaration")),
+        ):
+            graph = prepared_python()
+            graph["nodes"] = graph["nodes"][:3]
+            coverage = graph["nodes"][1]["coverage"][0]
+            coverage["outcome"] = outcome
+            if stage is not None:
+                coverage.update(stage=stage, reason=reason)
+            graph["summary"].update(complete=outcome == "inapplicable", nodes=3)
+            unit = graph["summary"]["coverage"]["units"][0]
+            unit.update(complete=outcome == "inapplicable", prepared=0, declarations=0,
+                inapplicable=2 if outcome == "inapplicable" else 1,
+                refused=0 if outcome == "inapplicable" else 1)
+            if outcome != "inapplicable":
+                graph["summary"]["coverage"][f"{outcome}_files"] = 1
+            with self.subTest(outcome=outcome, stage=stage, reason=reason):
+                self.assert_valid(graph)
+
+    def test_python_header_requires_shared_capture_and_explicit_producer_contract(self) -> None:
+        graph = prepared_python()
+        required = [
+            ("snapshot",), ("roots", 0, "status"), ("roots", 0, "provenance"),
+            ("roots", 0, "ignore_rules"), ("roots", 0, "report_position"),
+            *(("scope", field) for field in graph["inventory"]["scope"] if field != "projection"),
+            *(("producers", 0, field) for field in graph["inventory"]["producers"][0]),
+            *(("scope", "admission_limits", field) for field in graph["inventory"]["scope"]["admission_limits"]),
+        ]
+        for path in required:
+            changed = copy.deepcopy(graph)
+            target = changed["inventory"]
+            for part in path[:-1]:
+                target = target[part]
+            del target[path[-1]]
+            with self.subTest(path=path):
+                self.assert_invalid(changed)
+        changes = [
+            (("scope", "analyze"), []),
+            (("scope", "offsets"), "decoded-characters"),
+            (("scope", "declaration_kinds"), ["class", "function"]),
+            (("scope", "links"), ["imports"]),
+            (("scope", "admission_limits", "source_bytes"), -1),
+            (("scope", "admission_limits", "declarations"), True),
+            (("producers",), []),
+            (("producers",), graph["inventory"]["producers"] * 2),
+            (("producers", 0, "options_fingerprint"), -1),
+            (("producers", 0, "dialect"), "javascript"),
+            (("producers", 0, "contract"), "whole-python-graph"),
+            (("producers", 0, "inputs"), []),
+        ]
+        for path, value in changes:
+            changed = copy.deepcopy(graph)
+            target = changed["inventory"]
+            for part in path[:-1]:
+                target = target[part]
+            target[path[-1]] = value
+            with self.subTest(path=path, value=value):
+                self.assert_invalid(changed)
+        graph["inventory"]["scope"]["declaration_kinds"].reverse()
+        graph["inventory"]["scope"]["admission_limits"]["source_bytes"] = 0
+        graph["inventory"]["future"] = {"unmodeled": True}
+        self.assert_valid(graph)
+
+    def test_python_tagged_outcomes_reject_missing_or_inconsistent_typed_refusals(self) -> None:
+        for coverage in (
+            {"outcome": "capped"},
+            {"outcome": "truncated", "stage": "admission", "reason": "source_bytes"},
+            {"outcome": "complete", "stage": "provider", "reason": "unsupported"},
+            {"outcome": "inapplicable", "reason": "unsupported"},
+            {"outcome": "unreliable", "stage": "unknown", "reason": "unknown"},
+            {"outcome": "unread", "stage": "source", "reason": "changed_during_read"},
+            {"outcome": "unsupported", "stage": "provider", "reason": "failed"},
+            {"outcome": "unreliable", "stage": "admission", "reason": "retained_files"},
+            {"outcome": "capped", "stage": "admission", "reason": "invalid_declaration"},
+            {"outcome": "capped", "stage": "admission", "reason": "invented_limit"},
+        ):
+            graph = prepared_python()
+            graph["nodes"][1]["coverage"][0] = {
+                "producer": "fixture-python-declarations", "unit": PYTHON_UNIT, **coverage,
+            }
+            with self.subTest(coverage=coverage):
+                self.assert_invalid(graph)
+
+    def test_python_entities_and_summary_reject_malformed_known_fields_in_both_roots(self) -> None:
+        changes = [
+            (("nodes", 3, "async"), "false"),
+            (("nodes", 3, "start"), -1),
+            (("nodes", 3, "end"), 1.5),
+            (("nodes", 3, "name_start"), True),
+            (("nodes", 3, "name_end"), "10"),
+            (("nodes", 3, "header_end"), None),
+            (("summary", "coverage", "units", 0, "producer"), None),
+            (("summary", "coverage", "units", 0, "complete"), "true"),
+            *((("summary", "coverage", "units", 0, field), -1) for field in (
+                "files", "prepared", "inapplicable", "refused", "bytes_read", "admitted_bytes", "declarations")),
+        ]
+        for path, value in changes:
+            graph = prepared_python()
+            target = graph
+            for part in path[:-1]:
+                target = target[part]
+            target[path[-1]] = value
+            with self.subTest(path=path):
+                self.assert_invalid(graph)
+        for field in prepared_python()["summary"]["coverage"]["units"][0]:
+            if field == "unit":
+                continue
+            graph = prepared_python()
+            del graph["summary"]["coverage"]["units"][0][field]
+            with self.subTest(missing=field):
+                self.assert_invalid(graph)
+
+    def test_document_header_requires_python_fields_that_stream_records_cannot_identify(self) -> None:
+        removals = [
+            ("nodes", 0, "attrs"), ("nodes", 1, "attrs"), ("nodes", 1, "coverage"),
+            ("nodes", 1, "coverage", 0, "unit"),
+            *(("nodes", 3, field) for field in ("async", "start", "end", "name_start", "name_end", "header_end")),
+            ("summary", "coverage", "units", 0, "unit"),
+            *(("summary", "coverage", field) for field in (
+                "inventory_complete", "controls_complete", "unseen_files", "units", "links")),
+        ]
+        for path in removals:
+            graph = prepared_python()
+            target = graph
+            for part in path[:-1]:
+                target = target[part]
+            del target[path[-1]]
+            with self.subTest(path=path):
+                self.assertTrue(list(self.document.iter_errors(graph)))
+                for row in records(graph):
+                    self.record.validate(json.loads(row))
+        for path, value in (
+            (("nodes", 1, "coverage"), []),
+            (("nodes", 3, "entity_kind"), "type_alias"),
+            (("nodes", 3, "async"), True),
+            (("nodes", 4, "name"), "not_the_constructor"),
+            (("summary", "edges"), 1),
+            (("summary", "coverage", "truncated_files"), 1),
+            (("summary", "coverage", "units"), []),
+            (("summary", "coverage", "links"), ["imports"]),
+            (("edges",), example()["edges"][:1]),
+        ):
+            graph = prepared_python()
+            target = graph
+            for part in path[:-1]:
+                target = target[part]
+            target[path[-1]] = value
+            with self.subTest(path=path):
+                self.assertTrue(list(self.document.iter_errors(graph)))
+                for row in records(graph):
+                    self.record.validate(json.loads(row))
+
+    def test_python_schema_leaves_source_ranges_joins_and_completeness_arithmetic_to_replay(self) -> None:
+        graph = prepared_python()
+        graph["nodes"][3].update(start=999, end=1, parent="unknown-parent")
+        graph["summary"]["coverage"]["units"][0].update(prepared=99, complete=False)
+        self.assert_valid(graph)
 
 
 if __name__ == "__main__":

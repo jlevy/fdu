@@ -68,6 +68,8 @@ on:
       - explorations/code-structure/graph_verify.py
       - explorations/code-structure/graph_schema.py
       - explorations/code-structure/qualify_prepared_metadata_graph.py
+      - explorations/code-structure/qualify_prepared_python_graph.py
+      - explorations/code-structure/test_qualify_prepared_python_graph.py
       - explorations/code-structure/test_graph_schema.py
       - docs/project/specs/active/schemas/graph-export.schema.json
       - explorations/benchmarks/pyproject.toml
@@ -649,6 +651,13 @@ jobs:
           UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
             explorations/code-structure/qualify_prepared_metadata_graph.py \
             "$prepared_graph" "$work/results/prepared-metadata-graph-qualification.json"
+          prepared_python_graph="$work/results/prepared-python-graph"
+          FDU_PYTHON_GRAPH_QA="$prepared_python_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_prepared_python_graph.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_prepared_python_graph.py \
+            "$prepared_python_graph" "$work/results/prepared-python-graph-qualification.json"
           export FDU_VERIFIED_JS_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           export FDU_VERIFIED_PYTHON_PROBE="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$FDU_VERIFIED_SOURCE_TEST" verified_parser_client --ignored

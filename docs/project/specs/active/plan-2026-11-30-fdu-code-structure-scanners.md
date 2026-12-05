@@ -2568,9 +2568,25 @@ provenance and ignore-control evidence in the inventory.
 It requests no content analyzers or producers.
 The schemas type native identities, retained node `attrs`, and summary inventory and
 control completeness, including a nullable `unseen_files` count.
-The writer emits empty unit and link coverage lists; this draft defines no semantic
-coverage entries. Diagnostic receipts without that projection keep their existing
-required fields.
+The metadata writer emits empty unit and link coverage lists.
+Diagnostic receipts keep their earlier required fields.
+
+The prepared Rust Python writer takes an explicit provider and uses the projection
+`retained-directories-and-regular-files-with-python-declarations`. Both projections
+share the same capture, native path keys, and retained attributes.
+The Python projection adds one declaration unit with a producer version, options and
+admission limits. Each file records an outcome, including inapplicable files and
+refusals. A refusal retains the original file node and its evidence and emits zero
+entities.
+
+Entities cover authored classes, functions, direct class methods and `__init__`
+constructors. The `async` flag is explicit.
+The name is the original spelling, and `start`, `end`, `name_start`, `name_end` and
+`header_end` index the verified original byte buffer.
+The parent refers to the nearest enclosing declaration or the file.
+File-local containment needs no separate edge record.
+Import, base and other cross-file relationships have their own coverage and
+qualification.
 
 Structural validation checks each value in isolation.
 Prepared-export replay must also compare the document and stream inventories, `snapshot`
