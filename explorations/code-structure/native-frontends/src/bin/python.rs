@@ -229,6 +229,7 @@ struct Collector<'source, 'parsed> {
     source: &'source str,
     tokens: &'parsed [Token],
     parent: Option<u32>,
+    parent_is_class: bool,
     records: Records<'source>,
     error: Option<&'static str>,
 }
@@ -446,7 +447,13 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
             return;
         }
         if let (Stmt::TypeAlias(alias), Records::TypeAliases(records)) = (stmt, &mut self.records) {
-            match written_type_aliases::record(self.source, alias, self.tokens, self.parent) {
+            match written_type_aliases::record(
+                self.source,
+                alias,
+                self.tokens,
+                self.parent,
+                self.parent_is_class,
+            ) {
                 Ok(record) => records.push(record),
                 Err(error) => self.error = Some(error),
             }
@@ -568,8 +575,10 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
             }
         }
         let previous = self.parent.replace(prefix.0.to_u32());
+        let previous_is_class = std::mem::replace(&mut self.parent_is_class, kind == "class");
         self.visit_body(body);
         self.parent = previous;
+        self.parent_is_class = previous_is_class;
     }
 }
 
@@ -614,6 +623,7 @@ fn project<'source>(
         source,
         tokens: parsed.tokens(),
         parent: None,
+        parent_is_class: false,
         records: match projection {
             Projection::Declarations => Records::Declarations(Vec::new()),
             Projection::Imports => Records::Imports(Vec::new()),

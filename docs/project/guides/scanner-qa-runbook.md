@@ -717,6 +717,11 @@ Hosted CI also compares every refused path and blob against the
 The controls distinguish the parent scope of a comprehension’s first iterable from its
 implicit body, a synchronous lambda from its enclosing scope, and forbidden assignment
 expressions anywhere in a comprehension iterable.
+CPython refuses lambdas and comprehensions in the RHS, bound or constraint of an alias
+whose nearest lexical body is a class.
+An alias in one of that class’s methods has its own function scope.
+The controls check both outcomes and require a whole-file refusal even when an earlier
+valid alias precedes the error.
 They also check the CPython 3.12 future-import prefix and byte ranges under the
 alternate comparison operator.
 An unrelated module-level `return` is still a compiler-admission disagreement.
