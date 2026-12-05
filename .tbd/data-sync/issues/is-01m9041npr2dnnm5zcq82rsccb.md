@@ -5,7 +5,7 @@ title: Reach exact TypeScript and TSX entities and relationships
 kind: task
 status: in_progress
 priority: 1
-version: 12
+version: 14
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -23,10 +23,12 @@ child_order_hints:
   - is-01m914txtfvf325byrzh14vzth
   - is-01m918knw410zfws1c4863fae1
   - is-01m91c4qe38dkzcm6sbgw5yhfd
+  - is-01m92shcr6c4a0mmqbq5vnf276
+  - is-01m92shd48w6j2pdy5z5pkpzbx
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:00.851Z
-updated_at: 2026-12-04T20:32:43.969Z
+updated_at: 2026-12-05T09:46:05.319Z
 started_at: 2026-12-04T09:20:34.021Z
 ---
 Preserve grouping and distinguish type/value space, cover generic arrows, signatures, JSX contexts and required source/edge properties. Verify tbd, compiler and TSX strata with independent frontend.
