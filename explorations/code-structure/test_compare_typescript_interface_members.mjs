@@ -520,6 +520,29 @@ test("abstract class members refuse incompatible modifiers and private identifie
   }
 });
 
+test("class modifier order follows the native member dispatch", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [declaration, message] of [
+    ["override abstract f(): T;", "'abstract' modifier must precede 'override' modifier"],
+    ["override /* comment */ abstract[foo](): T;", "'abstract' modifier must precede 'override' modifier"],
+    ["abstract declare x: T;", "'declare' modifier must precede 'abstract' modifier"],
+    ["accessor abstract x: T;", "'abstract' modifier must precede 'accessor' modifier"],
+  ]) checkAdmissionRefusal(`${member} abstract class C { ${declaration} }`, "ordinary.ts", message);
+  for (const declaration of ["abstract override f(): T;", "abstract /* override */ override[foo](): T;",
+    "declare abstract x: T;", "abstract accessor x: T;", "readonly abstract x: T;"]) {
+    assert.equal(check(`${member} abstract class C { ${declaration} }`, "ordinary.ts").length, 1);
+  }
+});
+
+test("readonly uses separate ordinary method, constructor, and accessor rules", () => {
+  const member = "interface Prior { good: Unknown }";
+  checkAdmissionRefusal(`${member} class C { readonly f(): T; }`, "ordinary.ts");
+  checkAdmissionRefusal(`${member} class C { readonly /* constructor */ constructor(); }`, "ordinary.ts",
+    "'readonly' modifier can only appear on a property declaration or index signature");
+  assert.equal(check(`${member} class C { readonly field: T; readonly get x(): T; readonly set x(v: T); }`,
+    "ordinary.ts").length, 1);
+});
+
 test("class declare belongs on ordinary fields and can be inherited by methods and accessors", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of ["ordinary.ts", "named.d.ts"]) {

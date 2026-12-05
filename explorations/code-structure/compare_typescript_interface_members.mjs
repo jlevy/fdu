@@ -136,6 +136,7 @@ const ambientImplementationError = "An implementation cannot be declared in ambi
 const ambientGeneratorError = "Generators are not allowed in an ambient context";
 const generatorOverloadError = "An overload signature cannot be declared as a generator";
 const staticPrototypeError = "Classes may not have a static property named 'prototype'";
+const readonlyMethodError = "'readonly' modifier can only appear on a property declaration or index signature";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -172,6 +173,14 @@ function abstractModifierGrammar(staticMember, privateModifier, asyncModifier, p
   if (privateModifier) return "'private' modifier cannot be used with 'abstract' modifier";
   if (asyncModifier) return "'async' modifier cannot be used with 'abstract' modifier";
   return privateIdentifier ? "'abstract' modifier cannot be used with a private identifier" : null;
+}
+
+function abstractModifierOrder(abstract, override, declare, accessor) {
+  if (abstract < 0) return null;
+  if (override >= 0 && override < abstract) return "'abstract' modifier must precede 'override' modifier";
+  if (declare > abstract) return "'declare' modifier must precede 'abstract' modifier";
+  if (accessor >= 0 && accessor < abstract) return "'abstract' modifier must precede 'accessor' modifier";
+  return null;
 }
 
 function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
@@ -224,6 +233,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   const method = !field && !constructor;
   const abstract = flags & ts.ModifierFlags.Abstract;
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
+  if (!field && !accessor && (flags & ts.ModifierFlags.Readonly)) return readonlyMethodError;
   if (constructor) {
     const thisParameter = typeScriptThisParameter(ts, node.parameters[0]);
     const error = constructorGrammar(flags & ts.ModifierFlags.Ambient, abstract,
@@ -235,6 +245,13 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
     const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private,
       flags & ts.ModifierFlags.Async, privateIdentifier);
     if (error) return error;
+    if (flags & (ts.ModifierFlags.Override | ts.ModifierFlags.Ambient | ts.ModifierFlags.Accessor)) {
+      const modifiers = (ts.getModifiers(node) ?? []).map(({ kind }) => kind);
+      const orderError = abstractModifierOrder(modifiers.indexOf(ts.SyntaxKind.AbstractKeyword),
+        modifiers.indexOf(ts.SyntaxKind.OverrideKeyword), modifiers.indexOf(ts.SyntaxKind.DeclareKeyword),
+        modifiers.indexOf(ts.SyntaxKind.AccessorKeyword));
+      if (orderError) return orderError;
+    }
   }
   if ((flags & ts.ModifierFlags.Ambient) && (autoAccessor || method)) {
     return autoAccessor ? "'accessor' modifier cannot be used with 'declare' modifier"
@@ -410,6 +427,13 @@ function oxcSourceWithoutComments(source, comments, start, end) {
   return text + source.slice(cursor, end);
 }
 
+function oxcClassElementModifiers(node, source, comments) {
+  const start = node.decorators.at(-1)?.end ?? node.start;
+  // The parsed key and decorators bound the region containing modifier tokens.
+  if (start >= node.key.start) return [];
+  return oxcSourceWithoutComments(source, comments, start, node.key.start).match(/[a-z]+/gu) ?? [];
+}
+
 function nextOxcSourceCharacter(source, comments, offset) {
   const whitespace = /\s*/uy;
   for (let index = firstOxcCommentAfter(comments, offset); ; index++) {
@@ -460,19 +484,24 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     const error = abstractModifierGrammar(node.static, node.accessibility === "private",
       classMethod && node.value.async, privateIdentifier);
     if (error) return error;
+    if (node.override || node.declare || node.type === "TSAbstractAccessorProperty") {
+      const modifiers = oxcClassElementModifiers(node, source, comments);
+      const orderError = abstractModifierOrder(modifiers.indexOf("abstract"), modifiers.indexOf("override"),
+        modifiers.indexOf("declare"), modifiers.indexOf("accessor"));
+      if (orderError) return orderError;
+    }
   }
   if (ambient && (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body) {
     return ambientImplementationError;
   }
   const functionNode = classMethod ? node.value : node;
   if (classMethod && node.kind === "constructor") {
-    // The older ESTree representation drops `declare` on a constructor.
-    const start = node.decorators.at(-1)?.end ?? node.start;
-    const declared = start < node.key.start &&
-      /(?:^|\s)declare(?=\s|$)/u.test(oxcSourceWithoutComments(source, comments, start, node.key.start));
+    // The older ESTree representation drops `declare` and `readonly` on a constructor.
+    const modifiers = oxcClassElementModifiers(node, source, comments);
+    if (modifiers.includes("readonly")) return readonlyMethodError;
     const firstParameter = functionNode.params[0];
     const thisParameter = firstParameter?.type === "Identifier" && firstParameter.name === "this";
-    const error = constructorGrammar(declared, abstract, functionNode.typeParameters?.params.length,
+    const error = constructorGrammar(modifiers.includes("declare"), abstract, functionNode.typeParameters?.params.length,
       thisParameter, functionNode.returnType);
     if (error) return error;
   }

@@ -175,6 +175,18 @@ test("invalid variable definite assignments refuse before publishing enum member
   assert.equal(check("enum E { A } let value!: T;").length, 1);
 });
 
+test("invalid order and readonly method modifiers refuse before publishing enum members", () => {
+  for (const declaration of ["abstract class C { override abstract f(): T; }", "abstract class C { accessor abstract x: T; }",
+    "class C { readonly f(): T; }", "class C { readonly constructor(); }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } abstract class C { abstract override f(): T; }").length, 1);
+});
+
 test("formal rest commas refuse ordinary files before publishing enum members", () => {
   const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
   for (const filename of ["ordinary.ts", ".d.ts"]) {
