@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import stat
 import subprocess
@@ -45,6 +46,7 @@ class ToolObservationReplayTests(unittest.TestCase):
         linux=False,
         unavailable=False,
         summary=False,
+        code_table=False,
         third=False,
         component=False,
     ):
@@ -60,6 +62,8 @@ class ToolObservationReplayTests(unittest.TestCase):
         contract = (
             compare_tools.CONTRACTS["fdu-transient-summary"]
             if summary
+            else compare_tools.CONTRACTS["fdu-code-no-ignore"]
+            if code_table
             else compare_tools.ToolContract(
                 name="fixture",
                 work_class="fixture",
@@ -99,6 +103,9 @@ class ToolObservationReplayTests(unittest.TestCase):
             stderr = (
                 b"bad\xff\r\n" if not summary else b"__FDU_SCAN_DIAGNOSTICS__={}\r\nwarning\xff\r\n"
             )
+            stdout = b"invalid native output\xff"
+            if code_table:
+                stdout, stderr = b"12  100%  3  1  1/1  TOTAL\n", b""
             return {
                 "argv": argv,
                 "exit_code": code,
@@ -106,7 +113,7 @@ class ToolObservationReplayTests(unittest.TestCase):
                 "wall_ns": 10000,
                 "resources": resources,
                 "peak_rss_floor_bytes": 4096 if linux else None,
-                "stdout": b"invalid native output\xff",
+                "stdout": stdout,
                 "stderr": stderr.decode("utf-8", errors="replace"),
                 "raw_observation": {
                     "stderr": stderr,
@@ -308,17 +315,76 @@ class ToolObservationReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(replay.AuditError, "report binding"):
             replay.audit(self.report, self.private)
 
+    def test_known_code_comparison_requires_both_summary_fields(self):
+        document = self.receipt(code_table=True)
+        self.assertEqual(
+            replay.audit(self.report, self.private)["invalid_raw_samples_preserved"], 0
+        )
+        for missing in (
+            ("code_totals",),
+            ("code_total_mismatches",),
+            ("code_totals", "code_total_mismatches"),
+        ):
+            with self.subTest(missing=missing):
+                self.rewrite_report(lambda report: report.update(document))
+                self.rewrite_report(
+                    lambda report, fields=missing: [report.pop(field) for field in fields]
+                )
+                with self.assertRaisesRegex(replay.AuditError, "incomplete code totals summary"):
+                    replay.audit(self.report, self.private)
+
+    def test_known_code_summary_recomputes_values(self):
+        self.receipt(code_table=True)
+        self.rewrite_report(lambda report: report["code_totals"]["old"].update(code=1))
+        with self.assertRaisesRegex(replay.AuditError, "code totals"):
+            replay.audit(self.report, self.private)
+
+    def test_directory_audit_stops_at_the_first_unlisted_entry(self):
+        def entries():
+            yield SimpleNamespace(name="unexpected")
+            self.fail("read the rest of an already rejected directory")
+
+        with (
+            mock.patch.object(replay.os, "scandir", return_value=contextlib.nullcontext(entries())),
+            self.assertRaisesRegex(replay.AuditError, "record directory membership"),
+        ):
+            replay.require_directory_members(
+                self.private, {"000000.json"}, "record directory membership"
+            )
+
     def test_gzip_corruption_or_unlisted_files_are_rejected(self):
         self.receipt()
         path = next((self.private / "blobs").iterdir())
         original = path.read_bytes()
-        for corrupt in (original[:-1], original + b"garbage", original[:-8] + b"\0" * 8):
+        for corrupt in (
+            original[:-1],
+            original + b"garbage",
+            original[:-8] + b"\0" * 8,
+            original[:10] + b"\x07" + original[11:],
+        ):
             with self.subTest(corruption=len(corrupt)):
                 path.write_bytes(corrupt)
                 self.assert_refused()
         path.write_bytes(original)
         (self.private / "records/unlisted.json").write_bytes(b"{}")
         self.assert_refused()
+
+    def test_unreadable_deflate_is_a_structured_cli_refusal(self):
+        self.receipt()
+        path = next((self.private / "blobs").iterdir())
+        original = path.read_bytes()
+        path.write_bytes(original[:10] + b"\x07" + original[11:])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["replay", str(self.report), str(self.private)]),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertEqual(replay.main(), 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(
+            stderr.getvalue(), "observation replay refused: invalid compressed output\n"
+        )
 
     def test_links_duplicate_json_and_limits_fail_closed(self):
         self.receipt()
@@ -703,9 +769,9 @@ class RegularEvidenceReadTests(unittest.TestCase):
                 with (
                     mock.patch.object(replay, "os", backend),
                     mock.patch.object(Path, "lstat") as metadata,
+                    self.assertRaisesRegex(replay.AuditError, "unavailable on this platform"),
                 ):
-                    with self.assertRaisesRegex(replay.AuditError, "unavailable on this platform"):
-                        replay.read_regular(Path("mocked-evidence"), 3)
+                    replay.read_regular(Path("mocked-evidence"), 3)
                 metadata.assert_not_called()
                 backend.open.assert_not_called()
 

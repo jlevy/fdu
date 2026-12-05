@@ -40,6 +40,7 @@ import posixpath
 import re
 import stat
 import sys
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -213,6 +214,15 @@ def reference(value: Any, expected: str, maximum: int) -> tuple[str, int]:
     return ref["sha256"], size
 
 
+def require_directory_members(directory: Path, expected: set[str], label: str) -> None:
+    remaining = expected.copy()
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            require(entry.name in remaining, label)
+            remaining.remove(entry.name)
+    require(not remaining, label)
+
+
 def read_blob(root: Path, ref: dict[str, Any], limits: Limits) -> bytes:
     claimed = ref.get("sha256")
     sha, size = reference(ref, f"blobs/{claimed}.gz", limits.blob_bytes)
@@ -224,7 +234,7 @@ def read_blob(root: Path, ref: dict[str, Any], limits: Limits) -> bytes:
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as source:
             raw = source.read(size + 1)  # Forces EOF/trailer verification at exact size.
-    except (OSError, EOFError) as error:
+    except (OSError, EOFError, zlib.error) as error:
         raise AuditError("invalid compressed output") from error
     require(len(raw) == size and digest(raw) == sha, "output bytes or digest disagree")
     return raw
@@ -603,9 +613,8 @@ def _audit(
             stat.S_ISDIR(directory.lstat().st_mode),
             "private evidence directory is a link or non-directory",
         )
-    require(
-        {p.name for p in private.iterdir()} == {"manifest.json", "records", "blobs"},
-        "unlisted private evidence entries",
+    require_directory_members(
+        private, {"manifest.json", "records", "blobs"}, "unlisted private evidence entries"
     )
     report_raw = read_regular(measurement, limits.json_bytes)
     document = parse_json(report_raw, "comparison")
@@ -676,9 +685,9 @@ def _audit(
         type(manifest["records"]) is list and len(manifest["records"]) == len(expected),
         "record count disagrees",
     )
-    same(
-        sorted(p.name for p in (private / "records").iterdir()),
-        [f"{i:06d}.json" for i in range(len(expected))],
+    require_directory_members(
+        private / "records",
+        {f"{i:06d}.json" for i in range(len(expected))},
         "record directory membership",
     )
     samples = {tuple(s[k] for k in IDENTITY[:-1]): s for s in document["samples"]}
@@ -690,7 +699,11 @@ def _audit(
     )
     code_mismatches = compare_tools._invalidate_unstable_code_totals(replayed)
     same(document["semantic_mismatches"], semantic_mismatches, "semantic mismatch accounting")
-    if "code_total_mismatches" in document:
+    summary_keys = {"code_totals", "code_total_mismatches"}
+    provided_summary = summary_keys & document.keys()
+    anchor_contract = compare_tools.CONTRACTS.get(document["tools"][document["anchor"]]["contract"])
+    if provided_summary or (anchor_contract is not None and anchor_contract.code_table is not None):
+        require(provided_summary == summary_keys, "incomplete code totals summary")
         same(document["code_total_mismatches"], code_mismatches, "code mismatch accounting")
         same(document["code_totals"], compare_tools._code_totals_by_tool(replayed), "code totals")
     else:
@@ -799,11 +812,7 @@ def _audit(
                 same(value, derived[key], "sample " + key)
         if not sample["valid"]:
             invalid_raw += 1
-    same(
-        sorted(p.name for p in (private / "blobs").iterdir()),
-        sorted(blob_names),
-        "blob directory membership",
-    )
+    require_directory_members(private / "blobs", blob_names, "blob directory membership")
     root = bindings.get("root")
     require(type(root) is str and bool(root), "missing subject binding")
     canonical_root = posixpath.normpath(posixpath.join(bindings["cwd"], cast(str, root)))

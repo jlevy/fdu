@@ -361,6 +361,8 @@ accounting scope.
 
 Run the verifier against the exact comparison JSON file and its private directory.
 Keep those files and their directory entries fixed until replay finishes.
+The read limit applies separately to each compressed blob, and the total output limit
+covers decoded bytes across the recorded invocations.
 It rechecks observation and blob membership, native resource conversion, sample order,
 and the published comparison statistics.
 Pass explicit `--binary TOOL=PATH` mappings to verify every measured executable’s
