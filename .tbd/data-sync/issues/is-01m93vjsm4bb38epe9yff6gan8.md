@@ -3,14 +3,18 @@ type: is
 id: is-01m93vjsm4bb38epe9yff6gan8
 title: Archive hosted installed graph replay inputs and outputs
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: claude-code@spud10
 labels: []
 dependencies: []
 parent_id: is-01m9041r0c2sceknnwdtjg9fr7
+hold: null
+hold_until: null
 created_at: 2026-12-05T19:41:02.467Z
-updated_at: 2026-12-05T19:41:02.467Z
+updated_at: 2026-12-05T19:48:41.567Z
+started_at: 2026-12-05T19:48:41.567Z
 ---
 Hosted exact #449 installed API and native/installed CLI graph qualification passed on 450 originals, but the native corpus artifact omits all 62 mode files named by the six digest-bearing receipts, and the actual wheel. Add a dedicated upload of the wheel, raw graph encodings, reports, mode receipts and stderr so qualification can be audited independently. Preserve partial failed-run evidence, keep the current compact corpus artifact usable, and verify the result on a live exact hosted run.
