@@ -91,6 +91,9 @@ compare_javascript() {
             "$reports/javascript-function-expressions.json" || return
     fi
     if [[ "$language" == typescript && -z "$verified_test" ]]; then
+        node "$scripts/compare_typescript_compiler_profile_corpus.mjs" \
+            "$references/typescript" "$binaries/javascript-probe" "$root" "$source_inventory" \
+            "$reports/tbd-typescript-compiler-profile-corpus.json" || return
         local interface_members="$reports/tbd-typescript-interface-members.json"
         node "$scripts/compare_typescript_interface_members.mjs" "$references/typescript" "$oxc" \
             "$root" "$source_inventory" "$interface_members" \

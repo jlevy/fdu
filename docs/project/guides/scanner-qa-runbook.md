@@ -1197,6 +1197,23 @@ byte ranges, owners and edges.
 A passing refusal preserves the diagnostic and produces zero records.
 Keep the syntax, checker and projection outcomes in their own fields.
 
+Use the compiler-profile corpus driver to compare the complete ordered interface and
+enum records from the original bytes with their native candidate.
+The hosted workflow uses the pinned tbd sources, Radix TSX, TypeScript enum and alias
+witnesses, a VSCode fixture and the TypeScript ES5 declaration library.
+It publishes each cohort’s report, retaining accepted zero-member files, refusals,
+unsupported facets and the first exact record mismatch.
+
+```shell
+node explorations/code-structure/compare_typescript_compiler_profile_corpus.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$cohort" \
+  "$source_manifest_sha256" "$qa/results/compiler-profile-corpus.json"
+```
+
+A malformed or unavailable native probe fails the comparison.
+Exploratory results retain genuine syntax and member differences.
+Pass `--require-exact` when the cohort is expected to qualify without missing facets.
+
 #### TypeScript Enum Members
 
 The comparison follows every written enum member in original source order and identifies
