@@ -38,6 +38,10 @@ const NON_INVENTORY_READERS = new Map([
   ["crates/fdu-core/src/cache.rs", "cache-status enumeration"],
   ["crates/fdu-core/src/snapshot.rs", "snapshot temporary-file housekeeping"],
   ["crates/fdu-core/src/opened/golden_support.rs", "test fixture serialization"],
+  [
+    "crates/fdu-core/src/graph/graph_python_export/graph_python_export_tests.rs",
+    "graph publication tests check the output directory for staging files",
+  ],
   ["crates/fdu-core/src/scan/linux_dents.rs", "platform adapter reference tests"],
   ["crates/fdu-core/src/scan/macos_bulk.rs", "platform adapter reference tests"],
   ["crates/fdu-core/src/watch.rs", "case-only rename name lookup, never admitted"],
