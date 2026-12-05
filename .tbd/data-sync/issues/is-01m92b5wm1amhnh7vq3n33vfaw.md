@@ -5,7 +5,7 @@ title: Prepare explicit Python graph facts through the verified source reader
 kind: task
 status: in_progress
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels:
@@ -14,10 +14,11 @@ dependencies: []
 parent_id: is-01m8x2dmek62mj5pkmafe1yxtb
 child_order_hints:
   - is-01m92cmmhsj3zapr42g66xjtpe
+  - is-01m92d4xxs3a0pcrzz5f5j0qdq
 hold: null
 hold_until: null
 created_at: 2026-12-05T05:35:07.904Z
-updated_at: 2026-12-05T06:00:39.737Z
+updated_at: 2026-12-05T06:09:33.625Z
 started_at: 2026-12-05T05:35:18.646Z
 ---
 Add an explicit production preparation seam for a selected, caller-supplied Python source provider. Use existing verified source reads and revision-qualified declaration admission, schedule independent of metric cache hits, and retain typed success/refusal evidence over the same inventory. Preserve normal metric answers; leave bundled parser distribution, cross-file targets, sidecar persistence and CLI/Python wiring in their own layers.
