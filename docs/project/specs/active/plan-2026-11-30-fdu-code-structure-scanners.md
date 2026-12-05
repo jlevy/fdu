@@ -2367,9 +2367,16 @@ facts, then qualify the other kinds and relationships it exposes.
 
 Hosted qualification now matches all 2,782 Lean import names, command spans and written
 flags on 508 original Init/Data files.
-Import targets and bodies still need evidence.
-Python improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311
-missing and zero false or mismatched records.
+Import targets still need evidence.
+The separate Lean body reference agrees with bundled `.ilean` metadata on 90 direct
+names across four originals.
+The bounded FDU body observer stops at `module` in every original, with zero matched
+names and 90 missing.
+Evaluate the opt-in native syntax path on the same pinned records before changing
+production behavior.
+[Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-declaration-bodies) Python
+improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311 missing
+and zero false or mismatched records.
 The standalone Syn candidate matches the rust-analyzer reference on all 5,195 Rust
 function records in 149 original files.
 The comparison covers name, parameters, complete item, body or semicolon, and lexical
@@ -2393,7 +2400,7 @@ need separate evidence.
 | Python | Fix header coverage and qualify the full registered census separately from the cap witness. Then finish the declared entities, attributes and edges. | `fdu-h94z`, `fdu-v9cs`, `fdu-xhmz` |
 | JavaScript and TypeScript | Qualify each dialect including JSX and TSX, using original files and independent references | `fdu-4uhi`, `fdu-cmer` |
 | Rust | Preserve exact function and non-associated alias records and qualify the remaining kinds, fields and edge projections | `fdu-qqfp`, `fdu-f9st` |
-| Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
+| Lean | Preserve the exact import header projection. Match the native declaration-body census with an opt-in candidate before expanding containment and source-declared relationships, including a pinned Mathlib cohort. | `fdu-cz6w`, `fdu-y74c`, `fdu-p62m` |
 | Implementation choice | Choose the scanner or parser approach per dialect with identical correctness and performance evidence | `fdu-kako` |
 | Production export | Exact contained nodes, occurrences and targets, same-capture file and report joins, JSON and JSONL parity, cold and warm behavior | `fdu-23kl`, `fdu-ijee`, `fdu-qkpq` |
 | Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-qxkw`, `fdu-rf5d`, `fdu-o1vs` |
