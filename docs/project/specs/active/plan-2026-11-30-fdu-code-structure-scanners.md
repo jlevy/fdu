@@ -2061,6 +2061,13 @@ The opt-in written alias projection checks both extraction and source admission.
 Use the complete pinned CPython Lib inventory, including the files the compiler refuses,
 and compare the ordered written records on admitted files.
 Future directives and alias-expression scopes have independent compiler controls.
+The explicit compiler-admission QA mode records CPython syntax and binding refusal,
+UTF-8 eligibility, raw extraction and operational failure separately (`fdu-irim`). This
+keeps a compiler-accepted file outside the UTF-8 projection distinct from a compiler
+refusal, even when both produce zero records.
+It also records an extraction failure after compiler admission.
+Production runtime selection and admission remain separate.
+[Compiler admission QA](../../guides/scanner-qa-runbook.md#python-compiler-admission-and-extraction)
 The tentative whole-file admission backend is an explicit persistent CPython 3.12.13
 worker that compiles the same bytes supplied to the native projection.
 The targeted controls show that AST parsing and symbol-table construction alone miss
@@ -2139,10 +2146,17 @@ A retained empty declaration parameter list can satisfy the separate pinned diag
 in the compiler profile (`fdu-7t7x`). A 1,138-case replay brings 445 controls into exact
 agreement and preserves the 308 exact projections and 357 agreed refusals.
 Empty generic arrows remain refused.
-Bare single-parameter TSX arrows (`fdu-eg8k`), contextual computed keys and class roles
-across await and yield line breaks (`fdu-01f8`, `fdu-jftg`), U+200B lexer trivia
-(`fdu-oyrg`), ambient function bodies (`fdu-abeq`), and bare generator methods named
-constructor (`fdu-ixe7`) have separate open checks.
+An eligible empty list can conceal unrelated parser disagreements in the same file.
+Composition controls verify the separate TSX generic-arrow rule (`fdu-eg8k`) and
+computed-key await contexts (`fdu-01f8`) in both compiler-profile projections.
+The candidate validates disjoint source-level key spans as expressions when the pinned
+compiler does not enter an await context.
+Declaration filenames retain that distinction without changing the strict frontend’s
+dialect, and explicit export expressions retain their separate await context.
+The extra parse covers each original key byte at most once, plus a pair of wrapper bytes
+per key. Measure the cost separately before promoting this approach.
+Class role recovery (`fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), ambient function
+bodies (`fdu-abeq`), and bare generator constructors (`fdu-ixe7`) remain open.
 Public graph delivery has its own acceptance checks.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
@@ -2382,6 +2396,10 @@ reference on all 39 written non-associated type aliases across the same 149 orig
 files, including 128 files with zero aliases.
 It compares complete original spans and lexical ownership.
 The reference records 26 associated aliases separately.
+An extern block’s foreign type has no alias right-hand side.
+Track it separately from both ordinary and associated aliases.
+The free-alias syntax profile follows pinned rustc for the position of the where clause
+and retains raw parser differences in its controls.
 Production alias emission, other Rust declaration kinds and resolved relationships still
 need separate evidence.
 [Rust alias QA](../../guides/scanner-qa-runbook.md#rust-written-type-aliases)

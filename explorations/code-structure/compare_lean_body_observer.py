@@ -31,21 +31,16 @@ def require(condition: bool, message: str) -> None:
 
 
 def record(source: bytes, kind: str, start: int, end: int) -> tuple[str, int, int, str]:
-    require(
-        kind in KINDS and 0 <= start < end <= len(source), "Invalid declaration range"
-    )
+    require(kind in KINDS and 0 <= start < end <= len(source), "Invalid declaration range")
     return kind, start, end, source[start:end].decode("utf-8")
 
 
-def load_reference(source_root: Path, native_report: Path) -> tuple[dict, dict, dict]:
+def load_reference(source_root: Path, report_bytes: bytes) -> tuple[dict, dict, dict]:
     manifest = json.loads(MANIFEST.read_bytes())
-    reference = json.loads(native_report.read_bytes())
+    reference = json.loads(report_bytes)
     summary = reference["summary"]
     require(
-        all(
-            summary[key] == manifest[key]
-            for key in ("schema", "lean_commit", "lean_version")
-        ),
+        all(summary[key] == manifest[key] for key in ("schema", "lean_commit", "lean_version")),
         "Lean reference pins changed",
     )
     names = [case["file"] for case in manifest["files"]]
@@ -59,9 +54,7 @@ def load_reference(source_root: Path, native_report: Path) -> tuple[dict, dict, 
         source = (source_root / name).read_bytes()
         require(
             len(source) == observed["bytes"] == case["bytes"]
-            and hashlib.sha256(source).hexdigest()
-            == observed["source_sha256"]
-            == case["sha256"],
+            and hashlib.sha256(source).hexdigest() == observed["source_sha256"] == case["sha256"],
             f"Lean source bytes changed: {name}",
         )
         require(
@@ -109,9 +102,7 @@ def parse_observer(replay: str, sources: dict) -> dict:
                     "records": [],
                     "stop": None,
                 }
-            case ["declaration", kind, start, end] if (
-                current and rows[current]["stop"] is None
-            ):
+            case ["declaration", kind, start, end] if current and rows[current]["stop"] is None:
                 rows[current]["records"].append(
                     record(sources[current], kind.lower(), int(start), int(end))
                 )
@@ -149,6 +140,9 @@ def compare(sources: dict, expected: dict, observed: dict) -> dict:
                 "stop": candidate["stop"],
                 "native": len(expected[name]),
                 "matched": sum((reference & rows).values()),
+                "order_mismatch": not missing
+                and not extra
+                and candidate["records"] != expected[name],
                 "missing": missing,
                 "extra": extra,
             }
@@ -161,8 +155,25 @@ def compare(sources: dict, expected: dict, observed: dict) -> dict:
         "matched": sum(row["matched"] for row in files),
         "missing": sum(len(row["missing"]) for row in files),
         "extra": sum(len(row["extra"]) for row in files),
+        "order_mismatches": sum(row["order_mismatch"] for row in files),
     }
     return {"summary": summary, "files": files}
+
+
+def require_exact(report: dict) -> None:
+    summary = report["summary"]
+    require(
+        summary["missing"] == 0
+        and summary["extra"] == 0
+        and summary["order_mismatches"] == 0
+        and summary["complete"] == summary["files"],
+        "Lean body observer does not match the full native corpus",
+    )
+
+
+def executable_digest(path: Path) -> str:
+    with path.open("rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest()
 
 
 def main() -> None:
@@ -174,12 +185,17 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--require-exact", action="store_true")
     args = parser.parse_args()
-    manifest, sources, expected = load_reference(args.source_root, args.native_report)
+    source_root = args.source_root.resolve()
+    native_path = args.native_report.resolve()
+    executable = args.fdu_test.resolve()
+    native_bytes = native_path.read_bytes()
+    manifest, sources, expected = load_reference(source_root, native_bytes)
+    executable_sha256 = executable_digest(executable)
     replay = subprocess.run(
-        [str(args.fdu_test.resolve()), TEST, "--exact", "--ignored", "--nocapture"],
+        [str(executable), TEST, "--exact", "--ignored", "--nocapture"],
         env={
             **os.environ,
-            "FDU_LEAN_BODY_ROOT": str(args.source_root),
+            "FDU_LEAN_BODY_ROOT": str(source_root),
             "FDU_LEAN_BODY_FILES": "\n".join(sources),
         },
         capture_output=True,
@@ -189,17 +205,21 @@ def main() -> None:
     ).stdout
     observed = parse_observer(replay, sources)
     report = compare(sources, expected, observed)
-    with args.fdu_test.open("rb") as binary:
-        executable_sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
+    require(native_path.read_bytes() == native_bytes, "Native Lean receipt changed during replay")
+    require(
+        executable_digest(executable) == executable_sha256, "FDU test binary changed during replay"
+    )
+    require(
+        all((source_root / name).read_bytes() == raw for name, raw in sources.items()),
+        "Lean source bytes changed during replay",
+    )
     report.update(
         schema=1,
         lean_commit=manifest["lean_commit"],
         lean_version=manifest["lean_version"],
         fdu_commit=args.fdu_commit,
         fdu_test_sha256=executable_sha256,
-        native_report_sha256=hashlib.sha256(
-            args.native_report.read_bytes()
-        ).hexdigest(),
+        native_report_sha256=hashlib.sha256(native_bytes).hexdigest(),
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_text_atomic(args.output_dir / "lean-body-observer.log", replay)
@@ -209,11 +229,7 @@ def main() -> None:
     print(json.dumps(report["summary"]))
     require(report["summary"]["extra"] == 0, "Unexpected Lean observer declarations")
     if args.require_exact:
-        require(
-            report["summary"]["missing"] == 0
-            and report["summary"]["complete"] == len(sources),
-            "Lean body observer does not match the full native corpus",
-        )
+        require_exact(report)
 
 
 if __name__ == "__main__":

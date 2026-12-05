@@ -774,6 +774,189 @@
       "id": "bom_native_profile",
       "source": "﻿type A = u8;\n",
       "status": "source_refused"
+    },
+    {
+      "id": "foreign_type_zero",
+      "source": "unsafe extern \"C\" { type A; }\n",
+      "status": "accepted",
+      "records": [],
+      "associated_types": 0
+    },
+    {
+      "id": "foreign_type_between_aliases",
+      "source": "type Before = u8;\nunsafe extern \"C\" { type Foreign; }\ntype After = u16;\n",
+      "status": "accepted",
+      "records": [
+        {
+          "kind": "type_alias",
+          "name": "Before",
+          "raw": false,
+          "item": [
+            0,
+            17
+          ],
+          "name_span": [
+            5,
+            11
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            14,
+            16
+          ],
+          "semicolon": [
+            16,
+            17
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              72
+            ]
+          }
+        },
+        {
+          "kind": "type_alias",
+          "name": "After",
+          "raw": false,
+          "item": [
+            54,
+            71
+          ],
+          "name_span": [
+            59,
+            64
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            67,
+            70
+          ],
+          "semicolon": [
+            70,
+            71
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              72
+            ]
+          }
+        }
+      ],
+      "associated_types": 0
+    },
+    {
+      "id": "post_rhs_where_profile",
+      "source": "type A<T> = T where T: Copy;\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "post_rhs_where_comma_profile",
+      "source": "type A<T> = T where T: Copy,;\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "post_rhs_nested_whole_source_profile",
+      "source": "type Earlier = u8;\nfn f() { type A<T> = T where T: Copy; }\n",
+      "status": "profile_refused"
+    },
+    {
+      "id": "pre_rhs_where_comma",
+      "source": "type A<T> where T: Copy, = T;\n",
+      "status": "accepted",
+      "associated_types": 0,
+      "records": [
+        {
+          "kind": "type_alias",
+          "name": "A",
+          "raw": false,
+          "item": [
+            0,
+            29
+          ],
+          "name_span": [
+            5,
+            6
+          ],
+          "generics": [
+            6,
+            9
+          ],
+          "where_clause": [
+            10,
+            24
+          ],
+          "visibility": null,
+          "rhs": [
+            27,
+            28
+          ],
+          "semicolon": [
+            28,
+            29
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              30
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "associated_post_rhs_where_zero",
+      "source": "trait Has { type A<T: Copy>; }\nstruct S;\nimpl Has for S { type A<T: Copy> = T where T: Copy; }\n",
+      "status": "accepted",
+      "records": [],
+      "associated_types": 2
+    },
+    {
+      "id": "post_rhs_macro_and_string_lookalikes",
+      "source": "type Good = u8;\nconst TEXT: &str = \"type A<T> = T where T: Copy;\";\nmacro_rules! fake { () => { type B<T> = T where T: Copy; }; }\n",
+      "status": "accepted",
+      "associated_types": 0,
+      "records": [
+        {
+          "kind": "type_alias",
+          "name": "Good",
+          "raw": false,
+          "item": [
+            0,
+            15
+          ],
+          "name_span": [
+            5,
+            9
+          ],
+          "generics": null,
+          "where_clause": null,
+          "visibility": null,
+          "rhs": [
+            12,
+            14
+          ],
+          "semicolon": [
+            14,
+            15
+          ],
+          "owner": {
+            "kind": "SOURCE_FILE",
+            "span": [
+              0,
+              129
+            ]
+          }
+        }
+      ]
     }
   ],
   "corpus": {

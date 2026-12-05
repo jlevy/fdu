@@ -736,6 +736,39 @@ Classic assignments, `TypeAlias` annotations and annotation reference targets ar
 separate projections.
 This proof does not change public producer registration or the declaration worker.
 
+### Python Compiler Admission and Extraction
+
+Add `--compiler-admission` to the pinned Python declaration or written-alias replay to
+record compile-only admission separately from encoding eligibility and raw extraction.
+The reference compiles the original bytes with CPython 3.12.13 in `exec` mode, using
+`flags=0`, `dont_inherit=True`, and `optimize=0`. It discards the code object.
+The replay records whether the bytes fit the UTF-8 projection and retains the
+candidate’s ordered records even when the compiler would prevent them from being
+published. This diagnostic mode does not change the installed provider.
+
+On the 1,807-file CPython `Lib` alias replay, 1,787 files match the combined profile and
+contain all 37 alias records.
+CPython refuses 17 files.
+Three more compile successfully under other encodings and remain outside the UTF-8 byte
+projection. The command returns nonzero for those encoding exclusions.
+CI checks their exact paths and blob identities against the registered refusal
+inventory. An operational candidate error remains visible even when CPython refuses the
+source. [Native corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
+
+On the same inputs, the raw class and function projection accepts eight compiler-refused
+future-directive controls.
+Seven of them emit 14 records in total.
+The combined QA status keeps them compiler-refused even when the raw projection matches
+the AST reference. The declared UTF-8 comparison matches all 75,455 class and function
+records in the 1,787 admitted files.
+These are standalone probe results.
+
+Run the separate byte, no-execution, and profile controls with the pinned interpreter.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_compiler_admission.py
+```
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
@@ -833,7 +866,11 @@ The registered comparison expects 149 original files, 39 complete records in 21 
 128 zero-record files, and 26 associated aliases counted separately.
 The fixture controls exercise raw and multibyte names, original ranges, nested owners,
 and malformed-source refusals.
-A whole-file refusal emits no partial records.
+Check that an extern type alone yields zero alias rows and that one beside an ordinary
+alias preserves the ordinary record.
+Rustc 1.100.0 is the control for a free alias with a post-RHS where clause.
+Report its compiler-syntax profile refusal separately from the raw rust-analyzer and
+rustfmt acceptance. A whole-file refusal emits no partial records.
 The unchanged default function projection supplies a separate regression check.
 Follow the
 [extraction reference](scanner-extraction-reference.md#written-non-associated-type-aliases)
@@ -1343,7 +1380,9 @@ audit still reports 14 exact files, one refusal and one Oxc admission disagreeme
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
   JAVASCRIPT_PROBE="$javascript_probe" \
   node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs \
-    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs
+    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs \
+    explorations/code-structure/test_typescript_tsx_generic_arrow_admission.mjs \
+    explorations/code-structure/test_typescript_contextual_computed_keys.mjs
 node explorations/code-structure/compare_typescript_class_expression_admission.mjs \
   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
   typescript-jsx-conformance "$qa/typescript-jsx-conformance" \
@@ -1381,6 +1420,18 @@ Empty declaration type parameters have a distinct diagnostic (`fdu-7t7x`). The f
 test compares complete entity and class-member records for retained empty declaration
 lists. It covers a closing token shared with an alias equals sign, TSX comment
 boundaries, and refusal of empty generic arrows.
+
+An empty declaration must not make an unrelated invalid construct admissible.
+The composition fixtures place TSX single-parameter arrows and TypeScript computed class
+keys after an otherwise eligible empty list.
+A comma inside a comment does not resolve TSX ambiguity.
+Real commas, constraints, defaults and ordinary TS arrows have independent accepted
+controls. For computed keys, compare the explicit compiler profile in scripts, modules,
+declaration files and export expressions.
+The compiler’s declaration-file basename rule applies only in this profile, including
+bare `.d.ts`, `.d.mts` and `.d.cts`. Preserve byte ranges, valid async and
+ordinary-function neighbors, and refusal of each complete invalid file in both native
+projections.
 
 Missing, duplicated or substituted originals, record changes shared by both agreeing
 frontends, missing refusal diagnostics, timeouts and malformed native output cannot
@@ -2236,7 +2287,9 @@ Missing declarations and the first scanner stop are retained even when the legac
 observer emits no rows.
 The initial replay stops at `module` in all four files and matches zero of 90 names.
 Add `--require-exact` when evaluating a candidate for qualification.
-Its failure retains the same report.
+It requires complete sources and ordered record equality and retains the comparison
+report on failure. The run refuses to publish a comparison if the verified reference,
+test executable or source bytes change during replay.
 
 ### Lean Native Declaration Candidate
 
