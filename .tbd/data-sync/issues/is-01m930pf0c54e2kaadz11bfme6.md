@@ -5,7 +5,7 @@ title: Qualify contextual await/yield admission in TypeScript computed keys
 kind: task
 status: in_progress
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -16,11 +16,11 @@ parent_id: is-01m92shd48w6j2pdy5z5pkpzbx
 hold: null
 hold_until: null
 created_at: 2026-12-05T11:51:11.112Z
-updated_at: 2026-12-05T19:29:39.602Z
+updated_at: 2026-12-05T19:34:20.639Z
 started_at: 2026-12-05T11:54:02.476Z
 ---
 The corrected adjacency rule leaves 29 compiler-refused but native-admitted minimization rows from the preceding compiler profile and raw SWC. Cluster the exact retained rows by grammar cause, retain one independent witness per cause and prefer a reusable compiler or parser boundary when a local refusal filter cannot establish the original AST.
 
 ## Notes
 
-Standalone 29 minimized computed-key controls remain compiler-refused and accepted by both SWC and Oxc on the old profile. #450 additionally exposes 41 compiler-refused contextual computed-key sources when composed with a newly eligible empty declaration. Both native profile projections change from refusal on #448 to false admission on #450. See typescript-empty-declaration-implementation/composition-450/summary-v2.json and its raw replay. This blocks standalone #450 readiness. Preserve accepted async/module contexts and distinguish the separate fdu-jftg AST-role cases.
+At exact #450, 41 compiler-refused computed await-key sources composed with an eligible empty declaration falsely admit in both native profiles; the same composed inputs refuse in #448. Raw evidence in typescript-empty-declaration-implementation/composition-450/summary-v2.json. An additional 90-case pinned scope matrix in typescript-contextual-class-admission/await-context/450-exact.json confirms the remaining four differences are unqualified top-level script line breaks. Preserve exact acceptance with authored top-level imports/exports, async bodies, and static blocks (including those nested inside ordinary functions). Ordinary nested contexts retain their observed refusals. Keep fdu-jftg AST-role cases separate and do not allow #450 independently until this and fdu-eg8k are addressed.
