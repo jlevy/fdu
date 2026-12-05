@@ -5,6 +5,10 @@ on:
     paths:
       - .github/workflows/native-frontend-corpus.yml
       - explorations/code-structure/native-frontends/**
+      - explorations/benchmarks/realtree/native_build.py
+      - explorations/benchmarks/realtree/tests/test_native_build.py
+      - explorations/benchmarks/realtree/provenance.py
+      - explorations/benchmarks/atomic_write.py
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
@@ -148,6 +152,7 @@ jobs:
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_python_declarations.py"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_corpus.py"
+          uv run --no-project --python 3.12.13 python -I -B explorations/benchmarks/realtree/tests/test_native_build.py
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_validate_python_declaration_timing.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
@@ -155,28 +160,38 @@ jobs:
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
-          cargo build --manifest-path "$tools/Cargo.toml" --locked --all-features --release
+          native_target="$(rustc -Vv | sed -n 's/^host: //p')"
+          export FDU_NATIVE_RELEASE_DIR="$CARGO_TARGET_DIR/$native_target/release"
+          mkdir -p "$RUNNER_TEMP/fdu-native-frontend/results"
+          native_build_receipt_sha="$(uv run --no-project --python 3.12.13 python -I -B \
+            explorations/benchmarks/realtree/native_build.py build \
+            --source-root "$GITHUB_WORKSPACE" --target-dir "$CARGO_TARGET_DIR" --target "$native_target" \
+            --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --github-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json")"
+          printf 'FDU_NATIVE_RELEASE_DIR=%s\nFDU_NATIVE_BUILD_RECEIPT_SHA256=%s\n' \
+            "$FDU_NATIVE_RELEASE_DIR" "$native_build_receipt_sha" >> "$GITHUB_ENV"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
-            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
           node --test "$tools/entity-pair.test.mjs" "$tools/entity-corpus.test.mjs"
           node explorations/code-structure/test_typescript_declaration_oracle.mjs \
-            "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe" \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             --swc-next
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
-            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS=1 \
             node --test explorations/code-structure/test_compare_typescript_interface_members.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
-            JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             FDU_REQUIRE_NATIVE_ENUM_MEMBERS=1 \
             node --test explorations/code-structure/test_compare_typescript_enum_members.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
-            JAVASCRIPT_SYNTAX_PROBE="$CARGO_TARGET_DIR/release/javascript-probe" \
+            JAVASCRIPT_SYNTAX_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs \
               explorations/code-structure/test_compare_typescript_compiler_profile.mjs
       - name: Compare held-out TypeScript syntax with SWC Next
@@ -191,7 +206,7 @@ jobs:
           node explorations/code-structure/compare_typescript_syntax_admission.mjs \
             --typescript-dir "$tools/references/node_modules/typescript" \
             --legacy-oxc-dir "$tools/references/node_modules/oxc-parser" \
-            --native-probe "$CARGO_TARGET_DIR/release/javascript-probe" --compare-swc-next \
+            --native-probe "$FDU_NATIVE_RELEASE_DIR/javascript-probe" --compare-swc-next \
             > "$reports/typescript-parser-admission-swc.json.partial"
           mv -- "$reports/typescript-parser-admission-swc.json.partial" "$reports/typescript-parser-admission-swc.json"
       - name: Compare version-aligned npm Oxc syntax
@@ -205,7 +220,7 @@ jobs:
           tools=explorations/code-structure/native-frontends
           aligned="$tools/aligned-oxc-reference"
           references="$tools/references/node_modules"
-          native_probe="$CARGO_TARGET_DIR/release/javascript-probe"
+          native_probe="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           results="$RUNNER_TEMP/fdu-native-frontend/results"
           mkdir -p "$results"
           npm ci --ignore-scripts --no-audit --prefix "$aligned"
@@ -244,13 +259,13 @@ jobs:
           PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
           export PYTHON312
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
-          bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
+          bash "$tools/compare-corpora.sh" "$work" "$work/results" "$FDU_NATIVE_RELEASE_DIR" \
             "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
           git init --bare "$work/cpython.git"
           git -C "$work/cpython.git" fetch --no-tags --depth=1 \
             https://github.com/python/cpython 3bb231a6a5dc02b95658877318bf61501a7209e9
           "$PYTHON312" -I -B explorations/code-structure/test_python_native_type_parameters.py \
-            "$CARGO_TARGET_DIR/release/python-probe" --repo "$work/cpython.git" \
+            "$FDU_NATIVE_RELEASE_DIR/python-probe" --repo "$work/cpython.git" \
             --output "$work/results/python-cpython-type-parameters.json"
           jq -e '.summary == {files: 5, exact_files: 5, native_records: 118, exact_records: 118}' \
             "$work/results/python-cpython-type-parameters.json"
@@ -258,13 +273,13 @@ jobs:
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
             https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690
           "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
-            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection signatures \
             --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
             --source-manifest-sha256 270d79435b76d7b2d5159d37f645e831a3f74b076f33964c0b259be26c684992 \
             --output "$work/results/python-cpython-signatures.json" \
             Lib/asyncio Lib/importlib Lib/json Lib/unittest
           "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
-            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection signatures \
             --repo "$work/pydantic.git" --commit 5f033e46c54fea1b59b6894d6527daf49475e690 \
             --source-manifest-sha256 7df3017e8fadb8e737ea766658e2859a7bb06e541915a494306b22ce13bcbcdf \
             --output "$work/results/python-pydantic-signatures.json" pydantic
@@ -314,7 +329,7 @@ jobs:
             --output "$work/results/python-pydantic-base-loads.json"
           jq -e '.summary | .files == 104 and .written_bases == 330 and .outcomes.observed_load == 330' \
             "$work/results/python-pydantic-base-loads.json"
-          python_probe="$CARGO_TARGET_DIR/release/python-probe"
+          python_probe="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$PYTHON312" -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
           compare_base_lookups() {
             local name=$1 repo=$2 import_root=$3 prefix=$4 bases=$5 names=$6 attrs=$7 subscriptions=$8
@@ -411,7 +426,7 @@ jobs:
           git -C "$work/eslint.git" archive "$commit" package.json lib | tar -xf - -C "$work/eslint-originals"
           jq -e '.type == "commonjs"' "$work/eslint-originals/package.json"
           export TYPESCRIPT_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/typescript"
-          export JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe"
+          export JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           node --test explorations/code-structure/test_compare_javascript_commonjs_requires.mjs
           node --test explorations/code-structure/test_javascript_commonjs_binding_oracle.mjs
           receipt="$work/results/javascript-eslint-commonjs-requires.json"
@@ -498,13 +513,13 @@ jobs:
           done
           heritage="$work/results/javascript-node-class-extends.json"
           node explorations/code-structure/compare_javascript_module_arrows.mjs \
-            "$references/typescript" "$references/oxc-parser" "$CARGO_TARGET_DIR/release/javascript-probe" \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-module-arrows.json"
           node explorations/code-structure/compare_javascript_class_expressions.mjs \
-            "$references/typescript" "$references/oxc-parser" "$CARGO_TARGET_DIR/release/javascript-probe" \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-class-expressions.json"
           node explorations/code-structure/compare_javascript_function_expressions.mjs \
-            "$references/typescript" "$references/oxc-parser" "$CARGO_TARGET_DIR/release/javascript-probe" \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-function-expressions.json"
           node explorations/code-structure/compare_javascript_class_extends.mjs \
             "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
@@ -540,7 +555,7 @@ jobs:
             https://github.com/eza-community/eza 0e544f764cfd8e774f5c602a690d677bc3f15315
           rustfmt="$(rustup which rustfmt)"
           reference="$work/results/rust-function-reference.json"
-          candidate="$CARGO_TARGET_DIR/release/rust-probe"
+          candidate="$FDU_NATIVE_RELEASE_DIR/rust-probe"
           python3 -I -B explorations/code-structure/test_rust_function_records.py \
             --repo "$GITHUB_WORKSPACE" --source-commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
             --eza-repo "$work/eza.git" --eza-commit 0e544f764cfd8e774f5c602a690d677bc3f15315 \
@@ -552,7 +567,7 @@ jobs:
             --candidate "$candidate" --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
             --eza-repo "$work/eza.git" --output "$work/results/rust-function-candidate.json"
           python3 -I -B explorations/code-structure/test_rust_use_records.py \
-            --candidate "$CARGO_TARGET_DIR/release/rust-use-probe" \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/rust-use-probe" \
             --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
             --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
             --output "$work/results/rust-use-candidate.json"
@@ -576,7 +591,7 @@ jobs:
           mkdir -p "$work"
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           node "$tools/compare-dialect-corpora.mjs" "$work" "$work/results" \
-            "$CARGO_TARGET_DIR/release" "$tools/references/node_modules"
+            "$FDU_NATIVE_RELEASE_DIR" "$tools/references/node_modules"
       - name: Replay original corpora through the verified FDU reader
         if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' }}
         shell: bash
@@ -604,12 +619,12 @@ jobs:
             | if length == 1 then .[0] else error("expected one fdu_core test executable") end
           ' "$work/verified-reader-build.jsonl")"
           export FDU_VERIFIED_SOURCE_TEST FDU_VERIFIED_QUALIFICATION_DIR="$work/results"
-          export FDU_VERIFIED_JS_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/javascript-probe"
-          export FDU_VERIFIED_PYTHON_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/python-probe"
+          export FDU_VERIFIED_JS_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
+          export FDU_VERIFIED_PYTHON_PROBE="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$FDU_VERIFIED_SOURCE_TEST" verified_parser_client --ignored
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
-            "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
+            "$FDU_NATIVE_RELEASE_DIR" "$tools/references/node_modules" \
             "$work/metabrowser.git" "$work/tbd.git"
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
@@ -802,8 +817,17 @@ jobs:
           done
       - name: Record benchmark build provenance
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
         run: |
           set -euo pipefail
+          uv run --no-project --python 3.12.13 python -I -B \
+            explorations/benchmarks/realtree/native_build.py verify \
+            --receipt "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json" \
+            --receipt-sha256 "$FDU_NATIVE_BUILD_RECEIPT_SHA256" \
+            --probe "$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           cd "$RUNNER_TEMP/fdu-native-frontend/results"
           measurements="$(sha256sum -- \
             javascript-parser-smoke.json javascript-entity-adapter-smoke.json \
@@ -813,9 +837,16 @@ jobs:
             python-fdu-declaration-adapter-smoke.json python-metabrowser-declaration-adapter-smoke.json \
             rust-function-adapter-smoke.json)"
           jq -n --arg source "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
-            --arg rustc "$(rustc -Vv)" --arg measurements "$measurements" '
+            --arg rustc "$(rustc -Vv)" --arg measurements "$measurements" \
+            --arg build_receipt_sha256 "$FDU_NATIVE_BUILD_RECEIPT_SHA256" \
+            --slurpfile native_build native-javascript-build.json '
               {schema:1, build_commit:$source, rustc:$rustc, profile:"release",
                host_regime:"shared GitHub Actions runner; timing smoke only",
+               native_javascript_build_receipt_sha256:$build_receipt_sha256,
+               native_javascript_build_manifest_id:$native_build[0].manifest_id,
+               native_javascript_executable_sha256:$native_build[0].executable.sha256,
+               native_javascript_executable_size_bytes:$native_build[0].executable.size_bytes,
+               native_javascript_target:$native_build[0].build.target,
                receipt_sha256:($measurements | split("\n") | map(split("  ") |
                  {key:.[1], value:.[0]}) | from_entries)}
             ' > native-benchmark-manifest.json
