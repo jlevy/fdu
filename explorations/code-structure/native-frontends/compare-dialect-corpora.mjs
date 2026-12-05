@@ -249,6 +249,12 @@ function compareCompilerProfileCohort(name, root, inventory, work) {
   assert.ok(replayNode("compare_typescript_compiler_profile_corpus.mjs", [
     typescriptPath, resolve(binaries, "javascript-probe"), root, inventory, receipt,
   ], work), name + ": compiler-profile comparison could not complete");
+  if (process.env.FDU_SWC_COMPILER_PROFILE_ENTITIES === "1") {
+    const entities = resolve(reports, name + "-swc-compiler-profile-entities.json");
+    assert.ok(replayNode("native-frontends/compiler-profile-entities.mjs", [
+      "originals", typescriptPath, resolve(binaries, "javascript-probe"), entities, root, inventory,
+    ], work), name + ": SWC compiler-profile entity comparison could not complete");
+  }
 }
 
 function compare(cohort, work) {

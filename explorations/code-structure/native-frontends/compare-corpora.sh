@@ -284,4 +284,11 @@ if [[ "${FDU_SWC_ORIGINAL_ENTITIES:-}" == 1 && "$status" == 0 && -z "$verified_t
     fi
 fi
 
+if [[ "${FDU_SWC_COMPILER_PROFILE_ENTITIES:-}" == 1 && -z "$verified_test" ]]; then
+    node "$scripts/native-frontends/compiler-profile-entities.mjs" originals \
+        "$references/typescript" "$binaries/javascript-probe" \
+        "$reports/tbd-typescript-swc-compiler-profile-entities.json" \
+        "$work/typescript" "$ts_inventory" || status=$?
+fi
+
 exit "$status"
