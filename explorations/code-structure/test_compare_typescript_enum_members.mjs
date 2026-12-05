@@ -122,6 +122,23 @@ test("inherited native declaration grammar refuses before publishing enum member
   assert.equal(check("enum E { A } module Normal {} async function f() { await using x = y; }", "ordinary.cts").length, 1);
 });
 
+test("misplaced export and direct ambient statements refuse through the enum projection", () => {
+  for (const [filename, source] of [
+    ["ordinary.ts", "declare export class C {}"],
+    ["ordinary.cts", "declare namespace N.Inner { call(); }"],
+    ["ambient.d.mts", '"late";'],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${source}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('"one"; ""; enum E { A }', "ambient.d.mts").length, 1);
+  assert.equal(check('enum E { A } declare module "external" { call(); }').length, 1);
+});
+
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {
   assert.equal(check("const enum E { A = Missing, A = call(), B, '1' = 2, ['2'] = 3 } enum E { C } ").length, 6);
   assert.equal(check("interface I { get x(): T; set x(value: T); } enum E { A = ({ a: 1 }), B = [1, 2], C = (1, 2) }").length, 3);

@@ -121,20 +121,43 @@ function nativeDeclarationFile(filename) {
   return (extension === ".mts" || extension === ".cts") && leaf.length > 6 && leaf.slice(0, -4).endsWith(".d");
 }
 
+const ambientStatementError = "Statements are not allowed in ambient contexts";
+
+// Oxc checks the ambient program and named namespace/module lists. A quoted
+// external module or global augmentation has a different statement scope.
+function typeScriptAmbientStatements(ts, node) {
+  const statements = ts.isSourceFile(node) ? node.statements
+    : ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) &&
+      !(node.flags & ts.NodeFlags.GlobalAugmentation) && node.body && ts.isModuleBlock(node.body)
+      ? node.body.statements : null;
+  if (statements === null) return null;
+  let directivePrologue = true;
+  for (const statement of statements) {
+    if (directivePrologue && ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) continue;
+    directivePrologue = false;
+    if (!ts.isDeclarationStatement(statement) && !ts.isVariableStatement(statement)) return ambientStatementError;
+  }
+  return null;
+}
+
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
-function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient) {
+function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareIndex) {
   if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && !ambient) {
     return "Only ambient modules can use quoted names";
   }
+  const modifiers = node.modifiers;
+  if (declareIndex >= 0 && (modifiers.findIndex(({ kind }) => kind === ts.SyntaxKind.ExportKeyword) > declareIndex ||
+    ts.isExportDeclaration(node) || ts.isExportAssignment(node) || ts.isNamespaceExportDeclaration(node))) {
+    // In these export statement kinds the keyword is implicit in the AST.
+    return "The export modifier must precede the declare modifier";
+  }
   if (ts.isClassDeclaration(node)) {
-    const modifiers = node.modifiers ?? [];
-    const declared = modifiers.findIndex(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
-    const abstract = modifiers.findIndex(({ kind }) => kind === ts.SyntaxKind.AbstractKeyword);
-    if (declared >= 0 && abstract >= 0 && declared > abstract) {
+    const abstractIndex = modifiers?.findIndex(({ kind }) => kind === ts.SyntaxKind.AbstractKeyword) ?? -1;
+    if (declareIndex >= 0 && abstractIndex >= 0 && declareIndex > abstractIndex) {
       return "The declare modifier must precede the abstract modifier";
     }
-    if (declared >= 0 && modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)) {
+    if (declareIndex >= 0 && modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)) {
       return "An export default class cannot have a declare modifier";
     }
   }
@@ -147,7 +170,7 @@ function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient) {
       return "An expression before a decorated class requires a statement separator";
     }
   }
-  return null;
+  return ambient ? typeScriptAmbientStatements(ts, node) : null;
 }
 
 // The compiler can expose an empty declaration list or a missing initializer
@@ -197,9 +220,24 @@ function oxcUsingDeclaration(node) {
   return node?.type === "VariableDeclaration" && (node.kind === "using" || node.kind === "await using");
 }
 
+// ESTree names for the native Statement::is_declaration and
+// Statement::is_module_declaration cases that may appear in a file or module body.
+const ambientDeclarationKinds = new Set([
+  "VariableDeclaration", "FunctionDeclaration", "TSDeclareFunction", "ClassDeclaration",
+  "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "TSEnumDeclaration", "TSModuleDeclaration",
+  "TSImportEqualsDeclaration", "ImportDeclaration", "ExportAllDeclaration", "ExportDefaultDeclaration",
+  "ExportNamedDeclaration", "TSExportAssignment", "TSNamespaceExportDeclaration",
+]);
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
-function oxcNativeGrammar(node, source, comments, ambient, awaitAllowed) {
+function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed) {
+  const ambientStatementList = node.type === "Program" || node.type === "TSModuleBlock" &&
+    parent?.type === "TSModuleDeclaration" && parent.kind !== "global" && parent.id.type !== "Literal";
+  if (ambient && ambientStatementList && node.body.some((statement) =>
+    typeof statement.directive !== "string" && !ambientDeclarationKinds.has(statement.type))) {
+    return ambientStatementError;
+  }
   if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
     return "An await using declaration is not allowed in this parser context";
@@ -308,20 +346,20 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   let unsupported = false;
   while (pending.length) {
     const [node, enclosingAmbient, enclosingAwait] = pending.pop();
-    const declared = node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
+    const declareIndex = node.modifiers?.findIndex(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword) ?? -1;
     // Oxc's decorated-class path enters the declaration's ambient context only
     // when the decorators come before `export`. Preserve its admission boundary.
     const firstModifier = node.modifiers?.find(({ kind }) =>
       kind === ts.SyntaxKind.Decorator || kind === ts.SyntaxKind.ExportKeyword);
     const decoratedClass = ts.isClassDeclaration(node) && node.modifiers?.some(ts.isDecorator);
-    const entersAmbient = declared && (!decoratedClass || firstModifier.kind === ts.SyntaxKind.Decorator &&
+    const entersAmbient = declareIndex >= 0 && (!decoratedClass || firstModifier.kind === ts.SyntaxKind.Decorator &&
       node.modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword));
     const ambient = enclosingAmbient || entersAmbient;
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
     const grammarError = typeScriptParameterOrder(node) ?? typeScriptVariance(ts, node) ??
-      typeScriptDeclarationGrammar(ts, sourceFile, node, ambient) ??
+      typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
     if (ts.isIndexSignatureDeclaration(node) && invalidIndexParameterType(ts, node.parameters[0]?.type)) {
@@ -392,7 +430,7 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     const ambient = enclosingAmbient || entersAmbient;
     const awaitAllowed = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type) ? node.async
       : node.type === "TSModuleDeclaration" ? false : node.type === "StaticBlock" ? true : enclosingAwait;
-    const error = oxcNativeGrammar(node, source, parsed.comments, ambient, awaitAllowed);
+    const error = oxcNativeGrammar(node, parent, source, parsed.comments, ambient, awaitAllowed);
     if (error) return refused([{ code: "native_0159_projection_grammar", message: error }]);
     if (node.type === "TSInterfaceDeclaration") {
       for (const [index, member] of node.body.body.entries()) {

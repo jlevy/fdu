@@ -250,6 +250,69 @@ test("native class modifier order and decorator statement boundaries refuse ever
   }
 });
 
+function checkAdmissionRefusal(source, filename) {
+  const raw = Buffer.from(source);
+  for (const project of projectors) {
+    const result = project(filename, raw);
+    assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
+    assert.deepEqual(result.interfaceMembers, []);
+    assert.ok(result.diagnostics.length);
+  }
+  checkNativeSyntax(filename, source, "native_rejected");
+}
+
+test("declare before export in one parsed statement refuses without mistaking an ASI boundary", () => {
+  const member = "interface Prior { good: Unknown }";
+  const declarations = [
+    "declare export class C {}",
+    "declare /* export */ export const value: T;",
+    "declare export function f(): void;",
+    "declare export interface I {}",
+    "declare export type Alias = T;",
+    "declare export enum E { A }",
+    "declare export namespace N {}",
+    'declare export module "external" {}',
+    "declare export {};",
+    "declare export = value;",
+    "declare export as namespace N;",
+  ];
+  const ordinary = ["ordinary.ts", "ordinary.tsx", "ordinary.mts", "ordinary.cts", ".d.ts"];
+  const ambient = ["ambient.d.ts", "ambient.d.mts", "ambient.d.cts", "theme.d.css.ts"];
+  for (const filename of [...ordinary, ...ambient]) {
+    for (const declaration of declarations) checkAdmissionRefusal(`${member}\n${declaration}`, filename);
+    assert.equal(check(`${member}\nexport /* declare export */ declare class C {}`, filename).length, 1);
+  }
+  for (const separator of [";", "\n", "\u2028", "\u2029", " /*\r\n*/ "]) {
+    const source = `${member}\ndeclare${separator}export class C {}`;
+    for (const filename of ordinary) assert.equal(check(source, filename).length, 1);
+    for (const filename of ambient) checkAdmissionRefusal(source, filename);
+  }
+});
+
+test("ambient prologues and direct statement lists follow native scope boundaries", () => {
+  const member = "interface Prior { good: Unknown }";
+  const statements = ["call();", "0;", ";", "{}", "if (value) {}", '("text");', '"text" + value;', '"late";'];
+  for (const statement of statements) {
+    for (const filename of ["ambient.d.ts", "ambient.d.mts", "ambient.d.cts", "theme.d.css.ts"]) {
+      checkAdmissionRefusal(`${member}\n${statement}`, filename);
+    }
+    for (const prefix of ["declare namespace N", "declare namespace N.Inner", "declare module N",
+      'declare module "external" { namespace Inner']) {
+      const closing = prefix.includes("{") ? "} }" : "}";
+      checkAdmissionRefusal(`${prefix} { ${member}\n${statement} ${closing}`, "ordinary.ts");
+    }
+    for (const source of [`${member} namespace Normal { ${statement} }`,
+      `${member} declare module "external" { ${statement} }`,
+      `${member} export {}; declare global { ${statement} }`]) {
+      assert.equal(check(source, "ordinary.ts").length, 1);
+    }
+  }
+  const prologue = '"one"; ""; "two"\n';
+  assert.equal(check(`${prologue}${member}`, "ambient.d.ts").length, 1);
+  assert.equal(check(`declare namespace N.Inner { ${prologue}${member} }`, "ordinary.ts").length, 1);
+  assert.equal(check(`declare namespace N { export const value: T; ${member} }`, "ordinary.ts").length, 1);
+});
+
 test("modifier checks skip earlier comments in files with many declarations", () => {
   const classes = Array.from({ length: 128 }, (_, index) =>
     `/** documented */ declare /* modifier trivia */ abstract class C${index} {}`
