@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{emit_bool_field, emit_str_field, emit_u64_field, hex_bytes};
+use super::{
+    emit_bool_field, emit_path_fields, emit_str_field, emit_u64_field, hex_bytes, raw_os_identity,
+};
 use crate::content::content_python_declarations::{
     ClassBaseBinding, PythonClassBase, PythonDeclarationKind, PythonObservation, PythonPreparation,
     PythonProducer,
@@ -172,10 +174,25 @@ fn write_graph_scope(
     out.flush()
 }
 
-fn key(path: &Path, kind: EntryKind) -> io::Result<String> {
-    let tag = if kind == EntryKind::Dir { "d" } else { "f" };
-    let path = path.to_str().ok_or_else(|| io::Error::other("corpus graph path must be UTF-8"))?;
-    Ok(format!("{tag}:r0:u:{}", hex_bytes(path.bytes())))
+pub(super) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
+    let (encoding, hex) = raw_os_identity(path.as_os_str())
+        .unwrap_or_else(|| ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())));
+    key_from_identity(root, kind, encoding, &hex)
+}
+
+pub(super) fn key_from_identity(root: &str, kind: EntryKind, encoding: &str, hex: &str) -> String {
+    let kind = match kind {
+        EntryKind::Dir => "d",
+        EntryKind::File => "f",
+        _ => panic!("graph inventory key requires a file or directory"),
+    };
+    let tag = match encoding {
+        "utf8" => "u",
+        "unix-bytes" => "b",
+        "windows-wtf16le" => "w",
+        _ => panic!("unexpected report path encoding {encoding}"),
+    };
+    format!("{kind}:{root}:{tag}:{hex}")
 }
 
 fn write_node(
@@ -188,8 +205,8 @@ fn write_node(
     let path = index.path_of(id).expect("retained path");
     let kind = index.kind(&path).expect("retained kind");
     assert!(matches!(kind, EntryKind::File | EntryKind::Dir));
-    let node_key = key(&path, kind)?;
-    let parent = path.parent().map(|parent| key(parent, EntryKind::Dir)).transpose()?;
+    let node_key = path_key("r0", kind, &path);
+    let parent = path.parent().map(|parent| path_key("r0", EntryKind::Dir, parent));
     let file_classes = if let Some(scope) = classes.as_mut().filter(|_| kind == EntryKind::File) {
         if scope.report_files.remove(&node_key) != Some(0) {
             return Err(io::Error::other(format!("graph file {path:?} has no unique report row")));
@@ -212,7 +229,7 @@ fn write_node(
         emit_str_field(sink, "key", &node_key);
         emit_str_field(sink, "kind", if kind == EntryKind::Dir { "dir" } else { "file" });
         emit_str_field(sink, "root", "r0");
-        emit_str_field(sink, "path", path.to_str().expect("validated UTF-8 path"));
+        emit_path_fields(sink, &path);
         sink.event(Event::Key("parent"));
         sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
         if let Some((producer, _, _)) = &file_classes {
@@ -315,7 +332,7 @@ fn write_edges(
 ) -> io::Result<()> {
     let path = index.path_of(id).expect("retained path");
     if index.kind(&path) == Some(EntryKind::File) {
-        let file_key = key(&path, EntryKind::File)?;
+        let file_key = path_key("r0", EntryKind::File, &path);
         if !scope.has_classes(&file_key) {
             return Ok(());
         }
@@ -470,7 +487,7 @@ fn fixture() -> (tempfile::TempDir, IndexHandle) {
     (root, IndexHandle::new(index))
 }
 
-fn records(bytes: &[u8]) -> Vec<Value> {
+pub(super) fn records(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
         .expect("UTF-8 stream")
         .lines()
@@ -479,7 +496,10 @@ fn records(bytes: &[u8]) -> Vec<Value> {
 }
 
 fn assert_complete(bytes: &[u8], nodes: u64) {
-    let rows = records(bytes);
+    assert_complete_records(&records(bytes), nodes);
+}
+
+pub(super) fn assert_complete_records(rows: &[Value], nodes: u64) {
     assert_eq!(rows[0]["record"], "header");
     assert_eq!(rows[0]["schema"], "fdu.graph/1");
     assert_eq!(rows.len(), usize::try_from(nodes).expect("node count") + 2);
