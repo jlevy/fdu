@@ -9,6 +9,7 @@ import { loadTypeScript, parseSource } from "./collect_typescript_declaration_or
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { projectOxcInterfaceMembers, projectTypeScriptInterfaceMembers } from "./compare_typescript_interface_members.mjs";
 import { projectOxcEnumMembers, projectTypeScriptEnumMembers } from "./compare_typescript_enum_members.mjs";
+import { projectCompilerProfileMembers } from "./compare_typescript_compiler_profile.mjs";
 
 const nativeParserVersion = "0.159.0";
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/typescript-syntax-admission.json", import.meta.url), "utf8"));
@@ -77,6 +78,7 @@ export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, a
         projection: projection(projectOxcInterfaceMembers(legacyOxc, filename, raw), projectOxcEnumMembers(legacyOxc, filename, raw)),
       },
       alignedOxc: alignedOxc ? oxcSyntax(alignedOxc, filename, source) : null,
+      compilerProfile: projectCompilerProfileMembers(ts, filename, raw),
     };
   });
 }

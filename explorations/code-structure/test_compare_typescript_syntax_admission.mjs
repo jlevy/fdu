@@ -90,6 +90,31 @@ test("the optional parser receives unchanged inputs and leaves the other results
   assert.ok(rows.every((row) => !("projection" in row.alignedOxc)));
 });
 
+test("the report retains complete compiler-profile records beside compatibility refusals", () => {
+  const execute = () => ({ status: 0, stdout: '{"entities":[]}', stderr: "" });
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe: "probe", ts, legacyOxc, execute });
+  for (const { source, typescript, compilerProfile } of rows) {
+    assert.equal(compilerProfile.admission.status, typescript.admitted ? "accepted" : "syntax_rejected");
+    assert.deepEqual(compilerProfile.admission.diagnostics, typescript.diagnostics);
+    assert.equal(compilerProfile.interfaces.interfaceMembers.length, Number(typescript.admitted));
+    assert.equal(compilerProfile.enums.enumMembers.length, Number(typescript.admitted));
+    if (typescript.admitted) {
+      const raw = Buffer.from(source), [member] = compilerProfile.interfaces.interfaceMembers;
+      assert.equal(raw.subarray(...member.key.span).toString("utf8"), member.key.raw);
+      const [enumMember] = compilerProfile.enums.enumMembers;
+      assert.equal(raw.subarray(...enumMember.key.span).toString("utf8"), "A");
+    }
+  }
+  const decorated = rows.filter(({ id }) => id.startsWith("free-function-decorated-rest-"));
+  assert.equal(decorated.length, 3);
+  for (const row of decorated) {
+    assert.equal(row.typescript.projection.interfaceMembers.status, "native_rejected");
+    assert.equal(row.typescript.projection.enumMembers.status, "native_rejected");
+    assert.equal(row.compilerProfile.interfaces.status, "accepted");
+    assert.equal(row.compilerProfile.enums.status, "accepted");
+  }
+});
+
 test("the optional SWC arm sees the original bytes and retains a distinct admission decision", () => {
   const calls = [];
   const execute = (_probe, [mode, stdin, filename], { input }) => {
