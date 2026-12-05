@@ -851,6 +851,11 @@ TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
   node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
 ```
 
+The import-binding controls distinguish local import names from the exported spelling.
+They check module declarations and block `var` declarations that bind in the module.
+Block lexical bindings and declarations inside functions and classes have separate
+scopes.
+
 The separate named-entity and parser timing commands keep their existing workloads.
 Measure the added semantic admission pass explicitly when comparing optional extraction
 costs.
