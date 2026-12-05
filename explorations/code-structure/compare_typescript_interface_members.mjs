@@ -108,9 +108,12 @@ function parameterPropertyBindingGrammar(identifier, name) {
   return name === "constructor" ? "'constructor' cannot be used as a parameter property name" : null;
 }
 
+const parameterDecoratorError = "Decorators are not valid here";
+
 function typeScriptParameterGrammar(ts, node, parent, ambient) {
   const parameters = node.parameters;
-  if (!parameters || ts.isIndexSignatureDeclaration(node)) return null;
+  if (!parameters) return null;
+  const indexSignature = ts.isIndexSignatureDeclaration(node);
   if (!ambient && parameters.hasTrailingComma && parameters.at(-1)?.dotDotDotToken) return restParameterCommaError;
   const classMethod = parent && ts.isClassLike(parent) && (ts.isMethodDeclaration(node) ||
     ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
@@ -122,15 +125,15 @@ function typeScriptParameterGrammar(ts, node, parent, ambient) {
   for (const [index, parameter] of parameters.entries()) {
     const decorated = ts.getDecorators(parameter)?.length;
     const modifiers = ts.getModifiers(parameter);
-    if (decorated && !classMethod) return "Decorators are not valid here";
-    if (typeScriptThisParameter(ts, parameter)) {
+    if (decorated && !classMethod) return parameterDecoratorError;
+    if (!indexSignature && typeScriptThisParameter(ts, parameter)) {
       if (index || decorated || modifiers?.length || parameter.dotDotDotToken ||
         parameter.questionToken || parameter.initializer) return misplacedThisError;
       if (ts.isArrowFunction(node)) return arrowThisError;
       continue;
     }
-    if (modifiers?.length) {
-      if (parameter.dotDotDotToken) return restParameterPropertyError;
+    if (modifiers?.length && parameter.dotDotDotToken) return restParameterPropertyError;
+    if (modifiers?.length && !indexSignature) {
       const allowed = [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
         ts.SyntaxKind.OverrideKeyword, ts.SyntaxKind.ReadonlyKeyword];
       const invalid = modifiers.find(({ kind }) => !constructor || !allowed.includes(kind));
