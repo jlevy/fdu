@@ -177,6 +177,18 @@ test("formal rest commas refuse ordinary files before publishing enum members", 
   assert.equal(check(source, "named.d.ts").length, 1);
 });
 
+test("invalid native constructor declarations refuse before publishing enum members", () => {
+  for (const declaration of ["class C { declare constructor(); }", "abstract class C { abstract constructor(); }",
+    "class C { constructor(): T {} }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } declare class C { constructor(); }").length, 1);
+});
+
 test("rest parameter properties refuse before publishing enum members", () => {
   for (const project of projectors) {
     const result = project("ordinary.ts", Buffer.from("enum E { A } class C { constructor(public ...x: T[]) {} }"));

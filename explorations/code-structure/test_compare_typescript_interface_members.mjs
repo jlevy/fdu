@@ -589,6 +589,26 @@ test("formal rest trailing commas follow the native ambient context", () => {
   }
 });
 
+test("constructor declarations apply their own modifier and signature grammar", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["class C { declare constructor(); }",
+    'class C { public /* modifier */ declare/**/"constructor"(); }',
+    'class C { @dec("constructor") declare constructor() {} }',
+    "abstract class C { abstract constructor(); }", "class C { constructor(): T {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} ${declaration}`, "named.d.ts");
+  }
+  for (const declaration of ["class C { constructor(this: C) {} }", "class C { constructor<T>() {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { @dec("declare") /* declare */ constructor() {} }',
+    "class C { protected declare\nconstructor() {} }", "abstract class C { protected constructor() {} }",
+    'class C { static constructor(): T; ["constructor"](): T; }',
+    "declare class C { constructor(); }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
 test("constructor parameter properties cannot be rest parameters", () => {
   const member = "interface Prior { good: Unknown }";
   for (const modifiers of ["public", "private", "protected", "readonly", "protected readonly", "public override"]) {

@@ -176,14 +176,32 @@ function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
   return forbidden ? "A definite assignment assertion '!' is not permitted in this context" : null;
 }
 
+function constructorGrammar(declared, abstract, typeParameters, thisParameter, returnType) {
+  if (declared) return "'declare' modifier cannot appear on a constructor declaration";
+  if (abstract) return "'abstract' modifier can only appear on a class, method, or property declaration";
+  if (typeParameters) return "Type parameters cannot appear on a constructor declaration";
+  if (thisParameter) return "A constructor cannot have a `this` parameter";
+  return returnType ? "Type annotation cannot appear on a constructor declaration" : null;
+}
+
 function typeScriptClassMemberGrammar(ts, node, ambient) {
   const field = ts.isPropertyDeclaration(node);
-  const method = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
-  if (!field && !method && !ts.isConstructorDeclaration(node)) return null;
+  const methodSyntax = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+  const constructorSyntax = ts.isConstructorDeclaration(node);
+  if (!field && !methodSyntax && !constructorSyntax) return null;
   const flags = ts.getCombinedModifierFlags(node);
   const staticMember = flags & ts.ModifierFlags.Static;
+  const constructor = constructorSyntax && !staticMember;
+  const method = !field && !constructor;
   const abstract = flags & ts.ModifierFlags.Abstract;
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
+  if (constructor) {
+    const firstName = node.parameters[0]?.name;
+    const thisParameter = firstName && ts.isIdentifier(firstName) && firstName.text === "this";
+    const error = constructorGrammar(flags & ts.ModifierFlags.Ambient, abstract,
+      node.typeParameters?.length, thisParameter, node.type);
+    if (error) return error;
+  }
   if (abstract) {
     const privateIdentifier = !autoAccessor && node.name && ts.isPrivateIdentifier(node.name);
     const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private,
@@ -347,6 +365,17 @@ function firstOxcCommentAfter(comments, offset) {
   return first;
 }
 
+function oxcSourceWithoutComments(source, comments, start, end) {
+  let text = "", cursor = start;
+  for (let index = firstOxcCommentAfter(comments, start); index < comments.length; index++) {
+    const comment = comments[index];
+    if (comment.start >= end) break;
+    text += source.slice(cursor, comment.start) + " ";
+    cursor = comment.end;
+  }
+  return text + source.slice(cursor, end);
+}
+
 function nextOxcSourceCharacter(source, comments, offset) {
   const whitespace = /\s*/uy;
   for (let index = firstOxcCommentAfter(comments, offset); ; index++) {
@@ -399,6 +428,17 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     return ambientImplementationError;
   }
   const functionNode = classMethod ? node.value : node;
+  if (classMethod && node.kind === "constructor") {
+    // The older ESTree representation drops `declare` on a constructor.
+    const start = node.decorators.at(-1)?.end ?? node.start;
+    const declared = start < node.key.start &&
+      /(?:^|\s)declare(?=\s|$)/u.test(oxcSourceWithoutComments(source, comments, start, node.key.start));
+    const firstParameter = functionNode.params[0];
+    const thisParameter = firstParameter?.type === "Identifier" && firstParameter.name === "this";
+    const error = constructorGrammar(declared, abstract, functionNode.typeParameters?.params.length,
+      thisParameter, functionNode.returnType);
+    if (error) return error;
+  }
   if (functionNode.generator) {
     if (ambient) return ambientGeneratorError;
     if (!functionNode.body) return generatorOverloadError;
@@ -427,14 +467,7 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     // Declaration syntax can omit its name, including on an ambient class.
     const end = node.id?.start ?? node.typeParameters?.start ?? node.superClass?.start ??
       node.implements?.[0]?.start ?? node.body.start;
-    let header = "", cursor = start;
-    for (let index = firstOxcCommentAfter(comments, start); index < comments.length; index++) {
-      const comment = comments[index];
-      if (comment.start >= end) break;
-      header += source.slice(cursor, comment.start) + " ";
-      cursor = comment.end;
-    }
-    header += source.slice(cursor, end);
+    const header = oxcSourceWithoutComments(source, comments, start, end);
     const modifierHeader = /^\s*(?:(?:export|default|abstract|declare)\s+)*class\b/u.exec(header)?.[0] ?? "";
     if (/\babstract\s+declare\b/u.test(modifierHeader)) return "The declare modifier must precede the abstract modifier";
   }
