@@ -5,12 +5,14 @@ title: Measure the opened allocation slope on macOS and Windows, then assert the
 kind: task
 status: open
 priority: 1
-version: 5
+version: 6
 labels: []
 dependencies: []
 parent_id: is-01m31hvhfvefh5ka5z4fsymdta
+child_order_hints:
+  - is-01m92xdpj8y481ex102cq0qhce
 created_at: 2026-09-21T17:10:59.134Z
-updated_at: 2026-09-30T06:25:25.464Z
+updated_at: 2026-12-05T10:53:58.215Z
 closed_at: null
 close_reason: null
 resolution: null
