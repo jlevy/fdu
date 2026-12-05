@@ -108,7 +108,6 @@ def validate_corpus(directory: Path) -> CorpusReport:
     return report
 
 
-
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="benchmarks.realtree.validate", description=__doc__)
     parser.add_argument("--experiments", type=Path, default=EXPERIMENTS_DIR)
