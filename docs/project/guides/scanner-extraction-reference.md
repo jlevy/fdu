@@ -281,11 +281,11 @@ statement-start owner anchor.
 
 The registered FDU and Metabrowser populations match all 190 aliases across 450 original
 files, including all 377 zero-alias files.
-Four pinned CPython originals add 37 aliases, including 27 with class or function
-owners. The full 1,807-file CPython Lib replay retains eight compiler/parser
-disagreements and remains unqualified as a whole-language profile.
-The controls separately exercise annotation-scope restrictions and accepted nested
-lambda and generator scopes.
+The 1,807-file CPython Lib population yields 37 exact aliases in 1,787 admitted original
+files, with 27 class or function owners and 20 matching refusals.
+Compiler-admission controls cover Python 3.12 future directives and the expression
+scopes inside type aliases, including eager comprehensions, generators, and lambdas.
+Whole-file compiler checks outside these scopes remain separate.
 Classic assignment aliases, resolved annotation references and public graph admission
 require separate qualification.
 The declaration, association and framed worker projections retain their existing forms.

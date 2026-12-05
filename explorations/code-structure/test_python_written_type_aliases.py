@@ -28,6 +28,10 @@ def annotation_scope_controls(candidate):
             "((lambda: (v := int)) for x in xs)",
             "((lambda: (yield int)) for x in xs)",
             "((lambda: (yield from xs)) for x in xs)",
+            "(x async for x in xs)",
+            "([y async for y in ys] for x in xs)",
+            "(lambda: [(v := int) for x in xs])",
+            "(lambda: ((await f()) for x in xs))",
         ],
         False: [
             "(x for x in await f())",
@@ -47,6 +51,17 @@ def annotation_scope_controls(candidate):
             "((await (v := f())) for x in xs)",
             "((await (yield int)) for x in xs)",
             "((await (yield from xs)) for x in xs)",
+            "(lambda: await f())",
+            "((lambda: await f()) for x in xs)",
+            "(lambda y=(lambda: await f()): y)",
+            "[x async for x in xs]",
+            "{x async for x in xs}",
+            "{x: int async for x in xs}",
+            "(lambda: [x async for x in xs])",
+            "(x for x in [y async for y in ys])",
+            "[x for x in xs if [y async for y in ys]]",
+            "[x for x in (lambda: (v := int))]",
+            "(x for x in xs for y in (lambda: (v := int)))",
         ],
     }
     count = 0
@@ -73,6 +88,100 @@ def annotation_scope_controls(candidate):
     )
 
 
+def future_directive_controls(candidate):
+    barry = "from __future__ import barry_as_FLUFL"
+    angle_alias = "type A = int if 1 <> 2 else str"
+    cases = [
+        (True, '"doc" "string"; from __future__ import annotations'),
+        (True, "from __future__ import (division, annotations as flag,)"),
+        (True, "from .__future__ import annotations"),
+        (True, "from elsewhere.__future__ import unknown"),
+        (True, f"{barry}\n{angle_alias}"),
+        (True, f"{barry}; {angle_alias}"),
+        (True, f"{barry}\ntype A = Literal[f'{1} <> != {{1 <> 2}}'] # != <>"),
+        (
+            True,
+            "from __futur\uff45__ import barry_as_\uff26\uff2c\uff35\uff26\uff2c\n" + angle_alias,
+        ),
+        (
+            True,
+            "from .__future__ import barry_as_FLUFL\ntype A = int if 1 != 2 else str",
+        ),
+        (False, 'f"doc"; from __future__ import annotations'),
+        (False, 'b"doc"; from __future__ import annotations'),
+        (False, '"first"\n"second"\nfrom __future__ import annotations'),
+        (
+            False,
+            "from __future__ import annotations; pass; from __future__ import annotations",
+        ),
+        (False, "if False:\n    from __future__ import annotations"),
+        (False, "pass\nfrom .__futur\uff45__ import annotations"),
+        (False, "from .__future__ import unknown"),
+        (False, "from __future__ import *"),
+        (False, "from __future__ import braces"),
+        (False, f"{barry}\ntype A = int if 1 != 2 else str"),
+        (False, f"{barry}\ntype A = Literal[f'{{1 != 2}}']"),
+        (False, f"{barry}\ntype A = int if 1 < > 2 else str"),
+        (False, "from .__future__ import barry_as_FLUFL\n" + angle_alias),
+        (False, angle_alias),
+    ]
+    for accepted, prefix in cases:
+        source = f"{prefix}\ntype Good = tuple[int, ...]\n".encode()
+        rows, error, _ = native_syntax_records(source, "future-directive.py", "type-aliases")
+        assert (error is None) == accepted, (source, error)
+        comparison = compare(candidate, source, rows, error, "type-aliases")
+        assert comparison["status"] == ("exact" if accepted else "source_refused"), (
+            source,
+            comparison,
+        )
+    print(f"Future directives: {len(cases)} compiler and original-byte controls passed")
+
+
+def class_annotation_scope_controls(candidate):
+    # The nearest lexical body controls whether an alias sees a class namespace.
+    declarations = (
+        ("type A = {expression}", "RHS"),
+        ("type A[T: {expression}] = list[T]", "bound"),
+        ("type A[T: (int, {expression})] = list[T]", "constraint"),
+    )
+    owners = (
+        ("", "", True),
+        ("def outer():\n", "    ", True),
+        ("class C:\n    def method(self):\n", "        ", True),
+        ("class C:\n    async def method(self):\n", "        ", True),
+        ("class C:\n", "    ", False),
+        ("class C:\n    if True:\n", "        ", False),
+        ("class C:\n    class Nested:\n", "        ", False),
+        ("def outer():\n    class C:\n", "        ", False),
+    )
+    expressions = (
+        "(lambda: 1)",
+        "(x for x in values)",
+        "[x for x in values]",
+        "{x for x in values}",
+        "{x: int for x in values}",
+        "(lambda: 1 <> 2)",
+    )
+    projection = "type-aliases"
+    count = 0
+    for template, field in declarations:
+        for header, indent, admitted in owners:
+            for expression in expressions:
+                future = "from __future__ import barry_as_FLUFL\n" if "<>" in expression else ""
+                statement = template.format(expression=expression)
+                source = f"{future}type Good = int\n{header}{indent}{statement}\n".encode()
+                rows, error, _ = native_syntax_records(source, "class-annotation.py", projection)
+                assert (error is None) == admitted, (field, source, error)
+                result = compare(candidate, source, rows, error, projection)
+                assert result["status"] == ("exact" if admitted else "source_refused"), (
+                    field,
+                    source,
+                    result,
+                )
+                count += 1
+    print(f"Class annotation scopes: {count} paired compiler and native controls passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -80,6 +189,8 @@ def main():
     if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("requires CPython 3.12.13 without optimization")
     annotation_scope_controls(args.candidate)
+    class_annotation_scope_controls(args.candidate)
+    future_directive_controls(args.candidate)
     projection = "type-aliases"
     text = (
         "# café 🦀\n"
@@ -212,7 +323,7 @@ def main():
         assert result["status"] == "source_refused", (refused, result)
     # Preserve inherited compiler-profile disagreements as failures, rather than
     # claiming whole-language admission or filtering the source out of a census.
-    known_gaps = [b"type A = int\nreturn 1\n", b"type A = [x async for x in gen()]\n"]
+    known_gaps = [b"type A = int\nreturn 1\n"]
     for raw in known_gaps:
         rows, error, _ = native_syntax_records(raw, "compiler-gap.py", projection)
         assert rows is None and error is not None

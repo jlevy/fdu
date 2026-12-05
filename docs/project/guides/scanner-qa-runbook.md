@@ -707,16 +707,25 @@ AST statements, including 27 nested class/function owners.
 Syntax inside string fixtures contributes no alias record.
 Async ownership has separate labelled controls.
 
-Keep the broader CPython population intact when auditing admission.
-At this pin all 1,807 Lib originals have Git-blob manifest
-`f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9` under the
-comparator’s inventory convention.
-Its alias replay has 1,787 exact files and all 37 exact aliases, 12 matching source
-refusals, and eight retained compiler/parser disagreements in the `badsyntax_future`
-fixtures. It exits nonzero and does not qualify the full language profile.
-The controls also retain unrelated module-return and implicit async-comprehension
-admission evidence. A new disagreement must remain visible alongside its original source
-identity.
+The full 1,807-file CPython Lib replay uses Git-blob manifest
+`f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9`. Run the same
+comparator with the CPython pin, that manifest, and `Lib` as the selected directory.
+Expect 1,787 exact files with 37 aliases, and 20 matching source refusals.
+Hosted CI also compares every refused path and blob against the
+[CPython refusal inventory](../../../explorations/code-structure/native-frontends/python-cpython-lib-refusals.json).
+
+The controls distinguish the parent scope of a comprehension’s first iterable from its
+implicit body, a synchronous lambda from its enclosing scope, and forbidden assignment
+expressions anywhere in a comprehension iterable.
+CPython refuses lambdas and comprehensions in the RHS, bound or constraint of an alias
+whose nearest lexical body is a class.
+An alias in one of that class’s methods has its own function scope.
+The controls check both outcomes and require a whole-file refusal even when an earlier
+valid alias precedes the error.
+They also check the CPython 3.12 future-import prefix and byte ranges under the
+alternate comparison operator.
+An unrelated module-level `return` is still a compiler-admission disagreement.
+Record additional disagreements with their original source identity.
 
 Classic assignments, `TypeAlias` annotations and annotation reference targets are
 separate projections.
