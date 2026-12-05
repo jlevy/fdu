@@ -885,11 +885,19 @@ The registered comparison expects 149 original files, 39 complete records in 21 
 128 zero-record files, and 26 associated aliases counted separately.
 The fixture controls exercise raw and multibyte names, original ranges, nested owners,
 and malformed-source refusals.
-Check that an extern type alone yields zero alias rows and that one beside an ordinary
-alias preserves the ordinary record.
-Rustc 1.100.0 is the control for a free alias with a post-RHS where clause.
-Report its compiler-syntax profile refusal separately from the raw rust-analyzer and
-rustfmt acceptance. A whole-file refusal emits no partial records.
+Check that a right-hand-side-free foreign type yields zero alias rows and preserves a
+neighboring ordinary alias.
+A right-hand side on a foreign type is a separate whole-source refusal under the Rust
+1.100.0 compiler profile.
+The test distinguishes rustc’s diagnostic for the illegal body from the instability
+diagnostic for the foreign type declaration itself.
+
+Use Rust 1.100.0 to check where-clause placement too.
+It refuses a free alias with a post-RHS where clause and accepts an associated
+implementation type with a pre-RHS where clause with a deprecation warning.
+Syn currently refuses the latter file, including its neighboring ordinary aliases
+(`fdu-d7gm`). Record raw rust-analyzer and rustfmt acceptance separately from the
+compiler profile and require whole-file refusals to publish zero records.
 The unchanged default function projection supplies a separate regression check.
 Follow the
 [extraction reference](scanner-extraction-reference.md#written-non-associated-type-aliases)
@@ -2335,6 +2343,10 @@ It matched all 21,545 emitted direct names, kinds and byte spans against `.ilean
 definition references.
 These include 115 zero-record files.
 The remaining 21 sources need additional parser context.
+Keep CRLF separate from those parser-context refusals.
+The current adapter parses the original bytes with line-ending normalization off.
+Lean’s compiler accepts the CRLF control, and the adapter reports it unavailable.
+Qualify a mapping back to original byte spans before including these files (`fdu-9ikl`).
 The comparison tracks 131 declarations inside wrappers or mutual groups separately.
 Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
 identity, source scope and publication boundaries.

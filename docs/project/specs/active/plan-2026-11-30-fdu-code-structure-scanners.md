@@ -2401,7 +2401,9 @@ The opt-in native syntax candidate matches all 90 ordered records on the four or
 A separate 508-file probe confirms 21,545 supported name/kind/span facts across 487
 accepted files with fixed `Init`. Keep imported parser context, command wrappers, and
 written versus normalized identity in separate acceptance rows (`fdu-juy8`, `fdu-6zdq`,
-`fdu-oarl`). Check scope, performance and production publication before integrating it.
+`fdu-oarl`). The byte-preserving adapter reports CRLF unavailable even when the compiler
+accepts it. Independently check original offsets before qualifying CRLF (`fdu-9ikl`).
+Check scope, performance and production publication before integrating it.
 [Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-native-declaration-candidate)
 
 An earlier Python follow-up improved from 2,242 to 5,335 exact declaration records out
