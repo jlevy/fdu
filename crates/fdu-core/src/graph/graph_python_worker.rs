@@ -1,0 +1,459 @@
+//! An explicit declaration worker over original verified Python source.
+
+pub(crate) mod graph_python_worker_wire;
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use super::{PythonAdmissionLimits, PythonDeclaration, PythonProducer, PythonProviderRefusal};
+use super::{PythonSource, PythonSourceProvider};
+use crate::content::{AnalyzerId, AnalyzerVersion, OptionsFingerprint};
+use graph_python_worker_wire::{
+    RefusalCode, ReplyPayload, Request, WorkerProcess, declaration_rows, invalid, remaining_time,
+    reply_payload, request_frame,
+};
+
+pub(crate) const SOURCE_BYTES: usize = 2 * 1024 * 1024;
+const DEADLINE: Duration = Duration::from_secs(15);
+const MAX_START_ATTEMPTS: usize = 3;
+const MODE: &str = "--declaration-worker-v1";
+const PROTOCOL: &str = "fdu.python-declarations-worker/1";
+const PRODUCER: PythonProducer = PythonProducer::new(
+    AnalyzerId("ruff-python-parser-0.0.23/py312/declarations"),
+    AnalyzerVersion(1),
+    OptionsFingerprint(0),
+);
+
+/// An explicitly selected, trusted Ruff Python 3.12 declaration worker.
+///
+/// Construct one per graph request. The first eligible source launches a child,
+/// which serves one request at a time. A versioned handshake precedes every
+/// child's first source. An incompatible handshake disables this worker instance.
+/// Transport failures can start a new child on a following file, within three
+/// total launch attempts. No executable is discovered through PATH or environment
+/// variables, and the child receives only source bytes and a fixed dialect label.
+///
+/// Using this adapter entrusts the chosen executable with the source bytes. The
+/// handshake checks its claimed identity and protocol. Install or select the
+/// executable from a trusted source. The trusted worker owns no subprocesses and
+/// must never pass on its pipe handles. On failure or drop the adapter kills and
+/// reaps the direct child, then joins the pipe transport under that assumption.
+/// The wall timeout bounds waits for the hello and each reply after the child
+/// launches. It does not bound spawning, operating system cleanup, CPU, RSS,
+/// descendant lifetime, or behavior after the parent process is killed.
+///
+/// Verified source bytes and the serialized request each have independent 2 MiB
+/// limits. JSON escaping and the request envelope count toward the serialized
+/// limit. Replies are capped at 4 MiB, and the caller's declaration cap applies
+/// up to a transport ceiling of 32,768 declarations. A refusal carries no prefix.
+pub struct PythonDeclarationWorker {
+    executable: PathBuf,
+    process: Option<WorkerProcess>,
+    next_id: u32,
+    attempts: usize,
+    incompatible: bool,
+    #[cfg(test)]
+    starts: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    RawSourceLimit,
+    EncodedRequestLimit,
+    Encoding,
+    InvalidSelection,
+    Launch,
+    LaunchLimit,
+    RequestIdLimit,
+    Deadline,
+    Exchange,
+    ReplyFrameLimit,
+    MalformedReply,
+    SourceRefused,
+    ReplyTooLarge,
+    DeclarationLimit,
+}
+
+impl PythonDeclarationWorker {
+    /// Select a trusted executable by absolute path, resolving its canonical file path.
+    /// This checks the path without starting the executable.
+    pub fn new(executable: &Path) -> io::Result<Self> {
+        if !executable.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "worker path must be absolute",
+            ));
+        }
+        let executable = executable.canonicalize()?;
+        if !executable.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "worker path must be a file"));
+        }
+        Ok(Self {
+            executable,
+            process: None,
+            next_id: 1,
+            attempts: 0,
+            incompatible: false,
+            #[cfg(test)]
+            starts: 0,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn starts(&self) -> usize {
+        self.starts
+    }
+
+    fn launch(&mut self, started: Instant) -> Result<(), Failure> {
+        if self.attempts == MAX_START_ATTEMPTS {
+            return Err(Failure::LaunchLimit);
+        }
+        remaining(started)?;
+        self.attempts += 1;
+        let process =
+            WorkerProcess::spawn(Command::new(&self.executable).arg(MODE).env_clear(), true)
+                .map_err(|_| Failure::Launch)?;
+        #[cfg(test)]
+        {
+            self.starts += 1;
+        }
+        let hello = process.receive(remaining(started)?);
+        match hello {
+            Ok(bytes) if check_hello(&bytes).is_ok() => self.process = Some(process),
+            Ok(_) => {
+                self.incompatible = true;
+                return Err(Failure::InvalidSelection);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::FileTooLarge | io::ErrorKind::InvalidData
+                ) =>
+            {
+                self.incompatible = true;
+                return Err(Failure::InvalidSelection);
+            }
+            Err(error) => return Err(exchange_failure(&error)),
+        }
+        Ok(())
+    }
+
+    fn project(
+        &mut self,
+        bytes: &[u8],
+        limits: PythonAdmissionLimits,
+    ) -> Result<Vec<PythonDeclaration>, Failure> {
+        if self.incompatible {
+            return Err(Failure::InvalidSelection);
+        }
+        let started = Instant::now();
+        let id = self.next_id;
+        let (source, request) = declaration_request(id, bytes, limits.source_bytes)?;
+        self.next_id = id.checked_add(1).ok_or(Failure::RequestIdLimit)?;
+        if self.process.is_none() {
+            self.launch(started)?;
+        }
+        let process = self.process.as_ref().expect("launched worker");
+        let response = remaining(started)
+            .and_then(|wait| process.exchange(request, wait).map_err(|err| exchange_failure(&err)))
+            .and_then(|frame| {
+                let parsed = decode_declarations(&frame, id, source, limits.declarations);
+                remaining(started)?;
+                parsed
+            });
+        if matches!(
+            response,
+            Err(Failure::Deadline
+                | Failure::Exchange
+                | Failure::MalformedReply
+                | Failure::ReplyFrameLimit)
+        ) {
+            drop(self.process.take());
+        }
+        response
+    }
+}
+
+impl PythonSourceProvider for PythonDeclarationWorker {
+    fn identity(&self) -> PythonProducer {
+        PRODUCER
+    }
+
+    fn declarations(
+        &mut self,
+        source: PythonSource<'_>,
+        limits: PythonAdmissionLimits,
+    ) -> Result<Vec<PythonDeclaration>, PythonProviderRefusal> {
+        self.project(source.bytes, limits).map_err(|failure| match failure {
+            Failure::Encoding => PythonProviderRefusal::Unsupported,
+            _ => PythonProviderRefusal::Failed,
+        })
+    }
+}
+
+fn remaining(started: Instant) -> Result<Duration, Failure> {
+    remaining_time(started, DEADLINE).map_err(|_| Failure::Deadline)
+}
+
+fn exchange_failure(error: &io::Error) -> Failure {
+    match error.kind() {
+        io::ErrorKind::TimedOut => Failure::Deadline,
+        io::ErrorKind::FileTooLarge => Failure::ReplyFrameLimit,
+        io::ErrorKind::InvalidData => Failure::MalformedReply,
+        _ => Failure::Exchange,
+    }
+}
+
+fn declaration_request(id: u32, bytes: &[u8], maximum: usize) -> Result<(&str, Vec<u8>), Failure> {
+    if bytes.len() > maximum.min(SOURCE_BYTES) {
+        return Err(Failure::RawSourceLimit);
+    }
+    let source = std::str::from_utf8(bytes).map_err(|_| Failure::Encoding)?;
+    let request = Request { id, source_name: "source.py", source };
+    let frame = request_frame(&request).map_err(|error| match error.kind() {
+        io::ErrorKind::FileTooLarge => Failure::EncodedRequestLimit,
+        _ => Failure::Exchange,
+    })?;
+    Ok((source, frame))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello<'frame> {
+    protocol: &'frame str,
+    producer: &'frame str,
+    version: u16,
+    options_fingerprint: u64,
+}
+
+fn check_hello(frame: &[u8]) -> io::Result<()> {
+    let hello: Hello<'_> = serde_json::from_slice(frame).map_err(invalid)?;
+    if hello.protocol != PROTOCOL
+        || hello.producer != PRODUCER.analyzer.0
+        || hello.version != PRODUCER.version.0
+        || hello.options_fingerprint != PRODUCER.options.0
+    {
+        return Err(invalid("unexpected Python declaration worker identity"));
+    }
+    Ok(())
+}
+
+fn decode_declarations(
+    frame: &[u8],
+    request_id: u32,
+    source: &str,
+    maximum: usize,
+) -> Result<Vec<PythonDeclaration>, Failure> {
+    match reply_payload(frame, request_id).map_err(|error| exchange_failure(&error))? {
+        ReplyPayload::Complete(body) => declaration_rows(body, source, maximum)
+            .map_err(|_| Failure::MalformedReply)?
+            .ok_or(Failure::DeclarationLimit),
+        ReplyPayload::Refused(refusal) => match refusal.code {
+            RefusalCode::SourceRefused => Err(Failure::SourceRefused),
+            RefusalCode::ResponseTooLarge => Err(Failure::ReplyTooLarge),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::PythonDeclarationKind;
+    use graph_python_worker_wire::{HELLO_BYTES, REQUEST_BYTES, RESPONSE_BYTES, read_frame};
+    use serde_json::{Value, json};
+
+    const SOURCE: &str = "def f(): pass";
+    const COMPLETE: &[u8] =
+        br#"{"id":1,"status":"complete","payload":[["function","f",null,0,13,4,5,8]]}"#;
+
+    #[test]
+    fn raw_and_encoded_request_limits_are_independent() {
+        let original = "\u{feff}# quote=\" path=\\target 🦀\r\ndef f(): pass\r\n";
+        let (selected, frame) =
+            declaration_request(8, original.as_bytes(), original.len()).expect("source fits");
+        assert_eq!(selected, original);
+        let payload_len =
+            u32::from_be_bytes(frame[..4].try_into().expect("length prefix")) as usize;
+        assert_eq!(payload_len, frame.len() - 4);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame[4..]).expect("encoded request"),
+            json!({"id": 8, "sourceName": "source.py", "source": original}),
+        );
+        assert_eq!(
+            declaration_request(8, original.as_bytes(), original.len() - 1),
+            Err(Failure::RawSourceLimit),
+        );
+        let escaping = vec![0; REQUEST_BYTES / 2];
+        assert_eq!(
+            declaration_request(8, &escaping, SOURCE_BYTES),
+            Err(Failure::EncodedRequestLimit)
+        );
+        assert_eq!(declaration_request(8, &[0xff], SOURCE_BYTES), Err(Failure::Encoding));
+    }
+
+    #[test]
+    fn malformed_duplicate_truncated_mismatched_and_overlong_replies_fail_closed() {
+        for reply in [
+            br#"{"id":1,"id":1,"status":"complete","payload":[]}"#.as_slice(),
+            br#"{"id":1,"status":"complete","status":"complete","payload":[]}"#,
+            br#"{"id":1,"status":"complete","payload":[],"payload":[]}"#,
+            br#"{"id":1,"status":"complete","payload":[],"error":null}"#,
+            br#"{"id":1,"status":"complete","payload":[["function","f""#,
+            br#"{"id":1,"status":"complete","payload":[["function","f",null,0,13,4,5]]}"#,
+            br#"{"id":1,"status":"complete","payload":[["function","f",null,0,13,4,5,8,0]]}"#,
+            br#"{"id":1,"status":"complete","payload":[["function","g",null,0,13,4,5,8]]}"#,
+            br#"{"id":1,"status":"complete","payload":[],"unexpected":1}"#,
+            br#"{"status":"complete","payload":[]}"#,
+            br#"{"id":2,"status":"complete","payload":[]}"#,
+            br#"{"id":1,"status":"error","error":{"code":"source_refused","code":"response_too_large","message":"duplicate"}}"#,
+        ] {
+            assert_eq!(
+                decode_declarations(reply, 1, SOURCE, 1),
+                Err(Failure::MalformedReply),
+                "{reply:?}"
+            );
+        }
+        assert_eq!(
+            decode_declarations(&vec![0; RESPONSE_BYTES + 1], 1, SOURCE, 1),
+            Err(Failure::ReplyFrameLimit),
+        );
+        let size = u32::try_from(HELLO_BYTES + 1).expect("bounded hello length").to_be_bytes();
+        assert_eq!(
+            read_frame(&mut size.as_slice(), HELLO_BYTES)
+                .expect_err("no oversized allocation")
+                .kind(),
+            io::ErrorKind::FileTooLarge,
+        );
+    }
+
+    #[test]
+    fn declarations_and_refusals_preserve_limits_without_an_accepted_prefix() {
+        let declaration =
+            PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 13, 4, 5, 8);
+        assert_eq!(decode_declarations(COMPLETE, 1, SOURCE, 1), Ok(vec![declaration]));
+        assert_eq!(decode_declarations(COMPLETE, 1, SOURCE, 0), Err(Failure::DeclarationLimit));
+        assert_eq!(
+            decode_declarations(br#"{"id":1,"status":"complete","payload":[]}"#, 1, SOURCE, 0),
+            Ok(vec![]),
+        );
+        assert_eq!(
+            decode_declarations(
+                br#"{"id":1,"status":"complete","payload":[["function","f",null,0,13,4,5,8],["function","g",null,14,27,18,19,22]]}"#,
+                1,
+                SOURCE,
+                1,
+            ),
+            Err(Failure::DeclarationLimit),
+        );
+        for (code, error) in [
+            ("source_refused", Failure::SourceRefused),
+            ("response_too_large", Failure::ReplyTooLarge),
+        ] {
+            let frame = json!({"id":1,"status":"error","error":{"code":code,"message":"refused"}});
+            assert_eq!(decode_declarations(frame.to_string().as_bytes(), 1, SOURCE, 1), Err(error));
+        }
+    }
+
+    #[test]
+    fn handshake_requires_one_exact_identity() {
+        let expected = json!({
+            "protocol": PROTOCOL,
+            "producer": PRODUCER.analyzer.0,
+            "version": PRODUCER.version.0,
+            "options_fingerprint": PRODUCER.options.0,
+        });
+        check_hello(expected.to_string().as_bytes()).expect("selected identity");
+        for (key, value) in [
+            ("protocol", json!("fdu.python-declarations-worker/2")),
+            ("producer", json!("another executable")),
+            ("version", json!(true)),
+            ("options_fingerprint", json!(1)),
+            ("unexpected", json!(null)),
+        ] {
+            let mut hello = expected.clone();
+            hello[key] = value;
+            assert!(check_hello(hello.to_string().as_bytes()).is_err(), "{key}");
+        }
+        let duplicate = format!(r#"{{"protocol":"{PROTOCOL}",{}"#, &expected.to_string()[1..]);
+        assert!(check_hello(duplicate.as_bytes()).is_err());
+        assert!(check_hello(b"{}").is_err());
+    }
+
+    #[test]
+    fn executable_selection_rejects_path_discovery_and_directories() {
+        assert_eq!(
+            PythonDeclarationWorker::new(Path::new("python-probe"))
+                .err()
+                .expect("relative selection refused")
+                .kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        let dir = tempfile::tempdir().expect("test directory");
+        assert_eq!(
+            PythonDeclarationWorker::new(dir.path()).err().expect("directory refused").kind(),
+            io::ErrorKind::InvalidInput,
+        );
+    }
+
+    #[cfg(unix)]
+    fn fixture_worker(script: &[u8]) -> (tempfile::TempDir, PythonDeclarationWorker) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("test worker directory");
+        let executable = directory.path().join("worker");
+        fs::write(&executable, script).expect("test worker");
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable");
+        let provider = PythonDeclarationWorker::new(&executable).expect("absolute worker");
+        (directory, provider)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incompatible_worker_is_poisoned_without_launching_for_following_files() {
+        let (_dir, mut worker) = fixture_worker(b"#!/bin/sh\nprintf '\\000\\000\\000\\002{}'\n");
+        let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        assert_eq!(worker.starts(), 0);
+        assert_eq!(worker.project(&[0; 65], limits), Err(Failure::RawSourceLimit));
+        assert_eq!(worker.starts(), 0);
+        for _ in 0..3 {
+            assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::InvalidSelection));
+        }
+        assert_eq!(worker.starts(), 1);
+        assert!(worker.process.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_hello_unblocks_the_direct_child_transport_on_drop() {
+        let (_dir, worker) = fixture_worker(b"#!/bin/sh\nwhile :; do :; done\n");
+        let process =
+            WorkerProcess::spawn(Command::new(worker.executable).arg(MODE).env_clear(), true)
+                .expect("spawn test worker");
+        assert_eq!(
+            process
+                .receive(Duration::from_millis(30))
+                .expect_err("silent worker reached deadline")
+                .kind(),
+            io::ErrorKind::TimedOut,
+        );
+        drop(process);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transient_transport_failure_restarts_only_within_launch_budget() {
+        let (_dir, mut worker) = fixture_worker(b"#!/bin/sh\nexit 1\n");
+        let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        for _ in 0..MAX_START_ATTEMPTS {
+            assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::Exchange));
+            assert!(worker.process.is_none());
+        }
+        assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::LaunchLimit));
+        assert_eq!(worker.starts(), MAX_START_ATTEMPTS);
+    }
+}

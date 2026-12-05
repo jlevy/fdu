@@ -8,6 +8,7 @@ mod graph_capture_token;
 mod graph_export;
 mod graph_python;
 mod graph_python_export;
+pub(crate) mod graph_python_worker;
 pub(crate) mod graph_writer;
 
 pub use crate::content::content_python_declarations::{
@@ -18,6 +19,7 @@ pub use graph_python::{
     PythonFileFacts, PythonFileOutcome, PythonFileStatus, PythonGraphRefusal,
     PythonPreparationReport, PythonProviderRefusal, PythonSource, PythonSourceProvider,
 };
+pub use graph_python_worker::PythonDeclarationWorker;
 pub use graph_writer::GraphEncoding;
 
 use std::path::{Path, PathBuf};
