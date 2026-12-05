@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -382,6 +383,155 @@ def verify_ilean_projection() -> None:
     raise ValueError("Accepted .ilean selection inside an astral character")
 
 
+def declaration_candidate(lean: Path, root: Path, names: list[str]) -> list[dict]:
+    process = invoke(lean, "--run", str(ADAPTER), "declaration-corpus", *names, cwd=root)
+    require(
+        process.returncode == 0 and not process.stderr, "Lean declaration candidate batch failed"
+    )
+    rows = [json.loads(line) for line in process.stdout.splitlines()]
+    require([row["file"] for row in rows] == names, "Lean candidate file inventory changed")
+    return rows
+
+
+def verify_declaration_scope_controls(lean: Path, root: Path) -> None:
+    # Pinned elaborator semantics: one frame per Name component, including sections.
+    # Each tuple gives exact authored names and namespace labels, not compiler IDs.
+    accepted = {
+        "eof-namespace": ("namespace Open\ndef eof := 1\n", [("eof", ["Open"])]),
+        "eof-section": ("namespace N\nsection s.t\ndef eof := 1\n", [("eof", ["N"])]),
+        "qualified-end": (
+            "namespace A\nnamespace B\ndef inner := 1\nend A.B\ndef outer := 2\n",
+            [("inner", ["A", "B"]), ("outer", [])],
+        ),
+        "compound-namespace": (
+            "namespace A.B.C\ndef deep := 1\nend C\ndef middle := 2\nend A.B\ndef outer := 3\n",
+            [("deep", ["A.B.C"]), ("middle", ["A.B"]), ("outer", [])],
+        ),
+        "compound-section": (
+            "namespace A.B\nsection s.t\ndef first := 1\nend t\ndef second := 2\n"
+            "end s\nnamespace C\ndef third := 3\nend B.C\ndef fourth := 4\nend A\n",
+            [("first", ["A.B"]), ("second", ["A.B"]), ("third", ["A.B", "C"]), ("fourth", ["A"])],
+        ),
+        "interleaved-qualified-end": (
+            "namespace A\nsection S\nnamespace B.C\ndef inner := 1\nend S.B.C\ndef outer := 2\nend A\n",
+            [("inner", ["A", "B.C"]), ("outer", ["A"])],
+        ),
+        "unnamed-section": (
+            "namespace A\nsection\nnamespace B\ndef inner := 1\nend B\nend\ndef outer := 2\nend A\n",
+            [("inner", ["A", "B"]), ("outer", ["A"])],
+        ),
+        "quoted-components": (
+            "namespace «A.B».«C.D»\ndef \N{GREEK SMALL LETTER ALPHA} := 1\nend «C.D»\ndef \N{GREEK SMALL LETTER BETA} := 2\nend «A.B»\ndef \N{GREEK SMALL LETTER GAMMA} := 3\n",
+            [
+                ("\N{GREEK SMALL LETTER ALPHA}", ["«A.B».«C.D»"]),
+                ("\N{GREEK SMALL LETTER BETA}", ["«A.B»"]),
+                ("\N{GREEK SMALL LETTER GAMMA}", []),
+            ],
+        ),
+        "quoted-prefix": (
+            "namespace «Plain».«with.dot»\ndef inner := 1\nend «with.dot»\ndef outer := 2\nend Plain\n",
+            [("inner", ["«Plain».«with.dot»"]), ("outer", ["«Plain»"])],
+        ),
+        "quoted-section": (
+            "namespace A\nsection «s.t».u\ndef inner := 1\nend u\nend «s.t»\nend A\n",
+            [("inner", ["A"])],
+        ),
+        "quoted-empty-section": ("section «»\ndef inner := 1\nend\n", [("inner", [])]),
+        "zero-open-scopes": ("namespace A.B\nsection «s.t»\n", []),
+    }
+    rejected = {
+        "unmatched-end": "def before := 1\nend\n",
+        "unmatched-named-end": "def before := 1\nend A\n",
+        "unnamed-end-of-named": "namespace A\ndef before := 1\nend\n",
+        "wrong-end": "namespace A\ndef before := 1\nend B\n",
+        "too-many-components": "namespace A\ndef before := 1\nend Z.A\n",
+        "jump-unnamed": "namespace A\nsection\ndef before := 1\nend A\n",
+        "wrong-qualified-end": "namespace A.B\ndef before := 1\nend A.C\n",
+        "split-quoted-label": "namespace «A.B»\ndef before := 1\nend A.B\n",
+        "joined-unquoted-label": "namespace A.B\ndef before := 1\nend «A.B»\n",
+        "jump-named-section": "namespace A\nsection S\nnamespace B\ndef before := 1\nend A.B\n",
+        "surplus-end": "namespace A.B\ndef before := 1\nend B\nend A\nend\n",
+    }
+    sources = {**{name: source for name, (source, _) in accepted.items()}, **rejected}
+    for name, source in sources.items():
+        filename = f"scope-{name}.lean"
+        (root / filename).write_text(source, encoding="utf-8")
+        compiled = invoke(lean, filename, cwd=root)
+        require(
+            (compiled.returncode == 0) == (name in accepted),
+            f"Pinned Lean scope admission changed: {name}: {compiled.stdout!r} {compiled.stderr!r}",
+        )
+    rows = declaration_candidate(lean, root, [f"scope-{name}.lean" for name in sources])
+    for name, row in zip(sources, rows, strict=True):
+        if name in rejected:
+            require(
+                row["status"] == "unavailable" and row["declarations"] == [] and row["diagnostic"],
+                f"Lean scope error published partial declarations: {name}",
+            )
+            continue
+        source, declarations = accepted[name]
+        raw = source.encode("utf-8")
+        expected = []
+        for written, namespace in declarations:
+            token = written.encode("utf-8")
+            start = raw.index(b"def " + token) + len(b"def ")
+            expected.append(
+                {
+                    "kind": "definition",
+                    "name": written,
+                    "name_span": [start, start + len(token)],
+                    "written_namespace": namespace,
+                    "written_qualified_name": ".".join([*namespace, written]),
+                }
+            )
+        require(
+            row["status"] == "accepted"
+            and row["bytes"] == len(raw)
+            and row["declarations"] == expected,
+            f"Lean scope projection changed: {name}: {row}",
+        )
+
+
+def verify_declaration_candidate_controls(lean: Path) -> None:
+    name = "\N{GREEK SMALL LETTER ALPHA}"
+    sources = {
+        "unicode.lean": f"namespace X\n\ndef {name} : Nat := 1\n\nend X\n".encode(),
+        "malformed.lean": b"def before : Nat := 1\ndef broken := (\n",
+        "bad-utf8.lean": b"\xff",
+        "zero.lean": b"open Nat\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="lean-declaration-control-") as scratch:
+        root = Path(scratch)
+        for filename, raw in sources.items():
+            (root / filename).write_bytes(raw)
+        positive, malformed, invalid_utf8, zero = declaration_candidate(lean, root, list(sources))
+        verify_declaration_scope_controls(lean, root)
+    token = name.encode()
+    start = sources["unicode.lean"].index(token)
+    require(
+        positive["status"] == "accepted"
+        and positive["declarations"]
+        == [
+            {
+                "kind": "definition",
+                "name": name,
+                "name_span": [start, start + len(token)],
+                "written_namespace": ["X"],
+                "written_qualified_name": f"X.{name}",
+            }
+        ],
+        "Lean candidate changed a multibyte declaration or owner",
+    )
+    require(
+        all(
+            row["status"] == "unavailable" and row["declarations"] == [] and row["diagnostic"]
+            for row in (malformed, invalid_utf8)
+        ),
+        "Lean candidate published a prefix of an unavailable file",
+    )
+    require(zero["status"] == "accepted" and zero["declarations"] == [], "Lean zero file lost")
+
+
 def verify_body_corpus(
     source_root: Path, ilean_root: Path, report: Path, lean: Path | None
 ) -> None:
@@ -463,6 +613,34 @@ def verify_body_corpus(
         "syntax_status": dict(Counter(row["status"] for row in results)),
         "unmeasured": BODY_UNMEASURED,
     }
+    if lean is not None:
+        verify_declaration_candidate_controls(lean)
+        candidate = declaration_candidate(lean, source_root, paths)
+        for row, projection in zip(results, candidate, strict=True):
+            expected = (
+                [
+                    {
+                        ("written_qualified_name" if key == "compiler_name" else key): value
+                        for key, value in record.items()
+                    }
+                    for record in row["syntax_declarations"]
+                ]
+                if row["status"] == "exact"
+                else None
+            )
+            exact = (
+                projection["status"] == "accepted"
+                and projection["bytes"] == row["bytes"]
+                and projection["declarations"] == expected
+            )
+            row["native_declaration_candidate"] = projection
+            row["candidate_exact"] = exact
+        summary["candidate_exact_files"] = sum(row["candidate_exact"] for row in results)
+        summary["candidate_exact_records"] = sum(
+            len(row["native_declaration_candidate"]["declarations"])
+            for row in results
+            if row["candidate_exact"]
+        )
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(
         json.dumps({"summary": summary, "files": results}, indent=2) + "\n", encoding="utf-8"
@@ -473,6 +651,10 @@ def verify_body_corpus(
         require(
             not differing_files,
             f"Native Lean body declaration comparison differs: {differing_files}",
+        )
+        require(
+            summary["candidate_exact_files"] == len(results),
+            "Lean native declaration candidate disagrees with the pinned reference",
         )
 
 
