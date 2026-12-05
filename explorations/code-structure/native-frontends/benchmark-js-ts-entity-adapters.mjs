@@ -64,7 +64,9 @@ export class NativeWorker {
     this.child.stderr.on("data", (bytes) => { this.stderr = (this.stderr + bytes.toString()).slice(-4096); });
     this.child.stdin.on("error", () => {}); // The response/exit check reports failed transport.
     this.closed = new Promise((done) => {
-      this.child.once("error", (error) => done({ error }));
+      // A spawn failure has no PID; errors while signalling a live child are
+      // not evidence that the owned process has exited.
+      this.child.on("error", (error) => { if (!this.child.pid) done({ error }); });
       this.child.once("exit", (code, signal) => done({ code, signal }));
     });
   }
@@ -82,11 +84,11 @@ export class NativeWorker {
   }
 
   async project(id, path, raw) {
-    const bytes = request(id, path, raw);
-    const prefix = Buffer.alloc(4);
-    prefix.writeUInt32BE(bytes.length);
     let timer;
     const exchange = async () => {
+      const bytes = request(id, path, raw);
+      const prefix = Buffer.alloc(4);
+      prefix.writeUInt32BE(bytes.length);
       this.child.stdin.write(prefix);
       this.child.stdin.write(bytes);
       const length = (await this.read(4)).readUInt32BE();
@@ -104,28 +106,49 @@ export class NativeWorker {
         timer = setTimeout(() => reject(new Error(`${path}: native request deadline exceeded`)), this.deadlineMs);
       })]);
     } catch (error) {
-      this.child.kill();
+      // Reap before returning the request failure. A later finally/close call
+      // joins this same cleanup, and cannot replace the original failure.
+      await this.close(true).catch(() => {});
       throw error;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async close(abort = false) {
-    if (abort) this.child.kill();
-    else this.child.stdin.end();
+  async waitForExit() {
     let timer;
     try {
-      const result = await Promise.race([this.closed, new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          this.child.kill();
-          reject(new Error("Native worker did not exit"));
-        }, this.deadlineMs);
+      return await Promise.race([this.closed, new Promise((done) => {
+        timer = setTimeout(() => done(null), this.deadlineMs);
       })]);
-      if (!abort) assert.deepEqual(result, { code: 0, signal: null }, this.stderr);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async shutdown(abort) {
+    if (abort) this.child.kill("SIGTERM");
+    else this.child.stdin.end();
+    let result = await this.waitForExit();
+    const timedOut = result === null;
+    if (timedOut && !abort) {
+      this.child.kill("SIGTERM");
+      result = await this.waitForExit();
+    }
+    if (result === null) {
+      this.child.kill("SIGKILL");
+      result = await this.waitForExit();
+      assert.ok(result, "Native worker did not exit after SIGKILL");
+    }
+    if (!abort) {
+      assert.ok(!timedOut, "Native worker did not exit");
+      assert.deepEqual(result, { code: 0, signal: null }, this.stderr);
+    }
+  }
+
+  close(abort = false) {
+    this.closing ??= this.shutdown(abort);
+    return this.closing;
   }
 }
 
@@ -248,12 +271,11 @@ export async function benchmark(options) {
     assert.equal(sha256(readFileSync(probe)), options.probeSha256, "Native executable changed during replay");
     assert.equal(sha256(readFileSync(implementation)), typescriptSha256, "TypeScript changed during replay");
     inventory(root, qualification, options.language);
-    complete = true;
     const median = (values) => {
       const sorted = [...values].sort((a, b) => a - b), mid = Math.floor(sorted.length / 2);
       return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     };
-    return {
+    const report = {
       schema: 1, projection: "js-ts-authored-entities-v1", language: options.language,
       status: "exact", host: { os: platform(), architecture: arch(), release: release(), node: process.version },
       scope: {
@@ -279,8 +301,15 @@ export async function benchmark(options) {
       warmup: { typescript: warmupReference.sample, native: warmupNative.sample }, rounds,
       mediansWallNs: Object.fromEntries(["native", "typescript"].map((arm) => [arm, median(rounds.map(({ samples }) => samples[arm].wallNs))])),
     };
+    complete = true;
+    return report;
   } finally {
-    await worker.close(!complete);
+    try {
+      await worker.close(!complete);
+    } catch (error) {
+      // A failed trial remains primary after its bounded cleanup attempt.
+      if (complete) throw error;
+    }
   }
 }
 

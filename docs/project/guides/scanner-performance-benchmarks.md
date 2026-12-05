@@ -268,6 +268,12 @@ node "$tools/benchmark-js-ts-entity-adapters.mjs" --language javascript \
 Repeat with `--language typescript`, the pinned tbd TypeScript archive, and
 `typescript.json`.
 
+A timed-out request fails the comparison.
+Cleanup first requests termination, then forces it if the worker remains live at the
+deadline. The adapter waits for the owned process to exit before returning the original
+error. A clean close also requires exit before the adapter returns a successful receipt.
+The lifecycle tests cover both cooperative and non-cooperative workers.
+
 For Rust, use the function-record receipt from the
 [Rust QA run](scanner-qa-runbook.md#rust-function-names-and-records).
 The end-to-end arms include original Git blob reads and byte-exact normalized records.

@@ -156,6 +156,7 @@ jobs:
           tools=explorations/code-structure/native-frontends
           npm ci --ignore-scripts --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
+          node --test "$tools/benchmark-js-ts-entity-adapters.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             node --test explorations/code-structure/test_compare_typescript_relative_targets.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \

@@ -2010,6 +2010,12 @@ workload validation, host qualification and a registered comparison budget (`fdu
 pairs, keep the raw receipt and an absent paired change.
 A zero change requires a measured paired result (`fdu-1dwn`).
 
+A native JavaScript or TypeScript benchmark worker can still consume resources after a
+deadline if it ignores the initial termination signal.
+The adapter must await worker exit before finishing the failed comparison.
+Keep the original failure and cover graceful exit and forced termination before
+collecting more timing evidence (`fdu-nfhz`).
+
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
 Start with a rough comparable run, then profile any material gap.
