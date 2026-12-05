@@ -148,6 +148,48 @@ class CapturedCrossFileGraphTests(unittest.TestCase):
             )
         self.assertEqual(result["summary"]["cross_file_edges"], 1)
         self.assertEqual(result["summary"]["resolved_edges"], 2)
+        projection = result["document_projection"]
+        self.assertEqual(projection["schema"], "fdu.graph/1")
+        self.assertNotEqual(projection["baseline_sha256"], projection["graph_sha256"])
+
+    def test_document_preserves_wire_order_and_native_path_identity(self):
+        nodes, baseline, *_ = fixture()
+        marker = nodes.pop(file_key(PurePosixPath("src/data/marker.txt")))
+        raw_key = "f:r0:b:7372632f646174612f78ff"
+        nodes[raw_key] = marker | {
+            "key": raw_key,
+            "path": "src/data/x�",
+            "path_raw": {"encoding": "unix-bytes", "hex": "7372632f646174612f78ff"},
+        }
+        # Exercise the stream's order, which is independent of the oracle map order.
+        ordered_nodes = dict(reversed(nodes.items()))
+        ordered_edges = dict(reversed(baseline.items()))
+        wire = records(ordered_nodes, ordered_edges)
+        _, receipt = qualify_stream(encode(wire), nodes, baseline)
+        document = {
+            "schema": wire[0]["schema"],
+            "inventory": wire[0]["inventory"],
+            "nodes": list(ordered_nodes.values()),
+            "edges": list(ordered_edges.values()),
+            "summary": wire[-1]["summary"],
+        }
+        self.assertEqual(receipt, digest(canonical(document).encode("ascii")))
+
+        lost_path = copy.deepcopy(wire)
+        for item in lost_path:
+            if item.get("node", {}).get("path_raw"):
+                del item["node"]["path_raw"]
+        with self.assertRaisesRegex(ValueError, "original-byte projection"):
+            qualify_stream(encode(lost_path), nodes, baseline)
+
+    def test_document_verifier_is_required_after_the_stream_verifier(self):
+        nodes, baseline, *_ = fixture()
+        raw = encode(records(nodes, baseline))
+        with (
+            patch("qualify_captured_python_cross_file_graph.verify_document", return_value=False),
+            self.assertRaisesRegex(ValueError, "document claims partial coverage"),
+        ):
+            qualify_stream(raw, nodes, baseline)
 
     def test_rejects_changed_binding_span_or_endpoint(self):
         nodes, baseline, *_ = fixture()

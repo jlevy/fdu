@@ -14,8 +14,8 @@ const nativeParserVersion = "0.159.0";
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/typescript-syntax-admission.json", import.meta.url), "utf8"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-function nativeSyntax(probe, filename, raw, execute) {
-  const result = execute(probe, ["--entities", "--stdin", filename], {
+function nativeSyntax(probe, mode, filename, raw, execute) {
+  const result = execute(probe, [mode, "--stdin", filename], {
     input: raw, encoding: "utf8", timeout: 30_000,
   });
   if (result.error) throw result.error;
@@ -58,13 +58,14 @@ function projection(interfaceProjection, enumProjection) {
   };
 }
 
-export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, execute = spawnSync }) {
+export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext = false, execute = spawnSync }) {
   return fixtures.map(({ id, filename, source, inspectChecker }) => {
     const raw = Buffer.from(source);
     const { diagnostics } = parseSource(ts, filename, raw);
     return {
       id, filename, source, sha256: sha256(raw),
-      native: nativeSyntax(nativeProbe, filename, raw, execute),
+      native: nativeSyntax(nativeProbe, "--entities", filename, raw, execute),
+      swcNext: compareSwcNext ? nativeSyntax(nativeProbe, "--swc-entities", filename, raw, execute) : null,
       typescript: {
         admitted: diagnostics.length === 0,
         diagnostics,
@@ -81,12 +82,13 @@ export function compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, a
 }
 
 const usage = `node explorations/code-structure/compare_typescript_syntax_admission.mjs
-  --typescript-dir DIR --legacy-oxc-dir DIR --native-probe PATH [--aligned-oxc-dir DIR]`;
+  --typescript-dir DIR --legacy-oxc-dir DIR --native-probe PATH [--aligned-oxc-dir DIR] [--compare-swc-next]`;
 
 async function main() {
   const { values } = parseArgs({ options: {
     "typescript-dir": { type: "string" }, "legacy-oxc-dir": { type: "string" },
-    "native-probe": { type: "string" }, "aligned-oxc-dir": { type: "string" }, help: { type: "boolean" },
+    "native-probe": { type: "string" }, "aligned-oxc-dir": { type: "string" },
+    "compare-swc-next": { type: "boolean" }, help: { type: "boolean" },
   } });
   if (values.help) {
     process.stdout.write(`${usage}\n`);
@@ -98,17 +100,23 @@ async function main() {
   const legacyOxc = await loadOxc(values["legacy-oxc-dir"]);
   const alignedDir = values["aligned-oxc-dir"];
   const alignedOxc = alignedDir ? await loadOxc(alignedDir, nativeParserVersion) : null;
+  const compareSwcNext = values["compare-swc-next"];
+  const executableSha256 = sha256(readFileSync(nativeProbe));
   const report = {
     formatVersion: 1,
     tools: {
       node: process.version,
-      native: { expectedParserVersion: nativeParserVersion, sha256: sha256(readFileSync(nativeProbe)), mode: "--entities --stdin" },
+      native: { expectedParserVersion: nativeParserVersion, sha256: executableSha256, mode: "--entities --stdin" },
+      swcNext: compareSwcNext
+        ? { expectedParserVersion: "0.7.0", sha256: executableSha256, mode: "--swc-entities --stdin" }
+        : null,
       typescript: ts.version,
       legacyOxc: "0.95.0",
       alignedOxc: alignedOxc ? { packageVersion: nativeParserVersion, mode: "syntax only" } : null,
     },
-    fixtures: compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc }),
+    fixtures: compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc, compareSwcNext }),
   };
+  assert.equal(sha256(readFileSync(nativeProbe)), executableSha256, "native probe changed during comparison");
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 

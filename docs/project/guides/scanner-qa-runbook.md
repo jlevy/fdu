@@ -461,6 +461,10 @@ The independent comparator rechecks the pinned Git originals with CPython and co
 every node and edge in both streams.
 It requires exactly one cross-file link in FDU and 21 in Metabrowser, within the same 52
 and 450 base records.
+For each qualified stream, the comparator assembles the same ordered nodes, edges,
+inventory and summary into a standalone graph document and runs its integrity verifier.
+The receipt records both the original stream digest and the derived document digest for
+each arm. The public export entry points retain a separate cross-surface qualification.
 The proof annotates each upgraded edge with `binding_outcome: authored_imported_class`
 and `runtime_availability: unassessed`. These are fields in the private replay.
 
@@ -1150,6 +1154,11 @@ Add `--aligned-oxc-dir` with the separately audited npm Oxc 0.159.0 package dire
 evaluate version alignment.
 The report preserves that arm as unmeasured when the package is absent.
 Recheck whole-file members before changing the production qualification scope.
+
+Pass `--compare-swc-next` to include the independent SWC Next result from a probe built
+with the `swc-next-benchmark` build feature.
+Compare each parser’s raw admission and diagnostics before selecting a grammar rule for
+the advertised TypeScript dialect.
 
 #### TypeScript Enum Members
 

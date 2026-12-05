@@ -80,6 +80,22 @@ test("the optional parser receives unchanged inputs and leaves the other results
   assert.ok(rows.every((row) => !("projection" in row.alignedOxc)));
 });
 
+test("the optional SWC arm sees the original bytes and retains a distinct admission decision", () => {
+  const calls = [];
+  const execute = (_probe, [mode, stdin, filename], { input }) => {
+    assert.equal(stdin, "--stdin");
+    calls.push({ mode, filename, source: input.toString("utf8") });
+    return mode === "--entities"
+      ? { status: 0, stdout: '{"entities":[]}', stderr: "" }
+      : { status: 2, stdout: "", stderr: "SWC source diagnostic" };
+  };
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe: "probe", ts, legacyOxc, compareSwcNext: true, execute });
+  assert.deepEqual(calls, rows.flatMap(({ filename, source }) => [
+    { mode: "--entities", filename, source }, { mode: "--swc-entities", filename, source },
+  ]));
+  assert.ok(rows.every(({ native, swcNext }) => native.admitted && !swcNext.admitted && swcNext.entityCount === 0));
+});
+
 test("native refusal requires an empty result and a diagnostic", () => {
   const compare = (stdout, stderr) => compareTypeScriptSyntaxAdmission({
     nativeProbe: "probe", ts, legacyOxc, execute: () => ({ status: 2, stdout, stderr }),
@@ -90,4 +106,20 @@ test("native refusal requires an empty result and a diagnostic", () => {
 
 test("the optional package version check refuses the old parser as an aligned binding", async () => {
   await assert.rejects(loadOxc(process.env.OXC_DIR, "0.159.0"), { code: "ERR_ASSERTION" });
+});
+
+const alignedDirectory = process.env.ALIGNED_OXC_DIR;
+
+test("the audited npm binding matches native admission on the unchanged fixture", {
+  skip: !alignedDirectory,
+}, async () => {
+  assert.ok(nativeProbe, "Pass JAVASCRIPT_SYNTAX_PROBE with the aligned package");
+  const alignedOxc = await loadOxc(alignedDirectory, "0.159.0");
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc });
+  assert.equal(rows.length, 14);
+  for (const row of rows) {
+    assert.equal(row.alignedOxc.admitted, row.native.admitted, JSON.stringify({
+      id: row.id, filename: row.filename, native: row.native, alignedOxc: row.alignedOxc,
+    }));
+  }
 });
