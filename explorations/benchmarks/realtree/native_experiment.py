@@ -12,7 +12,7 @@ import gzip
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -219,8 +219,7 @@ class Metric(NativeStrict):
             or (self.pairs < 3 and (self.change_pct is not None or low is not None))
             or (self.change_pct is None) != (low is None)):
             raise ValueError("paired changes and intervals require sufficient nonzero-control pairs")
-        direction = "unknown" if low is None else "improved" if high < 0 else "regressed" if low > 0 else "unclear"
-        if self.direction != direction:
+        if self.direction != measure._direction(low, high):
             raise ValueError("metric direction disagrees with its interval")
         return self
 
@@ -395,17 +394,20 @@ def from_run(
     metrics = {}
     for name in METRICS:
         arms = [statistics["variants"][arm]["metrics"][name] for arm in collector.BACKENDS]
-        entry = comparison[name]
+        absolute_pairs = measure._pairs(samples, collector.JOB, *collector.BACKENDS, name)
+        # Percentage changes require a nonzero control in each contributing pair.
+        percentage_pairs = sum(control != 0 for control, _ in absolute_pairs)
+        entry = comparison[name] if percentage_pairs >= 3 else None
         interval = (entry or {}).get("ci95_change_pct") or [None, None]
         metrics[name] = {
             "control_median": (arms[0] or {}).get("median"), "candidate_median": (arms[1] or {}).get("median"),
             "control_samples": (arms[0] or {}).get("count", 0), "candidate_samples": (arms[1] or {}).get("count", 0),
-            "pairs": len(measure._pairs(samples, collector.JOB, *collector.BACKENDS, name)),
+            "pairs": percentage_pairs,
             "change_pct": (entry or {}).get("median_change_pct"),
             "ci95_low_pct": interval[0], "ci95_high_pct": interval[1],
             "control_p95_over_median": (arms[0] or {}).get("p95_over_median"),
             "candidate_p95_over_median": (arms[1] or {}).get("p95_over_median"),
-            "direction": (entry or {}).get("direction", "unknown"),
+            "direction": measure._direction(*interval),
         }
     conditions = run["conditions"]
     global_reasons = run["invalidation_reasons"]
@@ -444,3 +446,63 @@ def from_run(
             "reason": reason, "kept": "neither", "commit": commit},
     }
     return NativeComponentExperiment.model_validate(payload).model_dump(mode="json")
+
+
+def read_archived_evidence(path: Path) -> tuple[str, bytes]:
+    """Read exact archived bytes under a portable repository-relative reference."""
+    resolved = path.resolve(strict=True)
+    try:
+        relative = resolved.relative_to(Path.cwd())
+    except ValueError as error:
+        raise ValueError("store native experiment evidence inside the repository before recording") from error
+    return relative.as_posix(), resolved.read_bytes()
+
+
+def replay_and_build(
+    run: Mapping[str, Any],
+    *,
+    evidence: Mapping[str, tuple[str, bytes]],
+    **assessment: Any,
+) -> dict[str, Any]:
+    """Recompute component statistics before constructing a persisted record."""
+    build = evidence.get("build_receipt")
+    result = native_replay.replay(
+        run,
+        original_qualification_raw=evidence_payload(*evidence["original_qualification"]),
+        entity_qualification_raw=evidence_payload(*evidence["entity_qualification"]),
+        build_receipt_raw=evidence_payload(*build) if build is not None else None,
+    )
+    return from_run(run, replay=result, evidence=evidence, **assessment)
+
+
+def verify_archived_experiment(experiment: Mapping[str, Any]) -> None:
+    """Rebuild a component record from its linked evidence before reporting it."""
+    bindings = experiment["bindings"]
+    roles = ("run", "original_qualification", "entity_qualification", "build_receipt")
+    evidence = {
+        role: read_archived_evidence(Path(bindings[role]["path"]))
+        for role in roles
+        if bindings[role] is not None
+    }
+    run = json.loads(evidence_payload(*evidence["run"]))
+    subject = experiment["subject"]
+    method = experiment["method"]
+    verdict = experiment["verdict"]
+    reconstructed = replay_and_build(
+        run,
+        evidence=evidence,
+        experiment_id=experiment["id"],
+        title=experiment["title"],
+        hypotheses=experiment["hypotheses"],
+        control=method["control"],
+        candidate=method["candidate"],
+        decision=verdict["decision"],
+        reason=verdict["reason"],
+        corpus_provenance=subject["corpus_provenance"],
+        corpus_reconstructible=subject["corpus_reconstructible"],
+        primary_metric=verdict["primary_metric"],
+        complexity=experiment["complexity"],
+        commit=verdict["commit"],
+    )
+    if reconstructed != experiment:
+        raise ValueError("native experiment differs from its archived measurements and receipts")

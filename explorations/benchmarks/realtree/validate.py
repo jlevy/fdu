@@ -19,7 +19,6 @@ zero records, or over records none of which stated a headline to compare, fails.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -29,7 +28,6 @@ from typing import Any
 from pydantic import ValidationError
 
 from benchmarks.realtree import experiment as experiment_model
-from benchmarks.realtree import record
 from benchmarks.realtree.summary import EXPERIMENTS_DIR, SummaryError, load_experiment_corpus
 
 
@@ -91,14 +89,9 @@ def validate_corpus(directory: Path) -> CorpusReport:
         if validated.verdict.kept is not None:
             report.stated_kept += 1
 
-    for component in native:
-        try:
-            _replay_component(component)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            report.failures.append(f"{component['_path']}: {error}")
-            continue
-        report.records += 1
-        report.native_replayed += 1
+    # The shared loader replays each native record against its archived evidence.
+    report.records += len(native)
+    report.native_replayed = len(native)
 
     if report.failures:
         raise CorpusError(
@@ -114,39 +107,6 @@ def validate_corpus(directory: Path) -> CorpusReport:
         )
     return report
 
-
-def _replay_component(experiment: dict[str, Any]) -> None:
-    from benchmarks.realtree import native_experiment
-
-    bindings = experiment["bindings"]
-    roles = ("run", "original_qualification", "entity_qualification", "build_receipt")
-    evidence = {
-        role: record._archived_evidence(Path(bindings[role]["path"]))
-        for role in roles
-        if bindings[role] is not None
-    }
-    run = json.loads(native_experiment.evidence_payload(*evidence["run"]))
-    subject = experiment["subject"]
-    method = experiment["method"]
-    verdict = experiment["verdict"]
-    reconstructed = record.replay_native_experiment(
-        run,
-        evidence=evidence,
-        experiment_id=experiment["id"],
-        title=experiment["title"],
-        hypotheses=experiment["hypotheses"],
-        control=method["control"],
-        candidate=method["candidate"],
-        decision=verdict["decision"],
-        reason=verdict["reason"],
-        corpus_provenance=subject["corpus_provenance"],
-        corpus_reconstructible=subject["corpus_reconstructible"],
-        primary_metric=verdict["primary_metric"],
-        complexity=experiment["complexity"],
-        commit=verdict["commit"],
-    )
-    if reconstructed != {key: value for key, value in experiment.items() if key != "_path"}:
-        raise ValueError("native experiment differs from its archived measurements and receipts")
 
 
 def main(argv: Sequence[str]) -> int:

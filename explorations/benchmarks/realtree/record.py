@@ -210,8 +210,8 @@ def _record_native(arguments: argparse.Namespace, run: Mapping[str, Any]) -> int
     }
     if arguments.build_receipt is not None:
         paths["build_receipt"] = arguments.build_receipt
-    evidence = {role: _archived_evidence(path) for role, path in paths.items()}
-    payload = replay_native_experiment(
+    evidence = {role: native_experiment.read_archived_evidence(path) for role, path in paths.items()}
+    payload = native_experiment.replay_and_build(
         run,
         evidence=evidence,
         experiment_id=arguments.id,
@@ -230,35 +230,6 @@ def _record_native(arguments: argparse.Namespace, run: Mapping[str, Any]) -> int
     return _write_record(arguments, payload, contract=native_experiment.CONTRACT,
                          schema_name=native_experiment.SCHEMA_NAME)
 
-
-def _archived_evidence(path: Path) -> tuple[str, bytes]:
-    # The manifest survives a checkout in a different place. Store evidence through
-    # the same repo-relative archive paths that the reader later replays.
-    resolved = path.resolve(strict=True)
-    try:
-        relative = resolved.relative_to(Path.cwd())
-    except ValueError as error:
-        raise ValueError("store native experiment evidence inside the repository before recording") from error
-    return relative.as_posix(), resolved.read_bytes()
-
-
-def replay_native_experiment(
-    run: Mapping[str, Any],
-    *,
-    evidence: Mapping[str, tuple[str, bytes]],
-    **assessment: Any,
-) -> dict[str, Any]:
-    """Recompute the component statistics before constructing a persisted record."""
-    from benchmarks.realtree import native_experiment, native_replay
-
-    build = evidence.get("build_receipt")
-    result = native_replay.replay(
-        run,
-        original_qualification_raw=native_experiment.evidence_payload(*evidence["original_qualification"]),
-        entity_qualification_raw=native_experiment.evidence_payload(*evidence["entity_qualification"]),
-        build_receipt_raw=native_experiment.evidence_payload(*build) if build is not None else None,
-    )
-    return native_experiment.from_run(run, replay=result, evidence=evidence, **assessment)
 
 
 def _write_record(

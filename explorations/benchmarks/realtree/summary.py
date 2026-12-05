@@ -226,11 +226,15 @@ def _read(path: Path) -> Dict[str, Any]:
                 raise SummaryError(f"{path}: wrong contract for a native component experiment")
             if document.get("structural", {}).get("ok") is not True:
                 raise SummaryError(f"{path}: native component schema was not checked")
-            native_experiment.NativeComponentExperiment.model_validate(payload)
+            validated = native_experiment.NativeComponentExperiment.model_validate(payload)
+            payload = validated.model_dump(mode="json")
+            native_experiment.verify_archived_experiment(payload)
         else:
             experiment_model.Experiment.model_validate(payload)
     except ValidationError as error:
         raise SummaryError(f"{path}: {model_error(error)}") from error
+    except (OSError, ValueError) as error:
+        raise SummaryError(f"{path}: {error}") from error
     return payload
 
 
