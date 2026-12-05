@@ -995,14 +995,24 @@ SOFTSCHEMA ?= $(PERF_UV) --group dev softschema
 SCHEMA_QUIET := python3 -c "import json,sys; d=json.load(sys.stdin); print('schema', d['out_path'], 'drift:', d['drift'])"
 
 perf-schema:
-	@PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.experiment:Experiment \
+	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.experiment:Experiment \
 		--out docs/project/experiments/experiment.schema.yaml \
-		--contract fdu.performance:Experiment/v1 | $(SCHEMA_QUIET)
+		--contract fdu.performance:Experiment/v1) && \
+		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
+	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.native_experiment:NativeComponentExperiment \
+		--out docs/project/experiments/native-component-experiment.schema.yaml \
+		--contract fdu.performance:NativeComponentExperiment/v1) && \
+		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
 
 perf-schema-check:
-	@PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.experiment:Experiment \
+	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.experiment:Experiment \
 		--out docs/project/experiments/experiment.schema.yaml \
-		--contract fdu.performance:Experiment/v1 --check | $(SCHEMA_QUIET)
+		--contract fdu.performance:Experiment/v1 --check) && \
+		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
+	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.native_experiment:NativeComponentExperiment \
+		--out docs/project/experiments/native-component-experiment.schema.yaml \
+		--contract fdu.performance:NativeComponentExperiment/v1 --check) && \
+		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
 
 clean:
 	$(CARGO) clean
