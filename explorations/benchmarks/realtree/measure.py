@@ -1794,6 +1794,7 @@ def _spawn(
     timed_out = False
     exit_code: Optional[int] = None
     usage = None
+    state = _WaitState() if os.name == "posix" and hasattr(os, "wait4") else None
 
     with tempfile.TemporaryDirectory(prefix="fdu-realtree-") as scratch:
         out_path = Path(scratch) / "stdout"
@@ -1808,19 +1809,18 @@ def _spawn(
                 env=environment,
                 start_new_session=os.name == "posix",
             )
-            if os.name == "posix" and hasattr(os, "wait4"):
+            if state is not None:
                 # A blocking wait in a thread, not a poll loop: polling would burn a
                 # core in the parent for the whole measured window and contend with
                 # the very thing being measured.
-                state = _WaitState()
-                waiter = threading.Thread(
-                    target=_wait_for_child,
-                    args=(process.pid, state),
-                    daemon=True,
-                    name="fdu-realtree-wait4",
-                )
                 waiter_started = False
                 try:
+                    waiter = threading.Thread(
+                        target=_wait_for_child,
+                        args=(process.pid, state),
+                        daemon=True,
+                        name="fdu-realtree-wait4",
+                    )
                     waiter.start()
                     waiter_started = True
                     waiter.join(timeout=timeout_seconds)
