@@ -516,6 +516,7 @@ jobs:
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
+          FDU_SWC_ORIGINAL_ENTITIES: 1
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TMPDIR: ${{ runner.temp }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
