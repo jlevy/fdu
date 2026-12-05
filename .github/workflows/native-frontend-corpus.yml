@@ -24,6 +24,8 @@ on:
       - explorations/code-structure/*compare_typescript_syntax_admission.mjs
       - explorations/code-structure/*compare_typescript_compiler_profile.mjs
       - explorations/code-structure/fixtures/typescript-syntax-admission.json
+      - explorations/code-structure/fixtures/typescript-syntax-contexts.mjs
+      - explorations/code-structure/test_compare_typescript_syntax_contexts.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
       - explorations/code-structure/*compare_typescript_direct_type_targets.mjs
@@ -215,6 +217,12 @@ jobs:
             --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
             --compare-swc-next > "$results/typescript-parser-admission-aligned-oxc.json.partial"
           mv -- "$results/typescript-parser-admission-aligned-oxc.json.partial" "$results/typescript-parser-admission-aligned-oxc.json"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
+            --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
+            --compare-swc-next --fixture-set contexts > "$results/typescript-parser-admission-contexts.json.partial"
+          mv -- "$results/typescript-parser-admission-contexts.json.partial" "$results/typescript-parser-admission-contexts.json"
+          node --test explorations/code-structure/test_compare_typescript_syntax_contexts.mjs
           TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$references/oxc-parser" \
             JAVASCRIPT_SYNTAX_PROBE="$native_probe" ALIGNED_OXC_DIR="$aligned/node_modules/oxc-parser" \
             node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs \

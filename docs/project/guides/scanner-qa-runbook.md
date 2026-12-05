@@ -1180,6 +1180,15 @@ A bare escaped constructor name is the remaining case where SWC admits a file th
 compiler rejects.
 
 These fixtures target parser differences.
+Pass `--fixture-set contexts` with both optional parsers to replay the 365-case grid in
+`typescript-parser-admission-contexts.json`. The grid crosses loop and standalone
+bindings, escaped and ordinary constructor names, and index parameter names in classes,
+class expressions, interfaces and type literals with five TypeScript filename forms.
+The report preserves every source, diagnostic and parser decision.
+Its counts record extra admissions, extra refusals and unmeasured cases against the
+compiler for each family.
+A syntactic refusal must emit zero accepted records.
+
 To qualify the proposed profile, replay the original TypeScript and TSX files, the
 declaration library and the extension fixtures for `.ts`, `.tsx`, `.mts`, `.cts` and
 declaration files. Retain each original file and its admission even when it produces no
