@@ -5,7 +5,7 @@ title: Prove production graph, row and edge equivalence end to end
 kind: task
 status: in_progress
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -23,11 +23,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:03.210Z
-updated_at: 2026-12-05T19:48:45.789Z
+updated_at: 2026-12-05T20:19:02.383Z
 started_at: 2026-12-05T19:13:59.190Z
 ---
 Exercise actual graph writer, stable source identity/ownership, explicit unsuccessful resolution outcomes, same-capture rows and export, JSON/JSONL equivalence, and cold/warm/one-file edits across CLI, Rust and Python.
 
 ## Notes
 
-Exact #449 hosted run 47558556825 and artifact 15949169100 qualify all registered 450 originals, 9,646 complete declarations, and 344 capped-file refusals through installed API, native CLI and installed console. Audited all six receipts, exact tested tree, original and writer digests, and common wheel/worker identity. Product source is also byte-identical at #450. The downloaded archive omitted the actual wheel and all 62 digest-bearing mode files and eight root digests; fix is #451 (fdu-pnqb). Finite local packaged-runtime replay also covers cold, cache-only, same-length edit and delete at all three surfaces, plus exact Python metric-ready warm revalidation. Evidence under hosted-installed-graph-qualification and cross-surface-graph-revisions. Broader production relationships and downstream opened-root acceptance remain open.
+Exact #451 hosted run 47561163959 replays the installed API, native CLI and Python console on 450 FDU and Metabrowser originals, with 9,646 complete declaration records and 344 expected capped-file refusals. Both ZIP digests, exact candidate tree, all 70 referenced digests, 85 raw files, 14 modes, 28 graph encodings, ten metadata graphs and 24 untouched diagnostics were independently checked. Wheel package content and all 13 RECORD members were verified. Independent exact reviews B/C approve. Raw evidence and ZIPs under review-coverage/pr451-astra. This closes the raw archive gap in fdu-pnqb. A separate finite local replay qualifies cold, cache-only, same-length edit, deletion and metric-ready warm revalidation. Broader relationships, opened-root consumers, and acceptance outside the registered installed Python cohort remain open.
