@@ -123,6 +123,8 @@ function nativeDeclarationFile(filename) {
 
 const ambientStatementError = "Statements are not allowed in ambient contexts";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
+const typeOnlyAliasError = "A local import alias cannot use import type";
+const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
 
 function typeScriptNamespaceRefusal(ts, statement) {
   return ts.isExportAssignment(statement) || ts.isNamespaceExportDeclaration(statement) ||
@@ -154,6 +156,8 @@ function typeScriptModuleStatements(ts, node, ambient) {
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
 function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareIndex) {
+  if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
+      !ts.isExternalModuleReference(node.moduleReference)) return typeOnlyAliasError;
   if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && !ambient) {
     return "Only ambient modules can use quoted names";
   }
@@ -267,9 +271,14 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   }
   const forEachBinding = (parent?.type === "ForInStatement" || parent?.type === "ForOfStatement") &&
     parent.left === node;
-  if (!ambient && node.type === "VariableDeclaration" && node.kind === "const" &&
-    !forEachBinding && node.declarations.some((declaration) => !declaration.init)) {
-    return "A const declaration requires an initializer";
+  if (node.type === "TSImportEqualsDeclaration" && node.importKind === "type" &&
+      node.moduleReference.type !== "TSExternalModuleReference") return typeOnlyAliasError;
+  if (!ambient && node.type === "VariableDeclaration" && !forEachBinding) {
+    for (const { id, init } of node.declarations) {
+      if (init) continue;
+      if (id.type !== "Identifier") return "A destructuring declaration requires an initializer";
+      if (node.kind === "const") return "A const declaration requires an initializer";
+    }
   }
   if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
@@ -378,8 +387,13 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
   const records = [];
   let unsupported = false;
   while (pending.length) {
-    const [node, enclosingAmbient, enclosingAwait] = pending.pop();
+    const [node, enclosingAmbient, enclosingAwait, parent] = pending.pop();
     const declareIndex = node.modifiers?.findIndex(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword) ?? -1;
+    // The native parser checks the direct declare statement path. Export and
+    // decorator paths can retain a redundant declare modifier.
+    if (enclosingAmbient && parent !== sourceFile && declareIndex === 0 && ts.isStatement(node)) {
+      return reject(redundantDeclareError);
+    }
     // Oxc's decorated-class path enters the declaration's ambient context only
     // when the decorators come before `export`. Preserve its admission boundary.
     const firstModifier = node.modifiers?.find(({ kind }) =>
@@ -430,7 +444,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // own ambient scope. A surrounding ambient scope still applies.
     ts.forEachChild(node, (child) => {
       const decorator = ts.isDecorator(child);
-      pending.push([child, decorator ? enclosingAmbient : ambient, decorator ? enclosingAwait : awaitAllowed]);
+      pending.push([child, decorator ? enclosingAmbient : ambient, decorator ? enclosingAwait : awaitAllowed, node]);
     });
   }
   if (unsupported) return reject("Unsupported interface accessor or member key", "unsupported_member");
@@ -459,6 +473,11 @@ export function projectOxcInterfaceMembers(oxc, filename, raw) {
     const leadingDecorator = node.type === "ClassDeclaration" ? node.decorators?.[0] : undefined;
     const decoratorsBeforeExport = parent?.type === "ExportNamedDeclaration" &&
       leadingDecorator?.start < parent.start;
+    if (enclosingAmbient && node.declare && !leadingDecorator && ambientDeclarationKinds.has(node.type) &&
+        parent?.type !== "Program" && parent?.type !== "ExportNamedDeclaration" &&
+        parent?.type !== "ExportDefaultDeclaration") {
+      return refused([{ code: "native_0159_projection_grammar", message: redundantDeclareError }]);
+    }
     const entersAmbient = node.declare === true && (!leadingDecorator || decoratorsBeforeExport);
     const ambient = enclosingAmbient || entersAmbient;
     const awaitAllowed = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type) ? node.async

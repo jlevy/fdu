@@ -375,6 +375,55 @@ test("const admission uses the native ambient filename and explicit declarations
   ]) assert.equal(check(`${member} ${declaration}`, ".d.ts").length, 1);
 });
 
+test("bare declaration filenames require initialization for destructuring bindings", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {
+    for (const declaration of ["let {value}: Unknown;", "var [value]: Unknown;", "for (let {value};;) {}"]) {
+      checkAdmissionRefusal(`${member} ${declaration}`, filename);
+    }
+    for (const declaration of ["let {value} = source;", "for (let {value} of source) {}",
+      "for (var [value] in source) {}"]) {
+      assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+    }
+  }
+  assert.equal(check(`${member} let {value}: Unknown; var [other]: Unknown;`, "named.d.ts").length, 1);
+});
+
+test("type-only import aliases require an external module reference", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const source of [`${member} import type Alias = Scope.Value;`,
+    `${member} namespace Scope { import type Alias = Other.Value; }`,
+    `${member} declare module "quoted" { export import type Alias = Other.Value; }`]) {
+    checkAdmissionRefusal(source, "ordinary.ts");
+  }
+  for (const source of [`${member} import type Alias = require("external");`,
+    `${member} declare module "quoted" { import type Alias = require("external"); }`,
+    `${member} namespace Scope { import Alias = Other.Value; }`]) {
+    assert.equal(check(source, "ordinary.ts").length, 1);
+  }
+});
+
+test("redundant direct declare is refused only inside the native ambient context", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["declare const value: Unknown;", "declare function f(): void;",
+    "declare class C {}", "declare enum E { A }", "declare interface I {}",
+    "declare type Alias = Unknown;", 'declare module "inner" {}', "declare namespace Inner {}"]) {
+    for (const source of [`${member} declare namespace Named { ${declaration} }`,
+      `${member} declare module "outer" { ${declaration} }`,
+      `${member} export {}; declare global { ${declaration} }`]) {
+      checkAdmissionRefusal(source, "ordinary.ts");
+    }
+    const records = check(`${member} ${declaration}`, "ambient.d.ts");
+    assert.equal(records.length, 1);
+  }
+  for (const declaration of ["export declare const value: Unknown;",
+    "@dec declare class C {}", "@dec export declare class C {}",
+    "class D { declare field: Unknown; }"]) {
+    assert.equal(check(`${member} declare namespace Named { ${declaration} }`, "ordinary.ts").length, 1);
+  }
+  assert.equal(check(`${member} namespace Ordinary { declare const value: Unknown; }`, "ordinary.ts").length, 1);
+});
+
 test("modifier checks skip earlier comments in files with many declarations", () => {
   const classes = Array.from({ length: 128 }, (_, index) =>
     `/** documented */ declare /* modifier trivia */ abstract class C${index} {}`
