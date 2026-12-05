@@ -2373,9 +2373,18 @@ missing and zero false or mismatched records.
 The standalone Syn candidate matches the rust-analyzer reference on all 5,195 Rust
 function records in 149 original files.
 The comparison covers name, parameters, complete item, body or semicolon, and lexical
-owner ranges.
-Broader Rust declarations, import links and production admission still need
-separate evidence.
+owner ranges. The opt-in Syn alias projection matches the independent rust-analyzer
+reference on all 39 written non-associated type aliases across the same 149 original
+files, including 128 files with zero aliases.
+It compares complete original spans and lexical ownership.
+The reference records 26 associated aliases separately.
+An extern block’s foreign type has no alias right-hand side.
+Track it separately from both ordinary and associated aliases.
+The free-alias syntax profile follows pinned rustc for the position of the where clause
+and retains raw parser differences in its controls.
+Production alias emission, other Rust declaration kinds and resolved relationships still
+need separate evidence.
+[Rust alias QA](../../guides/scanner-qa-runbook.md#rust-written-type-aliases)
 [Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
 
 | Work | Acceptance | Beads |
@@ -2383,7 +2392,7 @@ separate evidence.
 | Exact contract and independent corpus registry | Whole-file census, dialect kinds and fields, missing/duplicate/wrong-parent/wrong-target controls, held-out fixtures | `fdu-aace`, `fdu-b1k1` |
 | Python | Fix header coverage and qualify the full registered census separately from the cap witness. Then finish the declared entities, attributes and edges. | `fdu-h94z`, `fdu-v9cs`, `fdu-xhmz` |
 | JavaScript and TypeScript | Qualify each dialect including JSX and TSX, using original files and independent references | `fdu-4uhi`, `fdu-cmer` |
-| Rust | Preserve exact function names and qualify the remaining kinds, fields and edge projections | `fdu-qqfp` |
+| Rust | Preserve exact function and non-associated alias records and qualify the remaining kinds, fields and edge projections | `fdu-qqfp`, `fdu-f9st` |
 | Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
 | Implementation choice | Choose the scanner or parser approach per dialect with identical correctness and performance evidence | `fdu-kako` |
 | Production export | Exact contained nodes, occurrences and targets, same-capture file and report joins, JSON and JSONL parity, cold and warm behavior | `fdu-23kl`, `fdu-ijee`, `fdu-qkpq` |

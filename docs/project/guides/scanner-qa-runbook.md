@@ -812,6 +812,45 @@ The candidate is separate from the FDU engine.
 The comparison grades lexical owner and function envelope fields.
 Project target resolution and run-time performance have their own checks.
 
+### Rust Written Type Aliases
+
+Reuse the pinned rust-analyzer, rustfmt, FDU and eza sources and the `rust_probe` from
+the function comparison.
+The reference traverses rust-analyzer syntax on the original text.
+The independent Syn candidate parses the same bytes through `--type-aliases --stdin`.
+Compare complete byte spans and lexical owners, including zero-result files.
+The driver checks the independently recorded corpus digest and fails if any candidate
+record is missing, extra, or different.
+
+```shell
+python3 -I -B explorations/code-structure/test_rust_type_alias_records.py \
+  --candidate "$rust_probe" --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
+  --self-test --repo "$fdu_repo" --eza-repo "$EZA_REPO" \
+  --output "$evidence/rust-type-alias-candidate.json"
+```
+
+The registered comparison expects 149 original files, 39 complete records in 21 files,
+128 zero-record files, and 26 associated aliases counted separately.
+The fixture controls exercise raw and multibyte names, original ranges, nested owners,
+and malformed-source refusals.
+Check that a right-hand-side-free foreign type yields zero alias rows and preserves a
+neighboring ordinary alias.
+A right-hand side on a foreign type is a separate whole-source refusal under the Rust
+1.100.0 compiler profile.
+The test distinguishes rustc’s diagnostic for the illegal body from the instability
+diagnostic for the foreign type declaration itself.
+
+Use Rust 1.100.0 to check where-clause placement too.
+It refuses a free alias with a post-RHS where clause and accepts an associated
+implementation type with a pre-RHS where clause with a deprecation warning.
+Syn currently refuses the latter file, including its neighboring ordinary aliases
+(`fdu-d7gm`). Record raw rust-analyzer and rustfmt acceptance separately from the
+compiler profile and require whole-file refusals to publish zero records.
+The unchanged default function projection supplies a separate regression check.
+Follow the
+[extraction reference](scanner-extraction-reference.md#written-non-associated-type-aliases)
+for the exact fields and scope.
+
 ### Rust Dependency Targets
 
 Run the fixture through Cargo’s compiler and metadata projection before testing the FDU

@@ -1,4 +1,4 @@
-//! Independent Syn projection of authored Rust function envelopes, not expanded syntax.
+//! Independent Syn function envelopes and opt-in authored type aliases, without expansion.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
@@ -8,6 +8,9 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use serde::Serialize;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
+
+#[path = "rust/type_aliases.rs"]
+mod type_aliases;
 
 type Range = [usize; 2];
 
@@ -330,16 +333,32 @@ fn project(source: &str) -> Result<Vec<Function<'_>>, String> {
     Ok(visitor.records)
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Records<'source> {
+    Functions(Vec<Function<'source>>),
+    TypeAliases(Vec<type_aliases::TypeAlias<'source>>),
+}
+
 fn main() -> ExitCode {
-    if std::env::args().skip(1).collect::<Vec<_>>() != ["--stdin"] {
-        eprintln!("usage: rust-probe --stdin");
-        return ExitCode::FAILURE;
-    }
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let aliases = match args.as_slice() {
+        [input] if input == "--stdin" => false,
+        [mode, input] if mode == "--type-aliases" && input == "--stdin" => true,
+        _ => {
+            eprintln!("usage: rust-probe [--type-aliases] --stdin");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut source = String::new();
-    let result = io::stdin()
-        .read_to_string(&mut source)
-        .map_err(|e| e.to_string())
-        .and_then(|_| project(&source));
+    let result =
+        io::stdin().read_to_string(&mut source).map_err(|e| e.to_string()).and_then(|_| {
+            if aliases {
+                type_aliases::project(&source).map(Records::TypeAliases)
+            } else {
+                project(&source).map(Records::Functions)
+            }
+        });
     match result {
         Ok(records) => {
             let mut output = io::stdout().lock();

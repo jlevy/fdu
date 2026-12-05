@@ -42,7 +42,7 @@ None of these paths exposes a public structure request yet.
 | Python | Declaration kind, written name, lexical owner, complete declaration and name ranges, header boundary; separate imports and raw attribute projections | 9,646 declarations and 5,166 imports in 450 FDU and Metabrowser files; attributes cover the same declarations |
 | JavaScript | Top-level declarations; nested named function and class identities; written imports and raw template spans | 4,957 top-level records and 14,916 named lexical entities in 538 Metabrowser files |
 | TypeScript | JavaScript projections plus named interfaces, type aliases and enums | 1,491 top-level records and 2,260 named lexical entities in 391 tbd files; separate compiler originals supply enum positives |
-| Rust | Complete function items, names, parameters, body or semicolon, and lexical owner; written use leaves | 5,195 function records and 2,713 use leaves in 149 FDU and eza files |
+| Rust | Complete function records, written use leaves, and non-associated type aliases with original ranges and lexical owners | 5,195 function records, 2,713 use leaves, and 39 aliases across 149 FDU and eza files |
 | Lean 4 | Import names, command ranges and written `public`, `meta` and `all` flags | 2,782 imports in 508 Init/Data files; the separate body reference is described below |
 
 JSX and TSX have additional whole-file cohorts: 12 Preact files, six Radix files, and
@@ -399,6 +399,30 @@ native comparison. Macro expansion, target resolution and production graph admis
 require separate evidence.
 [Whole-source comparison](../../../explorations/code-structure/test_rust_use_records.py)
 
+#### Written Non-Associated Type Aliases
+
+The opt-in Rust probe emits one `type_alias` per written `type` item that has a
+right-hand side. Each row contains the written identifier and raw-identifier flag, the
+item and name spans, the right-hand side and semicolon spans, and spans for explicit
+visibility, generic parameters and the where clause when present.
+The nearest source file, module, function, impl, or trait supplies the lexical owner.
+All spans are half-open UTF-8 byte ranges in the submitted source.
+The name span excludes the `r#` prefix, which is recorded by the flag.
+
+Whole-file comparison against pinned rust-analyzer matched 39 aliases in 21 of 149 FDU
+and eza files. The other 128 originals contain zero records.
+The reference separately counts 26 associated aliases.
+A foreign type declared inside an extern block has no right-hand side or associated
+owner, so it has its own category.
+
+Rust permits a free alias’s where clause before its right-hand side.
+The pinned rust-analyzer and rustfmt accept a clause after the right-hand side, but
+rustc 1.100.0 rejects that placement for free aliases.
+The alias admission profile preserves the raw reference outcome separately and refuses
+the source. Associated types have a separate syntax rule.
+Macro expansion, type target resolution, and production graph emission still need
+evidence. [Rust alias QA](scanner-qa-runbook.md#rust-written-type-aliases)
+
 ### Lean 4
 
 The header observer and pinned Lean parser agree on all 2,782 import occurrences in 508
@@ -433,7 +457,7 @@ documentation or resolved relationships.
 | Python | Module variables and type-alias entities; annotation-reference targets; decoded documentation; broader compound and imported-base resolution; Python 3.13 type-parameter defaults |
 | JavaScript | General arrow bindings and public graph entities for function expressions and class-expression members; wider declaration/body envelopes and signature attributes; cross-scope and cross-file inheritance targets and broader package/re-export linking |
 | TypeScript | JavaScript gaps plus namespace extraction and retained enum and interface member entities; annotation references beyond alias RHS; qualified, merged, imported and type-local targets |
-| Rust | Declaration kinds beyond functions, their attributes and type relationships; use targets and production retention |
+| Rust | Other declaration kinds including associated types and foreign type declarations, signature and type relationships, use targets, and production graph emission |
 | Lean 4 | FDU body extraction beyond limited fixtures, declaration kinds beyond the native reference’s direct definitions/theorems, imported targets and source relationships |
 
 Across languages, public graph requests, persistence, report/export equivalence on all
