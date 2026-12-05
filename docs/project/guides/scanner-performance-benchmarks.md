@@ -338,7 +338,8 @@ the measured tree.
 It retains each setup, warmup and timed invocation in execution order,
 including failed samples.
 The private bundle contains original stdout and stderr bytes and raw wait counters.
-The public comparison remains redacted.
+Compression and duplicate verification use fixed-size buffers even for large graph
+output. The public comparison remains redacted.
 Keep the bundle in external evidence storage because its original environment, working
 directory and output can contain machine-local paths.
 
