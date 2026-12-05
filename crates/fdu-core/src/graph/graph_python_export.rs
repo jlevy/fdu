@@ -1,6 +1,7 @@
 //! Explicit Python declaration projection over a prepared capture's path graph.
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::time::SystemTime;
 
 use super::graph_export::{emit_entry, write_header};
@@ -89,6 +90,27 @@ impl PreparedCapture {
         output: &mut dyn Write,
     ) -> io::Result<PythonPreparationReport> {
         write_capture(self, provider, limits, encoding, output, SystemTime::now())
+    }
+
+    /// Create a new graph file for the explicit Python declaration projection.
+    ///
+    /// Uses the publication rules of [`Self::create_metadata_graph_file`] and the
+    /// same source verification and coverage as [`Self::write_python_graph`].
+    /// A fully written file can describe partial source coverage.
+    ///
+    /// # Errors
+    /// Returns an existing-destination, staging, serialization, sync or publication error.
+    /// An existing destination detected before staging requires no provider calls.
+    pub fn create_python_graph_file(
+        &self,
+        provider: &mut dyn PythonSourceProvider,
+        limits: PythonAdmissionLimits,
+        encoding: GraphEncoding,
+        path: &Path,
+    ) -> io::Result<PythonPreparationReport> {
+        crate::snapshot::write_new_file_atomically(path, |output| {
+            self.write_python_graph(provider, limits, encoding, output)
+        })
     }
 }
 
