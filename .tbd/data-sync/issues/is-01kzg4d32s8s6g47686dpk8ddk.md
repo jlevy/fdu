@@ -5,14 +5,16 @@ title: "Metabrowser integration: replace the Python walker and inventory hot pat
 kind: feature
 status: open
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-08-25-fdu-opened-root-inventory-engine.md
 labels:
   - future
 dependencies: []
 parent_id: is-01kzm3v6nndedpwk414enwysv3
+child_order_hints:
+  - is-01m91ssa0shzszhkmcd0x7rfqv
 created_at: 2026-08-08T07:29:07.672Z
-updated_at: 2026-09-27T08:17:33.495Z
+updated_at: 2026-12-05T00:31:09.849Z
 ---
 The seam is already clean: metabrowser's walker yields a well-defined record stream, the inventory consumes it, and plugins consume classification and projections through a documented API. fdu slots in at the walker/inventory seam without disturbing the plugin boundary.
 
