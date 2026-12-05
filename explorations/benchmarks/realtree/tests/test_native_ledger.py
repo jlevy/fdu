@@ -72,7 +72,21 @@ class NativeLedgerTests(unittest.TestCase):
         self.assertIn("Candidate median", markdown)
         self.assertIn("exp-901", markdown)
 
+        artifact = Path(item.pop("_path"))
+        original = artifact.read_bytes()
+        item["results"][0]["metrics"]["wall_ns"]["candidate_median"] /= 10
+        native_experiment.NativeComponentExperiment.model_validate(item)
+        artifact.write_text(record._render(
+            item, "# Modified evidence", contract=native_experiment.CONTRACT,
+            schema_name=native_experiment.SCHEMA_NAME,
+        ))
+        with self.assertRaisesRegex(summary.SummaryError, "differs from its archived measurements"):
+            summary.load_experiment_corpus(self.directory)
+        artifact.write_bytes(original)
+
         self.original.write_bytes(self.original.read_bytes() + b" ")
+        with self.assertRaisesRegex(summary.SummaryError, "qualification byte binding"):
+            summary.load_experiment_corpus(self.directory)
         with self.assertRaisesRegex(validate.CorpusError, "qualification byte binding"):
             validate.validate_corpus(self.directory)
 

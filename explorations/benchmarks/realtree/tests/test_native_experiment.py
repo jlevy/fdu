@@ -91,6 +91,37 @@ class NativeExperimentTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 experiment.NativeComponentExperiment.model_validate(payload)
 
+    def test_zero_control_values_do_not_count_towards_percentage_pairs(self):
+        def change(fixture, observed):
+            if fixture.calls[-1][2] == "oxc":
+                occurrence = sum(call[2] == "oxc" for call in fixture.calls)
+                if occurrence in (2, 3):
+                    observed["resources"]["system_cpu_ns"] = 0
+
+        document, kwargs = inputs(run(change=change))
+        payload = experiment.from_run(document, **{**kwargs, "primary_metric": "system_cpu_ns"})
+        metric = payload["results"][0]["metrics"]["system_cpu_ns"]
+        self.assertEqual((metric["control_samples"], metric["candidate_samples"]), (3, 3))
+        self.assertEqual((metric["control_median"], metric["candidate_median"]), (0, 20))
+        self.assertEqual(metric["pairs"], 1)
+        self.assertEqual(metric["direction"], "unknown")
+        for key in ("change_pct", "ci95_low_pct", "ci95_high_pct"):
+            self.assertIsNone(metric[key])
+        self.assertIsNone(payload["verdict"]["change_pct"])
+
+    def test_published_direction_is_derived_from_the_retained_interval(self):
+        def change(fixture, observed):
+            observed["wall_ns"] = 1_000_000 if fixture.calls[-1][2] == "oxc" else 999_999
+
+        document, kwargs = inputs(run(change=change))
+        comparison = document["statistics"][experiment.collector.JOB]["comparisons"]["swcNext_vs_oxc"]
+        self.assertEqual(comparison["metrics"]["wall_ns"]["direction"], "improved")
+        payload = experiment.from_run(document, **kwargs)
+        metric = payload["results"][0]["metrics"]["wall_ns"]
+        self.assertEqual((metric["ci95_low_pct"], metric["ci95_high_pct"]), (0.0, 0.0))
+        self.assertEqual(metric["pairs"], 3)
+        self.assertEqual(metric["direction"], "unclear")
+
     def test_inconclusive_diagnostics_do_not_become_a_verdict_headline(self):
         def change(fixture, observed):
             if len(fixture.calls) == 3:
