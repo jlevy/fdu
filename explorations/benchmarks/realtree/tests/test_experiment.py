@@ -155,9 +155,7 @@ class FromRunTests(unittest.TestCase):
             complexity={"lines_changed": 0},
             verdict={"decision": "rejected", "primary_job": "cold-scan-index", "reason": "r"},
         )
-        metrics = payload["results"][0]["metrics"]["wall_ns"]
-        self.assertEqual(metrics["change_pct"], 0.0)
-        self.assertEqual(metrics["pairs"], 0)
+        self.assertEqual(payload["results"][0]["metrics"], {})
 
     def test_measured_facts_are_read_from_the_run_not_the_caller(self) -> None:
         payload = self._payload()
@@ -363,6 +361,26 @@ class InconclusiveCellRecordingTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--decision accepted refused", stderr)
         self.assertIn("24 invalid timed samples", stderr)
+        self.assertEqual(written, [])
+
+    def test_arm_medians_do_not_manufacture_an_unavailable_paired_change(self) -> None:
+        run = self._run_with_invalid(control=11, candidate=11)
+        statistics = run["statistics"]["cold-scan-index"]
+        comparison = statistics["comparisons"]["candidate_vs_control"]
+        comparison["metrics"]["wall_ns"] = None
+
+        code, stderr, written = self._record(run, "blocked")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(written), 1)
+        text = written[0].read_text(encoding="utf-8")
+        self.assertIn("invalid_samples: 22", text)
+        self.assertIn("metrics: {}", text)
+        self.assertIn("change_pct: null", text)
+        self.assertNotIn("change_pct: 0.0", text)
+
+        code, stderr, written = self._record(run, "accepted")
+        self.assertEqual(code, 2)
+        self.assertIn("--decision accepted refused", stderr)
         self.assertEqual(written, [])
 
     def test_the_model_refuses_an_accept_whose_primary_job_had_invalid_samples(self) -> None:

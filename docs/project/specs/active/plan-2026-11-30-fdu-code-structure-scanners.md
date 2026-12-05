@@ -2006,7 +2006,9 @@ describes capture. The
 checks hashes, sample order, resource conversion and reported statistics without running
 the recorded commands (`fdu-0aqo`). A performance claim also requires independent
 workload validation, host qualification and a registered comparison budget (`fdu-oup4`,
-`fdu-rf5d`, `fdu-fsan`).
+`fdu-rf5d`, `fdu-fsan`). When the harness records per-arm results without enough valid
+pairs, keep the raw receipt and an absent paired change.
+A zero change requires a measured paired result (`fdu-1dwn`).
 
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
