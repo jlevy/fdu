@@ -64,10 +64,17 @@ test("the hosted gate requires each cohort, the pinned build, and the observed f
     ["typescript-alias-import-types", 3, 0], ["typescript-es5", 1, 0],
   ];
   const receipts = new Map(counts.map(([name, exact, refusedCount]) => {
-    const oracle = { entities: [] };
     const files = [
-      ...Array.from({ length: exact }, () => ({ status: "exact", oracle })),
-      ...Array.from({ length: refusedCount }, () => ({ status: "agreed_refusal", oracle })),
+      ...Array.from({ length: exact }, () => ({
+        bytes: 0, status: "exact",
+        oracle: { status: "accepted", diagnostics: [], entities: [] },
+        candidate: { status: "accepted", diagnostics: "", entities: [] },
+      })),
+      ...Array.from({ length: refusedCount }, () => ({
+        bytes: 0, status: "agreed_refusal",
+        oracle: { status: "native_rejected", diagnostics: [{ code: 1000 }], entities: [] },
+        candidate: { status: "source_refused", diagnostics: "Syntax diagnostic", entities: [] },
+      })),
     ];
     return [name, {
       profile: "typescript-5.9.3-syntactic/1", projection: "js-ts-authored-entities-v1",
@@ -80,7 +87,10 @@ test("the hosted gate requires each cohort, the pinned build, and the observed f
     return receipts.get(name);
   }
   assert.deepEqual(checkEntityReceipts(readReceipt, executableSha256), []);
-  receipts.get("typescript-contexts").files[0].status = "disagreement";
+  // Alter the raw outcome without touching its stored verdict or summary.
+  receipts.get("typescript-contexts").files[0].candidate = {
+    status: "source_refused", diagnostics: "Extra refusal", entities: [],
+  };
   receipts.get("tbd-typescript").candidate.executableSha256 = "b".repeat(64);
   receipts.delete("typescript-es5");
   assert.deepEqual(checkEntityReceipts(readReceipt, executableSha256).map((message) => message.split(":")[0]),
