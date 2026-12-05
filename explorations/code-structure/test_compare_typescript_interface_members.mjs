@@ -589,6 +589,17 @@ test("formal rest trailing commas follow the native ambient context", () => {
   }
 });
 
+test("constructor parameter properties cannot be rest parameters", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const modifiers of ["public", "private", "protected", "readonly", "protected readonly", "public override"]) {
+    checkAdmissionRefusal(`${member} class C { constructor(${modifiers} ...x: T[]) {} }`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} declare class C { constructor(${modifiers} ...x: T[],); }`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} class C { constructor(${modifiers} ...x: T[]); }`, "named.d.ts");
+  }
+  assert.equal(check(`${member} class C { constructor(public value: T, ...args: T[]) {} }`).length, 1);
+  assert.equal(check(`${member} declare class C { constructor(readonly value: T, ...args: T[],); }`).length, 1);
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

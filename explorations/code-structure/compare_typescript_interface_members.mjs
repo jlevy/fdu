@@ -97,14 +97,18 @@ function invalidIndexParameterType(ts, type) {
 }
 
 const restParameterCommaError = "A rest parameter or binding pattern may not have a trailing comma";
+const restParameterPropertyError = "A parameter property cannot be declared as a rest parameter";
 
-function typeScriptParameterGrammar(node, ambient) {
+function typeScriptParameterGrammar(ts, node, ambient) {
   if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
     return restParameterCommaError;
   }
   let optional = false;
   for (const parameter of node.parameters ?? []) {
-    if (parameter.dotDotDotToken) continue;
+    if (parameter.dotDotDotToken) {
+      if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
+      continue;
+    }
     if (parameter.questionToken) {
       if (parameter.initializer) return "An optional parameter cannot have an initializer";
       optional = true;
@@ -461,7 +465,10 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
-    if (binding.type === "RestElement") continue;
+    if (binding.type === "RestElement") {
+      if (parameter.type === "TSParameterProperty") return restParameterPropertyError;
+      continue;
+    }
     const initialized = binding.type === "AssignmentPattern";
     const isOptional = initialized ? binding.left.optional : binding.optional;
     if (isOptional) {
@@ -530,7 +537,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
-    const grammarError = typeScriptParameterGrammar(node, ambient) ?? typeScriptVariance(ts, node) ??
+    const grammarError = typeScriptParameterGrammar(ts, node, ambient) ?? typeScriptVariance(ts, node) ??
       typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
