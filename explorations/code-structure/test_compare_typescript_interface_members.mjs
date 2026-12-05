@@ -636,6 +636,28 @@ test("native formal rest parameters refuse optionality and initializers", () => 
   }
 });
 
+test("native class and object accessors apply their formal parameter grammar", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const accessor of ["get x<T>() { return 1; }", "get x(v: T) { return 1; }", "set x(this: C) {}",
+    "set x(v: T, extra: T) {}", "set x(v: T): void {}", "set x(v?: T) {}", "set x(v: T = q) {}",
+    "set x(...v: T[]) {}"]) {
+    checkAdmissionRefusal(`${member} class C { ${accessor} }`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} const o = { ${accessor} };`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { get "constructor"() { return 1; } }', "class C { accessor x?: T; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  checkAdmissionRefusal(`${member} class C { set x(v: T): void; }`, "named.d.ts");
+  checkAdmissionRefusal(`${member} interface I { set x(this: C, v: T); }`, "ordinary.ts");
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "class C { get x(this: C) { return 1; } set x(this: C, v: T) {} }"],
+    ["ordinary.ts", "class C { set x({v}: T) {} accessor y: T; }"],
+    ["ordinary.ts", 'class C { static get constructor() { return 1; } set ["constructor"](x: T) {} }'],
+    ["ordinary.ts", "const o = { get constructor() { return 1; }, get x(this: C) { return 1; }, set x(this: C, v: T) {} };"],
+    ["named.d.ts", "class C { get x(this: C): T; set x(this: C, v: T); }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
 test("bare declaration filenames require initialization for destructuring bindings", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of [".d.ts", ".d.mts", ".d.cts"]) {

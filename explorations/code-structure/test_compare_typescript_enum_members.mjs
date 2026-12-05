@@ -210,6 +210,18 @@ test("optional and initialized rest parameters refuse before publishing enum mem
   assert.equal(check("enum E { A } function f(...x: [value?: T]) {}").length, 1);
 });
 
+test("invalid class and object accessors refuse before publishing enum members", () => {
+  for (const declaration of ["class C { get x(v: T) {} }", "class C { set x(v: T): void {} }",
+    "const o = { set x(v?: T) {} };", "class C { accessor x?: T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } class C { get x(this: C) { return 1; } set x(this: C, v: T) {} }").length, 1);
+});
+
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],

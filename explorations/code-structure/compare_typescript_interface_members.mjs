@@ -180,6 +180,29 @@ function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
   return forbidden ? "A definite assignment assertion '!' is not permitted in this context" : null;
 }
 
+function methodAccessorGrammar({ getter, typeParameters, parameterCount, rest, returnType, optional, initializer }) {
+  if (typeParameters) return "An accessor cannot have type parameters";
+  if (getter) return parameterCount ? "A 'get' accessor must not have any formal parameters" : null;
+  if (parameterCount !== 1) return "A 'set' accessor must have exactly one parameter";
+  if (rest) return "A 'set' accessor cannot have rest parameter";
+  if (returnType) return "A 'set' accessor cannot have a return type annotation";
+  if (optional) return "A 'set' accessor cannot have an optional parameter";
+  return initializer ? "A 'set' accessor cannot have an initializer" : null;
+}
+
+function typeScriptThisParameter(ts, parameter) {
+  return parameter && ts.isIdentifier(parameter.name) && parameter.name.text === "this";
+}
+
+function typeScriptMethodAccessorGrammar(ts, node, getter) {
+  const firstFormal = typeScriptThisParameter(ts, node.parameters[0]) ? 1 : 0;
+  const first = node.parameters[firstFormal];
+  return methodAccessorGrammar({
+    getter, typeParameters: node.typeParameters?.length, parameterCount: node.parameters.length - firstFormal,
+    rest: first?.dotDotDotToken, returnType: node.type, optional: first?.questionToken, initializer: first?.initializer,
+  });
+}
+
 function constructorGrammar(declared, abstract, typeParameters, thisParameter, returnType) {
   if (declared) return "'declare' modifier cannot appear on a constructor declaration";
   if (abstract) return "'abstract' modifier can only appear on a class, method, or property declaration";
@@ -190,7 +213,9 @@ function constructorGrammar(declared, abstract, typeParameters, thisParameter, r
 
 function typeScriptClassMemberGrammar(ts, node, ambient) {
   const field = ts.isPropertyDeclaration(node);
-  const methodSyntax = ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+  const getter = ts.isGetAccessorDeclaration(node);
+  const accessor = getter || ts.isSetAccessorDeclaration(node);
+  const methodSyntax = ts.isMethodDeclaration(node) || accessor;
   const constructorSyntax = ts.isConstructorDeclaration(node);
   if (!field && !methodSyntax && !constructorSyntax) return null;
   const flags = ts.getCombinedModifierFlags(node);
@@ -200,8 +225,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   const abstract = flags & ts.ModifierFlags.Abstract;
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
   if (constructor) {
-    const firstName = node.parameters[0]?.name;
-    const thisParameter = firstName && ts.isIdentifier(firstName) && firstName.text === "this";
+    const thisParameter = typeScriptThisParameter(ts, node.parameters[0]);
     const error = constructorGrammar(flags & ts.ModifierFlags.Ambient, abstract,
       node.typeParameters?.length, thisParameter, node.type);
     if (error) return error;
@@ -216,11 +240,11 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
     return autoAccessor ? "'accessor' modifier cannot be used with 'declare' modifier"
       : "'declare' modifier cannot be used on a method or accessor";
   }
-  if (!ambient && staticMember && !autoAccessor && node.name &&
-    (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "prototype") {
-    return staticPrototypeError;
-  }
+  const directName = node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) ? node.name.text : null;
+  if (!ambient && staticMember && !autoAccessor && directName === "prototype") return staticPrototypeError;
+  if (!staticMember && accessor && directName === "constructor") return "Constructor can't have get/set modifier";
   if (field) {
+    if (autoAccessor && node.questionToken) return "An 'accessor' property cannot be declared optional";
     if (!autoAccessor && node.initializer) {
       if (abstract) return "An abstract property cannot have an initializer";
       if (ambient && (!(flags & ts.ModifierFlags.Readonly) || node.type)) return ambientInitializerError;
@@ -232,7 +256,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
     if (ambient) return ambientImplementationError;
     if (method && abstract) return "An abstract method or accessor cannot have an implementation";
   }
-  return null;
+  return accessor ? typeScriptMethodAccessorGrammar(ts, node, getter) : null;
 }
 
 // These declaration grammar errors are deferred by the compiler. In particular,
@@ -248,6 +272,10 @@ function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, dec
   }
   if (parent && ts.isClassLike(parent)) {
     const error = typeScriptClassMemberGrammar(ts, node, ambient);
+    if (error) return error;
+  }
+  if (parent && ts.isObjectLiteralExpression(parent) && (ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node))) {
+    const error = typeScriptMethodAccessorGrammar(ts, node, ts.isGetAccessorDeclaration(node));
     if (error) return error;
   }
   if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
@@ -447,12 +475,26 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     if (ambient) return ambientGeneratorError;
     if (!functionNode.body) return generatorOverloadError;
   }
-  if (ambient && classMethod && node.value.body) return ambientImplementationError;
   const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
   const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
-  if (!ambient && (field || classMethod) && node.static && !node.computed &&
-    (node.key.type === "Identifier" && node.key.name === "prototype" ||
-      node.key.type === "Literal" && node.key.value === "prototype")) return staticPrototypeError;
+  const accessor = (classMethod || node.type === "Property") && (node.kind === "get" || node.kind === "set");
+  const directName = (field || classMethod) && !node.computed &&
+    (node.key.type === "Identifier" ? node.key.name : node.key.type === "Literal" && node.key.value);
+  if (!ambient && node.static && directName === "prototype") return staticPrototypeError;
+  if (classMethod && !node.static && accessor && directName === "constructor") return "Constructor can't have get/set modifier";
+  if (ambient && classMethod && node.value.body) return ambientImplementationError;
+  if (accessor) {
+    const { params, typeParameters, returnType } = node.value;
+    const firstFormal = params[0]?.type === "Identifier" && params[0].name === "this" ? 1 : 0;
+    const first = params[firstFormal];
+    const error = methodAccessorGrammar({
+      getter: node.kind === "get", typeParameters: typeParameters?.params.length,
+      parameterCount: params.length - firstFormal, rest: first?.type === "RestElement",
+      returnType, optional: first?.optional, initializer: first?.type === "AssignmentPattern",
+    });
+    if (error) return error;
+  }
+  if (autoAccessor && node.optional) return "An 'accessor' property cannot be declared optional";
   if (field && ambient && node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
   if ((field || autoAccessor) && node.definite && !(autoAccessor && node.declare)) {
     const error = definiteAssignmentGrammar(node.value, node.typeAnnotation, ambient || node.static || abstract);
