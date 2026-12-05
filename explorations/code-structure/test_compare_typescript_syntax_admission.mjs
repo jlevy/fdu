@@ -1,0 +1,80 @@
+// TYPESCRIPT_DIR=... OXC_DIR=... JAVASCRIPT_SYNTAX_PROBE=... node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { loadOxc } from "./compare_typescript_heritage.mjs";
+import { compareTypeScriptSyntaxAdmission } from "./compare_typescript_syntax_admission.mjs";
+
+const ts = loadTypeScript(process.env.TYPESCRIPT_DIR);
+const legacyOxc = await loadOxc(process.env.OXC_DIR);
+const nativeProbe = process.env.JAVASCRIPT_SYNTAX_PROBE ?? process.env.JAVASCRIPT_PROBE;
+
+test("the original specimens preserve parser admission, adapter facts, and checker diagnostics separately", {
+  skip: !nativeProbe,
+}, () => {
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc });
+  assert.equal(rows.length, 13);
+  assert.ok(rows.every((row) => row.alignedOxc === null));
+  const classRests = rows.filter(({ id }) => id.includes("rest-rehearsal-overrefusal"));
+  assert.equal(classRests.length, 3);
+  for (const row of classRests) {
+    assert.equal(row.native.admitted, true);
+    assert.equal(row.typescript.admitted, true);
+    assert.equal(row.legacyOxc.admitted, false);
+    const [{ message, labels: [label] }] = row.legacyOxc.diagnostics;
+    assert.equal(message, "Unexpected token");
+    assert.equal(row.source.slice(label.start, label.end), "...");
+    assert.equal(row.typescript.projection.interfaceMembers.count, 1);
+    assert.equal(row.legacyOxc.projection.interfaceMembers.count, 0);
+  }
+  const loops = rows.filter(({ id }) => id.startsWith("typescript-parser-definite-"));
+  assert.equal(loops.length, 2);
+  for (const row of loops) {
+    assert.equal(row.native.admitted, true);
+    assert.equal(row.legacyOxc.admitted, true);
+    assert.equal(row.typescript.admitted, false);
+    assert.equal(row.typescript.diagnostics[0].code, 1005);
+    assert.equal(row.typescript.projection.enumMembers.count, 0);
+    assert.equal(row.typescript.checkerDiagnostics, null);
+  }
+  const freeFunctions = rows.filter(({ id }) => id.startsWith("free-function-decorated-rest-"));
+  assert.deepEqual(freeFunctions.map(({ filename }) => filename), ["ordinary.ts", ".d.ts", "ordinary.cts"]);
+  for (const row of freeFunctions) {
+    assert.equal(row.native.admitted, false);
+    assert.match(row.native.diagnostics, /Decorators are not valid here/u);
+    assert.equal(row.native.entityCount, 0);
+    assert.equal(row.typescript.admitted, true);
+    assert.equal(row.legacyOxc.admitted, false);
+  }
+  const checker = rows.filter(({ id }) => id.startsWith("checker-only-"));
+  assert.deepEqual(checker.map(({ typescript }) => typescript.checkerDiagnostics.map(({ code }) => code)), [[2322], [2304]]);
+  assert.ok(checker.every((row) => row.native.admitted && row.typescript.admitted && row.legacyOxc.admitted));
+});
+
+test("the optional parser receives unchanged inputs and leaves the other results visible", () => {
+  const calls = [];
+  const alignedOxc = {
+    parseSync(filename, source, options) {
+      calls.push({ filename, source, options });
+      return { errors: [] };
+    },
+  };
+  const execute = () => ({ status: 0, stdout: '{"entities":[]}', stderr: "" });
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe: "probe", ts, legacyOxc, alignedOxc, execute });
+  assert.deepEqual(calls, rows.map(({ filename, source }) => ({ filename, source, options: { astType: "ts", showSemanticErrors: false } })));
+  assert.ok(rows.some((row) => row.alignedOxc.admitted && !row.legacyOxc.admitted));
+  assert.ok(rows.some((row) => row.alignedOxc.admitted && !row.typescript.admitted));
+  assert.ok(rows.every((row) => !("projection" in row.alignedOxc)));
+});
+
+test("native refusal requires an empty result and a diagnostic", () => {
+  const compare = (stdout, stderr) => compareTypeScriptSyntaxAdmission({
+    nativeProbe: "probe", ts, legacyOxc, execute: () => ({ status: 2, stdout, stderr }),
+  });
+  assert.throws(() => compare('{"entities":[]}', "diagnostic"), /partial facts/u);
+  assert.throws(() => compare("", ""), /no diagnostic/u);
+});
+
+test("the optional package version check refuses the old parser as an aligned binding", async () => {
+  await assert.rejects(loadOxc(process.env.OXC_DIR, "0.159.0"), { code: "ERR_ASSERTION" });
+});
