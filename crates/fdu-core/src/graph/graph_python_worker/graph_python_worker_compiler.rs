@@ -33,9 +33,12 @@ struct Runtime {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Limits {
-    source_bytes: usize,
-    request_bytes: usize,
-    response_bytes: usize,
+    #[serde(rename = "sourceBytes")]
+    source: usize,
+    #[serde(rename = "requestBytes")]
+    request: usize,
+    #[serde(rename = "responseBytes")]
+    response: usize,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +55,8 @@ fn check_hello(payload: &[u8]) -> io::Result<()> {
     let hello: Hello = serde_json::from_slice(payload).map_err(invalid)?;
     let Runtime { implementation, version, isolated, no_site, write_bytecode, int_max_str_digits } =
         hello.runtime;
-    let Limits { source_bytes, request_bytes, response_bytes } = hello.limits;
+    let Limits { source: source_bytes, request: request_bytes, response: response_bytes } =
+        hello.limits;
     if hello.protocol != PROTOCOL
         || hello.profile != PROFILE
         || hello.status != "ready"
@@ -221,14 +225,20 @@ impl CompilerWorker {
 #[test]
 fn compiler_request_preserves_every_original_byte_at_the_payload_limit() {
     let source = vec![b'\\'; SOURCE_BYTES];
-    let result = frame(u32::MAX, &source).unwrap();
+    let result = frame(u32::MAX, &source).expect("frame maximum source");
     assert_eq!(result.len(), REQUEST_BYTES + size_of::<u32>());
-    assert_eq!(&result[..4], &u32::try_from(REQUEST_BYTES).unwrap().to_be_bytes());
+    assert_eq!(
+        &result[..4],
+        &u32::try_from(REQUEST_BYTES).expect("bounded request length").to_be_bytes()
+    );
     assert_eq!(&result[4..8], &u32::MAX.to_be_bytes());
     assert_eq!(&result[8..], source);
-    assert_eq!(frame(1, &[]).unwrap(), [0, 0, 0, 4, 0, 0, 0, 1]);
+    assert_eq!(frame(1, &[]).expect("frame empty source"), [0, 0, 0, 4, 0, 0, 0, 1]);
     let oversized = vec![b'x'; SOURCE_BYTES + 1];
-    assert_eq!(frame(1, &oversized).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(
+        frame(1, &oversized).expect_err("reject oversized source").kind(),
+        io::ErrorKind::FileTooLarge
+    );
 }
 
 #[test]
@@ -237,15 +247,17 @@ fn compiler_reply_checks_request_identity_and_typed_result() {
     let mut reply = serde_json::json!({
         "id": 9, "profile": PROFILE, "sourceBytes": 0, "sourceSha256": digest, "status": "accepted"
     });
-    let check = |reply: &serde_json::Value| check_reply(&serde_json::to_vec(reply).unwrap(), 9, 0);
-    assert_eq!(check(&reply).unwrap().status, Status::Accepted);
+    let check = |reply: &serde_json::Value| {
+        check_reply(&serde_json::to_vec(reply).expect("serialize fixture reply"), 9, 0)
+    };
+    assert_eq!(check(&reply).expect("decode accepted reply").status, Status::Accepted);
     reply["error"] = serde_json::Value::Null;
     assert!(check(&reply).is_err());
-    reply.as_object_mut().unwrap().remove("error");
+    reply.as_object_mut().expect("reply fixture object").remove("error");
     reply["status"] = "unavailable".into();
     assert!(check(&reply).is_err());
     reply["error"] = serde_json::json!({"code": "compiler_unavailable"});
-    assert_eq!(check(&reply).unwrap().status, Status::Unavailable);
+    assert_eq!(check(&reply).expect("decode unavailable reply").status, Status::Unavailable);
     reply["id"] = 10.into();
     assert!(check(&reply).is_err());
     reply["id"] = 9.into();
@@ -257,21 +269,30 @@ fn compiler_reply_checks_request_identity_and_typed_result() {
 #[ignore = "uses an explicitly selected trusted CPython 3.12.13 executable"]
 fn compiler_supervisor_exercises_the_pinned_runtime() {
     let runtime = std::env::var_os("FDU_QA_CPYTHON312").expect("select the pinned runtime");
-    let mut worker = CompilerWorker::new(Path::new(&runtime)).unwrap();
+    let mut worker = CompilerWorker::new(Path::new(&runtime)).expect("select absolute runtime");
     let timeout = Duration::from_secs(10);
     let raw = b"# coding: latin1\r\nlabel = '\xe9'\r\n";
-    let accepted = worker.compile(raw, timeout).unwrap();
+    let accepted = worker.compile(raw, timeout).expect("compile original encoding-cookie bytes");
     assert_eq!(accepted.status, Status::Accepted);
     assert_eq!(
         accepted.source_sha256,
         "fd5f3d7519476e1977d2c046a8134a4a2fa13848150d8369a9a40a852a1b70c9"
     );
-    assert_eq!(worker.compile(b"return\n", timeout).unwrap().status, Status::Refused);
-    assert_eq!(worker.compile(b"", timeout).unwrap().status, Status::Accepted);
+    assert_eq!(
+        worker.compile(b"return\n", timeout).expect("receive compiler refusal").status,
+        Status::Refused
+    );
+    assert_eq!(
+        worker.compile(b"", timeout).expect("compile empty source in same worker").status,
+        Status::Accepted
+    );
     assert_eq!(worker.attempts, 1);
     let before = worker.next_id;
     assert_eq!(
-        worker.compile(&vec![b'a'; SOURCE_BYTES + 1], timeout).unwrap_err().kind(),
+        worker
+            .compile(&vec![b'a'; SOURCE_BYTES + 1], timeout)
+            .expect_err("reject before assigning a request ID")
+            .kind(),
         io::ErrorKind::FileTooLarge
     );
     assert_eq!(worker.next_id, before);
