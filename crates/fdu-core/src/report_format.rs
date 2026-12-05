@@ -665,11 +665,21 @@ fn emit_request(sink: &mut impl Sink, report: &Report) {
 }
 
 fn emit_status(sink: &mut impl Sink, report: &Report) {
+    emit_tree_status(sink, &report.status, |sink, root| {
+        emit_root_field(sink, root, report.roots.is_some());
+    });
+}
+
+pub(crate) fn emit_tree_status<S: Sink>(
+    sink: &mut S,
+    status: &crate::query::TreeStatus,
+    mut emit_root: impl FnMut(&mut S, usize),
+) {
     sink.event(Event::BeginMap(Shape::Block));
-    emit_bool_field(sink, "complete", report.status.complete);
+    emit_bool_field(sink, "complete", status.complete);
     emit_field(sink, Field::always("coverage"), true, |sink| {
         sink.event(Event::BeginMap(Shape::Inline));
-        match report.status.coverage {
+        match status.coverage {
             Coverage::Complete => emit_str_field(sink, "kind", "complete"),
             Coverage::Partial(reason) => {
                 emit_str_field(sink, "kind", "partial");
@@ -680,10 +690,10 @@ fn emit_status(sink: &mut impl Sink, report: &Report) {
     });
     emit_field(sink, Field::always("errors"), true, |sink| {
         sink.event(Event::BeginSeq(Shape::Block));
-        for detail in &report.status.errors {
+        for detail in &status.errors {
             let error = &detail.issue;
             sink.event(Event::BeginMap(Shape::Block));
-            emit_root_field(sink, detail.root, report.roots.is_some());
+            emit_root(sink, detail.root);
             emit_field(sink, Field::when_set("path"), error.path.is_some(), |sink| {
                 let path = error.path.as_ref().expect("present error path");
                 let display = path.to_string_lossy();
@@ -701,31 +711,38 @@ fn emit_status(sink: &mut impl Sink, report: &Report) {
         }
         sink.event(Event::EndSeq);
     });
-    emit_u64_field(sink, "errors_omitted", report.status.errors_omitted);
+    emit_u64_field(sink, "errors_omitted", status.errors_omitted);
     sink.event(Event::EndMap);
 }
 
 fn emit_provenance(sink: &mut impl Sink, report: &Report) {
+    emit_report_provenance(sink, &report.provenance);
+}
+
+pub(crate) fn emit_report_provenance(
+    sink: &mut impl Sink,
+    provenance: &crate::query::ReportProvenance,
+) {
     sink.event(Event::BeginMap(Shape::Block));
-    emit_str_field(sink, "source", source_label(report.provenance.source));
-    emit_str_field(sink, "freshness", freshness_label(report.provenance.freshness));
+    emit_str_field(sink, "source", source_label(provenance.source));
+    emit_str_field(sink, "freshness", freshness_label(provenance.freshness));
     emit_field(sink, Field::nullable("scan_started_at"), true, |sink| {
-        if let Some(at) = report.provenance.scan_started_at {
+        if let Some(at) = provenance.scan_started_at {
             let value = format_rfc3339(at);
             emit_scalar(sink, Scalar::Str(&value));
         } else {
             emit_scalar(sink, Scalar::Null);
         }
     });
-    let generated_at = format_rfc3339(report.provenance.generated_at);
+    let generated_at = format_rfc3339(provenance.generated_at);
     emit_str_field(sink, "generated_at", &generated_at);
     emit_field(sink, Field::always("tiers"), true, |sink| {
         sink.event(Event::BeginMap(Shape::Block));
         emit_field(sink, Field::always("entries"), true, |sink| {
-            emit_tier_state(sink, report.provenance.tiers.entries);
+            emit_tier_state(sink, provenance.tiers.entries);
         });
         emit_field(sink, Field::nullable("content"), true, |sink| {
-            if let Some(content) = report.provenance.tiers.content {
+            if let Some(content) = provenance.tiers.content {
                 emit_tier_state(sink, content);
             } else {
                 emit_scalar(sink, Scalar::Null);
@@ -757,6 +774,14 @@ fn emit_root_field(sink: &mut impl Sink, root: usize, several: bool) {
 }
 
 fn emit_ignore_rules(sink: &mut impl Sink, rules: &ControlCoverage, several: bool) {
+    emit_control_coverage(sink, rules, |sink, root| emit_root_field(sink, root, several));
+}
+
+pub(crate) fn emit_control_coverage<S: Sink>(
+    sink: &mut S,
+    rules: &ControlCoverage,
+    mut emit_root: impl FnMut(&mut S, usize),
+) {
     let ControlCoverage::Observed(observed) = rules else {
         emit_scalar(sink, Scalar::Null);
         return;
@@ -779,7 +804,7 @@ fn emit_ignore_rules(sink: &mut impl Sink, rules: &ControlCoverage, several: boo
         sink.event(Event::BeginSeq(Shape::Block));
         for refusal in &observed.refusals {
             sink.event(Event::BeginMap(Shape::Block));
-            emit_root_field(sink, refusal.root, several);
+            emit_root(sink, refusal.root);
             emit_path_fields(sink, &refusal.path);
             emit_str_field(sink, "reason", refusal.reason.label());
             sink.event(Event::EndMap);
@@ -824,31 +849,31 @@ fn emit_optional_usize(sink: &mut impl Sink, value: Option<usize>) {
     }
 }
 
-fn emit_str_field(sink: &mut impl Sink, name: &'static str, value: &str) {
+pub(crate) fn emit_str_field(sink: &mut impl Sink, name: &'static str, value: &str) {
     emit_field(sink, Field::always(name), true, |sink| {
         emit_scalar(sink, Scalar::Str(value));
     });
 }
 
-fn emit_u64_field(sink: &mut impl Sink, name: &'static str, value: u64) {
+pub(crate) fn emit_u64_field(sink: &mut impl Sink, name: &'static str, value: u64) {
     emit_field(sink, Field::always(name), true, |sink| {
         emit_scalar(sink, Scalar::U64(value));
     });
 }
 
-fn emit_bool_field(sink: &mut impl Sink, name: &'static str, value: bool) {
+pub(crate) fn emit_bool_field(sink: &mut impl Sink, name: &'static str, value: bool) {
     emit_field(sink, Field::always(name), true, |sink| {
         emit_scalar(sink, Scalar::Bool(value));
     });
 }
 
-fn emit_i64_field(sink: &mut impl Sink, name: &'static str, value: i64) {
+pub(crate) fn emit_i64_field(sink: &mut impl Sink, name: &'static str, value: i64) {
     emit_field(sink, Field::always(name), true, |sink| {
         emit_scalar(sink, Scalar::I64(value));
     });
 }
 
-fn emit_raw_identity(sink: &mut impl Sink, name: &'static str, path: &Path) {
+pub(crate) fn emit_raw_identity(sink: &mut impl Sink, name: &'static str, path: &Path) {
     let raw = raw_os_identity(path.as_os_str());
     emit_field(sink, Field::when_lossy(name), raw.is_some(), |sink| {
         let (encoding, hex) = raw.expect("lossy field predicate checked the raw identity");
@@ -859,7 +884,7 @@ fn emit_raw_identity(sink: &mut impl Sink, name: &'static str, path: &Path) {
     });
 }
 
-fn emit_path_fields(sink: &mut impl Sink, path: &Path) {
+pub(crate) fn emit_path_fields(sink: &mut impl Sink, path: &Path) {
     let lossy = path.to_string_lossy();
     emit_str_field(sink, "path", &lossy);
     emit_raw_identity(sink, "path_raw", path);

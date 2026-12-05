@@ -190,6 +190,7 @@ name = "fdu-core"
 version = "0.7.0"
 dependencies = [
  "anstyle",
+ "getrandom",
  "libc",
  "notify",
  "pulldown-cmark",
