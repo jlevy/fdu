@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_corpus import KINDS
-from graph_verify import SCHEMA, verify_json_lines
+from graph_verify import SCHEMA, verify_document, verify_json_lines
 from qualify_captured_python_authored_base_targets import expected_targets, projection_summary
 from qualify_captured_python_module_cycles import project_cycles
 from qualify_captured_python_module_inventory import (
@@ -143,14 +143,30 @@ def with_authored_links(nodes, edges, projection):
     return linked, links
 
 
+def qualify_document(header, nodes, edges, summary):
+    """Validate a canonical document built from previously qualified stream records."""
+    document = {
+        "schema": header["schema"],
+        "inventory": header["inventory"],
+        "nodes": nodes,
+        "edges": edges,
+        "summary": summary["summary"],
+    }
+    encoded = canonical(document)
+    if not verify_document(strict_json(encoded)):
+        raise ValueError("projected graph document claims partial coverage")
+    return digest(encoded.encode("ascii"))
+
+
 def qualify_stream(raw, nodes, edges):
-    """Require exact complete records and return their identities in observed order."""
+    """Require exact ordered records and verify the corresponding document."""
     if not raw.endswith(b"\n"):
         raise ValueError("graph must end with a complete newline")
     lines = raw[:-1].decode("utf-8", errors="strict").split("\n")
     if not verify_json_lines(lines):
         raise ValueError("graph claims partial coverage")
-    if canonical(strict_json(lines[0])) != canonical(HEADER):
+    header = strict_json(lines[0])
+    if canonical(header) != canonical(HEADER):
         raise ValueError("graph header differs from the retained capture scope")
     summary = {
         "record": "summary",
@@ -170,9 +186,11 @@ def qualify_stream(raw, nodes, edges):
             ),
         },
     }
-    if canonical(strict_json(lines[-1])) != canonical(summary):
+    actual_summary = strict_json(lines[-1])
+    if canonical(actual_summary) != canonical(summary):
         raise ValueError("graph summary differs from the complete original-byte inventory")
     remaining = {"node": dict(nodes), "edge": dict(edges)}
+    accepted = {"node": [], "edge": []}
     order = []
     for line in lines[1:-1]:
         record = strict_json(line)
@@ -183,15 +201,21 @@ def qualify_stream(raw, nodes, edges):
         if canonical(record) != canonical({"record": kind, kind: expected}):
             raise ValueError(f"{key}: graph {kind} differs from the original-byte projection")
         order.append((kind, key))
+        accepted[kind].append(row)
     if any(remaining.values()):
         raise ValueError("graph omitted original nodes or base edges")
-    return order
+    document_sha256 = qualify_document(
+        header, accepted["node"], accepted["edge"], actual_summary
+    )
+    return order, document_sha256
 
 
 def qualify_pair(capture_root, manifest, projection, baseline, graph):
     nodes, edges, classes, files = expected_baseline(capture_root, manifest)
     linked, links = with_authored_links(nodes, edges, projection)
-    if qualify_stream(baseline, nodes, edges) != qualify_stream(graph, nodes, linked):
+    baseline_order, baseline_document = qualify_stream(baseline, nodes, edges)
+    graph_order, graph_document = qualify_stream(graph, nodes, linked)
+    if baseline_order != graph_order:
         raise ValueError("linked and unlinked graphs differ in record order")
     return {
         "summary": {
@@ -204,6 +228,12 @@ def qualify_pair(capture_root, manifest, projection, baseline, graph):
             "cross_file_edges": len(links),
         },
         "links": links,
+        "document_projection": {
+            "schema": SCHEMA,
+            "serialization": "compact ASCII JSON with sorted object keys and no trailing newline",
+            "baseline_sha256": baseline_document,
+            "graph_sha256": graph_document,
+        },
     }
 
 
