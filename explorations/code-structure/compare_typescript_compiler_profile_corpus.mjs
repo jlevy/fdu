@@ -107,10 +107,17 @@ function projectNativeAdmission(probe, filename, raw, execute) {
 
 /** Run the actual Oxc-backed parser admission and both native member projections. */
 export function projectNativeMemberCandidate(probe, filename, raw, execute = spawnSync) {
+  const runMode = (binary, args, options) => {
+    const result = execute(binary, args, options);
+    if (result.status !== 0 && /^\s*(?:javascript-probe:\s*)?usage:/iu.test(result.stderr ?? "")) {
+      throw new Error(`Native probe does not support ${args[0]}`);
+    }
+    return result;
+  };
   return {
-    admission: observeNative(probe, undefined, () => projectNativeAdmission(probe, filename, raw, execute)),
-    interfaces: observeNative(probe, "interfaceMembers", () => projectNativeInterfaceMembers(probe, filename, raw, execute)),
-    enums: observeNative(probe, "enumMembers", () => projectNativeEnumMembers(probe, filename, raw, execute)),
+    admission: observeNative(probe, undefined, () => projectNativeAdmission(probe, filename, raw, runMode)),
+    interfaces: observeNative(probe, "interfaceMembers", () => projectNativeInterfaceMembers(probe, filename, raw, runMode)),
+    enums: observeNative(probe, "enumMembers", () => projectNativeEnumMembers(probe, filename, raw, runMode)),
   };
 }
 
@@ -135,6 +142,27 @@ function validateNativeFacet(outcome, facet, byteLength) {
     return malformed(`Invalid native ${facet.name} projection result`, facet.field);
   }
   return outcome;
+}
+
+/** Require a known, successful record from both probe modes before scanning a corpus. */
+export function preflightNativeMemberCandidate(projectReference, projectCandidate) {
+  const source = "fdu-member-preflight.ts";
+  const raw = Buffer.from("interface I { item: string; }\nenum E { Value = 1 }\n");
+  const reference = projectReference(source, raw);
+  assert.equal(reference.admission.status, "accepted", "Compiler rejected the TypeScript member preflight");
+  const candidate = projectCandidate(source, raw);
+  const admission = validateNativeAdmission(candidate?.admission);
+  assert.equal(admission.status, "accepted",
+    `Native parser preflight failed: ${admission.diagnostics[0]?.message.slice(0, 512)}`);
+  for (const facet of facets) {
+    const expected = reference[facet.name][facet.field];
+    assert.equal(expected.length, 1, `Compiler preflight must yield one ${facet.name} record`);
+    const observed = validateNativeFacet(candidate?.[facet.name], facet, raw.length);
+    assert.equal(observed.status, "accepted",
+      `Native ${facet.name} preflight failed: ${observed.diagnostics[0]?.message.slice(0, 512)}`);
+    assert.ok(isDeepStrictEqual(observed[facet.field], expected),
+      `Native ${facet.name} preflight did not produce the known member record`);
+  }
 }
 
 function compareAdmission(reference, candidate) {
@@ -239,6 +267,9 @@ function main() {
   "Write comparison evidence separately from the corpus and probe");
   const executableSha256 = digest(readFileSync(probe));
   const ts = loadTypeScript(typescriptDir);
+  const projectReference = (source, raw) => projectCompilerProfileMembers(ts, source, raw);
+  const projectCandidate = (source, raw) => projectNativeMemberCandidate(probe, source, raw);
+  preflightNativeMemberCandidate(projectReference, projectCandidate);
   const report = compareCompilerProfileCorpus({
     paths: sourceFiles(root), pin,
     readSource(source) {
@@ -246,8 +277,7 @@ function main() {
       assert.ok(inside(root, path) && realpathSync(path) === path, `Unexpected source path: ${source}`);
       return readFileSync(path);
     },
-    projectReference: (source, raw) => projectCompilerProfileMembers(ts, source, raw),
-    projectCandidate: (source, raw) => projectNativeMemberCandidate(probe, source, raw),
+    projectReference, projectCandidate,
   });
   assert.equal(digest(readFileSync(probe)), executableSha256, "Probe changed during comparison");
   report.oracle = { name: "typescript", version: ts.version };

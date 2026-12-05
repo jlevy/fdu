@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   compareCompilerProfileCorpus,
+  preflightNativeMemberCandidate,
   projectNativeMemberCandidate,
 } from "./compare_typescript_compiler_profile_corpus.mjs";
 
@@ -168,6 +169,45 @@ test("partial refusals, broken output, and process failures remain operational e
   assert.equal(outcome.interfaces.status, "native_error");
   assert.equal(outcome.enums.status, "native_error");
   assert.equal(outcome.enums.diagnostics[0].message, "spawn <probe> ENOENT");
+});
+
+test("status-2 usage is operational failure while genuine source and facet refusals remain distinct", () => {
+  const replies = new Map([
+    ["--entities", { status: 2, stdout: "", stderr: 'javascript-probe: [Error { message: "Invalid syntax" }]' }],
+    ["--interface-members", { status: 2, stdout: "", stderr: "javascript-probe: usage: javascript-probe SOURCE_PATH" }],
+    ["--enum-members", { status: 2, stdout: "", stderr: "javascript-probe: unsupported enum member key" }],
+  ]);
+  const native = projectNativeMemberCandidate("/tmp/probe", "native.ts", raw,
+    (_probe, [arg]) => replies.get(arg));
+  assert.equal(native.admission.status, "source_refused");
+  assert.equal(native.enums.status, "native_rejected");
+  assert.equal(native.interfaces.status, "native_error");
+  assert.equal(native.interfaces.diagnostics[0].message, "Native probe does not support --interface-members");
+});
+
+test("preflight requires the expected interface and enum records on a known valid file", () => {
+  const projectReference = (file, input) => {
+    assert.equal(file, "fdu-member-preflight.ts");
+    assert.match(input.toString(), /^interface I \{ item: string; \}\nenum E \{ Value = 1 \}/u);
+    return reference([interfaceRows[0]], [enumRows[0]]);
+  };
+  const replies = new Map([
+    ["--entities", { status: 0, stdout: '{"entities":[]}', stderr: "" }],
+    ["--interface-members", {
+      status: 0, stdout: JSON.stringify(facets([interfaceRows[0]], []).interfaces), stderr: "",
+    }],
+    ["--enum-members", { status: 0, stdout: JSON.stringify(facets([], [enumRows[0]]).enums), stderr: "" }],
+  ]);
+  const projectCandidate = (file, input) => projectNativeMemberCandidate("/tmp/probe", file, input,
+    (_probe, [arg]) => replies.get(arg));
+  preflightNativeMemberCandidate(projectReference, projectCandidate);
+
+  replies.set("--enum-members", { status: 0, stdout: JSON.stringify(facets([], []).enums), stderr: "" });
+  assert.throws(() => preflightNativeMemberCandidate(projectReference, projectCandidate),
+    /Native enums preflight did not produce the known member record/u);
+  replies.set("--enum-members", { status: 2, stdout: "", stderr: "usage: javascript-probe SOURCE_PATH" });
+  assert.throws(() => preflightNativeMemberCandidate(projectReference, projectCandidate),
+    /Native enums preflight failed: Native probe does not support --enum-members/u);
 });
 
 test("wrong inventory, unsafe paths, duplicates, and changed bytes fail before projecting", () => {
