@@ -37,6 +37,96 @@ function childContext(node, child, context) {
   return context;
 }
 
+// Inspect binding positions in ESTree patterns. Property keys and default
+// initializer expressions can reference an import without declaring it.
+function bindsImport(pattern, names) {
+  const patterns = [pattern];
+  while (patterns.length) {
+    const node = patterns.pop();
+    switch (node?.type) {
+      case "Identifier":
+        if (names.has(node.name)) return true;
+        break;
+      case "RestElement":
+        patterns.push(node.argument);
+        break;
+      case "AssignmentPattern":
+        patterns.push(node.left);
+        break;
+      case "ArrayPattern":
+        for (const child of node.elements) patterns.push(child);
+        break;
+      case "ObjectPattern":
+        for (const property of node.properties) {
+          patterns.push(property.type === "RestElement" ? property.argument : property.value);
+        }
+        break;
+    }
+  }
+  return false;
+}
+
+// Oxc 0.95's ESTree diagnostics omit some import-binding conflicts. Collect
+// local import bindings, then visit the statements that can bind names in
+// the module. Nested lexical scopes contribute only hoisted var bindings.
+function hasImportBindingConflict(program) {
+  const names = new Set();
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration") continue;
+    for (const { local } of statement.specifiers) {
+      if (names.has(local.name)) return true;
+      names.add(local.name);
+    }
+  }
+  if (!names.size) return false;
+
+  const pending = program.body.map((node) => [node, true]);
+  while (pending.length) {
+    const [node, moduleStatement] = pending.pop();
+    switch (node?.type) {
+      case "VariableDeclaration":
+        if ((moduleStatement || node.kind === "var") &&
+            node.declarations.some(({ id }) => bindsImport(id, names))) return true;
+        break;
+      case "FunctionDeclaration":
+      case "ClassDeclaration":
+        if (moduleStatement && node.id && names.has(node.id.name)) return true;
+        break;
+      case "ExportNamedDeclaration":
+      case "ExportDefaultDeclaration":
+        pending.push([node.declaration, moduleStatement]);
+        break;
+      case "BlockStatement":
+        for (const statement of node.body) pending.push([statement, false]);
+        break;
+      case "IfStatement":
+        pending.push([node.consequent, false], [node.alternate, false]);
+        break;
+      case "SwitchStatement":
+        for (const arm of node.cases) {
+          for (const statement of arm.consequent) pending.push([statement, false]);
+        }
+        break;
+      case "TryStatement":
+        pending.push([node.block, false], [node.handler?.body, false], [node.finalizer, false]);
+        break;
+      case "ForStatement":
+        pending.push([node.init, false], [node.body, false]);
+        break;
+      case "ForOfStatement":
+      case "ForInStatement":
+        pending.push([node.left, false], [node.body, false]);
+        break;
+      case "LabeledStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+        pending.push([node.body, false]);
+        break;
+    }
+  }
+  return false;
+}
+
 /** Keep parser options, whole-source admission and the accepted AST together. */
 export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
   if (!javascriptExtensions.has(extname(filename)) || !Buffer.isBuffer(raw) || !isUtf8(raw)) {
@@ -48,6 +138,9 @@ export function admitOxcJavaScript(oxc, filename, raw, options = {}) {
     ...options, lang: "jsx", sourceType: script ? "script" : "module", showSemanticErrors: true,
   });
   if (parsed.errors.length) return { status: "source_refused", diagnostics: parsed.errors };
+  if (!script && hasImportBindingConflict(parsed.program)) {
+    return { status: "source_refused", diagnostics: ["Import binding is redeclared"] };
+  }
   const kinds = new Set(["var", "let", "const"]);
   const moduleDeclarations = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration"]);
   const census = { arrows: 0, directIdentifierBindings: 0 };
@@ -178,7 +271,7 @@ export function compareOriginals(ts, oxc, candidate, cohortName, originals) {
     nativeExecutableSha256: candidate ? createHash("sha256").update(readFileSync(candidate)).digest("hex") : null,
     scope: {
       grammar: ".js/.mjs/.jsx modules and .cjs scripts; JSX enabled; no CommonJS wrapper",
-      diagnostics: "Oxc parser and semantic diagnostics plus scoped await, yield, using and module-placement checks; Node witnesses the plain-JavaScript held-out cases",
+      diagnostics: "Oxc parser and semantic diagnostics plus scoped await, yield, using, module-placement and import-binding checks; Node witnesses the plain-JavaScript held-out cases",
       admission: "immediate identifier and arrow initializer children of a direct source variable statement, optionally named-exported",
       parentheses: "initializer wrappers excluded; expression-body parentheses retained",
       jsx: "labelled positive controls; the 12 pinned Preact test originals have zero module bindings; the separate pinned demo original has one",

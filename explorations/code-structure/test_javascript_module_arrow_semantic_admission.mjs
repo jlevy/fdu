@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { Script } from "node:vm";
 import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { admitJavaScript } from "./collect_javascript_module_arrow_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { admitOxcJavaScript, classifyNativeRun, compareSource as compareArrows } from "./compare_javascript_module_arrows.mjs";
 import { compareSource as compareClasses } from "./compare_javascript_class_expressions.mjs";
@@ -139,5 +140,84 @@ test("JSX uses separate hand-checked identifier role controls", () => {
     [staticBlock("function f(){ let await; }"), false],
   ]) {
     checkProjections("fixture.jsx", sentinel + jsx + body, expected);
+  }
+});
+
+const renamedImport = 'import { external as x } from "package";';
+const importBindingCases = [
+  [renamedImport, 'const x = require("other");', false],
+  [renamedImport, 'var x = require("other").x;', false],
+  [renamedImport, 'let { x } = require("other");', false],
+  [renamedImport, 'const x = require("other")["x"];', false],
+  [renamedImport, 'if (flag) { var [x] = require("other"); }', false],
+  [renamedImport, '{ const x = require("other"); }', true],
+  [renamedImport, 'function load() { var x = require("other").x; }', true],
+  [renamedImport, 'class Loader { static { var { x } = require("other"); } }', true],
+  [renamedImport, "const x = 1;", false],
+  ['import x from "package";', "export default class x {}", false],
+  ['import * as x from "package";', "export function* x() {}", false],
+  ['import {"quoted export" as x} from "package";', "using x = resource;", false],
+  [String.raw`import { external as \u0078 } from "package";`, "let x;", false],
+  [renamedImport, String.raw`const { key: \u0078 } = object;`, false],
+  [renamedImport, "const [{ key: [...x] }] = array;", false],
+  [renamedImport, "const { ...x } = object;", false],
+  [renamedImport, "if (flag) {} else { var x; }", false],
+  [renamedImport, "for (var { x } of source) {}", false],
+  [renamedImport, "switch (flag) { case 1: var x; }", false],
+  [renamedImport, "try {} catch (error) {} finally { var x; }", false],
+  [renamedImport, 'try {} catch (error) { var x = require("other"); }', false],
+  [renamedImport, "label: do { var x; } while (false);", false],
+  [renamedImport, 'import x from "other";', false],
+  [renamedImport, 'import { x as y } from "other";', true],
+  [renamedImport, "const { x: alias, [x]: key = x } = object;", true],
+  [renamedImport, "{ class x {} function f() { var x; } }", true],
+  [renamedImport, "for (let x of source) {}", true],
+  [renamedImport, "try {} catch (x) {}", true],
+  [renamedImport, "class A { static { var x; } method(x) {} }", true],
+  [renamedImport, "const local = () => { var x; }; const Named = class x {};", true],
+  [renamedImport, "x: { break x; } export { x };", true],
+];
+
+test("module import bindings conflict with module declarations in either source order", () => {
+  for (const [importDeclaration, body, accepted] of importBindingCases) {
+    for (const statements of [[importDeclaration, body], [body, importDeclaration]]) {
+      const filename = "imports.mjs";
+      const source = sentinel + statements.join("\n");
+      assert.equal(checkNode(source, filename), accepted, `Node: ${source}`);
+      assert.equal(admitJavaScript(typescript, filename, Buffer.from(source)).status,
+        accepted ? "admitted" : "source_refused", `TypeScript: ${source}`);
+      checkProjections(filename, source, accepted);
+    }
+  }
+});
+
+test("JSX import bindings distinguish lexical declarations from element names and nested scopes", () => {
+  const prefix = 'import X from "package"; const view = () => <X.Part prop={X} />; ';
+  for (const [body, accepted] of [
+    ["class X {}", false],
+    ["const { value: X } = object;", false],
+    ["if (flag) { var X; }", false],
+    ["{ let X; }", true],
+    ["function render(X) { return <X />; }", true],
+    ["const Named = class X { static { var X; } };", true],
+  ]) {
+    const filename = "imports.jsx";
+    const source = sentinel + prefix + body;
+    assert.equal(admitJavaScript(typescript, filename, Buffer.from(source)).status,
+      accepted ? "admitted" : "source_refused", `TypeScript: ${source}`);
+    checkProjections(filename, source, accepted);
+  }
+});
+
+test("side-effect imports, empty clauses and different aliases leave local names available", () => {
+  for (const importDeclaration of [
+    'import "side-effect";',
+    'import {} from "empty";',
+    'import { x as alias } from "package";',
+  ]) {
+    const filename = "imports.mjs";
+    const source = `${sentinel}${importDeclaration} const x = require("other");`;
+    assert.equal(checkNode(source, filename), true);
+    checkProjections(filename, source, true);
   }
 });

@@ -31,6 +31,70 @@ function childContext(ts, node, child, context) {
   return context;
 }
 
+// Only binding elements declare names in a pattern. Initializers and object
+// property keys can refer to an import without redeclaring it.
+function bindsImport(ts, name, names) {
+  const pending = [name];
+  while (pending.length) {
+    const binding = pending.pop();
+    if (ts.isIdentifier(binding)) {
+      if (names.has(binding.escapedText)) return true;
+    } else {
+      for (const element of binding.elements) {
+        if (ts.isBindingElement(element)) pending.push(element.name);
+      }
+    }
+  }
+  return false;
+}
+
+// The compiler's binder treats some require-valued declarations as aliases.
+// Their original binding names still participate in JavaScript redeclaration
+// rules, so use the parsed declarations and their module or hoist scope.
+function hasImportBindingConflict(ts, tree) {
+  const names = new Set();
+  const repeated = (identifier) => {
+    if (!identifier) return false;
+    const name = identifier.escapedText;
+    if (names.has(name)) return true;
+    names.add(name);
+    return false;
+  };
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+    const { name, namedBindings } = statement.importClause;
+    if (repeated(name)) return true;
+    if (namedBindings && ts.isNamespaceImport(namedBindings) && repeated(namedBindings.name)) return true;
+    if (namedBindings && ts.isNamedImports(namedBindings) &&
+        namedBindings.elements.some(({ name }) => repeated(name))) return true;
+  }
+  if (!names.size) return false;
+
+  const pending = [...tree.statements];
+  while (pending.length) {
+    const node = pending.pop();
+    if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
+      if (node.parent === tree && node.name && names.has(node.name.escapedText)) return true;
+      continue;
+    }
+    if (ts.isVariableDeclarationList(node)) {
+      const moduleStatement = ts.isVariableStatement(node.parent) && node.parent.parent === tree;
+      const hoisted = !(node.flags & ts.NodeFlags.BlockScoped);
+      if ((moduleStatement || hoisted) && node.declarations.some(({ name }) => bindsImport(ts, name, names))) return true;
+      continue;
+    }
+    // These are statement containers. Skipping expressions and class and
+    // function bodies prevents their declarations from escaping their scopes.
+    ts.forEachChild(node, (child) => {
+      if (ts.isStatement(child) || ts.isBlock(child) || ts.isVariableDeclarationList(child)
+        || ts.isCatchClause(child) || ts.isCaseBlock(child) || ts.isCaseOrDefaultClause(child)) {
+        pending.push(child);
+      }
+    });
+  }
+  return false;
+}
+
 /** Validate once and retain the source, AST and traversal census for projections. */
 export function admitJavaScript(ts, filename, raw) {
   const refused = (diagnostics) => ({ status: "source_refused", diagnostics });
@@ -80,6 +144,7 @@ export function admitJavaScript(ts, filename, raw) {
     ts.forEachChild(node, (child) => { pending.push({ node: child, context: childContext(ts, node, child, context) }); });
   }
   if (diagnostics.length) return refused(diagnostics);
+  if (!script && hasImportBindingConflict(ts, tree)) return refused(["import_binding_conflict"]);
   return { status: "admitted", source, tree, arrowCensus: census };
 }
 
