@@ -92,7 +92,7 @@ def check_arm(arm: Any) -> None:
         )
 
 
-def check_measurements(report: dict[str, Any]) -> tuple[int, int]:
+def check_measurements(report: dict[str, Any]) -> tuple[int, int, int]:
     match_fields(report, {"schema": 1, "scope": SCOPE, "warmups_per_arm": 1})
     warmups = report.get("warmups")
     require(isinstance(warmups, dict) and set(warmups) == set(ARMS), "missing paired warmups")
@@ -119,11 +119,12 @@ def check_measurements(report: dict[str, Any]) -> tuple[int, int]:
                     timings[arm][field] == warmups[arm][field],
                     "timed arm transport differs from its full-corpus warmup",
                 )
-        require(
-            timings["ruff"]["request_bytes"] == timings["cpython"]["request_bytes"],
-            "timed arms received different framed inputs",
-        )
-    return len(pairs), warmups["ruff"]["request_bytes"]
+        for field, direction in (("request_bytes", "inputs"), ("response_bytes", "outputs")):
+            require(
+                timings["ruff"][field] == timings["cpython"][field],
+                f"timed arms used different framed {direction}",
+            )
+    return len(pairs), warmups["ruff"]["request_bytes"], warmups["ruff"]["response_bytes"]
 
 
 def request_bytes(sources: list[tuple[str, bytes]]) -> int:
@@ -132,6 +133,14 @@ def request_bytes(sources: list[tuple[str, bytes]]) -> int:
         4 + len(benchmark.canonical({"id": ordinal, "sourceName": name, "source": source.decode()}))
         for ordinal, (name, source) in enumerate(sources)
     )
+
+
+def check_response_bytes(observed: int, records: list[list[dict[str, Any]]]) -> None:
+    expected = sum(
+        4 + len(benchmark.canonical({"status": "complete", "id": ordinal, "payload": payload}))
+        for ordinal, payload in enumerate(records)
+    )
+    require(observed == expected, "timed transport differs from qualified output")
 
 
 def adapter_hashes(revision: str | None) -> dict[str, str]:
@@ -175,7 +184,7 @@ def prevalidate(
         "preflight requires CPython 3.12.13 without optimization",
     )
     report = json_document(timing)
-    pairs, framed_bytes = check_measurements(report)
+    pairs, input_bytes, output_bytes = check_measurements(report)
     receipt = json_document(qualification)
     name, cohort, files = benchmark.qualified_cohort(receipt)
     executable_hashes = {
@@ -206,9 +215,10 @@ def prevalidate(
         },
     )
     sources = benchmark.load_sources(repo.resolve(strict=True), receipt, cohort, files)
-    require(framed_bytes == request_bytes(sources), "timed transport differs from qualified input")
-    records = benchmark.reference_records(sources, files)
-    facts = [[path, json.loads(rows)] for (path, _), rows in zip(sources, records, strict=True)]
+    require(input_bytes == request_bytes(sources), "timed transport differs from qualified input")
+    records = [json.loads(rows) for rows in benchmark.reference_records(sources, files)]
+    check_response_bytes(output_bytes, records)
+    facts = [[path, rows] for (path, _), rows in zip(sources, records, strict=True)]
     facts_sha256 = sha256(benchmark.canonical(facts))
     match_fields(report, {"facts_sha256": facts_sha256})
 

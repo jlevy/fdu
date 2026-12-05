@@ -24,9 +24,10 @@ class TimingReceiptTests(unittest.TestCase):
         self.real_receipt = timing.json_document(PILOT.read_bytes())
 
     def test_raw_smoke_pairs_are_exploratory_only(self) -> None:
-        runs, framed_bytes = timing.check_measurements(self.real_receipt)
+        runs, request_bytes, response_bytes = timing.check_measurements(self.real_receipt)
         self.assertEqual(runs, 2)
-        self.assertEqual(framed_bytes, self.real_receipt["warmups"]["ruff"]["request_bytes"])
+        self.assertEqual(request_bytes, self.real_receipt["warmups"]["ruff"]["request_bytes"])
+        self.assertEqual(response_bytes, self.real_receipt["warmups"]["ruff"]["response_bytes"])
         eligibility = next(
             field for field in fields(timing.TimingPreflight) if field.name == "eligibility"
         )
@@ -73,6 +74,23 @@ class TimingReceiptTests(unittest.TestCase):
             pair["timings"]["ruff"]["request_bytes"] += 1
         with self.assertRaisesRegex(ValueError, "different framed inputs"):
             timing.check_measurements(mismatched_input)
+
+    def test_response_transport_matches_independent_projected_replies(self) -> None:
+        forged = copy.deepcopy(self.real_receipt)
+        forged["warmups"]["ruff"]["response_bytes"] = 1
+        for pair in forged["pairs"]:
+            pair["timings"]["ruff"]["response_bytes"] = 1
+        with self.assertRaisesRegex(ValueError, "different framed outputs"):
+            timing.check_measurements(forged)
+
+        records = [[], [{"kind": "class", "name": "Café"}]]
+        encoded = [
+            b'{"status":"complete","id":0,"payload":[]}',
+            '{"status":"complete","id":1,"payload":[{"kind":"class","name":"Café"}]}'.encode(),
+        ]
+        timing.check_response_bytes(sum(4 + len(reply) for reply in encoded), records)
+        with self.assertRaisesRegex(ValueError, "differs from qualified output"):
+            timing.check_response_bytes(1, records)
 
     def test_receipt_parser_refuses_duplicate_fields(self) -> None:
         with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
