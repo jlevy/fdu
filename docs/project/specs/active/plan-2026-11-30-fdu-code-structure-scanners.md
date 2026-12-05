@@ -2139,10 +2139,17 @@ A retained empty declaration parameter list can satisfy the separate pinned diag
 in the compiler profile (`fdu-7t7x`). A 1,138-case replay brings 445 controls into exact
 agreement and preserves the 308 exact projections and 357 agreed refusals.
 Empty generic arrows remain refused.
-Bare single-parameter TSX arrows (`fdu-eg8k`), contextual computed keys and class roles
-across await and yield line breaks (`fdu-01f8`, `fdu-jftg`), U+200B lexer trivia
-(`fdu-oyrg`), ambient function bodies (`fdu-abeq`), and bare generator methods named
-constructor (`fdu-ixe7`) have separate open checks.
+An eligible empty list can conceal unrelated parser disagreements in the same file.
+Composition controls verify the separate TSX generic-arrow rule (`fdu-eg8k`) and
+computed-key await contexts (`fdu-01f8`) in both compiler-profile projections.
+The candidate validates disjoint source-level key spans as expressions when the pinned
+compiler does not enter an await context.
+Declaration filenames retain that distinction without changing the strict frontend’s
+dialect, and explicit export expressions retain their separate await context.
+The extra parse covers each original key byte at most once, plus a pair of wrapper bytes
+per key. Measure the cost separately before promoting this approach.
+Class role recovery (`fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), ambient function
+bodies (`fdu-abeq`), and bare generator constructors (`fdu-ixe7`) remain open.
 Public graph delivery has its own acceptance checks.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
