@@ -28,7 +28,7 @@
         "status": "disagreement",
         "typescript": "projected",
         "oxc": "source_refused",
-        "native": "source_refused",
+        "native": "projected",
         "census": {
           "expressions": 1,
           "named": 0,
@@ -102,7 +102,7 @@
           "zeroMemberExpressions": 0
         }
       },
-      "observationSha256": "ecadcfbef25182708d6d90a89a18aeca6d8368030a150ab94d0efdd107f75da6"
+      "observationSha256": "dc014bf5dc988f1b651ec67f1990d725d7c8ebeaf50dd592e90884246e4e9d26"
     },
     {
       "path": "tests/cases/conformance/classes/classExpression.ts",

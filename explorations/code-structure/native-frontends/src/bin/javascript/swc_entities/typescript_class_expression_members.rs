@@ -1,4 +1,4 @@
-//! Plain TypeScript carriers under the existing compiler syntactic profile.
+//! TypeScript and TSX carriers under the existing compiler syntactic profile.
 //!
 //! SWC Next 0.7.0 supplies the AST; the shared materializer supplies only byte
 //! slicing, ordering and the member wire shape, not admission or extraction.
@@ -49,7 +49,9 @@ impl<'source> Visit<'source> for Collector<'_, 'source> {
     }
 
     fn enter_node(&mut self, node: NodeKindData) {
-        let NodeKindData::Class(class) = node else { return };
+        let NodeKindData::Class(class) = node else {
+            return;
+        };
         let ast = self.ast;
         if class.class_type(ast) != ClassType::ClassExpression {
             return;
@@ -133,10 +135,10 @@ pub(crate) fn project<'source>(
     source: &'source str,
     path: &Path,
 ) -> io::Result<Projection<'source>> {
-    if !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "mts" | "cts")) {
+    if !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "mts" | "cts" | "tsx")) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "TypeScript class-expression members require .ts/.mts/.cts; TSX is not qualified",
+            "TypeScript class-expression projection requires .ts/.mts/.cts/.tsx source",
         ));
     }
     let allocator = Allocator::new();
@@ -218,11 +220,57 @@ mod tests {
     }
 
     #[test]
+    fn recovered_computed_fields_keep_keys_and_nested_carriers() {
+        for keyword in ["await", "yield"] {
+            let source =
+                format!("// café 🦀\r\nconst C=class{{[{keyword} value]=class{{child(){{}}}}}};");
+            for filename in ["a.ts", "a.mts", "a.cts", "a.tsx"] {
+                let result =
+                    serde_json::to_value(project(&source, Path::new(filename)).unwrap()).unwrap();
+                assert_eq!(result["census"]["expressions"], 2);
+                assert_eq!(result["census"]["members"], 2);
+                assert_eq!(
+                    result["expressions"][0]["members"][0]["name"],
+                    format!("{keyword} value")
+                );
+                assert_eq!(result["expressions"][0]["members"][0]["computed"], true);
+                assert_eq!(
+                    result["expressions"][1]["members"][0]["owner"],
+                    result["expressions"][1]["span"][0]
+                );
+            }
+            let malformed = format!("{source} const =;");
+            assert!(project(&malformed, Path::new("a.tsx")).is_err());
+        }
+    }
+
+    #[test]
+    fn empty_jsx_type_arguments_keep_owners_and_do_not_relax_text_syntax() {
+        for jsx in
+            ["<X<>/>", "<X<>></X>", "<X</*comment*/>></X>", "<X<>>hello</X>", "<X>&gt;&#125;</X>"]
+        {
+            let source = format!("const C=class{{field=class{{m(){{return {jsx}}}}}}};");
+            let result =
+                serde_json::to_value(project(&source, Path::new("a.tsx")).unwrap()).unwrap();
+            assert_eq!(result["census"]["expressions"], 2);
+            assert_eq!(result["census"]["members"], 2);
+        }
+        for jsx in ["<X<,>/>", "<X<>/>", "<X>></X>", "<X>}</X>", "<X<>>>hello</X>"] {
+            let source = format!("const C=class{{field={jsx}}}; const =;");
+            assert!(project(&source, Path::new("a.tsx")).is_err());
+        }
+        for jsx in ["<X<,>/>", "<X>></X>", "<X>}</X>", "<X<>>>hello</X>"] {
+            let source = format!("const C=class{{field={jsx}}};");
+            assert!(project(&source, Path::new("a.tsx")).is_err());
+        }
+    }
+
+    #[test]
     fn syntax_profile_admits_checker_errors_but_refuses_whole_malformed_sources() {
         assert!(project("declare const C=class{abstract m():void;};", Path::new("a.d.ts")).is_ok());
         for (source, path) in [
             ("const C=class{m(){}}; const =;", "a.ts"),
-            ("const C=class{m(){}};", "a.tsx"),
+            ("const C=class{m(){}};", "a.jsx"),
             ("const C=class{m(){}};", "a.js"),
             ("const C=class{m(){}};const x=<div/>;", "a.ts"),
         ] {

@@ -186,16 +186,25 @@ Class declarations and constructor parameter properties do not add body members 
 projection.
 
 A separate audit retains all 16 plain-TypeScript originals in the parent `classes`
-directory: 14 exact files with 10 carriers and 9 members, one joint refusal, and one
-compiler-admitted source refused by Oxc and native.
-That unresolved original, `awaitAndYieldInProperty.ts`, retains the compiler’s one
-carrier and four field records in the audit.
-These 16 files do not extend the strict 409-file qualification.
+directory: 14 files agree across all three parsers, one is jointly refused, and
+`awaitAndYieldInProperty.ts` agrees between compiler and native while Oxc refuses it.
+That original retains one carrier and four computed fields.
+The audit keeps every original and its normalized frontend observations; it does not
+extend the strict 409-file three-parser qualification.
 
-TSX, async/generator facets, type resolution and public graph delivery remain separate
-work. Known admission differences remain explicit audit outcomes; changed outcomes fail
-the audit without converting disagreements into exact results.
-[Plain TypeScript replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
+A separate compiler-admission registry qualifies 622 pinned physical originals across
+seven cohorts, including all 191 immediate `.tsx` originals in TypeScript’s JSX
+conformance directory and the six Radix files.
+Native and TypeScript agree on 606 projections (34 carriers and 33 members) and 16
+whole-file refusals.
+The 191-file TSX cohort contributes 176 projections, of which 175 contain no carriers,
+and 15 matching refusals.
+Oxc refusals and its lazy AST serialization failure remain separately pinned audit
+observations. Empty JSX type arguments follow the compiler’s syntactic profile; non-JSX
+empty type references and calls remain unqualified.
+This finite corpus does not establish universal TSX admission, async/generator facets,
+type resolution or public graph delivery.
+[TypeScript and TSX replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 ### TypeScript Constructor Parameter Properties
 

@@ -23,6 +23,9 @@ enum Exception {
     AwaitBindingIdentifier,
     EscapedConstructorAccessor,
     EscapedConstructorGenerator,
+    RecoveredAwaitExpression,
+    RecoveredYieldExpression,
+    EmptyJsxTypeArguments,
 }
 
 impl Exception {
@@ -67,6 +70,14 @@ impl Exception {
                 Some(Self::EscapedConstructorAccessor)
             }
             ("Constructor cannot be a generator", None) => Some(Self::EscapedConstructorGenerator),
+            (
+                "Await expressions are only allowed within async functions and at the top level of modules",
+                None,
+            ) => Some(Self::RecoveredAwaitExpression),
+            ("A yield expression is only allowed in a generator body", None) => {
+                Some(Self::RecoveredYieldExpression)
+            }
+            ("A type argument list cannot be empty", None) => Some(Self::EmptyJsxTypeArguments),
             _ => None,
         }
     }
@@ -93,6 +104,7 @@ struct Witnesses<'ast, 'source> {
     ast: &'ast Ast<'source>,
     exceptions: HashMap<Span, Vec<Exception>>,
     escaped_constructor: Option<Span>,
+    invalid_jsx_text: Option<Span>,
 }
 
 impl Witnesses<'_, '_> {
@@ -227,13 +239,63 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                 method.computed(ast),
                 method.value(ast).generator(ast),
             ),
+            // These context diagnostics leave the complete expression in
+            // the AST. Other diagnostics at this node remain disqualifying.
+            NodeKindData::AwaitExpression(expression) => {
+                self.add_exception(expression.span(ast), Exception::RecoveredAwaitExpression);
+            }
+            NodeKindData::YieldExpression(expression) => {
+                self.add_exception(expression.span(ast), Exception::RecoveredYieldExpression);
+            }
+            NodeKindData::JsxOpeningElement(opening) => {
+                if let Some(arguments) = opening.type_arguments(ast) {
+                    let span = arguments.span(ast);
+                    if arguments.params(ast).is_empty()
+                        && span.end > span.start
+                        && self
+                            .spelling(span)
+                            .is_some_and(|text| text.starts_with('<') && text.ends_with('>'))
+                    {
+                        self.add_exception(
+                            Span::new(span.end - 1, span.end),
+                            Exception::EmptyJsxTypeArguments,
+                        );
+                        // The pinned parser reports before peeling a shift-right
+                        // token. For `<X<>></X>`, the retained opening element
+                        // proves that the second byte closes that same JSX tag.
+                        let opening_span = opening.span(ast);
+                        let combined = Span::new(span.end - 1, opening_span.end);
+                        if self.spelling(combined) == Some(">>") {
+                            self.add_exception(combined, Exception::EmptyJsxTypeArguments);
+                        }
+                    }
+                }
+            }
+            // Inspect the original text span, not its decoded value: JSX
+            // entities such as `&gt;` and `&#125;` are valid syntax.
+            NodeKindData::JsxText(text) => {
+                let span = text.span(ast);
+                if let Some(source) = self.spelling(span)
+                    && let Some(index) = source.bytes().position(|byte| matches!(byte, b'>' | b'}'))
+                {
+                    self.invalid_jsx_text.get_or_insert(Span::new(
+                        span.start + index as u32,
+                        span.start + index as u32 + 1,
+                    ));
+                }
+            }
             _ => {}
         }
     }
 }
 
 pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> {
-    let mut witnesses = Witnesses { ast, exceptions: HashMap::new(), escaped_constructor: None };
+    let mut witnesses = Witnesses {
+        ast,
+        exceptions: HashMap::new(),
+        escaped_constructor: None,
+        invalid_jsx_text: None,
+    };
     witnesses.visit_program(ast.root_program());
     for diagnostic in diagnostics {
         let admitted = Exception::from_diagnostic(diagnostic).is_some_and(|exception| {
@@ -245,6 +307,12 @@ pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()>
         if !admitted {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{diagnostics:?}")));
         }
+    }
+    if let Some(span) = witnesses.invalid_jsx_text {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unescaped JSX text delimiter at {span:?}"),
+        ));
     }
     if let Some(span) = witnesses.escaped_constructor {
         return Err(io::Error::new(

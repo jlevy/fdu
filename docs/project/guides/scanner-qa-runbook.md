@@ -1245,7 +1245,8 @@ original identities and per-frontend outcomes.
 Fourteen originals match exactly, with 10 carriers and 9 members; seven of those files
 have no carriers. `nestedClassDeclaration.ts` is jointly refused.
 `awaitAndYieldInProperty.ts` is accepted by the normative compiler, which retains one
-carrier and four computed fields, while Oxc and native refuse the source.
+carrier and four computed fields.
+Native now matches those records; Oxc still refuses the source.
 The audit receipt retains all three frontend observations, including the compiler’s
 complete records for that disagreement.
 Its compiler totals are 11 carriers and 13 members across 15 admitted originals.
@@ -1272,13 +1273,69 @@ compiler profile, with their original key bytes and nested class ownership.
 Oxc’s refusal of these controls remains visible independently of native/compiler record
 agreement.
 
-The mode accepts only `.ts`, `.mts` and `.cts`, including `.d.ts` names.
-TSX remains tracked in fdu-1f90: keep all 191 upstream JSX-directory originals,
-including the genuine class-expression witness and the empty-JSX-type-argument admission
-disagreement. TypeScript diagnostic 1099 on that source is semantic, not syntactic, so
-changing the normative profile to hide the disagreement is not permitted.
-The original class-root disagreement and the synthetic class-field `await` control
-remain visible; neither becomes a refused or skipped compiler row.
+The mode accepts `.ts`, `.mts`, `.cts` and `.tsx`, including `.d.ts` names.
+Reference extraction uses explicit `plain` and `tsx` selectors; the 409-file
+three-parser gate remains plain TypeScript.
+
+The separate `typescript-class-expression-admission-corpus.json` registry freezes all
+622 physical originals from seven pinned cohorts: 391 tbd, six Radix TSX, two compiler
+enum files, one VSCode computed-member file, 15 class-expression files, 16 class-root
+files and 191 JSX-directory TSX files.
+The last population is every immediate `.tsx` original in the pinned upstream Git tree,
+including invalid syntax and zero-record files.
+CI verifies that tree membership before staging bytes and checks every original’s path,
+Git blob, size and SHA-256 hash.
+No directives are interpreted and no physical source is split into virtual files.
+
+The strict compiler-admission gate compares native with normative TypeScript 5.9.3
+syntactic diagnostics and complete ordered records.
+Across all 622 originals, it requires 606 exact projections and 16 matching whole-file
+refusals, with 34 carriers and 33 members.
+The 191 TSX originals require 176 projections (175 zero-carrier files and one carrier
+with one member) and 15 refusals.
+The class-root subset now contributes 15 exact projections, with 11 carriers and 13
+members, and one matching refusal.
+These counts describe compiler/native agreement; the existing three-parser class-root
+audit still reports 14 exact files, one refusal and one Oxc admission disagreement.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" \
+  node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs
+node explorations/code-structure/compare_typescript_class_expression_admission.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  typescript-jsx-conformance "$qa/typescript-jsx-conformance" \
+  "$qa/results/typescript-jsx-compiler-admission.json"
+node explorations/code-structure/test_typescript_class_expression_compiler_audit.mjs \
+  "$qa/results/typescript-jsx-compiler-admission.json"
+```
+
+Replay each registered cohort using its registry name and staged source root.
+The native workflow runs tbd through `compare-corpora.sh` and the remaining six through
+`compare-dialect-corpora.mjs`. The compiler gate and independent Oxc audit have separate
+verdicts. Each original pins compiler/native observations and a separate normalized Oxc
+digest; only Oxc codeframe presentation is omitted.
+A changed Oxc observation fails the audit even when compiler/native agreement survives.
+`tsxTypeArgumentResolution.tsx` is compiler/native-admitted and Oxc-refused; TypeScript
+diagnostic 1099 for empty JSX type arguments is semantic.
+`unicodeEscapesInJsxtags.tsx` has a matching compiler/native syntax refusal while the
+Oxc JavaScript binding throws during lazy AST serialization.
+That operational failure remains `frontend_error`, never a syntax-refusal vote.
+`jsxParsingError1.tsx` is admitted by both TypeScript and the Oxc JavaScript reference;
+the retained native Oxc scout refusal is a separate frontend observation.
+
+Admission exceptions require the exact pinned SWC diagnostic and its surviving AST
+witness. Raw JSX text containing `>` or `}` is rejected; entities, string attributes,
+comments and expression containers are tested separately.
+Controls cover empty JSX type arguments, leading and trailing type commas, JSX comma
+expressions, malformed tails, escaped constructors, Unicode, BOM, CRLF, nested carriers
+and original key bytes.
+Missing, duplicated or substituted originals, record changes shared by both agreeing
+frontends, missing refusal diagnostics, timeouts and malformed native output cannot
+qualify. Non-JSX empty type references (`type T=X<>`) and calls (`f<>()`) still expose
+compiler/native admission differences and remain explicitly unqualified.
+The finite TSX population is the scope of fdu-1f90; it does not establish universal
+syntax admission or a public graph capability.
 
 #### JavaScript Function Expressions
 
