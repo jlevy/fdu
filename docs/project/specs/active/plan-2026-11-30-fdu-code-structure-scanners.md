@@ -2262,6 +2262,7 @@ directly so a shared input or normalization error cannot hide a discrepancy.
 | TypeScript and TSX | Contextual computed keys, class roles, empty type arguments, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-lkpz`, `fdu-oyrg`, `fdu-ixe7` |
 | Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
 | Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
+| Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |
 | Graph consumers | Exact row, JSON, JSONL and installed-surface parity on the same capture, plus downstream opened-root graph serving | `fdu-23kl`, `fdu-77wc` |
 
 The [QA runbook](../../guides/scanner-qa-runbook.md) and the acceptance beads hold the
