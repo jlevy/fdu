@@ -1,5 +1,7 @@
 //! An explicit declaration worker over original verified Python source.
 
+#[cfg(test)]
+mod graph_python_worker_compiler;
 pub(crate) mod graph_python_worker_wire;
 
 use std::io;
@@ -13,8 +15,8 @@ use super::{PythonAdmissionLimits, PythonDeclaration, PythonProducer, PythonProv
 use super::{PythonSource, PythonSourceProvider};
 use crate::content::{AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 use graph_python_worker_wire::{
-    RefusalCode, ReplyPayload, Request, WorkerProcess, declaration_rows, invalid, remaining_time,
-    reply_payload, request_frame,
+    RESPONSE_BYTES, RefusalCode, ReplyPayload, Request, WorkerProcess, declaration_rows, invalid,
+    remaining_time, reply_payload, request_frame,
 };
 
 pub(crate) const SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -114,9 +116,12 @@ impl PythonDeclarationWorker {
         }
         remaining(started)?;
         self.attempts += 1;
-        let process =
-            WorkerProcess::spawn(Command::new(&self.executable).arg(MODE).env_clear(), true)
-                .map_err(|_| Failure::Launch)?;
+        let process = WorkerProcess::spawn(
+            Command::new(&self.executable).arg(MODE).env_clear(),
+            true,
+            RESPONSE_BYTES,
+        )
+        .map_err(|_| Failure::Launch)?;
         #[cfg(test)]
         {
             self.starts += 1;
@@ -431,9 +436,12 @@ mod tests {
     #[test]
     fn timed_out_hello_unblocks_the_direct_child_transport_on_drop() {
         let (_dir, worker) = fixture_worker(b"#!/bin/sh\nwhile :; do :; done\n");
-        let process =
-            WorkerProcess::spawn(Command::new(worker.executable).arg(MODE).env_clear(), true)
-                .expect("spawn test worker");
+        let process = WorkerProcess::spawn(
+            Command::new(worker.executable).arg(MODE).env_clear(),
+            true,
+            RESPONSE_BYTES,
+        )
+        .expect("spawn test worker");
         assert_eq!(
             process
                 .receive(Duration::from_millis(30))

@@ -788,6 +788,20 @@ The native corpus workflow runs these controls on the same pinned interpreter
 as the direct compiler comparison.
 The endpoint has no installed graph entry point.
 
+Run the private Rust supervisor checks against the same absolute trusted CPython path.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" cargo test --locked -p fdu-core --lib \
+  --no-default-features graph_python_worker_compiler:: -- --include-ignored
+```
+
+The test supervisor embeds the fixed compile endpoint and uses the declaration worker’s
+direct-child transport with a smaller reply bound.
+Verify the negotiated profile, request IDs, original-byte limits, typed replies, and the
+independent byte receipt.
+The pinned-runtime test is opt-in so ordinary Rust tests require no Python runtime.
+Installed graph requests still use their separately selected provider.
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
