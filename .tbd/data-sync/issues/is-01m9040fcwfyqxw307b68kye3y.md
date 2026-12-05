@@ -5,7 +5,7 @@ title: Ship code structure only after exact whole-source qualification
 kind: epic
 status: in_progress
 priority: 1
-version: 18
+version: 19
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -28,11 +28,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:51:21.627Z
-updated_at: 2026-12-05T17:43:41.828Z
+updated_at: 2026-12-05T17:45:27.725Z
 started_at: 2026-12-04T08:52:06.483Z
 ---
 Release criterion: exact agreement on every supported, predeclared language/dialect/entity/attribute/relationship projection in the registered whole-file corpora and adversarial fixtures. Zero missing, extra, mismatched, or incomplete supported records, with honest unsupported and unresolved outcomes. Finish cross-surface graph export/cache parity, performance, independent review and final release evidence.
 
 ## Notes
 
-The draft formal stack #357 is current through #443 at d31587c4, with all 40 guided steps verified in Metabrowser and mirrored in #365. Latest published heads #439–#443 each passed 23 applicable hosted checks. #439 and #440 cleared their scoped local and review gates. #441 private capture passed its full local gate and Astra follow-up. #442 fixes the adjacent JSX comment admission mismatch; later context, class-role, trivia, and generator gaps remain tracked. #443 agrees with pinned CPython on 2,257 original files and its retained controls; Astra found a class-owned annotation-scope gap and the correction has local replay evidence. Broader compiler bindings, production graph equivalence, larger Rust/Lean scopes and controlled performance are still open. Release v0.7.0 is the stability baseline.
+Formal draft stack #357 is current through #443 at 06dac3c4, with its guided review mirrored in #365. Earlier #439 through #442 exact heads passed all 23 applicable hosted checks. #441 private capture also passed its full local gate and Astra follow-up. #442 closes the scoped JSX adjacency mismatch while later contextual admission and class-role gaps stay open. #443 has its class-owned annotation-scope correction and 144 focused controls. Full local, hosted and independent verification apply to this corrected head. The remaining release gates are whole-file compiler bindings, all declared dialect/facet projections, production row/export equivalence, broader Rust and Lean, controlled timing and installed smoke. v0.7.0 is the stability baseline.

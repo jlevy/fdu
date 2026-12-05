@@ -5,7 +5,7 @@ title: Reach exact TypeScript and TSX entities and relationships
 kind: task
 status: in_progress
 priority: 1
-version: 16
+version: 17
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -30,11 +30,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:00.851Z
-updated_at: 2026-12-05T12:09:19.217Z
+updated_at: 2026-12-05T17:45:29.208Z
 started_at: 2026-12-04T09:20:34.021Z
 ---
 Preserve grouping and distinguish type/value space, cover generic arrows, signatures, JSX contexts and required source/edge properties. Verify tbd, compiler and TSX strata with independent frontend.
 
 ## Notes
 
-The TypeScript 5.9.3 and Oxc 0.95.0 frontends agree on 1,491 top-level declaration records across all 391 original TS files. The bounded probe still misses 706. Keep TSX and JS dialect decisions explicit and qualify nested declarations, attributes and links independently.
+Plain TypeScript class-expression draft #440 passed the exact 409-file strict comparison and independent review. Draft #442 qualifies its finite 622-original compiler/native set, including all 191 registered TSX originals, and fixes the adjacency review finding. Keep contextual computed keys fdu-01f8, class-role recovery fdu-jftg, non-JSX empty arguments fdu-lkpz, lexer trivia fdu-oyrg and bare generator constructors fdu-ixe7 open. The broader entity and edge census and production backend decision remain open.
