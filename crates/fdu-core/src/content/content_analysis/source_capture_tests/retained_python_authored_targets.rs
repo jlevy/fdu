@@ -12,7 +12,7 @@ use crate::content::content_python_declarations::{
     PythonImportFacts, PythonPreparation,
 };
 use crate::report_format::shared_capture_probe::{
-    AuthoredBaseLink, AuthoredBaseLinks, RetainedPythonReportJoin,
+    AuthoredBaseLink, AuthoredBaseLinks, CapturedAuthoredBaseLinks, RetainedPythonReportJoin,
 };
 
 use super::retained_python_module_cycles::CycleGraph;
@@ -21,6 +21,8 @@ use super::retained_python_prerequisites::{ImporterIdentity, importer_identity};
 
 #[derive(Serialize)]
 pub(super) struct AuthoredBaseTargets<'a> {
+    #[serde(skip)]
+    report: &'a RetainedPythonReportJoin,
     record: &'static str,
     semantics: &'static str,
     runtime_availability: &'static str,
@@ -28,7 +30,7 @@ pub(super) struct AuthoredBaseTargets<'a> {
 }
 
 impl AuthoredBaseTargets<'_> {
-    pub(super) fn into_graph_links(self) -> io::Result<AuthoredBaseLinks> {
+    pub(super) fn into_graph_links(self) -> io::Result<CapturedAuthoredBaseLinks> {
         let mut links = AuthoredBaseLinks::new();
         for file in self.files {
             for base in file.bases {
@@ -52,7 +54,7 @@ impl AuthoredBaseTargets<'_> {
                 }
             }
         }
-        Ok(links)
+        Ok(self.report.capture_authored_links(links))
     }
 }
 
@@ -307,6 +309,7 @@ pub(super) fn collect_authored_base_targets<'a>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     Ok(AuthoredBaseTargets {
+        report,
         record: "authored_base_targets",
         semantics: "authored_declaration",
         runtime_availability: "unassessed",

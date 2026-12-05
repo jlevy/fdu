@@ -256,4 +256,20 @@ if [[ -n "$benchmark_rounds" && "$status" == 0 && -z "$verified_test" ]]; then
         --candidate "$binaries/python-probe" --rounds "$benchmark_rounds"
 fi
 
+if [[ "${FDU_SWC_ORIGINAL_ENTITIES:-}" == 1 && "$status" == 0 && -z "$verified_test" ]]; then
+    entity_corpus() {
+        local language=$1 inventory=$2 files=$3 entities=$4 zero_files=$5
+        local receipt="$reports/$language-swc-entity-parity.json"
+        node "$scripts/native-frontends/entity-corpus.mjs" "$references/typescript" \
+            "$binaries/javascript-probe" "$work/$language" "$reports/$language.json" \
+            "$inventory" "$receipt" || return
+        jq -e --argjson files "$files" --argjson entities "$entities" --argjson zero "$zero_files" '
+            .summary | .files == $files and .exactFiles == $files and .entities == $entities and
+            .disagreements == 0 and .zeroEntityFiles == $zero
+        ' "$receipt"
+    }
+    entity_corpus javascript "$js_inventory" 538 14916 83 || status=$?
+    entity_corpus typescript "$ts_inventory" 391 2260 84 || status=$?
+fi
+
 exit "$status"

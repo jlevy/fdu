@@ -464,6 +464,58 @@ and 450 base records.
 The proof annotates each upgraded edge with `binding_outcome: authored_imported_class`
 and `runtime_availability: unassessed`. These are fields in the private replay.
 
+### Python Graph Revisions
+
+Replay the private graph across warm reads, one-file replacement, and deletion with the
+pinned Python worker.
+The test uses a three-file package in which `Child` imports `Base`. Replacing `Base`
+with `Replacement` at the same byte offset keeps the class key available and invalidates
+the earlier imported-base proof.
+
+```shell
+test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
+FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
+  --runner-output "$revision_streams" --output "$revision_report"
+```
+
+| Capture | Sources read | Authored base |
+| --- | ---: | --- |
+| Cold | 3 | Links to the captured `Base` |
+| Warm | 0 | Same link and graph bytes |
+| Replaced | 1 | Unresolved because the target file lacks the written name |
+| Deleted | 0 | Unresolved because the target module is missing locally |
+| Frozen original | 0 | Original link and graph bytes |
+
+The retained reader compares edited and deleted graphs with fresh scans.
+The CPython qualifier reconstructs the expected class nodes, file joins, edge ranges and
+outcomes for every phase.
+The stale proof control tries the original links against the edited capture and requires
+refusal before the first byte.
+This verifies reuse of the in-process retained index.
+The public graph paths and disk cache reopening have separate qualification runs.
+
+### Graph and Report Path Identity
+
+Scan reports display paths as text.
+Distinct native paths can have the same display string when their byte or wide-unit
+sequences cannot be represented as Unicode.
+Use the file key and `path_raw` from the same capture to join files.
+A graph parent also refers to its encoded key.
+
+```shell
+cargo test --locked -p fdu-core --lib --no-default-features \
+  report_format::shared_capture_probe::report_and_graph_wire_disambiguate_colliding_native_names \
+  -- --exact
+```
+
+The fixture compares the actual report JSON and private graph stream.
+The Unix case covers invalid UTF-8 names and a literal backslash.
+The Windows case constructs wide names in the index so it does not depend on creating
+those files on disk.
+Both verify distinct file keys, the nested parent key and the completion totals.
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.
@@ -1036,6 +1088,10 @@ overloads versus implementations, generators, abstract members, field definite
 assignment, static `prototype`, and trailing commas after rest parameters.
 They also include accepted counterparts such as unannotated ambient `const`
 initializers, auto-accessor initializers, and ordinary generators with bodies.
+Class-member controls distinguish an access modifier from a private identifier and check
+whether a declaration admits `declare`. A constructor can have a parameter property
+followed by a separate rest argument.
+The rest argument itself cannot be a parameter property.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
