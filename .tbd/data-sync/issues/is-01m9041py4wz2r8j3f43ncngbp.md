@@ -5,7 +5,7 @@ title: Reach exact Lean declarations, scope and relationships beyond headers
 kind: task
 status: in_progress
 priority: 1
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -19,13 +19,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:02.115Z
-updated_at: 2026-12-05T20:09:41.527Z
+updated_at: 2026-12-05T20:12:52.901Z
 started_at: 2026-12-04T12:17:17.549Z
 ---
 Exercise Lean Core and a pinned Mathlib corpus with native syntax, .ilean and labelled kinds. Check source-declared scope, decl spans, attributes, attachment and edge targets; measure generated exclusions explicitly.
 
 ## Notes
 
-The #316 hosted Lean 4.36.0 receipt (run 47332241574) agrees on all 2,782 import names, complete command spans and written flags across 508 original Init/Data files. It has zero missing, extra or flag disagreements, and positive witnesses for public, meta and all.
-
-The first declaration cohort in #319 at fc1ab6f8 replays four complete Init/Data modules (29,640 bytes). Hosted Lean syntax and the independently retained package compiler artifact agree on all 48 direct definition and 42 direct theorem names, their original spans and the selected namespace witnesses (run 47335940815). Astra verified the cohort denominator and refusal cases. This is a native reference check with distinct artifact paths through Lean's frontend. FDU's production body extraction, unmeasured declaration and name forms, attributes, relationships and Mathlib remain open.
+Lean 4.36.0 header qualification is separately exact for all 2,782 imports in 508 Init/Data files (fdu-cz6w). Four original Init/Data modules contain 48 direct definitions and 42 direct theorems with exact Lean syntax versus .ilean name spans. Exact FDU baseline on the same four sources observes 0 of 90 names with zero extras because all four private declaration replays stop explicitly at the module header. See fdu-y74c and lean-body-observer-baseline/observer-parity-baseline.json. Full body extraction, context/attributes/relationships, external source-module syntax extensions and Mathlib remain open. Qualify the opt-in native parser route alongside the bounded observer before production integration.
