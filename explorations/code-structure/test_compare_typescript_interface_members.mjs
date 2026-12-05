@@ -732,6 +732,50 @@ test("native parameter decorators are limited to class methods and constructors"
   }
 });
 
+test("index signature parameters retain the native parameter-list syntax checks", () => {
+  const prior = "interface Prior { p: T }";
+  for (const declaration of ["class C", "interface Shape"]) {
+    checkAdmissionRefusal(`${prior} ${declaration} { [first: string, @dec second: string]: T; }`, "ordinary.ts");
+  }
+  for (const parameters of [
+    "first?: string, second: string",
+    "first: string, ...second: string,",
+    "first: string, second?: string = value",
+  ]) {
+    checkAdmissionRefusal(`${prior} class C { [${parameters}]: T; }`, "ordinary.ts");
+  }
+  assert.equal(check(`${prior} class C { readonly [key: string]: T; }`, "ordinary.ts").length, 1);
+});
+
+test("a class index signature requires one unmodified typed binding", () => {
+  const prior = "interface Prior { p: T }";
+  const scopes = [(member) => `class C { ${member} }`, (member) => `const C = class { ${member} };`,
+    (member) => `declare class C { ${member} }`];
+  for (const filename of ["ordinary.ts", "ordinary.tsx", "named.d.ts"]) for (const scope of scopes) {
+    for (const member of ["[first: string, second: string]: T;", "[public key: string]: T;",
+      "[first: string, public second: string]: T;", "[key?: string]: T;", "[...key: string]: T;",
+      "[key: string = value]: T;", "[key: string, /* comma */]: T;", "[key: string];", "[]: T;"]) {
+      checkAdmissionRefusal(`${prior} ${scope(member)}`, filename);
+    }
+    const members = "readonly [key: string]: T; [readonly: string]: T; [public: string]: T; " +
+      "[constructor: string]: T; [static: any]: T;";
+    assert.equal(check(`${prior} ${scope(members)}`, filename).length, 1);
+  }
+});
+
+test("class index modifiers allow static followed by readonly", () => {
+  const prior = "interface Prior { p: T }";
+  for (const modifier of ["readonly static", "readonly readonly", "public", "private", "protected",
+    "declare", "abstract", "override", "accessor", "async", "@dec"]) {
+    checkAdmissionRefusal(`${prior} abstract class C { ${modifier} [key: string]: T; }`, "ordinary.ts");
+  }
+  assert.equal(check(`${prior} class C { static [key: symbol]: T; static readonly [key: (boolean)]: T; ` +
+    '[key: `tag${string}`]: T; public [computed]: T; }', "ordinary.ts").length, 1);
+  const accepted = check(`${prior} interface Other { readonly [public: string]: T; } ` +
+    "type Shape = { readonly [constructor: string]: T; };", "ordinary.ts");
+  assert.equal(accepted.length, 2);
+});
+
 test("the explicit this parameter occupies only the leading formal position", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["function f(value: T, this: C) {}", "class C { m(this: C, this: T) {} }",

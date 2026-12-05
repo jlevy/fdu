@@ -39,6 +39,31 @@ function materialize(source, records) {
   }));
 }
 
+function typeScriptIndexParameterGrammar(ts, member) {
+  const { parameters } = member;
+  if (parameters.length !== 1 || !member.type) return "An index signature requires one parameter and a type annotation";
+  if (parameters.hasTrailingComma) return "An index signature cannot have a trailing parameter comma";
+  const parameter = parameters[0];
+  if (!ts.isIdentifier(parameter.name) || !parameter.type || parameter.questionToken || parameter.dotDotDotToken ||
+    parameter.initializer || parameter.modifiers?.length) return "Unsupported index signature parameter syntax";
+  return null;
+}
+
+function typeScriptClassIndexGrammar(ts, member) {
+  if (ts.getDecorators(member)?.length) return parameterDecoratorError;
+  // The native class-member path permits static before readonly. Interface and
+  // type-literal member modifiers are checked in typeMemberGrammar.
+  const kinds = (ts.getModifiers(member) ?? []).map(({ kind }) => kind);
+  const { ReadonlyKeyword, StaticKeyword } = ts.SyntaxKind;
+  const invalid = kinds.find((kind) => kind !== ReadonlyKeyword && kind !== StaticKeyword);
+  if (invalid !== undefined) return `'${ts.tokenToString(invalid)}' modifier cannot appear on an index signature`;
+  if (new Set(kinds).size !== kinds.length) return "An index signature modifier cannot be repeated";
+  if (kinds[0] === ReadonlyKeyword && kinds[1] === StaticKeyword) {
+    return "'static' modifier must precede 'readonly' modifier";
+  }
+  return typeScriptIndexParameterGrammar(ts, member);
+}
+
 // The compiler defers these written-grammar errors to its checker. Do not use
 // semantic diagnostics: unresolved types and declaration merging are not errors
 // in this projection. Apply these checks to type literals too, because Oxc's
@@ -67,11 +92,8 @@ function typeMemberGrammar(ts, member) {
     }
   }
   if (index) {
-    if (parameters.length !== 1 || !member.type) return "An index signature requires one parameter and a type annotation";
-    if (parameters.hasTrailingComma) return "An index signature cannot have a trailing parameter comma";
-    const parameter = parameters[0];
-    if (!ts.isIdentifier(parameter.name) || !parameter.type || parameter.questionToken || parameter.dotDotDotToken ||
-      parameter.initializer || parameter.modifiers?.length) return "Unsupported index signature parameter syntax";
+    const error = typeScriptIndexParameterGrammar(ts, member);
+    if (error) return error;
   }
   for (const [index, parameter] of parameters.entries()) {
     if (parameter.modifiers?.length) return "A type member parameter cannot have modifiers or decorators";
@@ -108,9 +130,12 @@ function parameterPropertyBindingGrammar(identifier, name) {
   return name === "constructor" ? "'constructor' cannot be used as a parameter property name" : null;
 }
 
+const parameterDecoratorError = "Decorators are not valid here";
+
 function typeScriptParameterGrammar(ts, node, parent, ambient) {
   const parameters = node.parameters;
-  if (!parameters || ts.isIndexSignatureDeclaration(node)) return null;
+  if (!parameters) return null;
+  const indexSignature = ts.isIndexSignatureDeclaration(node);
   if (!ambient && parameters.hasTrailingComma && parameters.at(-1)?.dotDotDotToken) return restParameterCommaError;
   const classMethod = parent && ts.isClassLike(parent) && (ts.isMethodDeclaration(node) ||
     ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
@@ -122,15 +147,15 @@ function typeScriptParameterGrammar(ts, node, parent, ambient) {
   for (const [index, parameter] of parameters.entries()) {
     const decorated = ts.getDecorators(parameter)?.length;
     const modifiers = ts.getModifiers(parameter);
-    if (decorated && !classMethod) return "Decorators are not valid here";
-    if (typeScriptThisParameter(ts, parameter)) {
+    if (decorated && !classMethod) return parameterDecoratorError;
+    if (!indexSignature && typeScriptThisParameter(ts, parameter)) {
       if (index || decorated || modifiers?.length || parameter.dotDotDotToken ||
         parameter.questionToken || parameter.initializer) return misplacedThisError;
       if (ts.isArrowFunction(node)) return arrowThisError;
       continue;
     }
-    if (modifiers?.length) {
-      if (parameter.dotDotDotToken) return restParameterPropertyError;
+    if (modifiers?.length && parameter.dotDotDotToken) return restParameterPropertyError;
+    if (modifiers?.length && !indexSignature) {
       const allowed = [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
         ts.SyntaxKind.OverrideKeyword, ts.SyntaxKind.ReadonlyKeyword];
       const invalid = modifiers.find(({ kind }) => !constructor || !allowed.includes(kind));
@@ -334,7 +359,8 @@ function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, dec
     if (!node.body) return generatorOverloadError;
   }
   if (parent && ts.isClassLike(parent)) {
-    const error = typeScriptClassMemberGrammar(ts, node, ambient);
+    const error = ts.isIndexSignatureDeclaration(node) ? typeScriptClassIndexGrammar(ts, node)
+      : typeScriptClassMemberGrammar(ts, node, ambient);
     if (error) return error;
   }
   if (parent && ts.isObjectLiteralExpression(parent) && (ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node))) {

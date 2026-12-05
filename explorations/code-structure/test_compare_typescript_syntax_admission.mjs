@@ -13,7 +13,7 @@ test("the original specimens preserve parser admission, adapter facts, and check
   skip: !nativeProbe,
 }, () => {
   const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc });
-  assert.equal(rows.length, 14);
+  assert.equal(rows.length, 20);
   assert.ok(rows.every((row) => row.alignedOxc === null));
   const classRests = rows.filter(({ id }) => id.includes("rest-rehearsal-overrefusal"));
   assert.equal(classRests.length, 3);
@@ -59,6 +59,16 @@ test("the original specimens preserve parser admission, adapter facts, and check
     assert.equal(row.typescript.projection.enumMembers.status, "native_rejected");
     assert.equal(row.legacyOxc.admitted, false);
   }
+  const indexNames = rows.filter(({ id }) => id.startsWith("class-index-keyword-"));
+  assert.equal(indexNames.length, 6);
+  for (const row of indexNames) {
+    const compilerRefuses = !["class-index-keyword-await", "class-index-keyword-yield"].includes(row.id);
+    assert.equal(row.native.admitted, true, row.id);
+    assert.equal(row.typescript.admitted, !compilerRefuses, row.id);
+    assert.equal(row.legacyOxc.admitted, compilerRefuses, row.id);
+    if (compilerRefuses) assert.equal(row.typescript.diagnostics[0].code, 1359, row.id);
+    else assert.ok(row.legacyOxc.diagnostics.length, row.id);
+  }
   const checker = rows.filter(({ id }) => id.startsWith("checker-only-"));
   assert.deepEqual(checker.map(({ typescript }) => typescript.checkerDiagnostics.map(({ code }) => code)), [[2322], [2304]]);
   assert.ok(checker.every((row) => row.native.admitted && row.typescript.admitted && row.legacyOxc.admitted));
@@ -80,6 +90,22 @@ test("the optional parser receives unchanged inputs and leaves the other results
   assert.ok(rows.every((row) => !("projection" in row.alignedOxc)));
 });
 
+test("the optional SWC arm sees the original bytes and retains a distinct admission decision", () => {
+  const calls = [];
+  const execute = (_probe, [mode, stdin, filename], { input }) => {
+    assert.equal(stdin, "--stdin");
+    calls.push({ mode, filename, source: input.toString("utf8") });
+    return mode === "--entities"
+      ? { status: 0, stdout: '{"entities":[]}', stderr: "" }
+      : { status: 2, stdout: "", stderr: "SWC source diagnostic" };
+  };
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe: "probe", ts, legacyOxc, compareSwcNext: true, execute });
+  assert.deepEqual(calls, rows.flatMap(({ filename, source }) => [
+    { mode: "--entities", filename, source }, { mode: "--swc-entities", filename, source },
+  ]));
+  assert.ok(rows.every(({ native, swcNext }) => native.admitted && !swcNext.admitted && swcNext.entityCount === 0));
+});
+
 test("native refusal requires an empty result and a diagnostic", () => {
   const compare = (stdout, stderr) => compareTypeScriptSyntaxAdmission({
     nativeProbe: "probe", ts, legacyOxc, execute: () => ({ status: 2, stdout, stderr }),
@@ -90,4 +116,20 @@ test("native refusal requires an empty result and a diagnostic", () => {
 
 test("the optional package version check refuses the old parser as an aligned binding", async () => {
   await assert.rejects(loadOxc(process.env.OXC_DIR, "0.159.0"), { code: "ERR_ASSERTION" });
+});
+
+const alignedDirectory = process.env.ALIGNED_OXC_DIR;
+
+test("the audited npm binding matches native admission on the unchanged fixture", {
+  skip: !alignedDirectory,
+}, async () => {
+  assert.ok(nativeProbe, "Pass JAVASCRIPT_SYNTAX_PROBE with the aligned package");
+  const alignedOxc = await loadOxc(alignedDirectory, "0.159.0");
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc, alignedOxc });
+  assert.equal(rows.length, 20);
+  for (const row of rows) {
+    assert.equal(row.alignedOxc.admitted, row.native.admitted, JSON.stringify({
+      id: row.id, filename: row.filename, native: row.native, alignedOxc: row.alignedOxc,
+    }));
+  }
 });

@@ -62,6 +62,15 @@ test("repeated declarations, names and nested enum owners remain distinct occurr
   assert.deepEqual(check("enum Empty {} interface I { x: T } const object = { key: 1 };"), []);
 });
 
+test("an enum is withheld when a later index parameter has a decorator", () => {
+  const source = "enum Prior { A } class C { [first: string, @dec second: string]: T; }";
+  for (const project of projectors) {
+    const result = project("ordinary.ts", Buffer.from(source));
+    assert.equal(result.status, "native_rejected");
+    assert.deepEqual(result.enumMembers, []);
+  }
+});
+
 test("the shared grammar gate applies before publishing enum rows", () => {
   const enumSource = "enum E { A }";
   for (const project of projectors) {
@@ -197,6 +206,20 @@ test("invalid order and readonly method modifiers refuse before publishing enum 
     }
   }
   assert.equal(check("enum E { A } abstract class C { abstract override f(): T; }").length, 1);
+});
+
+test("invalid class index signatures refuse before publishing enum members", () => {
+  const prior = "enum E { A }";
+  for (const member of ["[first: string, second: string]: T;", "[public key: string]: T;",
+    "[key?: string]: T;", "[...key: string]: T;", "[key: string = value]: T;", "[key: string,]: T;",
+    "[key: string];", "public [key: string]: T;", "readonly static [key: string]: T;"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`${prior} class C { ${member} }`));
+      assert.equal(result.status, "native_rejected", member);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check(`${prior} class C { static readonly [constructor: string]: T; [public: string]: T; }`).length, 1);
 });
 
 test("formal rest commas refuse ordinary files before publishing enum members", () => {

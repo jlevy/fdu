@@ -1155,6 +1155,11 @@ evaluate version alignment.
 The report preserves that arm as unmeasured when the package is absent.
 Recheck whole-file members before changing the production qualification scope.
 
+Pass `--compare-swc-next` to include the independent SWC Next result from a probe built
+with the `swc-next-benchmark` build feature.
+Compare each parser’s raw admission and diagnostics before selecting a grammar rule for
+the advertised TypeScript dialect.
+
 #### TypeScript Enum Members
 
 The comparison follows every written enum member in original source order and identifies
