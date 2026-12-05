@@ -1819,8 +1819,10 @@ def _spawn(
                     daemon=True,
                     name="fdu-realtree-wait4",
                 )
-                waiter.start()
+                waiter_started = False
                 try:
+                    waiter.start()
+                    waiter_started = True
                     waiter.join(timeout=timeout_seconds)
                     if waiter.is_alive():
                         timed_out = True
@@ -1828,6 +1830,10 @@ def _spawn(
                         waiter.join(timeout=10)
                 except BaseException:
                     _kill_group(process)
+                    if not waiter_started:
+                        # Thread.start can fail before launching the reaper or be
+                        # interrupted while that thread is already being launched.
+                        _wait_for_child(process.pid, state)
                     # An interrupted Thread.join can report a stopped thread while
                     # wait4 is still running. Only its completion event proves that
                     # the reaper has finished; another Ctrl-C must not abandon it.
@@ -1885,12 +1891,23 @@ class _WaitState:
         self.exit_code: Optional[int] = None
         self.usage: Any = None
         self.error: Optional[str] = None
+        self.reaper_claim = threading.Lock()
         self.completed = threading.Event()
 
 
 def _wait_for_child(pid: int, state: _WaitState) -> None:
+    # One claimant owns wait4 for this child, even if the caller adopts it after
+    # an interrupted thread start and the original waiter arrives later.
+    if not state.reaper_claim.acquire(blocking=False):
+        return
     try:
-        _waited, status, usage = os.wait4(pid, 0)
+        while True:
+            try:
+                _waited, status, usage = os.wait4(pid, 0)
+                break
+            except KeyboardInterrupt:
+                # The calling thread may take over cleanup after Ctrl-C.
+                continue
         state.exit_code = os.waitstatus_to_exitcode(status)
         state.usage = usage
     except (ChildProcessError, OSError, ValueError) as error:
