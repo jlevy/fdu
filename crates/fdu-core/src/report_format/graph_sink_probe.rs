@@ -55,15 +55,114 @@ impl RetainedClasses<'_> {
     }
 }
 
-fn record(out: &mut dyn Write, emit: impl FnOnce(&mut JsonSink<IoFmt<'_>>)) -> io::Result<()> {
-    let mut sink = JsonSink::line_to(out);
-    emit(&mut sink);
-    sink.finish().finish()?;
-    out.write_all(b"\n")
+const GRAPH_SCHEMA: &str = "fdu.graph/1";
+
+#[derive(Clone, Copy)]
+pub(crate) enum GraphEncoding {
+    JsonLines,
+    Document,
+}
+
+#[derive(Clone, Copy)]
+enum Record {
+    Header,
+    Node,
+    Edge,
+    Summary,
+}
+
+impl Record {
+    const fn fields(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Header => ("header", "inventory"),
+            Self::Node => ("node", "node"),
+            Self::Edge => ("edge", "edge"),
+            Self::Summary => ("summary", "summary"),
+        }
+    }
+}
+
+// Each payload finishes its own JsonSink. Propagate its write error before the
+// traversal starts another payload in either envelope.
+struct GraphWriter<'a> {
+    out: &'a mut dyn Write,
+    encoding: GraphEncoding,
+    array_has_item: bool,
+}
+
+impl<'a> GraphWriter<'a> {
+    fn new(out: &'a mut dyn Write, encoding: GraphEncoding) -> Self {
+        Self { out, encoding, array_has_item: false }
+    }
+
+    fn record(
+        &mut self,
+        record: Record,
+        emit: impl FnOnce(&mut JsonSink<IoFmt<'_>>),
+    ) -> io::Result<()> {
+        let (kind, field) = record.fields();
+        let lines = matches!(self.encoding, GraphEncoding::JsonLines);
+        if !lines {
+            match record {
+                Record::Header => {
+                    write!(self.out, "{{\"schema\": \"{GRAPH_SCHEMA}\", \"inventory\": ")?;
+                }
+                Record::Node | Record::Edge => {
+                    if self.array_has_item {
+                        self.out.write_all(b", ")?;
+                    }
+                    self.array_has_item = true;
+                }
+                Record::Summary => self.out.write_all(b"], \"summary\": ")?,
+            }
+        }
+        let mut sink = JsonSink::line_to(self.out);
+        if lines {
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(&mut sink, "record", kind);
+            if matches!(record, Record::Header) {
+                emit_str_field(&mut sink, "schema", GRAPH_SCHEMA);
+            }
+            sink.event(Event::Key(field));
+        }
+        sink.event(Event::BeginMap(Shape::Inline));
+        emit(&mut sink);
+        sink.event(Event::EndMap);
+        if lines {
+            sink.event(Event::EndMap);
+        }
+        sink.finish().finish()?;
+        if lines {
+            self.out.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    fn begin_nodes(&mut self) -> io::Result<()> {
+        if matches!(self.encoding, GraphEncoding::Document) {
+            self.out.write_all(b", \"nodes\": [")?;
+        }
+        Ok(())
+    }
+
+    fn begin_edges(&mut self) -> io::Result<()> {
+        if matches!(self.encoding, GraphEncoding::Document) {
+            self.out.write_all(b"], \"edges\": [")?;
+            self.array_has_item = false;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> io::Result<()> {
+        if matches!(self.encoding, GraphEncoding::Document) {
+            self.out.write_all(b"}\n")?;
+        }
+        self.out.flush()
+    }
 }
 
 fn write_graph(index: &Index, out: &mut dyn Write, stats: &mut WalkStats) -> io::Result<()> {
-    write_graph_scope(index, out, stats, &mut None)
+    write_graph_scope(index, GraphWriter::new(out, GraphEncoding::JsonLines), stats, &mut None)
 }
 
 pub(super) fn write_retained_class_graph(
@@ -71,6 +170,7 @@ pub(super) fn write_retained_class_graph(
     prepared: &PythonPreparation,
     report_files: BTreeMap<String, usize>,
     selected: Option<CapturedClassGraph>,
+    encoding: GraphEncoding,
     out: &mut dyn Write,
 ) -> io::Result<()> {
     let pending_targets = selected
@@ -86,21 +186,16 @@ pub(super) fn write_retained_class_graph(
         selected,
         pending_targets,
     });
-    write_graph_scope(index, out, &mut WalkStats::default(), &mut scope)
+    write_graph_scope(index, GraphWriter::new(out, encoding), &mut WalkStats::default(), &mut scope)
 }
 
 fn write_graph_scope(
     index: &Index,
-    out: &mut dyn Write,
+    mut out: GraphWriter<'_>,
     stats: &mut WalkStats,
     classes: &mut Option<RetainedClasses<'_>>,
 ) -> io::Result<()> {
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "header");
-        emit_str_field(sink, "schema", "fdu.graph/1");
-        sink.event(Event::Key("inventory"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.record(Record::Header, |sink| {
         sink.event(Event::Key("roots"));
         sink.event(Event::BeginSeq(Shape::Inline));
         sink.event(Event::BeginMap(Shape::Inline));
@@ -128,18 +223,20 @@ fn write_graph_scope(
             sink.event(Event::EndMap);
         }
         sink.event(Event::EndSeq);
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })?;
-    write_node(index, EntryId::ROOT, out, stats, classes)?;
-    if let Some(scope) = classes.as_mut() {
+    out.begin_nodes()?;
+    write_node(index, EntryId::ROOT, &mut out, stats, classes)?;
+    if let Some(scope) = classes.as_ref() {
         if !scope.report_files.is_empty() {
             return Err(io::Error::other("report contains files with no retained graph coverage"));
         }
         if !scope.pending_targets.is_empty() {
             return Err(io::Error::other("authored graph target is missing its emitted class"));
         }
-        write_edges(index, EntryId::ROOT, out, stats, scope)?;
+    }
+    out.begin_edges()?;
+    if let Some(scope) = classes.as_mut() {
+        write_edges(index, EntryId::ROOT, &mut out, stats, scope)?;
         if scope
             .selected
             .as_ref()
@@ -148,11 +245,7 @@ fn write_graph_scope(
             return Err(io::Error::other("authored graph link is missing its emitted base"));
         }
     }
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "summary");
-        sink.event(Event::Key("summary"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.record(Record::Summary, |sink| {
         emit_bool_field(sink, "complete", true);
         emit_u64_field(sink, "nodes", stats.visited);
         emit_u64_field(sink, "edges", stats.edges);
@@ -168,10 +261,8 @@ fn write_graph_scope(
             emit_u64_field(sink, name, 0);
         }
         sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })?;
-    out.flush()
+    out.finish()
 }
 
 pub(super) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
@@ -198,7 +289,7 @@ pub(super) fn key_from_identity(root: &str, kind: EntryKind, encoding: &str, hex
 fn write_node(
     index: &Index,
     id: EntryId,
-    out: &mut dyn Write,
+    out: &mut GraphWriter<'_>,
     stats: &mut WalkStats,
     classes: &mut Option<RetainedClasses<'_>>,
 ) -> io::Result<()> {
@@ -221,11 +312,7 @@ fn write_node(
         None
     };
     stats.visited += 1;
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "node");
-        sink.event(Event::Key("node"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.record(Record::Node, |sink| {
         emit_str_field(sink, "key", &node_key);
         emit_str_field(sink, "kind", if kind == EntryKind::Dir { "dir" } else { "file" });
         emit_str_field(sink, "root", "r0");
@@ -241,8 +328,6 @@ fn write_node(
             sink.event(Event::EndMap);
             sink.event(Event::EndSeq);
         }
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })?;
     if let Some((producer, retained, pending_targets)) = file_classes {
         write_file_classes(retained, &node_key, producer, pending_targets, out, stats)?;
@@ -280,7 +365,7 @@ fn write_file_classes(
     file_key: &str,
     producer: PythonProducer,
     pending_targets: &mut BTreeSet<String>,
-    out: &mut dyn Write,
+    out: &mut GraphWriter<'_>,
     stats: &mut WalkStats,
 ) -> io::Result<()> {
     let source = std::str::from_utf8(retained.source()).map_err(io::Error::other)?;
@@ -293,11 +378,7 @@ fn write_file_classes(
             .get(row.name_start as usize..row.name_end as usize)
             .ok_or_else(|| io::Error::other("retained class name is outside original bytes"))?;
         let entity_key = class_key(file_key, row.start);
-        record(out, |sink| {
-            sink.event(Event::BeginMap(Shape::Inline));
-            emit_str_field(sink, "record", "node");
-            sink.event(Event::Key("node"));
-            sink.event(Event::BeginMap(Shape::Inline));
+        out.record(Record::Node, |sink| {
             emit_str_field(sink, "key", &entity_key);
             emit_str_field(sink, "kind", "entity");
             emit_str_field(sink, "file", file_key);
@@ -314,8 +395,6 @@ fn write_file_classes(
             ] {
                 emit_u64_field(sink, field, u64::from(offset));
             }
-            sink.event(Event::EndMap);
-            sink.event(Event::EndMap);
         })?;
         pending_targets.remove(&entity_key);
         stats.visited += 1;
@@ -326,7 +405,7 @@ fn write_file_classes(
 fn write_edges(
     index: &Index,
     id: EntryId,
-    out: &mut dyn Write,
+    out: &mut GraphWriter<'_>,
     stats: &mut WalkStats,
     scope: &mut RetainedClasses<'_>,
 ) -> io::Result<()> {
@@ -369,7 +448,7 @@ fn write_class_base(
     file_key: &str,
     producer: PythonProducer,
     imported: Option<AuthoredBaseLink>,
-    out: &mut dyn Write,
+    out: &mut GraphWriter<'_>,
 ) -> io::Result<()> {
     let from = class_key(file_key, base.class_start);
     let (start, end) = base.span;
@@ -399,11 +478,7 @@ fn write_class_base(
             ClassBaseBinding::NoPriorClass => ("no_prior_class", "unresolved", None),
         }
     };
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "edge");
-        sink.event(Event::Key("edge"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.record(Record::Edge, |sink| {
         emit_str_field(sink, "from", &from);
         if let Some(target) = &target {
             emit_str_field(sink, "to", target);
@@ -419,8 +494,6 @@ fn write_class_base(
         emit_u64_field(sink, "base_ordinal", u64::from(base.base_ordinal));
         emit_u64_field(sink, "start", u64::from(start));
         emit_u64_field(sink, "end", u64::from(end));
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })
 }
 
@@ -456,8 +529,15 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
         ),
     ] {
         assert!(
-            write_class_base(&base, "Base", source_file, producer, Some(link), &mut output)
-                .is_err()
+            write_class_base(
+                &base,
+                "Base",
+                source_file,
+                producer,
+                Some(link),
+                &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
+            )
+            .is_err()
         );
         assert_eq!(output, [] as [u8; 0]);
     }
@@ -467,7 +547,7 @@ fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
         source_file,
         producer,
         Some(link(base.span, target_file)),
-        &mut output,
+        &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
     )
     .expect("matching authored base");
     let rows = records(&output);
@@ -493,6 +573,27 @@ pub(super) fn records(bytes: &[u8]) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).expect("complete JSON record"))
         .collect()
+}
+
+pub(crate) fn assert_document_matches_records(document: &[u8], rows: &[Value]) {
+    let document: Value = serde_json::from_slice(document).expect("complete graph document");
+    let header = &rows[0];
+    let summary = rows.last().expect("terminal summary");
+    assert_eq!(header["record"], "header");
+    assert_eq!(summary["record"], "summary");
+    let values = |kind| {
+        rows.iter().filter(|row| row["record"] == kind).map(|row| &row[kind]).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        document,
+        serde_json::json!({
+            "schema": header["schema"],
+            "inventory": header["inventory"],
+            "nodes": values("node"),
+            "edges": values("edge"),
+            "summary": summary["summary"],
+        }),
+    );
 }
 
 fn assert_complete(bytes: &[u8], nodes: u64) {
@@ -678,6 +779,49 @@ fn short_writes_and_interruptions_preserve_every_record() {
     assert_eq!(sink.bytes, expected);
     assert_eq!(sink.flushes, 1);
     assert_complete(&sink.bytes, 4);
+}
+
+#[test]
+fn document_preserves_record_boundary_write_and_flush_errors() {
+    let (_root, handle) = fixture();
+    let index = handle.snapshot().expect("snapshot");
+    let write_document = |out: &mut dyn Write, stats: &mut WalkStats| {
+        write_graph_scope(&index, GraphWriter::new(out, GraphEncoding::Document), stats, &mut None)
+    };
+    let mut document = Vec::new();
+    write_document(&mut document, &mut WalkStats::default()).expect("baseline document");
+    let mut lines = Vec::new();
+    write_graph(&index, &mut lines, &mut WalkStats::default()).expect("baseline stream");
+    assert_document_matches_records(&document, &records(&lines));
+
+    let before_root = std::str::from_utf8(&document)
+        .expect("JSON text")
+        .find("\"nodes\": [")
+        .expect("node array")
+        + "\"nodes\": [".len();
+    let mut early = ScriptedSink::new(Some(before_root + 2));
+    let mut stats = WalkStats::default();
+    let error = write_document(&mut early, &mut stats).expect_err("first node write failure");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(stats.visited, 1);
+    assert_eq!(early.flushes, 0);
+    assert!(!String::from_utf8_lossy(&early.bytes).contains("summary"));
+
+    let mut late = ScriptedSink::new(Some(document.len() - 1));
+    let error = write_document(&mut late, &mut WalkStats::default())
+        .expect_err("terminal newline write failure");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(late.flushes, 0);
+    assert_document_matches_records(&late.bytes, &records(&lines));
+
+    let mut flush = ScriptedSink::new(None);
+    flush.fail_flush = true;
+    flush.short_writes = true;
+    flush.interrupt_next = true;
+    let error = write_document(&mut flush, &mut WalkStats::default()).expect_err("flush failure");
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(flush.flushes, 1);
+    assert_eq!(flush.bytes, document);
 }
 
 #[cfg(unix)]
