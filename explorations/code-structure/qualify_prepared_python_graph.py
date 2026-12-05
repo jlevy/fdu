@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_corpus import native
-from graph_verify import verify_document, verify_json_lines
+from graph_verify import PYTHON_PROJECTION, PYTHON_UNIT, verify_document, verify_json_lines
 from qualify_captured_python_graph_revisions import (
     native_records,
     validate_export_shapes,
@@ -64,6 +64,11 @@ def cpython_facts(source):
 
 
 def compare_capture_scope(python_scope, metadata_scope):
+    require(
+        python_scope.get("projection") == PYTHON_PROJECTION
+        and python_scope.get("analyze") == [PYTHON_UNIT],
+        "expected the prepared Python declaration projection and analysis unit",
+    )
     require(
         metadata_scope.get("projection") == "retained-directories-and-regular-files"
         and metadata_scope.get("analyze") == [],
