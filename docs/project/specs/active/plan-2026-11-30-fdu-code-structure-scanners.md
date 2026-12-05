@@ -2359,7 +2359,7 @@ separate evidence.
 | Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
 | Implementation choice | Choose the scanner or parser approach per dialect with identical correctness and performance evidence | `fdu-kako` |
 | Production export | Exact contained nodes, occurrences and targets, same-capture file and report joins, JSON and JSONL parity, cold and warm behavior | `fdu-23kl`, `fdu-ijee`, `fdu-qkpq` |
-| Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-rf5d`, `fdu-o1vs` |
+| Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-qxkw`, `fdu-rf5d`, `fdu-o1vs` |
 
 Track these steps under `fdu-l22g`. Register their acceptance cells in the
 [QA runbook](../../guides/scanner-qa-runbook.md), then attach real production evidence
