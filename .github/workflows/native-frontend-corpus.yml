@@ -146,6 +146,7 @@ jobs:
               --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_python_declarations.py"
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_corpus.py"
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_validate_python_declaration_timing.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
@@ -185,6 +186,7 @@ jobs:
           UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
           FDU_NATIVE_BENCHMARK_ROUNDS: 2
           FDU_SWC_PARSER_BENCHMARK: 1
+          FDU_SWC_ENTITY_PAIR_SMOKE: 1
           FDU_SWC_ORIGINAL_ENTITIES: 1
         run: |
           set -euo pipefail
@@ -765,6 +767,7 @@ jobs:
             javascript-parser-smoke.json javascript-entity-adapter-smoke.json \
             typescript-parser-smoke.json typescript-entity-adapter-smoke.json \
             javascript-swc-parser-pair-smoke.json typescript-swc-parser-pair-smoke.json \
+            javascript-swc-entity-pair-smoke.json typescript-swc-entity-pair-smoke.json \
             python-fdu-declaration-adapter-smoke.json python-metabrowser-declaration-adapter-smoke.json \
             rust-function-adapter-smoke.json)"
           jq -n --arg source "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \

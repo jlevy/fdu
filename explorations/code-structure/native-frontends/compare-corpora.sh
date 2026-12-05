@@ -270,6 +270,15 @@ if [[ "${FDU_SWC_ORIGINAL_ENTITIES:-}" == 1 && "$status" == 0 && -z "$verified_t
     }
     entity_corpus javascript "$js_inventory" 538 14916 83 || status=$?
     entity_corpus typescript "$ts_inventory" 391 2260 84 || status=$?
+    if [[ "$status" == 0 && -n "$benchmark_rounds" && "${FDU_SWC_ENTITY_PAIR_SMOKE:-}" == 1 ]]; then
+        for language in javascript typescript; do
+            benchmark_json "$reports/$language-swc-entity-pair-smoke.json" \
+                "$python312" -I -B "$scripts/native-frontends/benchmark-corpus.py" \
+                --source "$work/$language" --qualification "$reports/$language.json" \
+                --entity-pair-qualification "$reports/$language-swc-entity-parity.json" \
+                --probe "$binaries/javascript-probe" --rounds "$benchmark_rounds"
+        done
+    fi
 fi
 
 exit "$status"
