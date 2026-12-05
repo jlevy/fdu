@@ -53,6 +53,27 @@ for several_section in several.sections:
             if row.root is not None:
                 print(labelled[row.root].path / row.path)
 
+prepared: fdu.PreparedGraph = fdu.prepare_graph(
+    [Path("docs"), "src"], analysis=fdu.AnalysisOptions("metrics")
+)
+capture_snapshot: str = prepared.snapshot
+captured_report: fdu.Report = prepared.report()
+prepared.write_metadata(Path("inventory.jsonl"))
+graph_limits = fdu.PythonAdmissionLimits(
+    source_bytes=4096,
+    declarations=64,
+    retained_bytes=65_536,
+    retained_files=64,
+    retained_declarations=512,
+)
+declaration_totals: fdu.PythonPreparationReport = prepared.write_python(
+    Path("python-graph.json"),
+    worker=Path("python-probe").absolute(),
+    limits=graph_limits,
+    format="json",
+)
+print(capture_snapshot, captured_report.scanned.files, declaration_totals.declarations)
+
 registry: str = '[[kind]]\nid = "notes"\nfamily = "prose"\nextensions = ["md"]\n'
 live: opened.OpenedIndex = opened.OpenedIndex.open(
     Path("."), opened.OpenedOptions(max_files=10_000, type_rules=registry)

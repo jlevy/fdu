@@ -581,6 +581,7 @@ PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../s
 	../../explorations/code-structure/test_qualify_prepared_python_graph.py \
 	../../explorations/code-structure/compare_explicit_python_graph_corpus.py \
 	../../explorations/code-structure/compare_explicit_python_graph_wire_corpus.py \
+	../../explorations/code-structure/compare_installed_python_graph_corpus.py \
 	../../explorations/code-structure/test_compare_explicit_python_graph_corpus.py
 
 test-code-analysis-differential:
