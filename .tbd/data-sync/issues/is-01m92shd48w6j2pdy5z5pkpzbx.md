@@ -5,16 +5,18 @@ title: Resolve TSX compiler-profile admission disagreements for class expression
 kind: task
 status: in_progress
 priority: 1
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
 dependencies: []
 parent_id: is-01m9041npr2dnnm5zcq82rsccb
+child_order_hints:
+  - is-01m93016xfv2q8ma7njh5wf1gr
 hold: null
 hold_until: null
 created_at: 2026-12-05T09:46:05.319Z
-updated_at: 2026-12-05T11:24:58.671Z
+updated_at: 2026-12-05T11:39:34.702Z
 started_at: 2026-12-05T11:05:36.078Z
 ---
 Use the complete 191 original pinned TSX files as a refusal and zero-record denominator. Preserve empty JSX type arguments as TypeScript 5.9.3 syntactic/1 admission with a semantic TS1099 diagnostic. Retain Oxc and SWC refusal evidence, JSX comma differences, extra admissions, and the class-root await/yield-field witnesses. Require exact planned syntax admission and complete member facts before claiming TSX parity.
