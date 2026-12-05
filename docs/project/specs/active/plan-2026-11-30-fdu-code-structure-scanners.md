@@ -2243,6 +2243,31 @@ A separate check will evaluate which imported class links can use this topology.
 The planned link describes an authored class identity.
 Runtime object identity and dynamic mutation have separate evidence requirements.
 
+#### Outstanding Parity Work
+
+A reproduced disagreement keeps the affected facet open until the independent oracle and
+the candidate agree on admission and every advertised fact.
+Keep the original Git source identity and the smallest control that exhibits the
+disagreement.
+When the candidate and its oracle use a similar adapter, check the compiler
+directly so a shared input or normalization error cannot hide a discrepancy.
+
+| Scope | Disagreement or missing evidence | Tracking |
+| --- | --- | --- |
+| Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
+| Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
+| JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
+| TypeScript and TSX | Contextual computed keys, class roles, empty type arguments, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-lkpz`, `fdu-oyrg`, `fdu-ixe7` |
+| Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
+| Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
+| Graph consumers | Exact row, JSON, JSONL and installed-surface parity on the same capture, plus downstream opened-root graph serving | `fdu-23kl`, `fdu-77wc` |
+
+The [QA runbook](../../guides/scanner-qa-runbook.md) and the acceptance beads hold the
+pinned corpora, test commands and per-projection receipts.
+The [guided review](https://github.com/jlevy/fdu/pull/365) follows the current stack
+heads. Add new discrepancies to their language or production bead and link the retained
+reproducer before considering a change in supported scope.
+
 #### Native Parser Resource Limits
 
 Before selecting a backend in `fdu-kako`, qualify parsing, projection and syntax-tree
