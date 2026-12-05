@@ -1002,8 +1002,15 @@ node --experimental-vm-modules --experimental-import-meta-resolve \
 The interface and enum references qualify the entire file before emitting members.
 Their held-out controls check decorator and declaration order, quoted external modules
 within ambient scope, and the parser’s await context for resource declarations.
-The controls include ordinary and async bodies, CommonJS filenames and ambient
-declarations. A refused file emits no member records.
+Oxc 0.159 rejects `declare export` within one statement.
+A real statement separator can leave an ordinary `declare` expression followed by a
+separate export. The references also match Oxc’s statement restrictions at an ambient
+file root and within named ambient namespaces.
+Leading string directives are permitted.
+Direct statements in quoted external modules and global augmentations use their own
+scope. These comparisons qualify the native syntax projection.
+The TypeScript compiler’s whole-project diagnostics are a separate workload.
+A refused file emits no member records.
 
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
