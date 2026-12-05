@@ -6,9 +6,17 @@
 
 mod graph_capture_token;
 mod graph_export;
+mod graph_python;
 pub(crate) mod graph_writer;
 
+pub use crate::content::content_python_declarations::{
+    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind, PythonProducer, PythonRefusal,
+};
 pub use graph_capture_token::CaptureToken;
+pub use graph_python::{
+    PythonFileFacts, PythonFileOutcome, PythonFileStatus, PythonGraphRefusal,
+    PythonPreparationReport, PythonProviderRefusal, PythonSource, PythonSourceProvider,
+};
 pub use graph_writer::GraphEncoding;
 
 use std::path::{Path, PathBuf};

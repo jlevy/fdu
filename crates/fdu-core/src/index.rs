@@ -5292,6 +5292,28 @@ impl Index {
         }
     }
 
+    /// Capture a regular-file identity for an explicit graph read. Metric outcomes
+    /// neither suppress this candidate nor become inputs to its verified source read.
+    pub(crate) fn graph_source_candidate(
+        &self,
+        id: EntryId,
+        relative_path: &Path,
+    ) -> Option<AnalysisCandidate> {
+        let entry = self.try_entry(id)?;
+        if entry.kind != EntryKind::File {
+            return None;
+        }
+        Some(AnalysisCandidate {
+            entry_id: id,
+            revision: entry.revision,
+            absolute_path: self.root_path.join(relative_path),
+            classification: self.classify(relative_path),
+            relative_path: relative_path.to_path_buf(),
+            attrs: entry.attrs,
+            cached: None,
+        })
+    }
+
     /// File identities restore matches against sidecar records, without classifying.
     ///
     /// Each file's `slot` sits at a position, and the map from relative path to position

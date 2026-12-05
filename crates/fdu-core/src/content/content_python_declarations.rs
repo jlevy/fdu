@@ -1,8 +1,8 @@
-//! Private retained Python declaration admission, dormant until explicitly prepared.
+//! Explicit Python declaration admission over verified original source bytes.
 //!
-//! The private test worker adapters prepare this slot. Admission and invalidation
-//! run at the ordinary content commit boundary. The class graph adapter also
-//! admits authored class-base facts under a separate producer identity.
+//! Production graph preparation owns its admitted facts independently of metrics.
+//! The retained metric-slot proofs share the same validation and admission budget.
+//! Class-base and import projections remain private test-only qualifications.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,27 +22,60 @@ pub(crate) use imports::{
     ImportBaseBinding, PythonImportBase, PythonImportFacts, python_name_component,
 };
 
-/// Identifies a fixed Python projection. Declaration capture records class, def,
-/// and async def facts. The test graph producer also records class bases and
-/// finite same-file binding outcomes. Changes to either projection use that
-/// producer's version policy.
+/// Identifies a fixed declaration projection over class, def, and async def facts.
+/// The caller binds the parser/dialect, contract version, and effective options;
+/// changing any part requires a distinct identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PythonProducer {
+#[non_exhaustive]
+pub struct PythonProducer {
+    /// Caller-selected producer and dialect identity.
     pub analyzer: AnalyzerId,
+    /// Version of that producer's declaration contract.
     pub version: AnalyzerVersion,
+    /// Identity of its effective parsing options.
     pub options: OptionsFingerprint,
+}
+
+impl PythonProducer {
+    /// Bind an explicitly selected provider to its effective identity.
+    pub const fn new(
+        analyzer: AnalyzerId,
+        version: AnalyzerVersion,
+        options: OptionsFingerprint,
+    ) -> Self {
+        Self { analyzer, version, options }
+    }
 }
 
 /// Admission limits are identity, not a view truncation. No accepted prefix or
 /// omitted-count claim is produced on refusal. Bytes count source, row storage and
 /// path spelling, not allocator metadata, temporary validation memory, or RSS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PythonAdmissionLimits {
+#[non_exhaustive]
+pub struct PythonAdmissionLimits {
+    /// Maximum original source bytes for one provider call.
     pub source_bytes: usize,
+    /// Maximum declarations returned for one source.
     pub declarations: usize,
+    /// Maximum cumulative admitted source, row storage, and relative-path bytes.
     pub retained_bytes: usize,
+    /// Maximum cumulative admitted file payloads.
     pub retained_files: usize,
+    /// Maximum cumulative admitted declarations across those files.
     pub retained_declarations: usize,
+}
+
+impl PythonAdmissionLimits {
+    /// Set every bound explicitly; no unmeasured resource default is selected.
+    pub const fn new(
+        source_bytes: usize,
+        declarations: usize,
+        retained_bytes: usize,
+        retained_files: usize,
+        retained_declarations: usize,
+    ) -> Self {
+        Self { source_bytes, declarations, retained_bytes, retained_files, retained_declarations }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,40 +87,64 @@ pub(crate) struct PythonPreparation {
     lease: Arc<()>,
 }
 
-#[cfg(test)]
 impl PythonPreparation {
+    pub(crate) fn new(producer: PythonProducer, limits: PythonAdmissionLimits) -> Self {
+        Self { producer, limits, lease: Arc::new(()) }
+    }
+
+    #[cfg(test)]
     pub(crate) fn producer(&self) -> PythonProducer {
         self.producer
     }
 }
 
+/// Why a declaration payload could not be admitted in full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PythonRefusal {
+#[non_exhaustive]
+pub enum PythonRefusal {
+    /// No explicit preparation owns this observation.
     NotPrepared,
+    /// The provider, options, limits, or preparation lease changed.
     Identity,
+    /// The source identity no longer matches the captured entry.
     Input,
+    /// Source bytes exceeded the per-file bound.
     SourceBytes,
+    /// Declaration count exceeded the per-file bound.
     Declarations,
+    /// Cumulative admitted bytes exceeded the preparation bound.
     RetainedBytes,
+    /// Cumulative admitted files exceeded the preparation bound.
     RetainedFiles,
+    /// Cumulative admitted declarations exceeded the preparation bound.
     RetainedDeclarations,
+    /// A declaration's span, prefix, order, or ownership witness was invalid.
     InvalidDeclaration,
-    #[cfg(test)]
+    /// The source payload could not reserve its bounded allocation.
     Allocation,
+    /// The private parser qualification failed.
     #[cfg(test)]
     Producer,
+    /// A private class-base witness was invalid.
     #[cfg(test)]
     InvalidClassBase,
+    /// A private import witness was invalid.
     #[cfg(test)]
     InvalidImportFacts,
+    /// The private worker received no verified source.
     #[cfg(test)]
     SourceUnavailable,
 }
 
+/// Python declaration represented by a verified original-byte span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PythonDeclarationKind {
+#[non_exhaustive]
+pub enum PythonDeclarationKind {
+    /// Class definition.
     Class,
+    /// Synchronous function definition.
     Function,
+    /// Asynchronous function definition.
     AsyncFunction,
 }
 
@@ -107,15 +164,39 @@ impl PythonDeclarationKind {
     }
 }
 
+/// A provider's declaration witnesses, all offsets in original source bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PythonDeclaration {
+#[non_exhaustive]
+pub struct PythonDeclaration {
+    /// Declaration syntax.
     pub kind: PythonDeclarationKind,
+    /// Start offset of the owning declaration, if any.
     pub owner: Option<u32>,
+    /// Inclusive start of the declaration's keyword.
     pub start: u32,
+    /// Exclusive end of the declaration.
     pub end: u32,
+    /// Inclusive start of its written name.
     pub name_start: u32,
+    /// Exclusive end of its written name.
     pub name_end: u32,
+    /// Exclusive end of its header, including the colon.
     pub header_end: u32,
+}
+
+impl PythonDeclaration {
+    /// State a complete declaration witness for validation against verified bytes.
+    pub const fn new(
+        kind: PythonDeclarationKind,
+        owner: Option<u32>,
+        start: u32,
+        end: u32,
+        name_start: u32,
+        name_end: u32,
+        header_end: u32,
+    ) -> Self {
+        Self { kind, owner, start, end, name_start, name_end, header_end }
+    }
 }
 
 #[cfg(test)]
@@ -155,7 +236,7 @@ struct PythonPayload {
 }
 
 /// Exact original bytes are retained with their offset witnesses for this bounded
-/// slice. The only constructor runs inside the verified-read callback in tests.
+/// slice. Constructors run inside the verified-read callback.
 /// Sharing the immutable payload also avoids copying source on `Index::clone`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PythonObservation {
@@ -271,7 +352,7 @@ impl PythonObservation {
         Ok(())
     }
 
-    fn bytes(&self, path: &Path) -> Option<usize> {
+    pub(crate) fn bytes(&self, path: &Path) -> Option<usize> {
         let bytes = self
             .payload
             .declarations
@@ -295,23 +376,11 @@ impl PythonObservation {
         Some(bytes)
     }
 
-    #[cfg(test)]
     pub(crate) fn capture(
         prepared: PythonPreparation,
         candidate: &AnalysisCandidate,
         source: &[u8],
         declarations: Vec<PythonDeclaration>,
-    ) -> Result<Self, PythonRefusal> {
-        Self::capture_projection(prepared, candidate, source, declarations, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn capture_projection(
-        prepared: PythonPreparation,
-        candidate: &AnalysisCandidate,
-        source: &[u8],
-        declarations: Vec<PythonDeclaration>,
-        class_facts: Option<PythonClassFacts>,
     ) -> Result<Self, PythonRefusal> {
         if source.len() > prepared.limits.source_bytes {
             return Err(PythonRefusal::SourceBytes);
@@ -331,7 +400,8 @@ impl PythonObservation {
             payload: Arc::new(PythonPayload {
                 source: original.into_boxed_slice(),
                 declarations: declarations.into_boxed_slice(),
-                class_facts: class_facts.map(Box::new),
+                #[cfg(test)]
+                class_facts: None,
             }),
         };
         observed.validate()?;
@@ -339,11 +409,25 @@ impl PythonObservation {
     }
 
     #[cfg(test)]
+    pub(crate) fn capture_projection(
+        prepared: PythonPreparation,
+        candidate: &AnalysisCandidate,
+        source: &[u8],
+        declarations: Vec<PythonDeclaration>,
+        class_facts: Option<PythonClassFacts>,
+    ) -> Result<Self, PythonRefusal> {
+        let mut observed = Self::capture(prepared, candidate, source, declarations)?;
+        Arc::get_mut(&mut observed.payload)
+            .expect("new observation is exclusively owned")
+            .class_facts = class_facts.map(Box::new);
+        observed.validate()?;
+        Ok(observed)
+    }
+
     pub(crate) fn source(&self) -> &[u8] {
         &self.payload.source
     }
 
-    #[cfg(test)]
     pub(crate) fn declarations(&self) -> &[PythonDeclaration] {
         &self.payload.declarations
     }
@@ -359,22 +443,58 @@ impl PythonObservation {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PythonUsage {
+    pub(crate) files: usize,
+    pub(crate) bytes: usize,
+    pub(crate) declarations: usize,
+}
+
+impl PythonUsage {
+    pub(crate) fn admit(
+        &mut self,
+        limits: PythonAdmissionLimits,
+        observation: &PythonObservation,
+        path: &Path,
+    ) -> Result<(), PythonRefusal> {
+        if self.files >= limits.retained_files {
+            return Err(PythonRefusal::RetainedFiles);
+        }
+        let bytes = observation
+            .bytes(path)
+            .and_then(|bytes| self.bytes.checked_add(bytes))
+            .ok_or(PythonRefusal::RetainedBytes)?;
+        if bytes > limits.retained_bytes {
+            return Err(PythonRefusal::RetainedBytes);
+        }
+        let declarations = self
+            .declarations
+            .checked_add(observation.payload.declarations.len())
+            .ok_or(PythonRefusal::RetainedDeclarations)?;
+        if declarations > limits.retained_declarations {
+            return Err(PythonRefusal::RetainedDeclarations);
+        }
+        self.files += 1;
+        self.bytes = bytes;
+        self.declarations = declarations;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PythonDeclarations {
     prepared: PythonPreparation,
     files: BTreeMap<PathBuf, Box<PythonObservation>>,
-    bytes: usize,
-    declarations: usize,
+    usage: PythonUsage,
 }
 
 impl PythonDeclarations {
     #[cfg(test)]
     pub(super) fn prepare(producer: PythonProducer, limits: PythonAdmissionLimits) -> Self {
         Self {
-            prepared: PythonPreparation { producer, limits, lease: Arc::new(()) },
+            prepared: PythonPreparation::new(producer, limits),
             files: BTreeMap::new(),
-            bytes: 0,
-            declarations: 0,
+            usage: PythonUsage::default(),
         }
     }
 
@@ -385,7 +505,7 @@ impl PythonDeclarations {
 
     #[cfg(test)]
     pub(super) fn usage(&self) -> (usize, usize, usize) {
-        (self.files.len(), self.declarations, self.bytes)
+        (self.usage.files, self.usage.declarations, self.usage.bytes)
     }
 
     pub(super) fn commit(
@@ -400,27 +520,10 @@ impl PythonDeclarations {
             return Err(PythonRefusal::Identity);
         }
         observation.validate()?;
-        let bytes = observation.bytes(&path).ok_or(PythonRefusal::RetainedBytes)?;
-        let limits = self.prepared.limits;
-        if self.files.len() >= limits.retained_files {
-            return Err(PythonRefusal::RetainedFiles);
-        }
-        let bytes = self.bytes.checked_add(bytes).ok_or(PythonRefusal::RetainedBytes)?;
-        if bytes > limits.retained_bytes {
-            return Err(PythonRefusal::RetainedBytes);
-        }
-        let declarations = self
-            .declarations
-            .checked_add(observation.payload.declarations.len())
-            .ok_or(PythonRefusal::RetainedDeclarations)?;
-        if declarations > limits.retained_declarations {
-            return Err(PythonRefusal::RetainedDeclarations);
-        }
+        self.usage.admit(self.prepared.limits, &observation, &path)?;
         // The metrics commit removes the previous record before this call. A
         // refusal leaves that file unavailable, never a stale result or a prefix.
         debug_assert!(!self.files.contains_key(&path));
-        self.bytes = bytes;
-        self.declarations = declarations;
         self.files.insert(path, observation);
         Ok(())
     }
@@ -428,8 +531,9 @@ impl PythonDeclarations {
     pub(super) fn invalidate(&mut self, path: &Path) {
         self.files.retain(|file, observation| {
             if file.starts_with(path) {
-                self.bytes -= observation.bytes(file).expect("admitted byte count fits");
-                self.declarations -= observation.payload.declarations.len();
+                self.usage.files -= 1;
+                self.usage.bytes -= observation.bytes(file).expect("admitted byte count fits");
+                self.usage.declarations -= observation.payload.declarations.len();
                 false
             } else {
                 true
@@ -439,8 +543,9 @@ impl PythonDeclarations {
 
     pub(super) fn remove_file(&mut self, path: &Path) {
         if let Some((stored_path, observation)) = self.files.remove_entry(path) {
-            self.bytes -= observation.bytes(&stored_path).expect("admitted byte count fits");
-            self.declarations -= observation.payload.declarations.len();
+            self.usage.files -= 1;
+            self.usage.bytes -= observation.bytes(&stored_path).expect("admitted byte count fits");
+            self.usage.declarations -= observation.payload.declarations.len();
         }
     }
 
