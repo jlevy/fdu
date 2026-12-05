@@ -25,6 +25,11 @@
     "source": "interface Prior { good: T } enum PriorE { A } for(var value!:T in q) {}"
   },
   {
+    "id": "typescript-parser-escaped-constructor-overrefusal",
+    "filename": "ordinary.ts",
+    "source": "interface Prior {p:T} enum E {A} class C { construc\\u0074or(public x:T) {} }"
+  },
+  {
     "id": "free-function-decorated-rest-ordinary.ts",
     "filename": "ordinary.ts",
     "source": "interface Prior {p:T} enum E {A} function f(@dec ...x:T[]) {}"
