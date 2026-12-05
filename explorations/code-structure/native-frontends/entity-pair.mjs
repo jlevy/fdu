@@ -17,8 +17,9 @@ export function classifyNativeRun(run) {
     return { status: "native_error", reason: run.error?.message ?? run.signal ?? `exit ${run.status}` };
   }
   if (run.status === 2) {
-    return run.stdout === "" ? { status: "source_refused" }
-      : { status: "native_error", reason: "source refusal emitted stdout" };
+    if (run.stdout !== "") return { status: "native_error", reason: "source refusal emitted stdout" };
+    if (!run.stderr?.trim()) return { status: "native_error", reason: "source refusal lacked a diagnostic" };
+    return { status: "source_refused" };
   }
   if (run.stderr !== "") return { status: "native_error", reason: "accepted source emitted stderr" };
   let payload;

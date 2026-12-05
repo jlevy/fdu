@@ -97,14 +97,18 @@ function invalidIndexParameterType(ts, type) {
 }
 
 const restParameterCommaError = "A rest parameter or binding pattern may not have a trailing comma";
+const restParameterPropertyError = "A parameter property cannot be declared as a rest parameter";
 
-function typeScriptParameterGrammar(node, ambient) {
+function typeScriptParameterGrammar(ts, node, ambient) {
   if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
     return restParameterCommaError;
   }
   let optional = false;
   for (const parameter of node.parameters ?? []) {
-    if (parameter.dotDotDotToken) continue;
+    if (parameter.dotDotDotToken) {
+      if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
+      continue;
+    }
     if (parameter.questionToken) {
       if (parameter.initializer) return "An optional parameter cannot have an initializer";
       optional = true;
@@ -159,6 +163,13 @@ function typeScriptModuleStatements(ts, node, ambient) {
   return null;
 }
 
+function abstractModifierGrammar(staticMember, privateModifier, asyncModifier, privateIdentifier) {
+  if (staticMember) return "'static' modifier cannot be used with 'abstract' modifier";
+  if (privateModifier) return "'private' modifier cannot be used with 'abstract' modifier";
+  if (asyncModifier) return "'async' modifier cannot be used with 'abstract' modifier";
+  return privateIdentifier ? "'abstract' modifier cannot be used with a private identifier" : null;
+}
+
 function definiteAssignmentGrammar(initializer, typeAnnotation, forbidden) {
   if (initializer) return "Declarations with initializers cannot also have definite assignment assertions";
   if (!typeAnnotation) return "Declarations with definite assignment assertions must also have type annotations";
@@ -173,6 +184,16 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   const staticMember = flags & ts.ModifierFlags.Static;
   const abstract = flags & ts.ModifierFlags.Abstract;
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
+  if (abstract) {
+    const privateIdentifier = !autoAccessor && node.name && ts.isPrivateIdentifier(node.name);
+    const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private,
+      flags & ts.ModifierFlags.Async, privateIdentifier);
+    if (error) return error;
+  }
+  if ((flags & ts.ModifierFlags.Ambient) && (autoAccessor || method)) {
+    return autoAccessor ? "'accessor' modifier cannot be used with 'declare' modifier"
+      : "'declare' modifier cannot be used on a method or accessor";
+  }
   if (!ambient && staticMember && !autoAccessor && node.name &&
     (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "prototype") {
     return staticPrototypeError;
@@ -182,7 +203,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
       if (abstract) return "An abstract property cannot have an initializer";
       if (ambient && (!(flags & ts.ModifierFlags.Readonly) || node.type)) return ambientInitializerError;
     }
-    if (node.exclamationToken && !(autoAccessor && (flags & ts.ModifierFlags.Ambient))) {
+    if (node.exclamationToken) {
       return definiteAssignmentGrammar(node.initializer, node.type, ambient || staticMember || abstract);
     }
   } else if (node.body) {
@@ -366,6 +387,14 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     }
   }
   const classMethod = node.type === "MethodDefinition" || node.type === "TSAbstractMethodDefinition";
+  const abstract = node.type === "TSAbstractMethodDefinition" || node.type === "TSAbstractPropertyDefinition" ||
+    node.type === "TSAbstractAccessorProperty";
+  if (abstract) {
+    const privateIdentifier = node.type !== "TSAbstractAccessorProperty" && node.key.type === "PrivateIdentifier";
+    const error = abstractModifierGrammar(node.static, node.accessibility === "private",
+      classMethod && node.value.async, privateIdentifier);
+    if (error) return error;
+  }
   if (ambient && (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body) {
     return ambientImplementationError;
   }
@@ -382,7 +411,6 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       node.key.type === "Literal" && node.key.value === "prototype")) return staticPrototypeError;
   if (field && ambient && node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
   if ((field || autoAccessor) && node.definite && !(autoAccessor && node.declare)) {
-    const abstract = node.type === "TSAbstractPropertyDefinition" || node.type === "TSAbstractAccessorProperty";
     const error = definiteAssignmentGrammar(node.value, node.typeAnnotation, ambient || node.static || abstract);
     if (error) return error;
   }
@@ -437,7 +465,10 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   let optional = false;
   for (const parameter of node.params ?? []) {
     const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
-    if (binding.type === "RestElement") continue;
+    if (binding.type === "RestElement") {
+      if (parameter.type === "TSParameterProperty") return restParameterPropertyError;
+      continue;
+    }
     const initialized = binding.type === "AssignmentPattern";
     const isOptional = initialized ? binding.left.optional : binding.optional;
     if (isOptional) {
@@ -506,7 +537,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
-    const grammarError = typeScriptParameterGrammar(node, ambient) ?? typeScriptVariance(ts, node) ??
+    const grammarError = typeScriptParameterGrammar(ts, node, ambient) ?? typeScriptVariance(ts, node) ??
       typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);

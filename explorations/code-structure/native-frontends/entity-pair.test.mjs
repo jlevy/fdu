@@ -59,11 +59,13 @@ test("native payload shape cannot omit a field or introduce unqualified fields",
   }
 });
 
-test("only exit two with empty stdout is a native source refusal", () => {
+test("native source refusal emits a diagnostic and no projection", () => {
   const refused = { status: 2, signal: null, stdout: "", stderr: "source diagnostic" };
   assert.deepEqual(classifyNativeRun(refused), { status: "source_refused" });
   for (const invalid of [
     { ...refused, stdout: "\n" },
+    { ...refused, stderr: "" },
+    { ...refused, stderr: " \n" },
     { ...refused, stdout: JSON.stringify({ entities }) },
     { ...refused, status: 1 },
     { ...refused, status: null, signal: "SIGABRT" },
@@ -80,6 +82,8 @@ test("refusal parity never grades a crash, emitted prefix, or admission differen
   const reference = { status: "native_rejected", diagnostics: [{ code: "syntax" }], entities: [] };
   const refused = { status: "source_refused" };
   assert.deepEqual(compareProjections(reference, refused, refused), { status: "source_refused" });
+  const silent = classifyNativeRun({ status: 2, signal: null, stdout: "", stderr: "" });
+  assert.equal(compareProjections(reference, silent, silent).status, "disagreement");
   for (const actual of [accepted(), { status: "native_error", reason: "crashed" }]) {
     assert.equal(compareProjections(reference, actual, refused).status, "disagreement");
     assert.equal(compareProjections(reference, refused, actual).status, "disagreement");
