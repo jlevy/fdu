@@ -203,7 +203,8 @@ Oxc refusals and its lazy AST serialization failure remain separately pinned aud
 observations. The compiler syntactic profile accepts the tested empty type arguments in
 JSX, references, calls and other type-argument positions.
 Native admission requires the corresponding retained empty AST node and pinned parser
-diagnostic. Empty declaration type parameters remain an open admission case.
+diagnostic. Empty declaration parameters use a separate AST witness and diagnostic.
+The profile still refuses empty generic arrows.
 This finite corpus does not establish universal TSX admission, async/generator facets,
 type resolution or public graph delivery.
 [TypeScript and TSX replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
