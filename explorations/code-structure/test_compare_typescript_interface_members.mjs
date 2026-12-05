@@ -530,7 +530,7 @@ test("direct static prototype names refuse ordinary fields and methods", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["class C { static prototype: T; }", 'class C { static "prototype"() {} }',
     "class C { static get prototype() { return 1; } }", "class C { static pr\\u006ftotype: T; }"]) {
-    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+    for (const filename of ["ordinary.ts", ".d.ts"]) checkAdmissionRefusal(`${member} ${declaration}`, filename);
   }
   for (const [filename, declaration] of [
     ["named.d.ts", "class C { static prototype: T; }"],

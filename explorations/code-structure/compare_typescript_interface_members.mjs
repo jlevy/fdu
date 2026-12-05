@@ -127,6 +127,7 @@ const ambientInitializerError = "Initializers are not allowed in ambient context
 const ambientImplementationError = "An implementation cannot be declared in ambient contexts";
 const ambientGeneratorError = "Generators are not allowed in an ambient context";
 const generatorOverloadError = "An overload signature cannot be declared as a generator";
+const staticPrototypeError = "Classes may not have a static property named 'prototype'";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -174,7 +175,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
   if (!ambient && staticMember && !autoAccessor && node.name &&
     (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "prototype") {
-    return "Classes may not have a static property named 'prototype'";
+    return staticPrototypeError;
   }
   if (field) {
     if (!autoAccessor && node.initializer) {
@@ -376,6 +377,9 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   if (ambient && classMethod && node.value.body) return ambientImplementationError;
   const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
   const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
+  if (!ambient && (field || classMethod) && node.static && !node.computed &&
+    (node.key.type === "Identifier" && node.key.name === "prototype" ||
+      node.key.type === "Literal" && node.key.value === "prototype")) return staticPrototypeError;
   if (field && ambient && node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
   if ((field || autoAccessor) && node.definite && !(autoAccessor && node.declare)) {
     const abstract = node.type === "TSAbstractPropertyDefinition" || node.type === "TSAbstractAccessorProperty";
