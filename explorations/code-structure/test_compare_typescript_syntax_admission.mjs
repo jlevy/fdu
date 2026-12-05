@@ -80,6 +80,22 @@ test("the optional parser receives unchanged inputs and leaves the other results
   assert.ok(rows.every((row) => !("projection" in row.alignedOxc)));
 });
 
+test("the optional SWC arm sees the original bytes and retains a distinct admission decision", () => {
+  const calls = [];
+  const execute = (_probe, [mode, stdin, filename], { input }) => {
+    assert.equal(stdin, "--stdin");
+    calls.push({ mode, filename, source: input.toString("utf8") });
+    return mode === "--entities"
+      ? { status: 0, stdout: '{"entities":[]}', stderr: "" }
+      : { status: 2, stdout: "", stderr: "SWC source diagnostic" };
+  };
+  const rows = compareTypeScriptSyntaxAdmission({ nativeProbe: "probe", ts, legacyOxc, compareSwcNext: true, execute });
+  assert.deepEqual(calls, rows.flatMap(({ filename, source }) => [
+    { mode: "--entities", filename, source }, { mode: "--swc-entities", filename, source },
+  ]));
+  assert.ok(rows.every(({ native, swcNext }) => native.admitted && !swcNext.admitted && swcNext.entityCount === 0));
+});
+
 test("native refusal requires an empty result and a diagnostic", () => {
   const compare = (stdout, stderr) => compareTypeScriptSyntaxAdmission({
     nativeProbe: "probe", ts, legacyOxc, execute: () => ({ status: 2, stdout, stderr }),
