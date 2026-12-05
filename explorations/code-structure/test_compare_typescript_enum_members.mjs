@@ -97,6 +97,72 @@ test("ambient resource declarations refuse before publishing enum members", () =
   assert.equal(check("declare namespace N { const using: Missing; } using resource = missing; enum E { A }").length, 1);
 });
 
+test("ambient initializers and implementations refuse before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "declare namespace N { var [value] = source; }"],
+    ["named.d.ts", "const value: T = source;"],
+    ["ordinary.ts", 'declare module "quoted" { export default function f() {} }'],
+    ["named.d.mts", "class C { method() {} }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } declare module "quoted" { export default function f(): T; const [value] = source; }').length, 1);
+  assert.equal(check("enum E { A } const value: T = source; export default function f() {}", ".d.ts").length, 1);
+});
+
+test("ambient class fields and generators refuse before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["named.d.ts", "class C { readonly x: T = q; }"],
+    ["ordinary.ts", "class C { declare x = 1; }"],
+    ["named.d.cts", "const f = function* () {};"],
+    ["ordinary.ts", "class C { *f(): T; }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check("enum E { A } class C { readonly x = q; accessor y: T = q; }", "named.d.ts").length, 1);
+  assert.equal(check("enum E { A } const f = function* () {};", ".d.ts").length, 1);
+});
+
+test("class member grammar refuses before publishing enum members", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "abstract class C { abstract readonly x = q; }"],
+    ["ordinary.ts", "abstract class C { abstract *f() {} }"],
+    ["named.d.ts", "class C { field!: T; }"],
+    ["ordinary.ts", "class C { static prototype: T; }"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } class C { field!: T; static ["prototype"]: T; }').length, 1);
+});
+
+test("formal rest commas refuse ordinary files before publishing enum members", () => {
+  const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
+  for (const filename of ["ordinary.ts", ".d.ts"]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(source));
+      assert.equal(result.status, "native_rejected", filename);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check(source, "named.d.ts").length, 1);
+});
+
 test("inherited native declaration grammar refuses before publishing enum members", () => {
   for (const [filename, declaration] of [
     ["ordinary.ts", "@dec abstract declare class C {}"],
@@ -137,6 +203,27 @@ test("misplaced export and direct ambient statements refuse through the enum pro
   }
   assert.equal(check('"one"; ""; enum E { A }', "ambient.d.mts").length, 1);
   assert.equal(check('enum E { A } declare module "external" { call(); }').length, 1);
+});
+
+test("namespace exports and bare filename declarations refuse before enum output", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "namespace N { export = Alias; }"],
+    ["ordinary.cts", "declare namespace N.Inner { export as namespace Global; }"],
+    ["ambient.d.mts", 'namespace N { export {value} from "external"; }'],
+    [".d.ts", "const value: Unknown;"],
+    [".d.ts", "var [value]: Unknown;"],
+    ["ordinary.ts", "namespace N { import type Alias = Other.Value; }"],
+    ["ordinary.ts", 'declare module "outer" { declare module "inner" {} }'],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } declare module "quoted" { export = Alias; }').length, 1);
+  assert.equal(check("enum E { A } const value: Unknown;", "ambient.d.ts").length, 1);
 });
 
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {

@@ -1017,6 +1017,33 @@ scope. These comparisons qualify the native syntax projection.
 The TypeScript compiler’s whole-project diagnostics are a separate workload.
 A refused file emits no member records.
 
+An internal namespace rejects module imports, module re-exports, export assignments and
+global namespace exports.
+Local aliases and named exports remain valid.
+The filename `.d.ts` alone uses ordinary source initialization rules in the native
+parser. A file such as `package.d.ts` enters ambient context, as does an explicit
+`declare` form where the parser permits it.
+
+Type-only import aliases require an external module reference.
+In an already ambient namespace or module, a redundant direct `declare` is refused.
+The native parser handles export and decorator forms through their own declaration
+rules.
+
+The focused tests put valid member declarations after syntax controls in the same file.
+An invalid declaration elsewhere in the file must prevent the member records from being
+published. Controls cover ambient variable and class field initializers, bodyless
+overloads versus implementations, generators, abstract members, field definite
+assignment, static `prototype`, and trailing commas after rest parameters.
+They also include accepted counterparts such as unannotated ambient `const`
+initializers, auto-accessor initializers, and ordinary generators with bodies.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+JAVASCRIPT_PROBE="$qa/native-target/release/javascript-probe" \
+  node --test explorations/code-structure/test_compare_typescript_interface_members.mjs \
+    explorations/code-structure/test_compare_typescript_enum_members.mjs
+```
+
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.
