@@ -90,6 +90,12 @@ compare_javascript() {
             "$references/typescript" "$oxc" "$binaries/javascript-probe" metabrowser "$root" \
             "$reports/javascript-class-expression-members.json" || return
         TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
+            JAVASCRIPT_PROBE="$binaries/javascript-probe" FDU_REQUIRE_NATIVE_CLASS_EXPRESSION_ASYNC=1 \
+            node --test "$scripts/test_javascript_class_expression_async.mjs" || return
+        node "$scripts/compare_javascript_class_expression_members.mjs" --async \
+            "$references/typescript" "$oxc" "$binaries/javascript-probe" metabrowser "$root" \
+            "$reports/javascript-class-expression-async.json" || return
+        TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
             JAVASCRIPT_PROBE="$binaries/javascript-probe" \
             node --test "$scripts/test_javascript_function_expressions.mjs" || return
         node "$scripts/compare_javascript_function_expressions.mjs" \

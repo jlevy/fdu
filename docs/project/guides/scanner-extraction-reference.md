@@ -98,6 +98,12 @@ flags. The carrier preserves the expression range and optional internal name.
 Static blocks retain their own ranges alongside the member list.
 The original replay matches 2,961 members, 559 static blocks and all 837 zero-expression
 files, including six members in two Preact JSX expressions.
+An opt-in async facet records an authored boolean on each ordinary method while
+retaining the same complete carriers and member records.
+The four cohorts contain 2,325 such methods, including 43 async methods.
+A method named `async` remains false; constructors, accessors and function-valued fields
+have no method async facet.
+Generator facts and TypeScript/TSX qualification remain separate work.
 Broader binding resolution and public graph integration have separate qualification
 work. [Class expression replay](scanner-qa-runbook.md#javascript-class-expressions)
 

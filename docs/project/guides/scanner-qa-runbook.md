@@ -1117,6 +1117,41 @@ A malformed source must not emit a prefix of a class.
 This replay qualifies authored JS and JSX membership.
 Public graph materialization and TSX have their own acceptance work.
 
+#### JavaScript Class Expression Method Async
+
+The `--class-expression-async` probe mode adds the authored `async` boolean to every
+ordinary method in the complete class-expression member projection.
+Other member kinds retain their records without this facet.
+The existing member mode keeps its output unchanged.
+
+| Corpus | Original files | Ordinary methods | Async methods |
+| --- | ---: | ---: | ---: |
+| Metabrowser | 538 | 2,283 | 43 |
+| ESLint | 392 | 38 | 0 |
+| Preact JSX | 12 | 4 | 0 |
+| Node | 3 | 0 | 0 |
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_CLASS_EXPRESSION_ASYNC=1 \
+  node --test explorations/code-structure/test_javascript_class_expression_async.mjs
+node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expression-async.json"
+```
+
+Replay all four pinned cohorts and require `status: exact`, including every zero-result
+file and every false flag.
+Compare complete ordered members, source keys, byte ranges, owners and counters against
+both TypeScript 5.9.3 and Oxc 0.95.0. Retain the raw reports and executable identity.
+Controls distinguish an authored modifier from `async()` names, fields with async
+initializers, nested methods and evaluated computed keys.
+Invalid suffixes and invalid `await` contexts must refuse the entire source, retaining
+the native diagnostic.
+Generator facts have no qualified positive original witnesses in this population; this
+mode does not emit them.
+TS/TSX, runtime behavior and public graph delivery have separate acceptance work.
+
 #### JavaScript Function Expressions
 
 This projection records every explicitly written function expression, including
