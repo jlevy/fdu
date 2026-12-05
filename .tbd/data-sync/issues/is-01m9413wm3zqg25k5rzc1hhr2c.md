@@ -3,9 +3,9 @@ type: is
 id: is-01m9413wm3zqg25k5rzc1hhr2c
 title: Qualify supervised Rust connection to the private CPython admission endpoint
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -17,9 +17,14 @@ child_order_hints:
   - is-01m945rry1de624n8a9j7wghsv
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-05T21:17:45.474Z
-updated_at: 2026-12-05T23:36:49.057Z
+updated_at: 2026-12-05T23:57:29.589Z
 started_at: 2026-12-05T21:34:49.932Z
+closed_at: 2026-12-05T23:57:29.588Z
+close_reason: "Private supervisor and portable exact original replay qualified on #457 and #463. Pinned raw 2,257 originals and 41,178,814 bytes match direct CPython with 2,240 accepts and 17 refusals, and the recorded encoding outcomes remain distinct. Exact local and hosted checks and independent reviews passed. Installed provider and timing continue on their own issues."
+resolution: null
+duplicate_of: null
 ---
 Connect the standalone, pinned CPython compile-only endpoint to a private Rust QA client using the existing direct-child WorkerProcess. Select an explicit absolute trusted runtime, clear environment, require the exact hello, frame the request over original bytes with checked length and ID, enforce the smaller reply cap at read time, and validate typed accepted/refused/unavailable replies plus matching source size and ID. Retain crash, timeout, incoherent reply, restart and no-publication controls. Keep the existing declaration-worker limit, explicit graph/default execution behavior, encoding eligibility, and unavailability reporting separate. Evaluate Rust digest verification and trusted runtime proof before public selection; do not add unreviewed always-on dependencies.
 
