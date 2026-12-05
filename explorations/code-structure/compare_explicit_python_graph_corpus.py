@@ -153,7 +153,12 @@ def validate_capture(lines, receipt, originals, mode, limits):
     body = rows[1 if header else 0 : -1 if summary else None]
     for position, record in enumerate(body, 1):
         name = record.get("file")
-        if record.get("record") != "file" or name not in pins or name in seen:
+        if (
+            record.get("record") != "file"
+            or not isinstance(name, str)
+            or name not in pins
+            or name in seen
+        ):
             errors.append(
                 {
                     "position": position,
@@ -178,8 +183,11 @@ def validate_capture(lines, receipt, originals, mode, limits):
             "errors": [],
         }
         wanted_key = "f:r0:u:" + os.fsencode(Path(*relative_path(name).parts)).hex()
+        fingerprint = record.get("fingerprint")
         checks = {
             "status": record.get("status") == "prepared",
+            "no refusal": "refusal" not in record,
+            "no source text": "source" not in record,
             "snapshot": record.get("snapshot") == header.get("snapshot"),
             "revision": type(record.get("revision")) is int and record["revision"] >= 0,
             "entry": isinstance(record.get("entry"), str) and bool(record["entry"]),
@@ -197,7 +205,8 @@ def validate_capture(lines, receipt, originals, mode, limits):
             == hashlib.sha256(source).hexdigest(),
             "expected SHA": record.get("expected_source_sha256") == pin["sha256"],
             "source bytes": record.get("bytes") == pin["bytes"] == len(source),
-            "fingerprint size": record.get("fingerprint", {}).get("size") == len(source),
+            "fingerprint size": isinstance(fingerprint, dict)
+            and fingerprint.get("size") == len(source),
         }
         detail["errors"].extend(key for key, okay in checks.items() if not okay)
         if record.get("refusal") is not None:
@@ -267,55 +276,44 @@ def validate_capture(lines, receipt, originals, mode, limits):
 
 def validate_controls(lines):
     rows, errors = records(lines)
-    if not rows or rows[0] != {
+    header = bool(rows) and rows[0] == {
         "record": "header",
         "schema": "fdu.explicit-python-preparation-controls/1",
-    }:
+    }
+    terminal = bool(rows) and rows[-1] == {"record": "summary", "cases": len(CONTROL_STATUS)}
+    if not header:
         errors.append({"error": "invalid control header"})
-    if not rows or rows[-1] != {"record": "summary", "cases": len(CONTROL_STATUS)}:
+    if not terminal:
         errors.append({"error": "invalid control summary"})
     outcomes, summaries, seen_files = {}, {}, set()
-    for row in rows[1:-1]:
+    case_files = {case: [] for case in CONTROL_STATUS}
+    for row in rows[1 if header else 0 : -1 if terminal else None]:
         case = row.get("case")
-        if row.get("record") == "file":
-            key = (case, row.get("file"))
-            if key in seen_files:
-                errors.append(
-                    {
-                        "error": "duplicate control file",
-                        "case": case,
-                        "file": row.get("file"),
-                    }
-                )
-            seen_files.add(key)
-        if case not in CONTROL_STATUS:
+        if not isinstance(case, str) or case not in CONTROL_STATUS:
             errors.append({"error": "unknown control", "row": row})
             continue
         if row.get("record") == "case-summary":
             if case in summaries:
                 errors.append({"error": "duplicate control summary", "case": case})
             summaries[case] = row
-        elif row.get("record") == "file" and row.get("file") != ".gitignore":
-            wanted = "notes.txt" if case == "non-python" else "source.py"
-            if row.get("file") != wanted:
-                errors.append(
-                    {
-                        "error": "unexpected control file",
-                        "case": case,
-                        "file": row.get("file"),
-                    }
-                )
-            if case in outcomes:
-                errors.append({"error": "duplicate control outcome", "case": case})
-            outcomes[case] = row
-        elif not (
-            row.get("file") == ".gitignore"
-            and case == "unknown-population"
-            and row.get("status") == "inapplicable"
-        ):
+        elif row.get("record") == "file":
+            name = row.get("file")
+            if not isinstance(name, str):
+                errors.append({"error": "invalid control file", "row": row})
+                continue
+            key = (case, name)
+            if key in seen_files:
+                errors.append({"error": "duplicate control file", "case": case, "file": name})
+            seen_files.add(key)
+            case_files[case].append(row)
+            if name == ("notes.txt" if case == "non-python" else "source.py"):
+                outcomes[case] = row
+        else:
             errors.append({"error": "unexpected control record", "row": row})
     for case, (status, refusal) in CONTROL_STATUS.items():
-        row, end = outcomes.get(case, {}), summaries.get(case, {})
+        end = summaries.get(case, {})
+        primary = "notes.txt" if case == "non-python" else "source.py"
+        wanted_files = [".gitignore", primary] if case == "unknown-population" else [primary]
         expected = (
             (1, 0, 0)
             if status == "prepared"
@@ -325,36 +323,75 @@ def validate_controls(lines):
         )
         if case == "unknown-population":
             expected = (0, 1, 1)
-        checks = {
-            "status": row.get("status") == status and row.get("refusal") == refusal,
-            "expected source": row.get("expected_source_sha256")
-            == hashlib.sha256(CONTROL_SOURCES[case]).hexdigest(),
-            "snapshot": bool(row.get("snapshot")) and row.get("snapshot") == end.get("snapshot"),
-            "identity": (row.get("producer"), row.get("version"), row.get("options"))
-            == (PRODUCER, 1, 0),
-            "revision": type(row.get("revision")) is int,
-            "accounting": (
-                end.get("prepared"),
-                end.get("refused"),
-                end.get("inapplicable"),
-            )
-            == expected
-            and end.get("files") == sum(expected),
+        parser_required = case in {"empty", "syntax-refused", "retained-byte-limit"}
+        expected_limits = limits_for({"files": 8, "declarations": 32768})
+        if case == "source-byte-limit":
+            expected_limits["source_bytes"] = len(CONTROL_SOURCES[case]) - 1
+        if case == "retained-byte-limit":
+            expected_limits["retained_bytes"] = 1
+        stats = {
+            "prepared": expected[0],
+            "refused": expected[1],
+            "inapplicable": expected[2],
+            "files": len(wanted_files),
+            "declarations": 0,
+            "retained_bytes": 2 * len(os.fsencode(primary)) if case == "empty" else 0,
+            "worker_starts": int(parser_required),
+            "bytes_read": len(CONTROL_SOURCES[case]) if parser_required else 0,
         }
-        if case == "empty":
-            checks["empty source"] = (
-                row.get("declarations") == []
-                and row.get("source_matches_original") is True
-                and row.get("source_sha256") == hashlib.sha256(b"").hexdigest()
-            )
-        if case in {
-            "source-byte-limit",
-            "changed-source",
-            "unknown-population",
-            "non-python",
-        }:
-            checks["no parser"] = end.get("worker_starts") == 0 and end.get("bytes_read") == 0
+        checks = {
+            "file population": [row["file"] for row in case_files[case]] == wanted_files,
+            "admission limits": exact(end.get("limits"), expected_limits),
+            "summary identity": exact(
+                [end.get("producer"), end.get("version"), end.get("options")], [PRODUCER, 1, 0]
+            ),
+        }
+        checks.update(
+            {key: type(end.get(key)) is int and end[key] == value for key, value in stats.items()}
+        )
         errors.extend({"case": case, "error": key} for key, okay in checks.items() if not okay)
+        for row in case_files[case]:
+            name = row["file"]
+            if name not in wanted_files:
+                continue
+            ignored = name == ".gitignore"
+            wanted_status, wanted_refusal = ("inapplicable", None) if ignored else (status, refusal)
+            source = b"*.py\n" if ignored else CONTROL_SOURCES[case]
+            expected_sha = None if ignored else hashlib.sha256(source).hexdigest()
+            prepared = wanted_status == "prepared"
+            fingerprint = row.get("fingerprint")
+            checks = {
+                "status": row.get("status") == wanted_status,
+                "refusal": exact(row.get("refusal"), wanted_refusal)
+                if wanted_status == "refused"
+                else "refusal" not in row,
+                "no declarations": row.get("declarations") == [],
+                "no source text": "source" not in row,
+                "source admission": row.get("source_matches_original") is prepared
+                and row.get("source_sha256", False) == (expected_sha if prepared else None),
+                "expected source": row.get("expected_source_sha256", False) == expected_sha,
+                "source bytes": type(row.get("bytes")) is int and row["bytes"] == len(source),
+                "fingerprint size": isinstance(fingerprint, dict)
+                and type(fingerprint.get("size")) is int
+                and fingerprint["size"] == len(source),
+                "snapshot": isinstance(row.get("snapshot"), str)
+                and row["snapshot"].startswith("fdu-capture-")
+                and row["snapshot"] == end.get("snapshot"),
+                "identity": exact(
+                    [row.get("producer"), row.get("version"), row.get("options")], [PRODUCER, 1, 0]
+                ),
+                "revision": type(row.get("revision")) is int and row["revision"] >= 0,
+                "entry": isinstance(row.get("entry"), str) and bool(row["entry"]),
+                "root": row.get("root") == "r0"
+                and type(row.get("report_position")) is int
+                and row["report_position"] == 0,
+                "file key": row.get("file_key") == "f:r0:u:" + os.fsencode(name).hex(),
+            }
+            errors.extend(
+                {"case": case, "file": name, "error": key}
+                for key, okay in checks.items()
+                if not okay
+            )
     return {
         "exact": not errors,
         "errors": errors,

@@ -985,6 +985,8 @@ jobs:
       - name: Qualify the bounded TypeScript ambient compiler candidate
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
