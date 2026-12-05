@@ -5,7 +5,7 @@ title: Measure empty-sink noninferiority on ordinary scans
 kind: task
 status: in_progress
 priority: 2
-version: 22
+version: 23
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels: []
@@ -20,7 +20,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-03T17:33:26.602Z
-updated_at: 2026-12-04T17:18:41.765Z
+updated_at: 2026-12-05T01:17:17.539Z
 started_at: 2026-12-03T17:39:19.685Z
 ---
 Pre-register quiet bare-metal macOS measurements before any timing. Control is the exact parent of the isolated lexer-machine diff, excluding independent source deltas; freeze candidate and both build hashes before sampling. Export tracked files from FDU commit 6973c3e4c8545b05bee536f44f5ba91fd32bd595 to a fixed real source tree, fingerprint it before and after, and keep probes and results outside it. Run 20 paired interleaved trials per job for default-tree-first, default-tree, code-sloc, code-sloc-cache-hit, text-prose, markdown-prose and all-units-cache-hit under warm-steady OS page cache. Require exact answers and wall-time paired 95% upper bound at most +3% for every job. Preserve inconclusive or invalid results and take a separate registered round if needed. Record counters, host regime, toolchain and durable evidence using the existing performance ledger process. Never time alongside builds.
@@ -58,3 +58,5 @@ The registered 2026-12-04T15:50:46Z cell executed all seven jobs (42 warmups and
 Separate preregistration isolated-empty-sink-reregistered-20261204T1621Z uses the same byte-verified corpus and frozen probes, with re-registered actual metadata baseline SHA 112e3b7688bb8f54bcf20b6aee61ec04fdcc945a19a04eddb5033c066950111d. It executed all 322 invocations from 16:27:28Z and exited 3. Metadata matched before and after, with no tree drift or mutation. The quiet-host CPU limit invalidated 81 of 280 timed observations across all seven jobs. No speed verdict. Both full raw runs are durably preserved. The new recorder handles a blocked experiment with no valid metrics, and ledger artifacts are in progress.
 
 Third full held-out cell started 17:05:21Z against the same registered metadata and immutable probes. It executed all 322 observations, with no baseline drift or mutation. CPU occupancy exceeded 25% on 26 of 280 timed samples and the harness exited 3. The original JSON, Markdown and terminal log are retained under run-isolated-empty-sink-reregistered-20261204T1621Z-at-170521Z. No timing claim.
+
+New read-only preflight verified both immutable release probes and all 1,307 files against the original Git archive, with zero byte, missing or extra-path differences. The APFS engine metadata fingerprint changed again (770d9279 versus exp-236 c832fc09) and the previous host fingerprint does not match. Fresh claim-grade provenance also refused battery power. Four consecutive harness CPU samples were 49.50%, 49.04%, 45.36% and 35.40%, above 25%. No FDU timings were collected. Reregister the byte-verified corpus metadata and host provenance on AC once sustained quiet conditions pass. Preserve exp-234–236 as rejected attempts. Exact current delivery still requires distinct fdu-i15j artifacts.
