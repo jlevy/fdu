@@ -5,7 +5,7 @@ title: Measure production graph process accounting and streaming endpoints
 kind: task
 status: in_progress
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -14,11 +14,11 @@ parent_id: is-01m9041rg2sx73ekzwac6fx577
 hold: null
 hold_until: null
 created_at: 2026-12-05T09:03:54.207Z
-updated_at: 2026-12-05T09:20:13.500Z
+updated_at: 2026-12-05T09:49:10.951Z
 started_at: 2026-12-05T09:07:45.913Z
 ---
 Validate parent and persistent worker CPU without double counting, label the RSS scope, and mark missing required memory evidence inconclusive. Separate ordinary +3% noninferiority, parser-only equivalent work, and actual CLI and installed Python graph export. Retain cold and metric-ready exact corpus identities, stage boundaries, raw paired measurements and declared practical budgets. Include later edits and filesystem publication as different workloads. Use quiet-host preregistration and the existing ledger; keep synthetic accounting controls outside timing verdicts.
 
 ## Notes
 
-Twelve deterministic macOS controls validate outer wait4 accounting for the reaped persistent child exactly once. Largest-process RSS is explicit and simultaneous tree RSS remains inconclusive. Four actual CLI graph smoke cells (two pinned corpora and two exact executable surfaces) returned independently exact full work and collected CPU and largest-process RSS, archived under production-smoke-7669657. These uncontrolled samples test the collector. Next integrate lifecycle pinning and memory scope into the existing realtree run/replay/record path, validate Linux, predeclare comparable budgets, and collect controlled raw pairs.
+Twelve deterministic macOS controls validate reaped worker CPU and largest-process RSS. Simultaneous process-tree peak remains inconclusive. Existing compare_tools staged ordinary and graph drivers completed exploratory pilots on exact CLI outputs. Both FDU and Metabrowser native/fresh-wheel CLI paths passed exact original-source replay with the newly qualified opt-level-3 Ruff worker, including 9,646 full declarations and 344 capped refusals. Earlier graph pilots used a development worker. Before a recorded performance decision, add independent artifact replay with retained raw stdout/resources, validate Linux and rehearse controlled raw pairs with explicit memory and stage budgets.
