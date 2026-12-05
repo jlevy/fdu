@@ -576,6 +576,8 @@ PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../s
 	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py \
 	../../explorations/code-structure/test_rust_crate_link_oracle.py \
 	../../explorations/code-structure/compare_python_corpus.py ../../explorations/code-structure/compare_rust_corpus.py \
+	../../explorations/code-structure/collect_python_type_alias_oracle.py \
+	../../explorations/code-structure/test_python_written_type_aliases.py \
 	../../explorations/code-structure/replay_python_graph_qa.py \
 	../../explorations/code-structure/qualify_prepared_python_graph.py \
 	../../explorations/code-structure/test_qualify_prepared_python_graph.py \
