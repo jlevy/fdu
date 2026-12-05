@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::content::{AnalysisRequest, AnalysisSet};
 use crate::graph::{
-    PythonAdmissionLimits, PythonDeclarationKind, PythonFileOutcome, PythonFileStatus,
-    PythonGraphRefusal, PythonPreparationReport,
+    GraphEncoding, PythonAdmissionLimits, PythonDeclarationKind, PythonFileOutcome,
+    PythonFileStatus, PythonGraphRefusal, PythonPreparationReport,
 };
 use crate::query::{
     Basis, Bound, Delivery, Query, Request, Roots, RootsRequest, Scope, Selection, ViewSpec,
@@ -88,6 +88,21 @@ fn metrics_ready(capture: &PreparedCapture) -> bool {
 fn line(output: &mut dyn io::Write, value: &Value) -> io::Result<()> {
     serde_json::to_writer(&mut *output, value).map_err(io::Error::other)?;
     output.write_all(b"\n")
+}
+
+fn write_proof_file<T>(
+    destination: &Path,
+    emit: impl FnOnce(&mut dyn io::Write) -> io::Result<T>,
+) -> io::Result<T> {
+    let parent = destination.parent().ok_or_else(|| io::Error::other("output parent missing"))?;
+    let temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let mut output = BufWriter::new(temporary.as_file());
+    let result = emit(&mut output)?;
+    output.flush()?;
+    drop(output);
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(destination)?;
+    Ok(result)
 }
 
 fn outcome_record(
@@ -288,19 +303,58 @@ fn explicit_python_corpus() -> io::Result<()> {
     let pin: Value = serde_json::from_slice(&fs::read(required_path("FDU_EXPLICIT_PYTHON_PIN")?)?)
         .map_err(io::Error::other)?;
     let mode = env::var("FDU_EXPLICIT_PYTHON_MODE").map_err(io::Error::other)?;
-    let parent = destination.parent().ok_or_else(|| io::Error::other("output parent missing"))?;
-    let temporary = tempfile::NamedTempFile::new_in(parent)?;
-    let mut output = BufWriter::new(temporary.as_file());
-    match mode.as_str() {
+    write_proof_file(&destination, |output| match mode.as_str() {
         "metadata" | "metric-ready" => {
-            corpus(&required_path("FDU_EXPLICIT_PYTHON_ROOT")?, &mode, &pin, &mut output)?;
+            corpus(&required_path("FDU_EXPLICIT_PYTHON_ROOT")?, &mode, &pin, output)
         }
-        "controls" => controls(&pin, &mut output)?,
-        _ => return Err(io::Error::other("unknown explicit Python proof mode")),
+        "controls" => controls(&pin, output),
+        _ => Err(io::Error::other("unknown explicit Python proof mode")),
+    })
+}
+
+#[test]
+#[ignore = "requires pinned originals, a real Ruff worker and a fresh wire output directory"]
+fn explicit_python_wire_corpus() -> io::Result<()> {
+    let destination = required_path("FDU_EXPLICIT_PYTHON_OUTPUT")?;
+    let root = required_path("FDU_EXPLICIT_PYTHON_ROOT")?;
+    let mode = env::var("FDU_EXPLICIT_PYTHON_MODE").map_err(io::Error::other)?;
+    let source_limit = match mode.as_str() {
+        "metadata" | "metric-ready" => REQUEST_BYTES,
+        "source-capped" => 4096,
+        _ => return Err(io::Error::other("unknown explicit Python wire proof mode")),
+    };
+    let limits = PythonAdmissionLimits { source_bytes: source_limit, ..limits()? };
+    let profile = if mode == "metric-ready" { AnalysisSet::ALL } else { AnalysisSet::NONE };
+    let capture = prepare(&root, profile, Scope { read_controls: false, ..Scope::default() })?;
+    let metric_cache_ready_before = profile.is_enabled() && metrics_ready(&capture);
+    let baseline = capture.report().map_err(io::Error::other)?;
+    let baseline = format!("{:?} {:?}", baseline.sections, baseline.analysis);
+
+    fs::create_dir(&destination)?;
+    write_proof_file(&destination.join("metadata.json"), |output| {
+        capture.write_metadata_graph(GraphEncoding::Document, output)
+    })?;
+    let mut reports = Vec::new();
+    for (filename, encoding) in
+        [("graph.json", GraphEncoding::Document), ("graph.jsonl", GraphEncoding::JsonLines)]
+    {
+        let mut provider = SelectedPythonProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
+        let report = write_proof_file(&destination.join(filename), |output| {
+            capture.write_python_graph(&mut provider, limits, encoding, output)
+        })?;
+        reports.push(summary(&report, &provider));
     }
-    output.flush()?;
-    drop(output);
-    temporary.as_file().sync_all()?;
-    temporary.persist_noclobber(destination)?;
-    Ok(())
+    let after = capture.report().map_err(io::Error::other)?;
+    let after = format!("{:?} {:?}", after.sections, after.analysis);
+    write_proof_file(&destination.join("writer.json"), |output| {
+        line(
+            output,
+            &json!({"schema":1, "mode":mode, "snapshot":capture.snapshot().to_string(),
+                "metric_report_preserved":baseline == after,
+                "metric_cache_ready_before":metric_cache_ready_before,
+                "metric_cache_ready_after":profile.is_enabled() && metrics_ready(&capture),
+                "metadata_store_absent":capture.indexes().all(|index| index.content().is_none()),
+                "encodings":reports}),
+        )
+    })
 }
