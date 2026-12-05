@@ -95,7 +95,7 @@ fn path_writers_share_the_capture_and_refuse_to_overwrite_an_input() {
         .create_python_graph_file(&mut provider, LIMITS, GraphEncoding::Document, &input)
         .expect_err("output must preserve the source");
     assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
-    assert!(provider.calls.is_empty());
+    assert_eq!(provider.calls, [] as [PathBuf; 0]);
     assert_eq!(fs::read(&input).expect("input preserved"), SOURCE);
 
     let metadata = dir.path().join("metadata.json");
