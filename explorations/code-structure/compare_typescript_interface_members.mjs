@@ -124,6 +124,8 @@ function nativeDeclarationFile(filename) {
 const ambientStatementError = "Statements are not allowed in ambient contexts";
 const ambientInitializerError = "Initializers are not allowed in ambient contexts";
 const ambientImplementationError = "An implementation cannot be declared in ambient contexts";
+const ambientGeneratorError = "Generators are not allowed in an ambient context";
+const generatorOverloadError = "An overload signature cannot be declared as a generator";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -158,11 +160,27 @@ function typeScriptModuleStatements(ts, node, ambient) {
 // These declaration grammar errors are deferred by the compiler. In particular,
 // `declare @dec class` is recovered as two statements without a parse diagnostic.
 function typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) {
-  if (ambient && node.body) {
-    const classMethod = parent && ts.isClassLike(parent) &&
+  // The native function parser checks declaration bodies before generators.
+  // The class parser checks method bodies after the function parser returns.
+  if (ambient && node.body && ts.isFunctionDeclaration(node)) return ambientImplementationError;
+  if (node.asteriskToken &&
+    (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node))) {
+    if (ambient) return ambientGeneratorError;
+    if (!node.body) return generatorOverloadError;
+  }
+  if (ambient) {
+    if (node.body && parent && ts.isClassLike(parent) &&
       (ts.isConstructorDeclaration(node) || ts.isMethodDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
-    if (ts.isFunctionDeclaration(node) || classMethod) return ambientImplementationError;
+        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node))) {
+      return ambientImplementationError;
+    }
+    if (ts.isPropertyDeclaration(node) && node.initializer) {
+      const modifiers = ts.getModifiers(node) ?? [];
+      // The compiler uses PropertyDeclaration for auto-accessors too.
+      const accessor = modifiers.some(({ kind }) => kind === ts.SyntaxKind.AccessorKeyword);
+      const readonly = modifiers.some(({ kind }) => kind === ts.SyntaxKind.ReadonlyKeyword);
+      if (!accessor && (!readonly || node.type)) return ambientInitializerError;
+    }
   }
   if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly &&
       !ts.isExternalModuleReference(node.moduleReference)) return typeOnlyAliasError;
@@ -300,10 +318,19 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       }
     }
   }
+  const classMethod = node.type === "MethodDefinition" || node.type === "TSAbstractMethodDefinition";
+  if (ambient && (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body) {
+    return ambientImplementationError;
+  }
+  const functionNode = classMethod ? node.value : node;
+  if (functionNode.generator) {
+    if (ambient) return ambientGeneratorError;
+    if (!functionNode.body) return generatorOverloadError;
+  }
   if (ambient) {
-    const functionBody = (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body;
-    const classMethodBody = node.type === "MethodDefinition" && node.value.body;
-    if (functionBody || classMethodBody) return ambientImplementationError;
+    if (classMethod && node.value.body) return ambientImplementationError;
+    if ((node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition") &&
+      node.value && (!node.readonly || node.typeAnnotation)) return ambientInitializerError;
   }
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {
     return "An await using declaration is not allowed in this parser context";

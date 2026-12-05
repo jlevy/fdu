@@ -14,7 +14,7 @@ if (process.env.FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS === "1") assert.ok(nativePr
 const projectors = [projectTypeScriptInterfaceMembers.bind(null, ts), projectOxcInterfaceMembers.bind(null, oxc)];
 if (nativeProbe) projectors.push(projectNativeInterfaceMembers.bind(null, nativeProbe));
 
-function checkNativeSyntax(filename, source, status) {
+function checkNativeSyntax(filename, source, status, firstMessage) {
   if (!nativeSyntaxProbe) return;
   const result = spawnSync(nativeSyntaxProbe, ["--entities", "--stdin", filename], {
     input: source, encoding: "utf8", timeout: 30_000,
@@ -24,6 +24,7 @@ function checkNativeSyntax(filename, source, status) {
   if (status === "native_rejected") {
     assert.equal(result.stdout, "", "Native syntax refusal emitted partial facts");
     assert.ok(result.stderr.trim(), "Native syntax refusal has no diagnostic");
+    if (firstMessage) assert.equal(/message: "([^"]+)"/u.exec(result.stderr)?.[1], `${firstMessage}.`);
   } else assert.equal(result.stderr, "");
 }
 
@@ -250,15 +251,16 @@ test("native class modifier order and decorator statement boundaries refuse ever
   }
 });
 
-function checkAdmissionRefusal(source, filename) {
+function checkAdmissionRefusal(source, filename, firstMessage) {
   const raw = Buffer.from(source);
-  for (const project of projectors) {
+  for (const [index, project] of projectors.entries()) {
     const result = project(filename, raw);
     assert.equal(result.status, "native_rejected", `${filename}: ${source}`);
     assert.deepEqual(result.interfaceMembers, []);
     assert.ok(result.diagnostics.length);
+    if (firstMessage && index < 2) assert.equal(result.diagnostics[0].message, firstMessage);
   }
-  checkNativeSyntax(filename, source, "native_rejected");
+  checkNativeSyntax(filename, source, "native_rejected", firstMessage);
 }
 
 test("declare before export in one parsed statement refuses without mistaking an ASI boundary", () => {
@@ -430,6 +432,57 @@ test("ambient declarations refuse implementations but admit overload signatures"
     [".d.ts", "export default function() {}"],
     ["ordinary.ts", "@dec declare class C { method() {} }"],
     ["ordinary.ts", "export @dec declare class C { method() {} }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
+test("ambient field initializers require an unannotated readonly field; auto-accessors admit initializers", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["named.d.ts", "class C { x = 1; }"],
+    ["named.d.mts", "class C { readonly x: T = 1; }"],
+    ["theme.d.css.ts", 'class C { static readonly [key]: T = q; }'],
+    ["ordinary.ts", "class C { declare x = q; }"],
+    ["ordinary.ts", "class C { declare readonly #x: T = q; }"],
+    ["ordinary.ts", 'declare class C { "x" = q; }'],
+    ["ordinary.ts", 'declare module "quoted" { export class C { [key] = q; } }'],
+    ["ordinary.ts", "@dec export declare class C { x = q; }"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename, "Initializers are not allowed in ambient contexts");
+
+  for (const [filename, declaration] of [
+    ["named.d.ts", "class C { readonly x = compute(); y: T; }"],
+    ["named.d.ts", "class C { accessor x: T = q; static accessor y: T = q; }"],
+    ["named.d.cts", "abstract class C { abstract accessor x: T = q; }"],
+    ["ordinary.ts", "class C { declare readonly x = q; declare y: T; }"],
+    ["ordinary.ts", "@dec declare class C { x = q; } export @dec declare class D { x = q; }"],
+    [".d.ts", "class C { x: T = q; }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+});
+
+test("generators require a body and ordinary context", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [
+    ["named.d.ts", "function* f(): T;"],
+    ["named.d.mts", "const f = async function* () {};"],
+    ["named.d.cts", "class C { *f() {} }"],
+    ["theme.d.css.ts", "class C { *f(): T; }"],
+    ["ordinary.ts", "declare namespace N { const o = { async *f() {} }; }"],
+    ["ordinary.ts", 'declare module "quoted" { export default function* (): T; }'],
+    ["ordinary.ts", "class C { declare readonly [function*() {}] = 1; }"],
+    ["named.d.ts", "class C { accessor x = function* () {}; }"],
+  ]) checkAdmissionRefusal(`${member} ${declaration}`, filename, "Generators are not allowed in an ambient context");
+
+  checkAdmissionRefusal(`${member} export default function* f() {}`, "named.d.ts",
+    "An implementation cannot be declared in ambient contexts");
+  for (const declaration of ["function* f(): T;", "class C { *f(): T; }", "export default function* (): T;"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts", "An overload signature cannot be declared as a generator");
+  }
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "function* f() { yield* items; } class C { *f() { yield 1; } }"],
+    ["ordinary.ts", "const f = async function* () {}; const o = { *f() {} };"],
+    ["ordinary.ts", "function f(): T; function* f() { yield 1; }"],
+    ["ordinary.ts", "class C { @dec(function*() {}) declare readonly x = 1; }"],
+    ["ordinary.ts", "@dec declare class C { *f() {} }"],
+    [".d.ts", "export default function* f() {}"],
   ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
 });
 
