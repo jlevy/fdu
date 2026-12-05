@@ -3,9 +3,9 @@ type: is
 id: is-01m930wkg63a34xzjszmr201y3
 title: Qualify non-JSX empty TypeScript type-argument admission
 kind: bug
-status: in_progress
+status: closed
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -15,9 +15,14 @@ child_order_hints:
   - is-01m93s4vyyfqpjdkf0c972tr5k
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-05T11:54:32.320Z
-updated_at: 2026-12-05T18:58:28.956Z
+updated_at: 2026-12-05T20:10:25.521Z
 started_at: 2026-12-05T18:28:14.985Z
+closed_at: 2026-12-05T20:10:25.521Z
+close_reason: "Exact #448 755aec2e full make check, CI, native corpus and Astra follow-up D passed. C1 disposition: https://github.com/jlevy/fdu/pull/448#issuecomment-7444590766"
+resolution: null
+duplicate_of: null
 ---
 The frozen TypeScript 5.9.3 syntactic profile admits four retained type-reference and call-context controls with empty type arguments which the native candidate refuses. Keep the resolved JSX spelling exception separate. Compare complete native AST records for type references, calls and new expressions under the pinned compiler, and retain disagreement for any form whose authored entity or ownership differs.
 
