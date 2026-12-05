@@ -27,9 +27,10 @@ from compare_python_corpus import (
 
 
 def native_syntax_records(source, filename, projection):
+    lines = source.splitlines(keepends=True)
     try:
         tree = ast.parse(source, filename=filename)
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+        encoding, _ = tokenize.detect_encoding(iter(lines).__next__)
         if encoding not in {"utf-8", "utf-8-sig"}:
             raise ValueError(f"original byte projection unavailable for {encoding}")
         if projection == "type-aliases":
@@ -41,7 +42,7 @@ def native_syntax_records(source, filename, projection):
 
     starts = []
     offset = 0
-    for line in source.splitlines(keepends=True):
+    for line in lines:
         starts.append(offset)
         offset += len(line)
     if starts and source.startswith(codecs.BOM_UTF8):

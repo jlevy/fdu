@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from collect_python_binding_oracle import UnsupportedSourceEncoding, class_base_loads
+from compare_python_corpus import native
 from compare_python_native_candidate import compare, native_syntax_records
 
 
@@ -137,6 +139,104 @@ def future_directive_controls(candidate):
     print(f"Future directives: {len(cases)} compiler and original-byte controls passed")
 
 
+def encoding_cookie_controls(candidate):
+    cases = [
+        ("first_utf8", "# coding: utf-8\n", "", True, True),
+        ("second_utf8", "# comment\n# coding: UTF_8\n", "", True, True),
+        ("blank_second_utf8", "\n# coding: utf-8\n", "", True, True),
+        ("first_latin1", "# coding: latin-1\n", "", True, False),
+        ("second_latin1", "# comment\n# coding: latin-1\n", "", True, False),
+        ("first_unknown", "# coding: no-such-codec\n", "", False, False),
+        ("second_unknown", "# comment\n# coding: no-such-codec\n", "", False, False),
+        ("late_latin1", "# comment\n", "# coding: latin-1\n", True, True),
+        ("late_unknown", "# comment\n", "# coding: no-such-codec\n", True, True),
+        ("code_first", "value = 1\n# coding: latin-1\n", "", True, True),
+        ("string_lookalike", "text = '# coding: latin-1'\n", "", True, True),
+    ]
+    count = 0
+    for ending in ("\n", "\r\n", "\r"):
+        for bom in (b"", codecs.BOM_UTF8):
+            for label, prefix, suffix, compilable, supported in cases:
+                body = (
+                    "class Ω(Base):\n    type \N{KELVIN SIGN} = (list[int])\n"
+                    if supported
+                    else "class C(Base):\n    type A = (list[int])\n"
+                )
+                source = bom + (prefix + body + suffix).replace("\n", ending).encode()
+                compiler_admitted = True
+                try:
+                    compile(source, label, "exec", dont_inherit=True, optimize=0)
+                except SyntaxError:
+                    compiler_admitted = False
+                assert compiler_admitted == (compilable and (supported or not bom)), (
+                    label,
+                    ending,
+                    bom,
+                    compiler_admitted,
+                )
+                rows, error, total = native_syntax_records(source, label, "type-aliases")
+                assert (error is None) == supported, (label, ending, bom, error)
+                result = compare(candidate, source, rows, error, "type-aliases")
+                assert result["status"] == ("exact" if supported else "source_refused"), (
+                    label,
+                    ending,
+                    bom,
+                    result,
+                )
+                declarations, declaration_error, declaration_total = native(source, label)
+                assert (declaration_error is None) == supported, (
+                    label,
+                    ending,
+                    bom,
+                    declaration_error,
+                )
+                if supported:
+                    begin = source.index("type \N{KELVIN SIGN}".encode())
+                    name = source.index("\N{KELVIN SIGN}".encode())
+                    rhs = source.index(b"(list[int])")
+                    assert (
+                        rows
+                        == [
+                            [
+                                "type_alias",
+                                "\N{KELVIN SIGN}",
+                                source.index(b"class "),
+                                [begin, rhs + len(b"(list[int])")],
+                                [name, name + len("\N{KELVIN SIGN}".encode())],
+                                [rhs, rhs + len(b"(list[int])")],
+                            ]
+                        ]
+                        and total == 1
+                    ), (source, rows)
+                    assert declaration_total == 1
+                    assert (
+                        compare(candidate, source, declarations, None, "declarations")["status"]
+                        == "exact"
+                    )
+                    bases = class_base_loads(source, label)
+                    base = source.index(b"Base")
+                    assert len(bases) == 1 and bases[0]["base_span"] == [base, base + 4]
+                    assert bases[0]["source_text"] == "Base"
+                else:
+                    try:
+                        class_base_loads(source, label)
+                    except (SyntaxError, UnsupportedSourceEncoding):
+                        pass
+                    else:
+                        raise AssertionError((label, ending, bom, "binding oracle admitted"))
+                count += 1
+    # The third physical line is comment text, even when no LF occurs anywhere.
+    source = b"# comment\rtype A = int\r# coding: latin-1\r"
+    compile(source, "minimal.py", "exec", dont_inherit=True, optimize=0)
+    expected = [["type_alias", "A", None, [10, 22], [15, 16], [19, 22]]]
+    rows, error, total = native_syntax_records(source, "minimal.py", "type-aliases")
+    assert rows == expected and error is None and total == 1, (rows, error, total)
+    assert compare(candidate, source, expected, None, "type-aliases")["status"] == "exact"
+    print(
+        f"Encoding cookies: {count + 1} direct compiler/native/oracle physical-line controls passed"
+    )
+
+
 def class_annotation_scope_controls(candidate):
     # The nearest lexical body controls whether an alias sees a class namespace.
     declarations = (
@@ -188,6 +288,7 @@ def main():
     args = parser.parse_args()
     if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("requires CPython 3.12.13 without optimization")
+    encoding_cookie_controls(args.candidate)
     annotation_scope_controls(args.candidate)
     class_annotation_scope_controls(args.candidate)
     future_directive_controls(args.candidate)

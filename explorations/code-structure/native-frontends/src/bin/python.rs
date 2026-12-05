@@ -101,11 +101,17 @@ fn encoding_cookie(line: &str) -> Option<&str> {
 fn validate_encoding(source: &str) -> Result<(), &'static str> {
     // A UTF-8 byte sequence alone does not establish that Python reads it as UTF-8.
     // PEP 263 permits a cookie on line two only after a blank line or a comment.
-    let mut lines = source.strip_prefix('\u{feff}').unwrap_or(source).split('\n');
+    let mut lines =
+        source.strip_prefix('\u{feff}').unwrap_or(source).split_inclusive(['\r', '\n']).peekable();
     let first = lines.next().unwrap_or_default();
+    // A CRLF pair terminates one physical line, just like a lone CR or LF.
+    if first.ends_with('\r') && lines.peek() == Some(&"\n") {
+        lines.next();
+    }
+    let first = first.trim_end_matches(['\r', '\n']);
     let cookie = encoding_cookie(first).or_else(|| {
         let first = first.trim_start_matches([' ', '\t', '\x0c']);
-        if first.is_empty() || first.starts_with(['#', '\r']) {
+        if first.is_empty() || first.starts_with('#') {
             lines.next().and_then(encoding_cookie)
         } else {
             None
@@ -1462,6 +1468,34 @@ mod tests {
             ("def f(): pass \\\n ;\n", 18),
         ] {
             assert_eq!(project(source).unwrap(), [("function", "f", None, 0, end, 4, 5, 8)]);
+        }
+    }
+
+    #[test]
+    fn encoding_cookies_use_only_the_first_two_physical_lines() {
+        for ending in ["\n", "\r\n", "\r"] {
+            for bom in ["", "\u{feff}"] {
+                for prefix in [
+                    "# coding: utf-8\n",
+                    "# comment\n# coding: UTF_8\n",
+                    "\n# coding: utf-8\n",
+                    "# comment\ntype A = int\n# coding: latin-1\n",
+                    "# comment\ntype A = int\n# coding: no-such-codec\n",
+                    "value = 1\n# coding: latin-1\n",
+                ] {
+                    let source = format!("{bom}{}", prefix.replace('\n', ending));
+                    assert!(validate_encoding(&source).is_ok(), "{source:?}");
+                }
+                for prefix in [
+                    "# coding: latin-1\n",
+                    "# comment\n# coding: latin-1\n",
+                    "# coding: no-such-codec\n",
+                    "# comment\n# coding: no-such-codec\n",
+                ] {
+                    let source = format!("{bom}{}", prefix.replace('\n', ending));
+                    assert!(validate_encoding(&source).is_err(), "{source:?}");
+                }
+            }
         }
     }
 
