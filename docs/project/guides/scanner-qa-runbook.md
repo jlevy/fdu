@@ -1310,7 +1310,8 @@ audit still reports 14 exact files, one refusal and one Oxc admission disagreeme
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
   JAVASCRIPT_PROBE="$javascript_probe" \
-  node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs
+  node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs \
+    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs
 node explorations/code-structure/compare_typescript_class_expression_admission.mjs \
   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
   typescript-jsx-conformance "$qa/typescript-jsx-conformance" \
@@ -1344,11 +1345,14 @@ It includes nested closing tokens, adjacent equals signs, TSX comment boundaries
 unrelated syntax errors after a valid witness.
 The native entity tests also check that ordinary SWC parsing retains its strict refusal
 and that the explicit compiler profile preserves full entity records.
-Empty declaration type parameters have a distinct diagnostic and remain open under
-`fdu-7t7x`. Missing, duplicated or substituted originals, record changes shared by both
-agreeing frontends, missing refusal diagnostics, timeouts and malformed native output
-cannot qualify.
-The finite TSX population is the scope of fdu-1f90; it does not establish
+Empty declaration type parameters have a distinct diagnostic (`fdu-7t7x`). The focused
+test compares complete entity and class-member records for retained empty declaration
+lists. It covers a closing token shared with an alias equals sign, TSX comment
+boundaries, and refusal of empty generic arrows.
+
+Missing, duplicated or substituted originals, record changes shared by both agreeing
+frontends, missing refusal diagnostics, timeouts and malformed native output cannot
+qualify. The finite TSX population is the scope of fdu-1f90; it does not establish
 universal syntax admission or a public graph capability.
 
 #### JavaScript Function Expressions

@@ -2133,9 +2133,16 @@ following equals sign can share the diagnostic span.
 TSX still distinguishes an adjacent closing-tag token from a comment.
 The focused controls compare the full class-member projection and keep malformed
 surrounding syntax refused.
-Open cases include empty declaration type parameters (`fdu-7t7x`), contextual computed
-keys and class roles across await and yield line breaks (`fdu-01f8`, `fdu-jftg`), U+200B
-lexer trivia (`fdu-oyrg`), and bare generator methods named constructor (`fdu-ixe7`).
+The private carrier and member proof is tracked in `fdu-db4f`.
+
+A retained empty declaration parameter list can satisfy the separate pinned diagnostic
+in the compiler profile (`fdu-7t7x`). A 1,138-case replay brings 445 controls into exact
+agreement and preserves the 308 exact projections and 357 agreed refusals.
+Empty generic arrows remain refused.
+Bare single-parameter TSX arrows (`fdu-eg8k`), contextual computed keys and class roles
+across await and yield line breaks (`fdu-01f8`, `fdu-jftg`), U+200B lexer trivia
+(`fdu-oyrg`), ambient function bodies (`fdu-abeq`), and bare generator methods named
+constructor (`fdu-ixe7`) have separate open checks.
 Public graph delivery has its own acceptance checks.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
@@ -2270,7 +2277,7 @@ directly so a shared input or normalization error cannot hide a discrepancy.
 | Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
 | Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
 | JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
-| TypeScript and TSX | Contextual computed keys, class roles, empty declaration type parameters, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-7t7x`, `fdu-oyrg`, `fdu-ixe7` |
+| TypeScript and TSX | Contextual computed keys, class roles, bare single-parameter TSX arrows, lexer trivia, ambient bodies, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-eg8k`, `fdu-oyrg`, `fdu-abeq`, `fdu-ixe7` |
 | Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
 | Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
 | Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |

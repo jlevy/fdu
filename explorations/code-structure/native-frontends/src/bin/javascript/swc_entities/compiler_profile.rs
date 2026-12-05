@@ -26,6 +26,7 @@ enum Exception {
     RecoveredAwaitExpression,
     RecoveredYieldExpression,
     EmptyTypeArguments,
+    EmptyTypeParameters,
 }
 
 impl Exception {
@@ -78,6 +79,7 @@ impl Exception {
                 Some(Self::RecoveredYieldExpression)
             }
             ("A type argument list cannot be empty", None) => Some(Self::EmptyTypeArguments),
+            ("A type parameter list cannot be empty", None) => Some(Self::EmptyTypeParameters),
             _ => None,
         }
     }
@@ -120,6 +122,36 @@ impl Witnesses<'_, '_> {
             .source()
             .get(span.start as usize..span.end as usize)
             .filter(|spelling| !spelling.is_empty())
+    }
+
+    fn visit_empty_type_list(&mut self, span: Span, exception: Exception) {
+        let Some(spelling) = self.spelling(span) else {
+            return;
+        };
+        // In TSX, adjacent `</` starts a closing-tag token unless it
+        // begins a block comment. Space before `//` keeps normal trivia.
+        if !spelling.starts_with('<')
+            || !spelling.ends_with('>')
+            || (self.ast.is_jsx() && spelling.starts_with("</") && !spelling.starts_with("</*"))
+        {
+            return;
+        }
+        // SWC reports the unsplit lexer token before peeling the first `>`.
+        // The visited empty list anchors this byte for arguments and declarations,
+        // including the `>=` token in `type Alias<>=Value`.
+        let closing = span.end - 1;
+        for width in 1..=4 {
+            let Some(end) = closing.checked_add(width) else {
+                break;
+            };
+            let diagnostic = Span::new(closing, end);
+            if matches!(self.spelling(diagnostic), Some(">" | ">>" | ">>>" | ">=" | ">>=" | ">>>="))
+            {
+                self.add_exception(diagnostic, exception);
+            } else {
+                break;
+            }
+        }
     }
 
     fn visit_declaration(
@@ -247,38 +279,15 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
             NodeKindData::YieldExpression(expression) => {
                 self.add_exception(expression.span(ast), Exception::RecoveredYieldExpression);
             }
-            NodeKindData::TsTypeParameterInstantiation(arguments) => {
-                let span = arguments.span(ast);
-                let Some(spelling) = self.spelling(span) else {
-                    return;
-                };
-                // In TSX, adjacent `</` starts a closing-tag token unless it
-                // begins a block comment. Space before `//` keeps normal trivia.
-                if !arguments.params(ast).is_empty()
-                    || !spelling.starts_with('<')
-                    || !spelling.ends_with('>')
-                    || (ast.is_jsx() && spelling.starts_with("</") && !spelling.starts_with("</*"))
-                {
-                    return;
-                }
-                // SWC reports the unsplit lexer token when a type closer shares a
-                // token with outer closers, an equals sign or a JSX tag closer.
-                // The retained empty instantiation anchors its first closing byte.
-                let closing = span.end - 1;
-                for width in 1..=4 {
-                    let Some(end) = closing.checked_add(width) else {
-                        break;
-                    };
-                    let diagnostic = Span::new(closing, end);
-                    if matches!(
-                        self.spelling(diagnostic),
-                        Some(">" | ">>" | ">>>" | ">=" | ">>=" | ">>>=")
-                    ) {
-                        self.add_exception(diagnostic, Exception::EmptyTypeArguments);
-                    } else {
-                        break;
-                    }
-                }
+            NodeKindData::TsTypeParameterInstantiation(arguments)
+                if arguments.params(ast).is_empty() =>
+            {
+                self.visit_empty_type_list(arguments.span(ast), Exception::EmptyTypeArguments);
+            }
+            NodeKindData::TsTypeParameterDeclaration(parameters)
+                if parameters.params(ast).is_empty() =>
+            {
+                self.visit_empty_type_list(parameters.span(ast), Exception::EmptyTypeParameters);
             }
             // Inspect the original text span, not its decoded value: JSX
             // entities such as `&gt;` and `&#125;` are valid syntax.

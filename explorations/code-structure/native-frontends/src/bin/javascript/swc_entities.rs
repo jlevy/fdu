@@ -433,6 +433,54 @@ mod tests {
     }
 
     #[test]
+    fn compiler_profile_keeps_exact_entities_with_empty_declaration_parameters() {
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts"] {
+            let path = Path::new(filename);
+            for parameters in ["", "/* 🦀 */", " // comment\r\n"] {
+                let source = format!(
+                    "{PRIOR}function Work<{parameters}>() {{}} \
+                     interface Face<{parameters}> {{ method<{parameters}>(): void; }} \
+                     type Alias<{parameters}>=Face; class After<{parameters}> {{}}"
+                );
+                let expected = top_level_facts(
+                    &source,
+                    vec![
+                        (EntityKind::Interface, "Prior"),
+                        (EntityKind::Enum, "PriorEnum"),
+                        (EntityKind::Function, "Work"),
+                        (EntityKind::Interface, "Face"),
+                        (EntityKind::TypeAlias, "Alias"),
+                        (EntityKind::Class, "After"),
+                    ],
+                );
+                assert_eq!(project_compiler_profile(&source, path).unwrap(), expected);
+                assert!(project(&source, path).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn empty_declaration_parameters_preserve_other_refusal_boundaries() {
+        for (filename, tail) in [
+            ("test.ts", "function Work<>() {} const broken = ;"),
+            ("test.ts", "type Alias<>>>=number;"),
+            ("test.ts", "declare function Work<>() { class Lost {} }"),
+            ("test.ts", "const arrow=<>()=>class Lost{};"),
+            ("test.tsx", "function Work<// comment\n>() {}"),
+            ("test.tsx", "type Alias<// comment\n>=number;"),
+            ("test.tsx", "function Work<>() {} const view=<X>></X>;"),
+            ("test.tsx", r"function Work<>() {} class After { constr\u0075ctor() {} }"),
+        ] {
+            let source = format!("{PRIOR}{tail}");
+            let result = project_compiler_profile(&source, Path::new(filename));
+            assert!(
+                matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData),
+                "{filename}: {tail}"
+            );
+        }
+    }
+
+    #[test]
     fn compiler_profile_withholds_facts_when_any_other_error_remains() {
         for tail in [
             "const value: T; function broken(",
