@@ -270,8 +270,13 @@ impl PythonObservation {
         }
         let source = std::str::from_utf8(&self.payload.source)
             .map_err(|_| PythonRefusal::InvalidDeclaration)?;
-        let mut owners = BTreeMap::new();
+        let mut previous_start = None;
+        let mut enclosing: Vec<&PythonDeclaration> = Vec::new();
         for row in &self.payload.declarations {
+            while enclosing.last().is_some_and(|parent| parent.end <= row.start) {
+                enclosing.pop();
+            }
+            let parent = enclosing.last();
             let span = |start: u32, end: u32| {
                 source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
             };
@@ -284,14 +289,14 @@ impl PythonObservation {
                 || span(row.header_end, row.header_end).is_none()
                 || span(row.start, row.name_start).and_then(PythonDeclarationKind::from_prefix)
                     != Some(row.kind)
-                || owners.last_key_value().is_some_and(|(previous, _)| previous >= &row.start)
-                || row
-                    .owner
-                    .is_some_and(|owner| owners.get(&owner).is_none_or(|end| *end < row.end))
+                || previous_start.is_some_and(|previous| previous >= row.start)
+                || row.owner != parent.map(|parent| parent.start)
+                || parent.is_some_and(|parent| row.end > parent.end)
             {
                 return Err(PythonRefusal::InvalidDeclaration);
             }
-            owners.insert(row.start, row.end);
+            previous_start = Some(row.start);
+            enclosing.push(row);
         }
         #[cfg(test)]
         if let Some(facts) = &self.payload.class_facts {
