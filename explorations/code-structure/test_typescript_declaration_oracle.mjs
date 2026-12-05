@@ -1,5 +1,5 @@
 // Optional, no-build controls for the second declaration frontend.
-// node test_typescript_declaration_oracle.mjs TYPESCRIPT_PACKAGE_DIRECTORY [JAVASCRIPT_PROBE]
+// node test_typescript_declaration_oracle.mjs TYPESCRIPT_PACKAGE_DIRECTORY [JAVASCRIPT_PROBE [--swc-next]]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,8 +8,11 @@ import {
   loadTypeScript, projectDeclarations, projectEntities, projectImports, projectMemberKeys, projectMembers,
   projectParameterProperties,
 } from "./collect_typescript_declaration_oracle.mjs";
+import { compareSource as compareEntityPair } from "./native-frontends/entity-pair.mjs";
 
-const [packageDirectory, nativeProbe] = process.argv.slice(2);
+const [packageDirectory, nativeProbe, swcNext] = process.argv.slice(2);
+assert.ok(swcNext === undefined || swcNext === "--swc-next", "expected optional --swc-next");
+assert.ok(!swcNext || nativeProbe, "--swc-next requires the optional native executable");
 const ts = loadTypeScript(packageDirectory);
 let checked = 0;
 
@@ -467,6 +470,34 @@ if (nativeProbe) {
     assert.equal(rejected.status, 2, `${input.toString()}\n${rejected.stderr}`);
     assert.equal(rejected.stdout, "");
   }
+}
+
+const bomEntities = entities.map(({ start, end, owner, ...row }) => ({
+  ...row, start: start + 3, end: end + 3, owner: owner === null ? null : owner + 3,
+}));
+const entityPairControls = [
+  [entitySourceName, entityBytes, entities],
+  ["bom-entities.ts", Buffer.concat([Buffer.from("\ufeff"), entityBytes]), bomEntities],
+  ...["js", "jsx", "tsx"].map((extension) => [`default.${extension}`, defaultBytes, defaultEntities]),
+  ...["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"].map((extension) => [
+    `empty.${extension}`, Buffer.from("// no named declarations"), [],
+  ]),
+];
+for (const [filename, raw, expected] of entityPairControls) {
+  assert.deepEqual(projectEntities(ts, filename, raw), {
+    status: "accepted", diagnostics: [], entities: expected,
+  }, filename);
+  if (swcNext) {
+    assert.deepEqual(compareEntityPair(ts, nativeProbe, filename, raw), {
+      status: "exact", entities: expected,
+    }, filename);
+  }
+}
+if (swcNext) {
+  for (const raw of invalidEntityInputs) {
+    assert.deepEqual(compareEntityPair(ts, nativeProbe, entitySourceName, raw), { status: "source_refused" });
+  }
+  console.log(`SWC Next and Oxc entity parity: ${entityPairControls.length} exact source controls and ${invalidEntityInputs.length} whole-source refusals passed.`);
 }
 
 const cli = spawnSync(process.execPath, [

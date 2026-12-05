@@ -45,6 +45,9 @@ mod interface_members;
 #[cfg(feature = "swc-next-benchmark")]
 #[path = "javascript/parser_pair.rs"]
 mod parser_pair;
+#[cfg(feature = "swc-next-benchmark")]
+#[path = "javascript/swc_entities.rs"]
+mod swc_entities;
 
 #[path = "javascript/module_arrows.rs"]
 mod module_arrows;
@@ -900,7 +903,11 @@ fn benchmark_inputs(
 enum ProbeProjection {
     Original,
     Entities,
-    Members { include_computed: bool },
+    #[cfg(feature = "swc-next-benchmark")]
+    SwcEntities,
+    Members {
+        include_computed: bool,
+    },
     ParameterProperties,
     InterfaceMembers,
     EnumMembers,
@@ -944,6 +951,8 @@ fn run() -> io::Result<()> {
     }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),
+        #[cfg(feature = "swc-next-benchmark")]
+        Some("--swc-entities") => (ProbeProjection::SwcEntities, arguments.next()),
         Some("--members") => {
             (ProbeProjection::Members { include_computed: false }, arguments.next())
         }
@@ -974,7 +983,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
             ));
         }
     };
@@ -983,6 +992,10 @@ fn run() -> io::Result<()> {
     match projection {
         ProbeProjection::Entities => {
             serde_json::to_writer(&mut output, &project_entities(&source, path)?)
+        }
+        #[cfg(feature = "swc-next-benchmark")]
+        ProbeProjection::SwcEntities => {
+            serde_json::to_writer(&mut output, &swc_entities::project(&source, path)?)
         }
         ProbeProjection::Members { include_computed } => {
             serde_json::to_writer(&mut output, &project_members(&source, path, include_computed)?)

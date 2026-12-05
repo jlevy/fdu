@@ -27,14 +27,14 @@ enum Backend {
 }
 
 #[derive(Clone, Copy)]
-struct Dialect {
+pub(super) struct Dialect {
     oxc: OxcSourceType,
-    swc: Options,
+    pub(super) swc: Options,
     name: &'static str,
 }
 
 impl Dialect {
-    fn from_path(path: &Path) -> io::Result<Self> {
+    pub(super) fn from_path(path: &Path) -> io::Result<Self> {
         let oxc = OxcSourceType::from_path(path)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let (oxc, lang, name) = if oxc.is_javascript() {

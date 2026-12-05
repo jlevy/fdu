@@ -92,6 +92,22 @@ For in-process JavaScript and TypeScript timings, use the native benchmark comma
 after the QA replay on the exact binary.
 Time each language separately and preserve its qualification receipt.
 
+Before timing Oxc and SWC Next over projected declarations, compare both parsers with
+the pinned TypeScript reference.
+Compare each ordered entity kind, name, byte range and lexical owner.
+A parser refusal discards all records for the file.
+
+```shell
+tools=explorations/code-structure/native-frontends
+node "$tools/entity-pair.mjs" "$TYPESCRIPT_PACKAGE_DIR" \
+  "$binaries/javascript-probe" "$source1" "$source2"
+```
+
+Build that probe with the `swc-next-benchmark` build feature.
+Hosted qualification runs the held-out syntax and projection cases.
+Exact replay of the pinned original populations precedes any claim about comparative
+declaration extraction performance.
+
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
 Each pass starts one worker and includes framed request and reply transport, the
@@ -109,6 +125,24 @@ python3.12 -I -B "$tools/benchmark-python-declarations.py" \
 ```
 
 Repeat with `--repo "$METABROWSER_REPO"` and `python-metabrowser-declarations.json`.
+
+Pre-validate each timing receipt against the exact qualification, source repository and
+worker executable. The check reconstructs the ordered CPython declarations and verifies
+input, output, executable and harness digests, as well as the alternating timing pairs.
+Use CPython 3.12.13 for both steps.
+
+```shell
+python3.12 -I -B "$tools/validate-python-declaration-timing.py" \
+  --timing-receipt "$evidence/python-fdu-declaration-adapter-baseline.json" \
+  --qualification "$evidence/python-fdu-declarations.json" \
+  --repo "$FDU_REPO" --candidate "$binaries/python-probe"
+```
+
+Pass `--adapter-revision` with the original full harness commit when checking an
+archived receipt. The preflight marks version 1 timing receipts as exploratory.
+Admission to the performance ledger also requires the controlled host and per-sample
+observations described in the
+[performance loop](performance-loop.md#publishing-the-evidence).
 
 For the JavaScript and TypeScript command path, compare the existing native worker with
 the pinned TypeScript Compiler API. Both adapters read the qualified files and serialize
