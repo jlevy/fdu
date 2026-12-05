@@ -28,7 +28,11 @@ pub(crate) struct WorkerProcess {
 }
 
 impl WorkerProcess {
-    pub(crate) fn spawn(command: &mut Command, hello: bool) -> io::Result<Self> {
+    pub(crate) fn spawn(
+        command: &mut Command,
+        hello: bool,
+        reply_bytes: usize,
+    ) -> io::Result<Self> {
         let child =
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let (request_sender, requests) = mpsc::sync_channel::<Vec<u8>>(1);
@@ -48,7 +52,7 @@ impl WorkerProcess {
                     let reply = input
                         .write_all(&frame)
                         .and_then(|()| input.flush())
-                        .and_then(|()| read_response(&mut output));
+                        .and_then(|()| read_frame(&mut output, reply_bytes));
                     let failed = reply.is_err();
                     if replies.send(reply).is_err() || failed {
                         break;
@@ -137,10 +141,6 @@ pub(crate) fn request_frame(request: &Request<'_>) -> io::Result<Vec<u8>> {
     let length = u32::try_from(frame.0.len() - 4).map_err(invalid)?;
     frame.0[..4].copy_from_slice(&length.to_be_bytes());
     Ok(frame.0)
-}
-
-pub(crate) fn read_response(input: &mut impl io::Read) -> io::Result<Vec<u8>> {
-    read_frame(input, RESPONSE_BYTES)
 }
 
 pub(crate) fn read_frame(input: &mut impl io::Read, maximum: usize) -> io::Result<Vec<u8>> {

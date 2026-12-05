@@ -26,7 +26,7 @@ use super::{Fixture, REQUEST};
 
 use crate::graph::graph_python_worker::graph_python_worker_wire::{
     PythonFact, PythonFacts, PythonKind, RESPONSE_BYTES, Refusal, RefusalCode, ReplyPayload,
-    Request, WorkerProcess, bounded_rows, deadline_expired, invalid, read_response, remaining_time,
+    Request, WorkerProcess, bounded_rows, deadline_expired, invalid, read_frame, remaining_time,
     reply_payload, request_frame,
 };
 use crate::graph::{PythonDeclarationKind, PythonDeclarationWorker};
@@ -101,6 +101,7 @@ impl Worker {
             self.running = Some(WorkerProcess::spawn(
                 Command::new(&self.probe).arg(self.projection.argument()),
                 false,
+                RESPONSE_BYTES,
             )?);
             self.starts += 1;
         }
@@ -659,10 +660,10 @@ fn frames_refuse_bad_lengths_and_json_amplification() {
         frame.expect_err("escaped frame is larger than its input").kind(),
         io::ErrorKind::FileTooLarge
     );
-    assert!(read_response(&mut [0; 4].as_slice()).is_err());
+    assert!(read_frame(&mut [0; 4].as_slice(), RESPONSE_BYTES).is_err());
     let size = u32::try_from(RESPONSE_BYTES + 1).expect("test limit fits u32");
-    assert!(read_response(&mut size.to_be_bytes().as_slice()).is_err());
-    assert!(read_response(&mut b"\0\0\0\x08{\"id\":".as_slice()).is_err());
+    assert!(read_frame(&mut size.to_be_bytes().as_slice(), RESPONSE_BYTES).is_err());
+    assert!(read_frame(&mut b"\0\0\0\x08{\"id\":".as_slice(), RESPONSE_BYTES).is_err());
 }
 
 #[test]
