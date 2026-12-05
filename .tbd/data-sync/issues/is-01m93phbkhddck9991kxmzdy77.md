@@ -3,14 +3,18 @@ type: is
 id: is-01m93phbkhddck9991kxmzdy77
 title: Reject terminal line breaks in graph identity fields
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: claude-code@spud10
 labels: []
 dependencies: []
 parent_id: is-01m93nj91092kpyvn64y8yw0bp
+hold: null
+hold_until: null
 created_at: 2026-12-05T18:12:52.464Z
-updated_at: 2026-12-05T18:12:52.464Z
+updated_at: 2026-12-05T18:25:11.157Z
+started_at: 2026-12-05T18:25:11.157Z
 ---
 PR #424 Review A1 shows compiled graph and JSONL schema accept a terminal LF in capture snapshots and raw Unix/Windows hex because the regular expression end anchor can match before it. Enforce the full field length/alphabet in shared definitions and test both roots without changing schema identity.
