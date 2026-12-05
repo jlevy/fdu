@@ -131,7 +131,8 @@ fn equivalent(
 fn admitted_original_byte_declarations_keep_lexical_parents_and_shared_entity_kinds() {
     let temp = tempfile::tempdir().expect("fixture");
     fs::create_dir(temp.path().join("pkg")).expect("directory");
-    fs::write(temp.path().join("pkg/source.py"), NESTED).expect("Python source");
+    let source_path = Path::new("pkg").join("source.py");
+    fs::write(temp.path().join(&source_path), NESTED).expect("Python source");
     fs::write(temp.path().join("notes.txt"), SOURCE).expect("inapplicable source");
     let capture = one_root(temp.path());
     let mut provider = Provider::new(nested());
@@ -145,7 +146,8 @@ fn admitted_original_byte_declarations_keep_lexical_parents_and_shared_entity_ki
     assert_eq!(header["producers"][0]["options_fingerprint"], 7);
     assert_eq!(header["scope"]["admission_limits"]["source_bytes"], LIMITS.source_bytes);
     let nodes = document["nodes"].as_array().expect("nodes");
-    let file = nodes.iter().find(|row| row["path"] == "pkg/source.py").expect("file node");
+    let file =
+        nodes.iter().find(|row| row["path"].as_str() == source_path.to_str()).expect("file node");
     assert_eq!(
         file["coverage"],
         json!([{"producer": PRODUCER.analyzer.0, "unit": UNIT, "outcome": "complete"}])
@@ -184,7 +186,7 @@ fn admitted_original_byte_declarations_keep_lexical_parents_and_shared_entity_ki
     assert_eq!(document["summary"]["coverage"]["units"][0]["prepared"], 1);
     assert_eq!(document["summary"]["coverage"]["units"][0]["inapplicable"], 1);
     assert_eq!(document["summary"]["coverage"]["links"], json!([]));
-    assert_eq!(provider.calls, [Path::new("pkg/source.py"), Path::new("pkg/source.py")]);
+    assert_eq!(provider.calls, [source_path.clone(), source_path]);
     let mut public = Vec::new();
     let report = capture
         .write_python_graph(&mut provider, LIMITS, GraphEncoding::Document, &mut public)
