@@ -132,8 +132,20 @@ independent receipt.
 ```
 
 This command emits wall timings and a source and entity checksum per file.
-A controlled collector must bind the independent qualification and record its host and
-sample evidence before the results can enter the performance ledger.
+The timing wrapper verifies both the original receipt and its independent Oxc, SWC Next
+and TypeScript entity comparison for the same executable.
+
+```shell
+python3.12 -I -B "$tools/benchmark-corpus.py" \
+  --source "$corpus" --probe "$JAVASCRIPT_PROBE" --rounds "$rounds" \
+  --qualification "$original_qualification" \
+  --entity-pair-qualification "$evidence/swc-entity-parity.json"
+```
+
+The hosted workflow uses two alternating pairs after both languages qualify.
+Process CPU and RSS include both parsers, preflight and record checks.
+The resulting shared-runner receipt is exploratory.
+The performance ledger requires controlled host and sample evidence.
 
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.

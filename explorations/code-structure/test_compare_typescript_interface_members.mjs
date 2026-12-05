@@ -664,6 +664,35 @@ test("constructor declarations apply their own modifier and signature grammar", 
   }
 });
 
+test("native constructor-name restrictions cover quoted methods and preserve computed and static names", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ['class C { "constructor"<T>(); }',
+    String.raw`class C { "construc\u0074or"<T>(); }`,
+    'abstract class C { abstract "constructor"<T>(); }',
+    'class C { async constructor() {} }', 'class C { async "constructor"() {} }',
+    'class C { *constructor() {} }', 'class C { *"constructor"() {} }']) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { static async "constructor"<T>() {} }',
+    'class C { static *constructor() {} }', 'class C { async ["constructor"]() {} }',
+    'class C { *["constructor"]() {} }', 'class C { ["constructor"]<T>(): T; }',
+    'class C { "constructor"(public x:T) {} }']) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
+test("auto-accessor modifiers are refused on class methods and constructors", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["accessor constructor();", 'accessor "constructor"<T>();',
+    "accessor /* written */ m<T>(): T;", 'accessor ["m"]() {}',
+    "accessor get x(): T;", "accessor set x(v: T);"]) {
+    checkAdmissionRefusal(`${member} class C { ${declaration} }`, "ordinary.ts",
+      "'accessor' modifier can only appear on a property declaration");
+  }
+  assert.equal(check(`${member} class C { accessor value:T; get accessor() { return 1; } ` +
+    '@dec("accessor") [key]() {} }', "ordinary.ts").length, 1);
+});
+
 test("constructor parameter properties cannot be rest parameters", () => {
   const member = "interface Prior { good: Unknown }";
   for (const modifiers of ["public", "private", "protected", "readonly", "protected readonly", "public override"]) {
@@ -700,6 +729,44 @@ test("native parameter decorators are limited to class methods and constructors"
     assert.equal(result.status, "accepted", declaration);
     assert.equal(result.interfaceMembers.length, 1);
     checkNativeSyntax("ordinary.ts", source, "accepted");
+  }
+});
+
+test("the explicit this parameter occupies only the leading formal position", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["function f(value: T, this: C) {}", "class C { m(this: C, this: T) {} }",
+    "class C { set value(this: C, this: T) {} }", "const o = { m(value: T, this: C) {} };",
+    "const f = function(value: T, this: C) {};", "const f = (this: C, value: T) => value;",
+    "class C { m(@dec this: C) {} }", "function f(...this: C[]) {}"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ["function f(this: C, value: T) {}", "function f(this) {}",
+    "class C { static constructor(this: C) {} m(this: C, {this: label}: T) {} }",
+    "const o = { m(this: C, value: T) {}, set value(this: C, v: T) {} };"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
+test("ordinary parameter properties require the native constructor dispatch", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const modifier of ["public", "private", "protected", "readonly", "override"]) {
+    for (const source of [`class C { m(${modifier} value:T) {} }`,
+      `class C { m(@dec ${modifier} value:T) {} }`, `class C { static m(@dec ${modifier} value:T) {} }`,
+      `class C { set x(@dec ${modifier} value:T) {} }`, `const C = class { m(${modifier} value:T) {} };`,
+      `function f(${modifier} value:T) {}`]) {
+      checkAdmissionRefusal(`${member} ${source}`, "ordinary.ts");
+    }
+  }
+  for (const declaration of ['class C { ["constructor"](public x:T) {} }',
+    "class C { static constructor(@dec public x:T) {} }", "class C { constructor(public {x}:T) {} }",
+    "class C { constructor(public [x]:T) {} }", "class C { constructor(public constructor:T) {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ["class C { constructor(@dec public value:T, private other:T = q) {} }",
+    'class C { "constructor"(protected readonly value:T) {} }',
+    "declare class C { constructor(readonly value:T); }", "class C { m(@dec value:T) {} }",
+    "class C { constructor({x}:T, constructor:T) {} }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
   }
 });
 
