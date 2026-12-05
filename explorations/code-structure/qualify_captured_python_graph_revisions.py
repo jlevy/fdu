@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_python_corpus import KINDS
+from graph_schema import graph_schema
+from graph_verify import verify_document
 from qualify_captured_python_cross_file_graph import (
     PRODUCER,
     qualify_stream,
@@ -122,32 +124,83 @@ def expected_phase(sources):
     return outcome, nodes, linked
 
 
-def qualify_revisions(raw):
+def native_exports(root):
+    return {
+        phase: ((root / f"{phase}.json").read_bytes(), (root / f"{phase}.jsonl").read_bytes())
+        for phase in PHASES
+    }
+
+
+def native_records(raw):
+    if not raw.endswith(b"\n"):
+        raise ValueError("native graph stream lacks a complete terminating line")
+    return [strict_json(line) for line in raw[:-1].decode("utf-8").split("\n")]
+
+
+def validate_export_shapes(exports):
+    from jsonschema.validators import validator_for
+
+    document_schema, record_schema = (graph_schema(shape) for shape in ("document", "record"))
+    document_validator = validator_for(document_schema)(document_schema)
+    record_validator = validator_for(record_schema)(record_schema)
+    for phase, (document, jsonl) in exports.items():
+        error = next(document_validator.iter_errors(strict_json(document)), None)
+        if error is not None:
+            raise ValueError(f"{phase}.json: {error.message}")
+        for number, record in enumerate(native_records(jsonl), start=1):
+            error = next(record_validator.iter_errors(record), None)
+            if error is not None:
+                raise ValueError(f"{phase}.jsonl:{number}: {error.message}")
+
+
+def qualify_revisions(raw, exports):
+    if exports.keys() != PHASES.keys():
+        raise ValueError("native graph exports must cover every revision phase")
     if not raw.endswith(b"\n"):
         raise ValueError("retained revision receipt lacks a complete terminating line")
     runs = [strict_json(line) for line in raw.decode("utf-8", errors="strict").splitlines()]
     if [run["phase"] for run in runs] != list(PHASES):
         raise ValueError("retained revision receipt omitted, reordered, or repeated a phase")
     summary = {}
-    original_graph = None
     for run in runs:
         phase = run["phase"]
         sources, reads = PHASES[phase]
         outcome, nodes, edges = expected_phase(sources)
         if run["source_reads"] != reads or run["authored_outcome"] != outcome:
             raise ValueError(f"{phase}: retained reads or authored outcome differ")
-        graph = ("\n".join(canonical(record) for record in run["graph"]) + "\n").encode()
-        qualify_stream(graph, nodes, edges)
-        if phase == "cold":
-            original_graph = graph
-        elif phase in ("warm", "frozen") and graph != original_graph:
-            raise ValueError(f"{phase}: unchanged capture graph differs")
+
+        document, jsonl = exports[phase]
+        qualify_stream(jsonl, nodes, edges)
+        rows = native_records(jsonl)
+        if canonical(rows) != canonical(run["graph"]):
+            raise ValueError(f"{phase}: native graph stream differs from the revision receipt")
+        value = strict_json(document)
+        if not verify_document(value):
+            raise ValueError(f"{phase}: native graph document claims partial coverage")
+        expected = {
+            "schema": rows[0]["schema"],
+            "inventory": rows[0]["inventory"],
+            "nodes": [row["node"] for row in rows[1:-1] if row["record"] == "node"],
+            "edges": [row["edge"] for row in rows[1:-1] if row["record"] == "edge"],
+            "summary": rows[-1]["summary"],
+        }
+        if canonical(value) != canonical(expected):
+            raise ValueError(f"{phase}: native graph document differs from the ordered stream")
+        if phase in ("warm", "frozen") and exports[phase] != exports["cold"]:
+            raise ValueError(f"{phase}: unchanged capture native bytes differ")
+
+        graph = ("\n".join(canonical(record) for record in rows) + "\n").encode()
         summary[phase] = {
             "source_reads": reads,
             "authored_outcome": outcome,
+            "source_files": len(sources),
+            "source_bytes": sum(map(len, sources.values())),
             "nodes": len(nodes),
             "edges": len(edges),
+            "coverage": value["summary"]["coverage"],
             "graph_sha256": digest(graph),
+            "document_sha256": digest(document),
+            "jsonl_sha256": digest(jsonl),
         }
     return summary
 
@@ -155,6 +208,7 @@ def qualify_revisions(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner-output", type=Path, required=True)
+    parser.add_argument("--exports-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if (
@@ -163,10 +217,18 @@ def main():
         or sys.version_info[:3] != (3, 12, 13)
     ):
         parser.error("qualification requires CPython 3.12.13 without optimization")
-    if args.output.resolve() == args.runner_output.resolve():
-        parser.error("qualification output must differ from the runner output")
+    inputs = [args.runner_output]
+    inputs.extend(
+        args.exports_dir / f"{phase}.{extension}"
+        for phase in PHASES
+        for extension in ("json", "jsonl")
+    )
+    if args.output.resolve() in {path.resolve() for path in inputs}:
+        parser.error("qualification output must differ from every runner output")
     raw = args.runner_output.read_bytes()
-    summary = qualify_revisions(raw)
+    exports = native_exports(args.exports_dir)
+    validate_export_shapes(exports)
+    summary = qualify_revisions(raw, exports)
     result = {
         "schema": "fdu-captured-python-graph-revision-qualification/1",
         "exact": True,

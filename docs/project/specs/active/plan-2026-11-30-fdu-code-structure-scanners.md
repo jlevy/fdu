@@ -2334,9 +2334,19 @@ Rust and Python use the engine’s same normalization rules, and the request ech
 the analyzer units in that normalized set.
 
 The full export is a separate request over the same index.
-`fdu extract` is a candidate spelling.
-Test a directory named `extract` before choosing the command or flag.
+Prefer `--extract=graph` for the prototype.
+The current CLI treats every positional argument as a root, so `fdu extract` already
+means a report on a path named `extract`. An explicit flag lets batch callers choose a
+graph stream while keeping this grammar.
+Test `fdu extract`, `fdu -- extract`, `fdu ./extract`, and
+`fdu --extract=graph ./extract --format=jsonl` against the same fixture before
+committing to the public spelling.
+
+The CLI would pass the same normalized roots and selection to a dedicated export
+request, and the engine would own its admission, work, and serialization.
 Rust and Python can request the same result from a retained index.
+The prototype should validate report-only flags and graph formats before opening a root.
+The design review still needs to settle those combinations and the default format.
 The export uses the inventory’s root-relative file keys and carries the
 [shared capture](#shared-capture-and-file-identity) that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.

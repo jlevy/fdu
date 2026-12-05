@@ -478,10 +478,13 @@ the earlier imported-base proof.
 
 ```shell
 test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
-FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" \
+mkdir -p -- "$revision_exports"
+FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" FDU_VERIFIED_GRAPH_EXPORTS="$revision_exports" \
   "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
-"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
-  --runner-output "$revision_streams" --output "$revision_report"
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
+  --runner-output "$revision_streams" --exports-dir "$revision_exports" --output "$revision_report"
 ```
 
 | Capture | Sources read | Authored base |
@@ -493,8 +496,11 @@ FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" \
 | Frozen original | 0 | Original link and graph bytes |
 
 The retained reader compares edited and deleted graphs with fresh scans.
-The CPython qualifier reconstructs the expected class nodes, file joins, edge ranges and
-outcomes for every phase.
+Rust writes both JSON and JSON Lines from the same capture for each phase.
+The independent qualifier checks both schemas and each emitted record against its
+CPython-derived class nodes, file joins, edge ranges and outcomes.
+The receipt records the literal document and stream digests and the source coverage.
+Cold, warm and frozen captures must reproduce the literal bytes for each encoding.
 The stale proof control tries the original links against the edited capture and requires
 refusal before the first byte.
 This verifies reuse of the in-process retained index.
@@ -1180,6 +1186,15 @@ A bare escaped constructor name is the remaining case where SWC admits a file th
 compiler rejects.
 
 These fixtures target parser differences.
+Pass `--fixture-set contexts` with both optional parsers to replay the 365-case grid in
+`typescript-parser-admission-contexts.json`. The grid crosses loop and standalone
+bindings, escaped and ordinary constructor names, and index parameter names in classes,
+class expressions, interfaces and type literals with five TypeScript filename forms.
+The report preserves every source, diagnostic and parser decision.
+Its counts record extra admissions, extra refusals and unmeasured cases against the
+compiler for each family.
+A syntactic refusal must emit zero accepted records.
+
 To qualify the proposed profile, replay the original TypeScript and TSX files, the
 declaration library and the extension fixtures for `.ts`, `.tsx`, `.mts`, `.cts` and
 declaration files. Retain each original file and its admission even when it produces no
@@ -1187,6 +1202,23 @@ records. A passing fixture for an admitted file compares complete projected reco
 byte ranges, owners and edges.
 A passing refusal preserves the diagnostic and produces zero records.
 Keep the syntax, checker and projection outcomes in their own fields.
+
+Use the compiler-profile corpus driver to compare the complete ordered interface and
+enum records from the original bytes with their native candidate.
+The hosted workflow uses the pinned tbd sources, Radix TSX, TypeScript enum and alias
+witnesses, a VSCode fixture and the TypeScript ES5 declaration library.
+It publishes each cohort’s report, retaining accepted zero-member files, refusals,
+unsupported facets and the first exact record mismatch.
+
+```shell
+node explorations/code-structure/compare_typescript_compiler_profile_corpus.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$cohort" \
+  "$source_manifest_sha256" "$qa/results/compiler-profile-corpus.json"
+```
+
+A malformed or unavailable native probe fails the comparison.
+Exploratory results retain genuine syntax and member differences.
+Pass `--require-exact` when the cohort is expected to qualify without missing facets.
 
 #### TypeScript Enum Members
 
