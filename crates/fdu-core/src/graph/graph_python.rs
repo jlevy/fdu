@@ -342,10 +342,12 @@ mod tests {
         PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 13, 4, 5, 8)
     }
 
+    type ProviderCall = (CaptureToken, EntryId, u64, Fingerprint, Vec<u8>);
+
     struct Provider {
         identity: PythonProducer,
         reply: Result<Vec<PythonDeclaration>, PythonProviderRefusal>,
-        calls: Vec<(CaptureToken, EntryId, u64, Fingerprint, Vec<u8>)>,
+        calls: Vec<ProviderCall>,
         change_identity: bool,
     }
 
@@ -381,13 +383,18 @@ mod tests {
     }
 
     fn prepare(root: &Path, profile: AnalysisSet, scope: Scope) -> PreparedCapture {
+        let ignored = scope.population;
         let request = RootsRequest::new(
             Roots::resolve(&[root]).expect("root"),
             Request::new(
                 Basis::new(root.to_path_buf(), scope, profile),
                 Query {
                     views: vec![ViewSpec::Files],
-                    selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
+                    selection: Selection {
+                        ignored,
+                        limit: Some(Bound::Limit(1)),
+                        ..Selection::default()
+                    },
                     ..Query::default()
                 },
                 UNIX_EPOCH,
@@ -633,7 +640,7 @@ mod tests {
             assert!(
                 matches!(files[0].status, PythonFileStatus::Refused(PythonGraphRefusal::Source(reason)) if reason == expected)
             );
-            assert!(provider.calls.is_empty());
+            assert_eq!(provider.calls.as_slice(), &[] as &[ProviderCall]);
         }
         let temp = tempfile::tempdir().expect("fixture");
         fs::write(temp.path().join("source.py"), SOURCE).expect("source");
@@ -648,7 +655,7 @@ mod tests {
                 CoverageReason::ChangedDuringRead
             ))
         ));
-        assert!(provider.calls.is_empty());
+        assert_eq!(provider.calls.as_slice(), &[] as &[ProviderCall]);
     }
 
     #[test]
@@ -656,9 +663,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("fixture");
         fs::write(temp.path().join("source.py"), SOURCE).expect("source");
         fs::write(temp.path().join(".gitignore"), b"*.py\n").expect("control");
-        let mut scope = Scope::default();
-        scope.population = crate::query::IgnoredEntries::Exclude;
-        scope.control_limits.budget = Some(0);
+        let scope = Scope {
+            population: crate::query::IgnoredEntries::Exclude,
+            control_limits: crate::control::ControlLimits { budget: Some(0), ..Default::default() },
+            ..Scope::default()
+        };
         let capture = prepare(temp.path(), AnalysisSet::NONE, scope);
         let mut provider = Provider::new(vec![declaration()]);
         let (report, files) = outcomes(&capture, &mut provider, LIMITS);
@@ -671,6 +680,6 @@ mod tests {
             PythonFileStatus::Refused(PythonGraphRefusal::PopulationUnknown)
         ));
         assert_eq!(report.bytes_read, 0);
-        assert!(provider.calls.is_empty());
+        assert_eq!(provider.calls.as_slice(), &[] as &[ProviderCall]);
     }
 }
