@@ -2365,11 +2365,15 @@ The separate Lean body reference agrees with bundled `.ilean` metadata on 90 dir
 names across four originals.
 The bounded FDU body observer stops at `module` in every original, with zero matched
 names and 90 missing.
-Evaluate the opt-in native syntax path on the same pinned records before changing
-production behavior.
-[Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-declaration-bodies) Python
-improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311 missing
-and zero false or mismatched records.
+The opt-in native syntax candidate matches all 90 ordered records on the four originals.
+A separate 508-file probe confirms 21,545 supported name/kind/span facts across 487
+accepted files with fixed `Init`. Keep imported parser context, command wrappers, and
+written versus normalized identity in separate acceptance rows (`fdu-juy8`, `fdu-6zdq`,
+`fdu-oarl`). Check scope, performance and production publication before integrating it.
+[Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-native-declaration-candidate)
+
+An earlier Python follow-up improved from 2,242 to 5,335 exact declaration records out
+of 9,646, with 4,311 missing and zero false or mismatched records.
 The standalone Syn candidate matches the rust-analyzer reference on all 5,195 Rust
 function records in 149 original files.
 The comparison covers name, parameters, complete item, body or semicolon, and lexical

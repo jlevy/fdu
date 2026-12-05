@@ -443,6 +443,28 @@ They do not establish corpus-wide extraction of body declarations, attributes,
 documentation or resolved relationships.
 [Lean observer](../../../crates/fdu-core/src/content/content_code_metrics/lean_declarations.rs)
 
+#### Native Direct Declaration Candidate
+
+The opt-in Lean 4.36.0 parser candidate projects a direct `def` or `theorem` as a kind,
+written name, original byte span, written namespace grouping, and displayed written
+qualified name. It runs with the release’s fixed `Init` parser environment.
+The pinned four-file comparison matches all 90 ordered records with the native syntax
+and `.ilean` reference.
+Parsed `Name` components govern how nested and qualified scopes close.
+Written grouping preserves source labels and quoting, including when a qualified close
+removes only part of a group.
+
+On 508 original Init/Data files, 487 sources provide 21,545 emitted declarations with
+exact independent name, kind, and byte-span evidence.
+The other 21 need parser context beyond fixed `Init`. The `.ilean` definition reference
+provides selection spans, while its `decls` map alone omits some written declarations.
+The compiler’s normalized name is separate from the written name, particularly for
+private visibility, `_root_`, and quoted identifiers.
+The metadata does not verify written namespace grouping on the larger corpus.
+Wrapper and mutual declarations, resolved links, and installed graph emission need
+separate qualification.
+[Native Lean declaration QA](scanner-qa-runbook.md#lean-native-declaration-candidate)
+
 ### Remaining Language Coverage
 
 | Language | Categories still requiring qualification or implementation |

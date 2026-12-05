@@ -2238,6 +2238,35 @@ The initial replay stops at `module` in all four files and matches zero of 90 na
 Add `--require-exact` when evaluating a candidate for qualification.
 Its failure retains the same report.
 
+### Lean Native Declaration Candidate
+
+Use the same verified Lean 4.36.0 distribution as the header and body checks.
+The native candidate projects direct definitions and theorems from each parsed source
+without serializing its full syntax tree.
+It reuses Lean’s parser and keeps the written namespace and name separate from the
+compiler’s own declaration identity.
+
+```shell
+python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
+  --lean "$LEAN_BIN" --body-corpus-report "$evidence/lean-native-declarations.json"
+```
+
+The strict comparison checks complete ordered records on four originals with 90 native
+reference declarations.
+The scope controls independently run the pinned elaborator on small checked fixtures to
+verify namespace endings and source spellings.
+The candidate itself parses each source with the fixed, trusted `Init` environment.
+It does not elaborate the original files or load their imports.
+
+The larger pinned `Init/Data` replay accepted 487 of 508 sources.
+It matched all 21,545 emitted direct names, kinds and byte spans against `.ilean`
+definition references.
+These include 115 zero-record files.
+The remaining 21 sources need additional parser context.
+The comparison tracks 131 declarations inside wrappers or mutual groups separately.
+Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
+identity, source scope and publication boundaries.
+
 ## 4. Decide What the Results Establish
 
 Check the [acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md) for

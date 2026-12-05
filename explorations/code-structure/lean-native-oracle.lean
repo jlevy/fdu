@@ -48,30 +48,82 @@ private partial def writtenIdentifiers : Syntax → Array (String × Nat × Nat)
   | .node _ _ children => children.foldl (fun found child => found ++ writtenIdentifiers child) #[]
   | _ => #[]
 
+private partial def scopeIdentifiers : Syntax → Array (String × Name)
+  | .ident (.original ..) raw name _ => #[(raw.toString, name)]
+  | .node _ _ children => children.foldl (fun found child => found ++ scopeIdentifiers child) #[]
+  | _ => #[]
+
+private structure DeclarationScope where
+  header : String
+  writtenNamespace : Option String := none
+  continuesNamespace : Bool := false
+
+private def writtenScopeParts (raw : String) (name : Name) : Except String (Array (String × String)) := do
+  -- Match semantic Name components as Lean's elaborator does. Consume their exact
+  -- raw spellings so quoted dots and a partially closed namespace keep source text.
+  let mut rest := raw.toList
+  let mut writtenPrefix := ""
+  let mut parts := #[]
+  for component in name.components do
+    let .str .anonymous header := component | throw "invalid scope name component"
+    let spelling := if rest.head? == some '«' then ['«'] ++ header.toList ++ ['»'] else header.toList
+    unless spelling.isPrefixOf rest do throw "scope name differs from original spelling"
+    rest := rest.drop spelling.length
+    writtenPrefix := writtenPrefix ++ (if parts.isEmpty then "" else ".") ++ String.ofList spelling
+    parts := parts.push (header, writtenPrefix)
+    if parts.size < name.getNumParts then
+      unless rest.head? == some '.' do throw "scope name has no original separator"
+      rest := rest.drop 1
+  unless rest.isEmpty && !parts.isEmpty do throw "incomplete original scope name"
+  return parts
+
+private def closeDeclarationScope (scopes : Array DeclarationScope) (label : Option (String × Name)) :
+    Except String (Array DeclarationScope) := do
+  let some innermost := scopes.back? | throw "scope end without opener"
+  let count ← match label with
+    | none => do
+      unless innermost.header == "" do throw "scope end requires its name"
+      pure 1
+    | some (_, name) => do
+      let count := name.getNumParts
+      unless 0 < count && count ≤ scopes.size do throw "scope end has too many components"
+      -- An unnamed section blocks a qualified end from reaching its outer scopes.
+      let closing := (scopes.toList.drop (scopes.size - count)).foldl (fun scopeName scope =>
+        if scope.header == "" then Name.anonymous else Name.str scopeName scope.header) Name.anonymous
+      unless closing == name do throw "scope end differs from opener"
+      pure count
+  return scopes.extract 0 (scopes.size - count)
+
 private def directDeclarations (commands : Array Syntax) (bytes : Nat) : Except String (Array Json) := do
   let some lastCommand := commands.back? | throw "missing end-of-input command"
   let .atom (.original _ first _ last) _ := lastCommand.getArg 0
     | throw "missing original end-of-input token"
   unless lastCommand.getKind == ``Parser.Command.eoi && first.byteIdx == bytes && last.byteIdx == bytes do
     throw "incomplete source"
-  let mut scopes : Array (Bool × Option String) := #[]
+  let mut scopes : Array DeclarationScope := #[]
   let mut records := #[]
   for command in commands do
     let kind := command.getKind
     if kind == ``Parser.Command.namespace || kind == ``Parser.Command.section || kind == ``Parser.Command.end then
       let some labelNode := command.getArgs.back? | throw "scope command has no label slot"
-      let label ← match writtenIdentifiers labelNode with
+      let label ← match scopeIdentifiers labelNode with
         | #[] => pure none
-        | #[(label, _, _)] => pure (some label)
+        | #[label] => pure (some label)
         | _ => throw "ambiguous scope label"
       if kind == ``Parser.Command.end then
-        let some (_, openLabel) := scopes.back? | throw "scope end without opener"
-        unless openLabel == label do throw "scope end differs from opener"
-        scopes := scopes.pop
+        scopes ← closeDeclarationScope scopes label
       else
         let namespaceScope := kind == ``Parser.Command.namespace
-        if namespaceScope && label.isNone then throw "namespace has no original label"
-        scopes := scopes.push (namespaceScope, label)
+        if let some (raw, name) := label then
+          let parts ← writtenScopeParts raw name
+          for index in [:parts.size] do
+            let (header, writtenPrefix) := parts[index]!
+            scopes := scopes.push {
+              header, writtenNamespace := if namespaceScope then some writtenPrefix else none,
+              continuesNamespace := namespaceScope && index > 0 }
+        else
+          if namespaceScope then throw "namespace has no original label"
+          scopes := scopes.push { header := "" }
     else if kind == ``Parser.Command.declaration then
       let authored := command.getArgs.filter fun child =>
         child.getKind == ``Parser.Command.definition || child.getKind == ``Parser.Command.theorem
@@ -82,15 +134,19 @@ private def directDeclarations (commands : Array Syntax) (bytes : Nat) : Except 
       let #[(name, start, finish)] := writtenIdentifiers (nameSlot.getArg 0)
         | throw "declaration has no unique original name"
       unless start < finish && finish ≤ bytes do throw "declaration name falls outside source"
-      let namespaces := scopes.toList.filterMap (fun (named, label) => if named then label else none)
+      let mut namespaces : Array String := #[]
+      for scope in scopes do
+        if let some written := scope.writtenNamespace then
+          if scope.continuesNamespace then
+            namespaces := namespaces.pop.push written
+          else
+            namespaces := namespaces.push written
       let writtenKind := if declaration.getKind == ``Parser.Command.definition then "definition" else "theorem"
       records := records.push <| Json.mkObj [
         ("kind", toJson writtenKind), ("name", toJson name),
         ("name_span", toJson #[start, finish]), ("written_namespace", toJson namespaces),
-        ("written_qualified_name", toJson (String.intercalate "." (namespaces ++ [name])))]
-  -- A release source can use an unnamed public section through EOF.
-  unless scopes.all (fun (namespaceScope, label) => !namespaceScope && label.isNone) do
-    throw "named scope opener without end"
+        ("written_qualified_name", toJson (String.intercalate "." (namespaces.toList ++ [name])))]
+  -- Lean closes every remaining namespace and section, named or unnamed, at EOF.
   return records
 
 private def declarationCommands (env : Environment) (input : Parser.InputContext)
