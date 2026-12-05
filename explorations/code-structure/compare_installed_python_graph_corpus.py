@@ -12,7 +12,8 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import asdict
-from pathlib import Path
+from importlib.machinery import EXTENSION_SUFFIXES
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_explicit_python_graph_corpus import (
@@ -35,31 +36,56 @@ ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ("graph.json", "graph.jsonl", "metadata.json")
 
 
-def checked_wheel(wheel, imported):
+def checked_wheel(wheel, loaded_modules):
     distribution = importlib.metadata.distribution("fdu")
-    installed = Path(distribution.locate_file("fdu/__init__.py")).resolve()
+    native = Path(loaded_modules["fdu._native"])
     require(
-        installed == Path(imported).resolve() and not installed.is_relative_to(ROOT),
-        "the fdu import must come from an installed wheel outside the candidate checkout",
+        native.name in {f"_native{suffix}" for suffix in EXTENSION_SUFFIXES},
+        "loaded fdu._native is not a native extension",
     )
+    native_member = f"fdu/{native.name}"
+    runtime = {
+        "fdu/__init__.py": loaded_modules["fdu"],
+        "fdu/_api.py": loaded_modules["fdu._api"],
+        "fdu/_models.py": loaded_modules["fdu._models"],
+        native_member: native,
+    }
+    for member, path in runtime.items():
+        installed = Path(distribution.locate_file(member)).resolve()
+        require(
+            installed == Path(path).resolve() and not installed.is_relative_to(ROOT),
+            f"{member}: runtime must come from the installed wheel outside the candidate checkout",
+        )
+
     hashes = {}
     with zipfile.ZipFile(wheel) as archive:
-        names = [member.filename for member in archive.infolist() if not member.is_dir()]
-        package = [name for name in names if name.startswith("fdu/")]
-        require(
-            len(package) == len(set(package))
-            and "fdu/__init__.py" in package
-            and any(name.startswith("fdu/_native.") for name in package),
-            "wheel must contain one native fdu package",
-        )
-        for name in package:
-            source = archive.read(name)
+        package = [
+            item.filename
+            for item in archive.infolist()
+            if not item.is_dir() and item.filename.startswith("fdu/")
+        ]
+        require(len(package) == len(set(package)), "wheel has duplicate package files")
+        missing = sorted(runtime.keys() - set(package))
+        require(not missing, f"wheel omits loaded runtime files: {', '.join(missing)}")
+        for member in package:
+            parts = PurePosixPath(member)
+            require(
+                parts.as_posix() == member and ".." not in parts.parts and "\\" not in member,
+                f"{member}: invalid wheel package path",
+            )
+            source = archive.read(member)
             digest = hashlib.sha256(source).hexdigest()
             require(
-                file_hash(Path(distribution.locate_file(name))) == digest, f"{name}: wheel differs"
+                file_hash(Path(distribution.locate_file(member))) == digest,
+                f"{member}: wheel differs",
             )
-            hashes[name] = digest
-    return {"distribution": distribution.version, "sha256": file_hash(wheel), "package": hashes}
+            hashes[member] = digest
+    return {
+        "distribution": distribution.version,
+        "sha256": file_hash(wheel),
+        "native_extension": native_member,
+        "package": hashes,
+    }
 
 
 def ordinary_report(capture, originals, metric_ready):
@@ -182,8 +208,10 @@ def main():
         parser.error("the raw and summary destinations must be fresh")
 
     import fdu
+    from fdu import _api, _models, _native
 
-    installed = checked_wheel(args.wheel, fdu.__file__)
+    modules = (fdu, _api, _models, _native)
+    installed = checked_wheel(args.wheel, {module.__name__: module.__file__ for module in modules})
     before_probe = file_hash(args.probe)
     cohort = COHORTS[args.cohort]
     qualification = strict_json(args.qualification.read_bytes())
@@ -245,7 +273,8 @@ def main():
             )
     require(file_hash(args.probe) == before_probe, "selected worker changed during qualification")
     require(
-        checked_wheel(args.wheel, fdu.__file__) == installed,
+        checked_wheel(args.wheel, {module.__name__: module.__file__ for module in modules})
+        == installed,
         "installed wheel changed during replay",
     )
     summary["exact"] = summary["source_clean"] and all(

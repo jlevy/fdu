@@ -9,8 +9,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,11 +30,76 @@ from compare_explicit_python_graph_corpus import (
     validate_controls,
 )
 from compare_explicit_python_graph_wire_corpus import writer_accounting
+from compare_installed_python_graph_corpus import checked_wheel
 from compare_python_corpus import native
 
 
 def stream(rows):
     return io.StringIO("".join(json.dumps(row) + "\n" for row in rows))
+
+
+class InstalledWheelIdentityTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.install = root / "site-packages"
+        (self.install / "fdu").mkdir(parents=True)
+        self.wheel = root / "candidate.whl"
+        self.native = f"fdu/_native{EXTENSION_SUFFIXES[0]}"
+        self.contents = {
+            "fdu/__init__.py": b"package",
+            "fdu/_api.py": b"api",
+            "fdu/_models.py": b"models",
+            "fdu/_native.pyi": b"stub",
+            self.native: b"native",
+        }
+        self.loaded = {
+            "fdu": self.install / "fdu/__init__.py",
+            "fdu._api": self.install / "fdu/_api.py",
+            "fdu._models": self.install / "fdu/_models.py",
+            "fdu._native": self.install / self.native,
+        }
+        for member, contents in self.contents.items():
+            (self.install / member).write_bytes(contents)
+        distribution = SimpleNamespace(version="0.0.0", locate_file=self.install.joinpath)
+        patcher = patch("importlib.metadata.distribution", return_value=distribution)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_archive(self, members):
+        with zipfile.ZipFile(self.wheel, "w") as archive:
+            for member, contents in members.items():
+                archive.writestr(member, contents)
+
+    def test_wheel_records_the_loaded_native_extension(self):
+        self.write_archive(self.contents)
+        receipt = checked_wheel(self.wheel, self.loaded)
+        self.assertEqual(receipt["native_extension"], self.native)
+        self.assertEqual(receipt["package"][self.native], hashlib.sha256(b"native").hexdigest())
+
+    def test_stub_cannot_replace_loaded_extension_or_other_loaded_modules(self):
+        for omitted in (self.native, "fdu/_api.py", "fdu/_models.py"):
+            with self.subTest(omitted=omitted):
+                self.write_archive(
+                    {
+                        member: source
+                        for member, source in self.contents.items()
+                        if member != omitted
+                    }
+                )
+                with self.assertRaisesRegex(ValueError, "wheel omits loaded runtime files"):
+                    checked_wheel(self.wheel, self.loaded)
+
+    def test_changed_native_or_wrong_loaded_location_is_rejected(self):
+        self.write_archive({**self.contents, self.native: b"other!"})
+        with self.assertRaisesRegex(ValueError, "wheel differs"):
+            checked_wheel(self.wheel, self.loaded)
+        self.write_archive(self.contents)
+        wrong_path = self.install.parent / Path(self.native).name
+        wrong_path.write_bytes(self.contents[self.native])
+        with self.assertRaisesRegex(ValueError, "runtime must come from the installed wheel"):
+            checked_wheel(self.wheel, {**self.loaded, "fdu._native": wrong_path})
 
 
 class ExplicitWireAccountingTest(unittest.TestCase):
