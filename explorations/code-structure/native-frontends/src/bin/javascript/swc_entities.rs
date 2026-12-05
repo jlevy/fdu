@@ -296,13 +296,69 @@ mod tests {
                 using_expected
             );
         }
-        let path = Path::new("test.d.ts");
-        let ambient =
-            format!("{PRIOR}function Outer() {{ function Nested() {{}} }}\r\ntype After = number;");
-        let allocator = Allocator::new();
-        let parsed = parse(&allocator, &ambient, path).unwrap();
-        assert!(!entity_facts(&parsed.ast).entities.iter().any(|fact| fact.name == "Nested"));
-        assert!(project_compiler_profile(&ambient, path).is_err());
+        for (filename, declaration) in [
+            ("test.d.ts", "function Outer() { function Nested() {} }"),
+            ("test.ts", "declare function Outer() { function Nested() {} }"),
+            ("test.d.ts", "declare function Outer() { function Nested() {} }"),
+        ] {
+            let path = Path::new(filename);
+            let ambient = format!("{PRIOR}{declaration}\r\ntype After = number;");
+            let allocator = Allocator::new();
+            let parsed = parse(&allocator, &ambient, path).unwrap();
+            assert!(!entity_facts(&parsed.ast).entities.iter().any(|fact| fact.name == "Nested"));
+            assert!(project_compiler_profile(&ambient, path).is_err());
+        }
+    }
+
+    #[test]
+    fn compiler_profile_matches_retained_await_and_escaped_member_rows() {
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts", "test.d.ts"] {
+            for (tail, extra, owner) in [
+                ("const await = 1;", vec![], None),
+                ("const await: T;", vec![], None),
+                (
+                    "const arrow = async () => { const await = 1; class Nested {} };",
+                    vec![(EntityKind::Class, "Nested")],
+                    None,
+                ),
+                (
+                    r"class Candidate { get constr\u0075ctor() { class Nested {} return 1; } }",
+                    vec![(EntityKind::Class, "Candidate"), (EntityKind::Class, "Nested")],
+                    Some("Candidate"),
+                ),
+                (
+                    r"class Candidate { set constr\u{75}ctor(value: number) { type Nested = T; } }",
+                    vec![(EntityKind::Class, "Candidate"), (EntityKind::TypeAlias, "Nested")],
+                    Some("Candidate"),
+                ),
+                (
+                    r"class Candidate { *constr\u0075ctor() { interface Nested {} } }",
+                    vec![(EntityKind::Class, "Candidate"), (EntityKind::Interface, "Nested")],
+                    Some("Candidate"),
+                ),
+            ] {
+                let source = format!("{PRIOR}{tail}\r\ntype After = number;");
+                let mut names =
+                    vec![(EntityKind::Interface, "Prior"), (EntityKind::Enum, "PriorEnum")];
+                names.extend(extra);
+                names.push((EntityKind::TypeAlias, "After"));
+                let mut expected = top_level_facts(&source, names);
+                if let Some(owner) = owner {
+                    expected
+                        .entities
+                        .iter_mut()
+                        .find(|fact| fact.name == "Nested")
+                        .unwrap()
+                        .owner = Some(u32::try_from(source.find(owner).unwrap()).unwrap());
+                }
+                assert_eq!(
+                    project_compiler_profile(&source, Path::new(filename))
+                        .unwrap_or_else(|error| panic!("{filename}: {tail}: {error}")),
+                    expected,
+                    "{filename}: {tail}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -352,7 +408,7 @@ mod tests {
     fn compiler_profile_withholds_facts_when_any_other_error_remains() {
         for tail in [
             "const value: T; function broken(",
-            "const value: T; const await = 1;",
+            "const value: T; const await = ;",
             "const value: T; const { broken } = ;",
             "for (const value: T; condition; step()) {} for (const [broken]! of values) {}",
             "interface WithIndex { [await: string]: number } using disconnected; function broken(",

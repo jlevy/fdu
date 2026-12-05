@@ -20,7 +20,9 @@ enum Exception {
     PatternForInitializer,
     UsingBinding,
     AwaitUsingBinding,
-    AwaitIndexParameter,
+    AwaitBindingIdentifier,
+    EscapedConstructorAccessor,
+    EscapedConstructorGenerator,
 }
 
 impl Exception {
@@ -59,8 +61,12 @@ impl Exception {
                 ),
             ) => Some(Self::AwaitUsingBinding),
             ("'await' cannot be used as a binding identifier in this context", None) => {
-                Some(Self::AwaitIndexParameter)
+                Some(Self::AwaitBindingIdentifier)
             }
+            ("Constructor can't have get/set modifier", None) => {
+                Some(Self::EscapedConstructorAccessor)
+            }
+            ("Constructor cannot be a generator", None) => Some(Self::EscapedConstructorGenerator),
             _ => None,
         }
     }
@@ -68,11 +74,18 @@ impl Exception {
 
 struct Witnesses<'ast, 'source> {
     ast: &'ast Ast<'source>,
-    exceptions: HashMap<Span, Exception>,
+    exceptions: HashMap<Span, Vec<Exception>>,
     escaped_constructor: Option<Span>,
 }
 
 impl Witnesses<'_, '_> {
+    fn add_exception(&mut self, span: Span, exception: Exception) {
+        let exceptions = self.exceptions.entry(span).or_default();
+        if !exceptions.contains(&exception) {
+            exceptions.push(exception);
+        }
+    }
+
     fn spelling(&self, span: Span) -> Option<&str> {
         self.ast
             .source()
@@ -113,7 +126,19 @@ impl Witnesses<'_, '_> {
                 // These grammar diagnostics leave the full binding pattern and its
                 // defaults in the AST, unlike an ambient function's discarded body.
                 // A regular for node is entered before its initializer declaration.
-                self.exceptions.entry(span).or_insert(exception);
+                if matches!(exception, Exception::ConstStatement | Exception::PatternStatement)
+                    && self.exceptions.get(&span).is_some_and(|exceptions| {
+                        exceptions.iter().any(|exception| {
+                            matches!(
+                                exception,
+                                Exception::ConstForInitializer | Exception::PatternForInitializer
+                            )
+                        })
+                    })
+                {
+                    continue;
+                }
+                self.add_exception(span, exception);
             }
         }
     }
@@ -125,12 +150,7 @@ impl Witnesses<'_, '_> {
         computed: bool,
         generator: bool,
     ) {
-        // The compiler consumes the constructor keyword here. Accessors and
-        // generators instead consume an ordinary property name.
-        if computed
-            || generator
-            || !matches!(kind, MethodDefinitionKind::Constructor | MethodDefinitionKind::Method)
-        {
+        if computed {
             return;
         }
         let Some(key) = key.as_identifier_name(self.ast) else {
@@ -140,7 +160,17 @@ impl Witnesses<'_, '_> {
         if self.ast.get_utf8(key.name(self.ast)) == "constructor"
             && self.spelling(span).is_some_and(|spelling| spelling.contains('\\'))
         {
-            self.escaped_constructor.get_or_insert(span);
+            // Accessors retain their kind and generators retain their body and flag.
+            // Only an ordinary bare method consumes the compiler's constructor keyword.
+            if matches!(kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
+                self.add_exception(span, Exception::EscapedConstructorAccessor);
+            } else if generator {
+                if kind == MethodDefinitionKind::Constructor {
+                    self.add_exception(span, Exception::EscapedConstructorGenerator);
+                }
+            } else {
+                self.escaped_constructor.get_or_insert(span);
+            }
         }
     }
 }
@@ -171,11 +201,10 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                     );
                 }
             }
-            NodeKindData::TsIndexSignatureParameter(parameter) => {
-                let id = parameter.name(ast);
-                let span = id.span(ast);
-                if ast.get_utf8(id.name(ast)) == "await" && self.spelling(span).is_some() {
-                    self.exceptions.insert(span, Exception::AwaitIndexParameter);
+            NodeKindData::BindingIdentifier(identifier) => {
+                let span = identifier.span(ast);
+                if ast.get_utf8(identifier.name(ast)) == "await" && self.spelling(span).is_some() {
+                    self.add_exception(span, Exception::AwaitBindingIdentifier);
                 }
             }
             NodeKindData::MethodDefinition(method) => self.visit_class_method(
@@ -199,8 +228,13 @@ pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()>
     let mut witnesses = Witnesses { ast, exceptions: HashMap::new(), escaped_constructor: None };
     witnesses.visit_program(ast.root_program());
     for diagnostic in diagnostics {
-        let witness = witnesses.exceptions.get(&diagnostic.span).copied();
-        if witness.is_none() || witness != Exception::from_diagnostic(diagnostic) {
+        let admitted = Exception::from_diagnostic(diagnostic).is_some_and(|exception| {
+            witnesses
+                .exceptions
+                .get(&diagnostic.span)
+                .is_some_and(|witnesses| witnesses.contains(&exception))
+        });
+        if !admitted {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{diagnostics:?}")));
         }
     }
