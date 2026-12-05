@@ -200,8 +200,10 @@ whole-file refusals.
 The 191-file TSX cohort contributes 176 projections, of which 175 contain no carriers,
 and 15 matching refusals.
 Oxc refusals and its lazy AST serialization failure remain separately pinned audit
-observations. Empty JSX type arguments follow the compiler’s syntactic profile; non-JSX
-empty type references and calls remain unqualified.
+observations. The compiler syntactic profile accepts the tested empty type arguments in
+JSX, references, calls and other type-argument positions.
+Native admission requires the corresponding retained empty AST node and pinned parser
+diagnostic. Empty declaration type parameters remain an open admission case.
 This finite corpus does not establish universal TSX admission, async/generator facets,
 type resolution or public graph delivery.
 [TypeScript and TSX replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)

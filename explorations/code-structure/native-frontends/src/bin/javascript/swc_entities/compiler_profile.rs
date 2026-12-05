@@ -25,7 +25,7 @@ enum Exception {
     EscapedConstructorGenerator,
     RecoveredAwaitExpression,
     RecoveredYieldExpression,
-    EmptyJsxTypeArguments,
+    EmptyTypeArguments,
 }
 
 impl Exception {
@@ -77,7 +77,7 @@ impl Exception {
             ("A yield expression is only allowed in a generator body", None) => {
                 Some(Self::RecoveredYieldExpression)
             }
-            ("A type argument list cannot be empty", None) => Some(Self::EmptyJsxTypeArguments),
+            ("A type argument list cannot be empty", None) => Some(Self::EmptyTypeArguments),
             _ => None,
         }
     }
@@ -247,32 +247,36 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
             NodeKindData::YieldExpression(expression) => {
                 self.add_exception(expression.span(ast), Exception::RecoveredYieldExpression);
             }
-            NodeKindData::JsxOpeningElement(opening) => {
-                if let Some(arguments) = opening.type_arguments(ast) {
-                    let span = arguments.span(ast);
-                    if arguments.params(ast).is_empty()
-                        && span.end > span.start
-                        && self.spelling(span).is_some_and(|text| {
-                            text.starts_with('<')
-                                    && text.ends_with('>')
-                                    // The compiler scans adjacent `</` as a closing-tag
-                                    // token unless it begins a block comment. A space
-                                    // before `//` is different and remains valid trivia.
-                                    && (!text.starts_with("</") || text.starts_with("</*"))
-                        })
-                    {
-                        self.add_exception(
-                            Span::new(span.end - 1, span.end),
-                            Exception::EmptyJsxTypeArguments,
-                        );
-                        // The pinned parser reports before peeling a shift-right
-                        // token. For `<X<>></X>`, the retained opening element
-                        // proves that the second byte closes that same JSX tag.
-                        let opening_span = opening.span(ast);
-                        let combined = Span::new(span.end - 1, opening_span.end);
-                        if self.spelling(combined) == Some(">>") {
-                            self.add_exception(combined, Exception::EmptyJsxTypeArguments);
-                        }
+            NodeKindData::TsTypeParameterInstantiation(arguments) => {
+                let span = arguments.span(ast);
+                let Some(spelling) = self.spelling(span) else {
+                    return;
+                };
+                // In TSX, adjacent `</` starts a closing-tag token unless it
+                // begins a block comment. Space before `//` keeps normal trivia.
+                if !arguments.params(ast).is_empty()
+                    || !spelling.starts_with('<')
+                    || !spelling.ends_with('>')
+                    || (ast.is_jsx() && spelling.starts_with("</") && !spelling.starts_with("</*"))
+                {
+                    return;
+                }
+                // SWC reports the unsplit lexer token when a type closer shares a
+                // token with outer closers, an equals sign or a JSX tag closer.
+                // The retained empty instantiation anchors its first closing byte.
+                let closing = span.end - 1;
+                for width in 1..=4 {
+                    let Some(end) = closing.checked_add(width) else {
+                        break;
+                    };
+                    let diagnostic = Span::new(closing, end);
+                    if matches!(
+                        self.spelling(diagnostic),
+                        Some(">" | ">>" | ">>>" | ">=" | ">>=" | ">>>=")
+                    ) {
+                        self.add_exception(diagnostic, Exception::EmptyTypeArguments);
+                    } else {
+                        break;
                     }
                 }
             }

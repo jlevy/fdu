@@ -408,6 +408,31 @@ mod tests {
     }
 
     #[test]
+    fn compiler_profile_keeps_exact_entities_with_empty_type_arguments() {
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts", "test.d.ts"] {
+            let path = Path::new(filename);
+            let source =
+                format!("{PRIOR}type Ref = Outer<Middle<Value< /*x*/ >>>; class After {{}}");
+            let expected = top_level_facts(
+                &source,
+                vec![
+                    (EntityKind::Interface, "Prior"),
+                    (EntityKind::Enum, "PriorEnum"),
+                    (EntityKind::TypeAlias, "Ref"),
+                    (EntityKind::Class, "After"),
+                ],
+            );
+            assert_eq!(project_compiler_profile(&source, path).unwrap(), expected);
+            assert!(project(&source, path).is_err());
+            for tail in ["type Ref = Value<,>;", "type Ref = Value<>; const broken = ;"] {
+                let invalid = format!("{PRIOR}{tail}");
+                let error = project_compiler_profile(&invalid, path).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{filename}: {tail}");
+            }
+        }
+    }
+
+    #[test]
     fn compiler_profile_withholds_facts_when_any_other_error_remains() {
         for tail in [
             "const value: T; function broken(",

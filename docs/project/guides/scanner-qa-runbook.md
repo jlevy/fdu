@@ -1336,15 +1336,20 @@ the retained native Oxc scout refusal is a separate frontend observation.
 Admission exceptions require the exact pinned SWC diagnostic and its surviving AST
 witness. Raw JSX text containing `>` or `}` is rejected; entities, string attributes,
 comments and expression containers are tested separately.
-Controls cover empty JSX type arguments, leading and trailing type commas, JSX comma
-expressions, malformed tails, escaped constructors, Unicode, BOM, CRLF, nested carriers
-and original key bytes.
-Missing, duplicated or substituted originals, record changes shared by both agreeing
-frontends, missing refusal diagnostics, timeouts and malformed native output cannot
-qualify. Non-JSX empty type references (`type T=X<>`) and calls (`f<>()`) still expose
-compiler/native admission differences and remain explicitly unqualified.
-The finite TSX population is the scope of fdu-1f90; it does not establish universal
-syntax admission or a public graph capability.
+Controls cover empty type arguments in JSX and in references, type queries, imports,
+calls, constructors, instantiations, heritage and generic constraints.
+`test_typescript_class_expression_tsx.mjs` compares complete class records under the
+pinned compiler and native probe.
+It includes nested closing tokens, adjacent equals signs, TSX comment boundaries and
+unrelated syntax errors after a valid witness.
+The native entity tests also check that ordinary SWC parsing retains its strict refusal
+and that the explicit compiler profile preserves full entity records.
+Empty declaration type parameters have a distinct diagnostic and remain open under
+`fdu-7t7x`. Missing, duplicated or substituted originals, record changes shared by both
+agreeing frontends, missing refusal diagnostics, timeouts and malformed native output
+cannot qualify.
+The finite TSX population is the scope of fdu-1f90; it does not establish
+universal syntax admission or a public graph capability.
 
 #### JavaScript Function Expressions
 
