@@ -2415,6 +2415,10 @@ pub enum Error {
     #[error("invalid watch script: {0}")]
     WatchScript(String),
 
+    /// System entropy could not supply an identity for an explicit prepared capture.
+    #[error("could not create a prepared capture identity: {0}")]
+    CaptureIdentity(#[source] std::io::Error),
+
     /// Capture began, but verification could not establish a complete live baseline.
     #[error("filesystem observation handoff could not establish a complete verified baseline")]
     ObservationHandoffIncomplete,
@@ -2488,6 +2492,7 @@ impl Error {
             | Self::ClockExhausted
             | Self::UnrepresentableTotal { .. }
             | Self::OpenedIdentityExhausted
+            | Self::CaptureIdentity(_)
             | Self::OpenedIndexClosed
             | Self::OpenedIndexStopped
             | Self::VersionUnavailable { .. }
