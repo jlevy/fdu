@@ -100,22 +100,48 @@ const restParameterCommaError = "A rest parameter or binding pattern may not hav
 const restParameterPropertyError = "A parameter property cannot be declared as a rest parameter";
 const restParameterOptionalError = "A rest parameter cannot be optional";
 const restParameterInitializerError = "A rest parameter cannot have an initializer";
+const misplacedThisError = "Identifier expected. 'this' is a reserved word that cannot be used here";
+const arrowThisError = "An arrow function cannot have a `this` parameter";
+
+function parameterPropertyBindingGrammar(identifier, name) {
+  if (!identifier) return "A parameter property may not be declared using a binding pattern";
+  return name === "constructor" ? "'constructor' cannot be used as a parameter property name" : null;
+}
+
+const parameterDecoratorError = "Decorators are not valid here";
 
 function typeScriptParameterGrammar(ts, node, parent, ambient) {
-  if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
-    return restParameterCommaError;
-  }
+  const parameters = node.parameters;
+  if (!parameters) return null;
+  const indexSignature = ts.isIndexSignatureDeclaration(node);
+  if (!ambient && parameters.hasTrailingComma && parameters.at(-1)?.dotDotDotToken) return restParameterCommaError;
+  const classMethod = parent && ts.isClassLike(parent) && (ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node));
+  // TypeScript also uses ConstructorDeclaration for the ordinary static method
+  // named constructor. Native parses its formals as method parameters.
+  const constructor = classMethod && ts.isConstructorDeclaration(node) &&
+    !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static);
   let optional = false;
-  for (const parameter of node.parameters ?? []) {
-    // Native formal parameter parsing admits decorators on TypeScript class methods
-    // and constructors, including rest parameters and class accessors.
-    if (ts.getDecorators(parameter)?.length && (!parent || !ts.isClassLike(parent) ||
-      !(ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)))) {
-      return "Decorators are not valid here";
+  for (const [index, parameter] of parameters.entries()) {
+    const decorated = ts.getDecorators(parameter)?.length;
+    const modifiers = ts.getModifiers(parameter);
+    if (decorated && !classMethod) return parameterDecoratorError;
+    if (!indexSignature && typeScriptThisParameter(ts, parameter)) {
+      if (index || decorated || modifiers?.length || parameter.dotDotDotToken ||
+        parameter.questionToken || parameter.initializer) return misplacedThisError;
+      if (ts.isArrowFunction(node)) return arrowThisError;
+      continue;
+    }
+    if (modifiers?.length && parameter.dotDotDotToken) return restParameterPropertyError;
+    if (modifiers?.length && !indexSignature) {
+      const allowed = [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
+        ts.SyntaxKind.OverrideKeyword, ts.SyntaxKind.ReadonlyKeyword];
+      const invalid = modifiers.find(({ kind }) => !constructor || !allowed.includes(kind));
+      if (invalid) return `'${ts.tokenToString(invalid.kind)}' modifier cannot appear on a parameter`;
+      const error = parameterPropertyBindingGrammar(ts.isIdentifier(parameter.name), parameter.name.text);
+      if (error) return error;
     }
     if (parameter.dotDotDotToken) {
-      if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
       if (parameter.questionToken) return restParameterOptionalError;
       if (parameter.initializer) return restParameterInitializerError;
       continue;
@@ -144,6 +170,7 @@ const ambientGeneratorError = "Generators are not allowed in an ambient context"
 const generatorOverloadError = "An overload signature cannot be declared as a generator";
 const staticPrototypeError = "Classes may not have a static property named 'prototype'";
 const readonlyMethodError = "'readonly' modifier can only appear on a property declaration or index signature";
+const accessorMethodError = "'accessor' modifier can only appear on a property declaration";
 const abstractPrivateNameError = "'abstract' modifier cannot be used with a private identifier";
 const privateNameAccessibilityError = "An accessibility modifier cannot be used with a private identifier";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
@@ -220,10 +247,16 @@ function typeScriptMethodAccessorGrammar(ts, node, getter) {
   });
 }
 
-function constructorGrammar(declared, abstract, typeParameters, thisParameter, returnType) {
-  if (declared) return "'declare' modifier cannot appear on a constructor declaration";
+function constructorNameGrammar({ accessor, async, generator, abstract, typeParameters }) {
+  if (accessor) return "Constructor can't have get/set modifier";
+  if (async) return "Constructor can't be an async method";
+  if (generator) return "Constructor can't be a generator";
   if (abstract) return "'abstract' modifier can only appear on a class, method, or property declaration";
-  if (typeParameters) return "Type parameters cannot appear on a constructor declaration";
+  return typeParameters ? "Type parameters cannot appear on a constructor declaration" : null;
+}
+
+function constructorDeclarationGrammar(declared, thisParameter, returnType) {
+  if (declared) return "'declare' modifier cannot appear on a constructor declaration";
   if (thisParameter) return "A constructor cannot have a `this` parameter";
   return returnType ? "Type annotation cannot appear on a constructor declaration" : null;
 }
@@ -242,12 +275,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   const abstract = flags & ts.ModifierFlags.Abstract;
   const autoAccessor = field && (flags & ts.ModifierFlags.Accessor);
   if (!field && !accessor && (flags & ts.ModifierFlags.Readonly)) return readonlyMethodError;
-  if (constructor) {
-    const thisParameter = typeScriptThisParameter(ts, node.parameters[0]);
-    const error = constructorGrammar(flags & ts.ModifierFlags.Ambient, abstract,
-      node.typeParameters?.length, thisParameter, node.type);
-    if (error) return error;
-  }
+  if (!field && (flags & ts.ModifierFlags.Accessor)) return accessorMethodError;
   if (abstract) {
     const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private, flags & ts.ModifierFlags.Async);
     if (error) return error;
@@ -271,7 +299,16 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
   }
   const directName = node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) ? node.name.text : null;
   if (!ambient && staticMember && !autoAccessor && directName === "prototype") return staticPrototypeError;
-  if (!staticMember && accessor && directName === "constructor") return "Constructor can't have get/set modifier";
+  // A quoted name followed by type parameters can be parsed as a method.
+  // The native parser still applies the constructor-name restrictions there.
+  if (!field && !staticMember && (constructor || directName === "constructor")) {
+    const error = constructorNameGrammar({
+      accessor, async: flags & ts.ModifierFlags.Async, generator: node.asteriskToken,
+      abstract, typeParameters: node.typeParameters?.length,
+    }) ?? (constructor ? constructorDeclarationGrammar(flags & ts.ModifierFlags.Ambient,
+      typeScriptThisParameter(ts, node.parameters[0]), node.type) : null);
+    if (error) return error;
+  }
   if (field) {
     if (autoAccessor && node.questionToken) return "An 'accessor' property cannot be declared optional";
     if (!autoAccessor && node.initializer) {
@@ -493,8 +530,11 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
   const abstract = node.type === "TSAbstractMethodDefinition" || node.type === "TSAbstractPropertyDefinition" ||
     node.type === "TSAbstractAccessorProperty";
+  // The older ESTree method nodes omit several written modifiers.
+  const methodModifiers = classMethod ? oxcClassElementModifiers(node, source, comments) : [];
+  if (methodModifiers.includes("accessor")) return accessorMethodError;
   if (abstract) {
-    const modifiers = (!classMethod || node.override || node.declare) ? oxcClassElementModifiers(node, source, comments) : [];
+    const modifiers = classMethod ? methodModifiers : oxcClassElementModifiers(node, source, comments);
     // The older ESTree field nodes omit `async` from their modifiers.
     const asyncModifier = classMethod ? node.value.async : modifiers.includes("async");
     const error = abstractModifierGrammar(node.static, node.accessibility === "private", asyncModifier) ??
@@ -510,16 +550,7 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     return ambientImplementationError;
   }
   const functionNode = classMethod ? node.value : node;
-  if (classMethod && node.kind === "constructor") {
-    // The older ESTree representation drops `declare` and `readonly` on a constructor.
-    const modifiers = oxcClassElementModifiers(node, source, comments);
-    if (modifiers.includes("readonly")) return readonlyMethodError;
-    const firstParameter = functionNode.params[0];
-    const thisParameter = firstParameter?.type === "Identifier" && firstParameter.name === "this";
-    const error = constructorGrammar(modifiers.includes("declare"), abstract, functionNode.typeParameters?.params.length,
-      thisParameter, functionNode.returnType);
-    if (error) return error;
-  }
+  if (classMethod && node.kind === "constructor" && methodModifiers.includes("readonly")) return readonlyMethodError;
   if (functionNode.generator) {
     if (ambient) return ambientGeneratorError;
     if (!functionNode.body) return generatorOverloadError;
@@ -528,7 +559,20 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   const directName = (field || classMethod) && !node.computed &&
     (node.key.type === "Identifier" ? node.key.name : node.key.type === "Literal" && node.key.value);
   if (!ambient && node.static && directName === "prototype") return staticPrototypeError;
-  if (classMethod && !node.static && accessor && directName === "constructor") return "Constructor can't have get/set modifier";
+  if (classMethod && !node.static && directName === "constructor") {
+    const error = constructorNameGrammar({
+      accessor, async: functionNode.async, generator: functionNode.generator, abstract,
+      typeParameters: functionNode.typeParameters?.params.length,
+    });
+    if (error) return error;
+    if (node.kind === "constructor") {
+      const first = functionNode.params[0];
+      const thisParameter = first?.type === "Identifier" && first.name === "this";
+      const declarationError = constructorDeclarationGrammar(methodModifiers.includes("declare"), thisParameter,
+        functionNode.returnType);
+      if (declarationError) return declarationError;
+    }
+  }
   if (ambient && classMethod && node.value.body) return ambientImplementationError;
   if (accessor) {
     const { params, typeParameters, returnType } = node.value;
@@ -589,16 +633,31 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
   if (!ambient && lastParameter?.type === "RestElement" &&
     nextOxcSourceCharacter(source, comments, lastParameter.end) === ",") return restParameterCommaError;
   let optional = false;
-  for (const parameter of node.params ?? []) {
-    const binding = parameter.type === "TSParameterProperty" ? parameter.parameter : parameter;
+  for (const [index, parameter] of (node.params ?? []).entries()) {
+    const property = parameter.type === "TSParameterProperty";
+    const binding = property ? parameter.parameter : parameter;
     if (binding.type === "RestElement") {
-      if (parameter.type === "TSParameterProperty") return restParameterPropertyError;
+      if (property) return restParameterPropertyError;
       if (binding.optional || binding.argument.optional) return restParameterOptionalError;
       if (binding.argument.type === "AssignmentPattern" || binding.value) return restParameterInitializerError;
       continue;
     }
     const initialized = binding.type === "AssignmentPattern";
-    const isOptional = initialized ? binding.left.optional : binding.optional;
+    const pattern = initialized ? binding.left : binding;
+    if (pattern.type === "Identifier" && pattern.name === "this") {
+      if (index || property || pattern.decorators?.length || pattern.optional || initialized) return misplacedThisError;
+      if (node.type === "ArrowFunctionExpression") return arrowThisError;
+      continue;
+    }
+    if (property) {
+      if (parent?.kind !== "constructor" || parent.static ||
+        (parent.type !== "MethodDefinition" && parent.type !== "TSAbstractMethodDefinition")) {
+        return "A parameter property requires a constructor";
+      }
+      const error = parameterPropertyBindingGrammar(pattern.type === "Identifier", pattern.name);
+      if (error) return error;
+    }
+    const isOptional = pattern.optional;
     if (isOptional) {
       if (initialized) return "An optional parameter cannot have an initializer";
       optional = true;

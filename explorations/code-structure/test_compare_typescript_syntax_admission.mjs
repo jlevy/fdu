@@ -13,7 +13,7 @@ test("the original specimens preserve parser admission, adapter facts, and check
   skip: !nativeProbe,
 }, () => {
   const rows = compareTypeScriptSyntaxAdmission({ nativeProbe, ts, legacyOxc });
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 14);
   assert.ok(rows.every((row) => row.alignedOxc === null));
   const classRests = rows.filter(({ id }) => id.includes("rest-rehearsal-overrefusal"));
   assert.equal(classRests.length, 3);
@@ -37,6 +37,13 @@ test("the original specimens preserve parser admission, adapter facts, and check
     assert.equal(row.typescript.projection.enumMembers.count, 0);
     assert.equal(row.typescript.checkerDiagnostics, null);
   }
+  const escaped = rows.find(({ id }) => id === "typescript-parser-escaped-constructor-overrefusal");
+  assert.equal(escaped.native.admitted, true);
+  assert.equal(escaped.legacyOxc.admitted, true);
+  assert.equal(escaped.typescript.admitted, false);
+  assert.equal(escaped.typescript.diagnostics[0].code, 1260);
+  assert.equal(escaped.typescript.projection.interfaceMembers.count, 0);
+  assert.equal(escaped.legacyOxc.projection.interfaceMembers.count, 1);
   const freeFunctions = rows.filter(({ id }) => id.startsWith("free-function-decorated-rest-"));
   assert.deepEqual(freeFunctions.map(({ filename }) => filename), ["ordinary.ts", ".d.ts", "ordinary.cts"]);
   for (const row of freeFunctions) {
