@@ -1026,6 +1026,7 @@ fn prepare_roots_internal(
 #[non_exhaustive]
 #[must_use = "join the pending saves before exiting or a snapshot may be abandoned"]
 pub struct PreparedCapture {
+    snapshot: crate::graph::CaptureToken,
     request: RootsRequest,
     indexes: Vec<std::sync::Arc<crate::Index>>,
     pending: PendingSave,
@@ -1033,6 +1034,32 @@ pub struct PreparedCapture {
 }
 
 impl PreparedCapture {
+    #[cfg(test)]
+    pub(crate) fn from_retained_fixture(
+        request: RootsRequest,
+        indexes: Vec<std::sync::Arc<crate::Index>>,
+    ) -> Self {
+        assert_eq!(request.roots().as_slice().len(), indexes.len());
+        for (root, index) in request.roots().into_iter().zip(&indexes) {
+            assert_eq!(root.path.as_path(), index.root_path());
+        }
+        Self {
+            snapshot: crate::graph::CaptureToken::new(),
+            request,
+            indexes,
+            pending: PendingSave::none(),
+            performance: Vec::new(),
+        }
+    }
+
+    /// Opaque identity of the immutable retained facts held by this preparation.
+    ///
+    /// Independent preparations have distinct identities, even at the same metadata
+    /// clock. This token does not cover live volume capacity or report generation time.
+    pub fn snapshot(&self) -> &crate::graph::CaptureToken {
+        &self.snapshot
+    }
+
     /// The shared request and validated roots, in the caller's order.
     pub fn request(&self) -> &RootsRequest {
         &self.request
@@ -1102,7 +1129,13 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
             index
         })
         .collect();
-    Ok(PreparedCapture { request: request.clone(), indexes, pending, performance })
+    Ok(PreparedCapture {
+        snapshot: crate::graph::CaptureToken::new(),
+        request: request.clone(),
+        indexes,
+        pending,
+        performance,
+    })
 }
 
 struct RootsRun {

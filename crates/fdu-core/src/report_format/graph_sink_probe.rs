@@ -16,7 +16,9 @@ use crate::content::content_python_declarations::{
     ClassBaseBinding, PythonClassBase, PythonDeclarationKind, PythonObservation, PythonPreparation,
     PythonProducer,
 };
-use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink};
+use crate::emit::{Event, Scalar, Shape, Sink};
+pub(crate) use crate::graph::GraphEncoding;
+use crate::graph::graph_writer::{GraphWriter, Record};
 use crate::graph::path_key;
 use crate::{Attrs, EntryId, EntryKind, Index, IndexHandle, Observation, Op, ScanConfig};
 
@@ -56,112 +58,6 @@ pub(super) struct CapturedClassGraph {
 impl RetainedClasses<'_> {
     fn has_classes(&self, file_key: &str) -> bool {
         self.selected.as_ref().is_none_or(|selected| selected.files.contains(file_key))
-    }
-}
-
-const GRAPH_SCHEMA: &str = "fdu.graph/1";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GraphEncoding {
-    JsonLines,
-    Document,
-}
-
-#[derive(Clone, Copy)]
-enum Record {
-    Header,
-    Node,
-    Edge,
-    Summary,
-}
-
-impl Record {
-    const fn fields(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Header => ("header", "inventory"),
-            Self::Node => ("node", "node"),
-            Self::Edge => ("edge", "edge"),
-            Self::Summary => ("summary", "summary"),
-        }
-    }
-}
-
-// Each payload finishes its own JsonSink. Propagate its write error before the
-// traversal starts another payload in either envelope.
-struct GraphWriter<'a> {
-    out: &'a mut dyn Write,
-    encoding: GraphEncoding,
-    array_has_item: bool,
-}
-
-impl<'a> GraphWriter<'a> {
-    fn new(out: &'a mut dyn Write, encoding: GraphEncoding) -> Self {
-        Self { out, encoding, array_has_item: false }
-    }
-
-    fn record(
-        &mut self,
-        record: Record,
-        emit: impl FnOnce(&mut JsonSink<IoFmt<'_>>),
-    ) -> io::Result<()> {
-        let (kind, field) = record.fields();
-        let lines = matches!(self.encoding, GraphEncoding::JsonLines);
-        if !lines {
-            match record {
-                Record::Header => {
-                    write!(self.out, "{{\"schema\": \"{GRAPH_SCHEMA}\", \"inventory\": ")?;
-                }
-                Record::Node | Record::Edge => {
-                    if self.array_has_item {
-                        self.out.write_all(b", ")?;
-                    }
-                    self.array_has_item = true;
-                }
-                Record::Summary => self.out.write_all(b"], \"summary\": ")?,
-            }
-        }
-        let mut sink = JsonSink::line_to(self.out);
-        if lines {
-            sink.event(Event::BeginMap(Shape::Inline));
-            emit_str_field(&mut sink, "record", kind);
-            if matches!(record, Record::Header) {
-                emit_str_field(&mut sink, "schema", GRAPH_SCHEMA);
-            }
-            sink.event(Event::Key(field));
-        }
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit(&mut sink);
-        sink.event(Event::EndMap);
-        if lines {
-            sink.event(Event::EndMap);
-        }
-        sink.finish().finish()?;
-        if lines {
-            self.out.write_all(b"\n")?;
-        }
-        Ok(())
-    }
-
-    fn begin_nodes(&mut self) -> io::Result<()> {
-        if matches!(self.encoding, GraphEncoding::Document) {
-            self.out.write_all(b", \"nodes\": [")?;
-        }
-        Ok(())
-    }
-
-    fn begin_edges(&mut self) -> io::Result<()> {
-        if matches!(self.encoding, GraphEncoding::Document) {
-            self.out.write_all(b"], \"edges\": [")?;
-            self.array_has_item = false;
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> io::Result<()> {
-        if matches!(self.encoding, GraphEncoding::Document) {
-            self.out.write_all(b"}\n")?;
-        }
-        self.out.flush()
     }
 }
 

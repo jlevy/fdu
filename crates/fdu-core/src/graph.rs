@@ -1,8 +1,15 @@
 //! Ordered file and directory identities over one immutable prepared capture.
 //!
 //! Keys identify paths within a root manifest. They do not establish that independently
-//! prepared captures contain the same facts; a future capture join token is a separate
-//! identity. This module does not read source files or publish a graph wire format.
+//! prepared captures contain the same facts; the capture join token is a separate
+//! identity. Metadata export borrows the same facts without reading source files.
+
+mod graph_capture_token;
+mod graph_export;
+pub(crate) mod graph_writer;
+
+pub use graph_capture_token::CaptureToken;
+pub use graph_writer::GraphEncoding;
 
 use std::path::{Path, PathBuf};
 

@@ -1,0 +1,623 @@
+//! Metadata graph export over a borrowed immutable capture.
+
+use std::io::{self, Write};
+use std::time::SystemTime;
+
+use super::graph_writer::{GraphWriter, Record};
+use super::{GraphEncoding, GraphInventory};
+use crate::content::AnalysisSet;
+use crate::emit::{Event, Scalar, Shape, Sink};
+use crate::query::{Basis, Query, ReportProvenance, Request, TreeStatus};
+use crate::report_format::{
+    emit_bool_field, emit_control_coverage, emit_i64_field, emit_path_fields, emit_raw_identity,
+    emit_report_provenance, emit_str_field, emit_tree_status, emit_u64_field,
+};
+use crate::{ControlCoverage, EntryKind, PreparedCapture};
+
+impl PreparedCapture {
+    /// Write the full retained directory and regular-file graph as JSON or JSON Lines.
+    ///
+    /// The graph uses this capture's path keys and snapshot token, independently of the
+    /// report's selection and display bounds. Scope and the metadata-only projection are
+    /// stated in the header. No source content is read and no language unit is requested;
+    /// the producer, unit, and link lists are empty even if this capture also holds content.
+    /// Root status, provenance, and ignore-control evidence come from the same immutable
+    /// indexes as report reads. Partial evidence is preserved in a complete envelope.
+    ///
+    /// Output borrows the capture with no live index lock, second graph, or row buffer.
+    /// The existing inventory visitor bounds traversal state by directory depth. Required
+    /// writes and the final flush must succeed before this operation returns success.
+    /// A failed last write or flush may leave a readable terminal summary in the sink.
+    ///
+    /// # Errors
+    /// Returns the first sink error and stops before emitting another record.
+    pub fn write_metadata_graph(
+        &self,
+        encoding: GraphEncoding,
+        output: &mut dyn Write,
+    ) -> io::Result<()> {
+        write_capture(self, encoding, output, SystemTime::now())
+    }
+}
+
+fn write_capture(
+    capture: &PreparedCapture,
+    encoding: GraphEncoding,
+    output: &mut dyn Write,
+    generated_at: SystemTime,
+) -> io::Result<()> {
+    let inventory = capture.graph_inventory();
+    let mut writer = GraphWriter::new(output, encoding);
+    let mut inventory_complete = true;
+    let mut controls_complete = true;
+    writer.record(Record::Header, |sink| {
+        sink.event(Event::Key("roots"));
+        sink.event(Event::BeginSeq(Shape::Inline));
+        for root in inventory.roots() {
+            let index = root.index();
+            let mut basis = Basis::held_by(index);
+            basis.content = AnalysisSet::NONE;
+            let request = Request::new(basis, Query::default(), capture.request().request().now);
+            let status = TreeStatus::of(index, &request);
+            let provenance = ReportProvenance::of(index, AnalysisSet::NONE, generated_at);
+            let controls = index.control_coverage();
+            inventory_complete &= status.complete;
+            controls_complete &= match &controls {
+                ControlCoverage::NotObserved => true,
+                ControlCoverage::Observed(observed) => observed.is_complete(),
+            };
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(sink, "key", &root.key);
+            emit_str_field(sink, "label", &root.named.label.to_string_lossy());
+            emit_raw_identity(sink, "label_raw", &root.named.label);
+            emit_path_fields(sink, &root.named.path);
+            emit_u64_field(sink, "report_position", root.report_position as u64);
+            sink.event(Event::Key("status"));
+            emit_tree_status(sink, &status, |sink, _| emit_str_field(sink, "root", &root.key));
+            sink.event(Event::Key("provenance"));
+            emit_report_provenance(sink, &provenance);
+            sink.event(Event::Key("ignore_rules"));
+            emit_control_coverage(sink, &controls, |sink, _| {
+                emit_str_field(sink, "root", &root.key)
+            });
+            sink.event(Event::EndMap);
+        }
+        sink.event(Event::EndSeq);
+        let snapshot = capture.snapshot().to_string();
+        // revision is required by the existing draft schema. Both fields name this
+        // immutable preparation, never an independently advancing metadata clock.
+        emit_str_field(sink, "revision", &snapshot);
+        emit_str_field(sink, "snapshot", &snapshot);
+        sink.event(Event::Key("scope"));
+        emit_scope(sink, capture, &inventory);
+        sink.event(Event::Key("producers"));
+        sink.event(Event::BeginSeq(Shape::Inline));
+        sink.event(Event::EndSeq);
+    })?;
+    writer.begin_nodes()?;
+    let mut nodes = 0_u64;
+    inventory.visit(|entry| {
+        writer.record(Record::Node, |sink| {
+            emit_str_field(sink, "key", &entry.key());
+            emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
+            emit_str_field(sink, "root", &entry.root.key);
+            emit_path_fields(sink, entry.path);
+            let parent = entry.parent_key();
+            sink.event(Event::Key("parent"));
+            sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
+            sink.event(Event::Key("attrs"));
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_u64_field(sink, "size", entry.attrs.size);
+            emit_u64_field(sink, "allocated", entry.attrs.allocated);
+            emit_i64_field(sink, "mtime_ns", entry.attrs.mtime_ns);
+            sink.event(Event::Key("changed_ns"));
+            sink.event(Event::Scalar(
+                entry.attrs.change_time_ns().map_or(Scalar::Null, Scalar::I64),
+            ));
+            sink.event(Event::EndMap);
+        })?;
+        nodes += 1;
+        Ok::<_, io::Error>(())
+    })?;
+    writer.begin_edges()?;
+    writer.record(Record::Summary, |sink| {
+        emit_bool_field(sink, "complete", inventory_complete && controls_complete);
+        emit_u64_field(sink, "nodes", nodes);
+        emit_u64_field(sink, "edges", 0);
+        sink.event(Event::Key("coverage"));
+        sink.event(Event::BeginMap(Shape::Inline));
+        for name in [
+            "unread_files",
+            "unsupported_files",
+            "truncated_files",
+            "capped_files",
+            "unreliable_files",
+        ] {
+            emit_u64_field(sink, name, 0);
+        }
+        emit_bool_field(sink, "inventory_complete", inventory_complete);
+        emit_bool_field(sink, "controls_complete", controls_complete);
+        sink.event(Event::Key("unseen_files"));
+        sink.event(Event::Scalar(if inventory_complete { Scalar::U64(0) } else { Scalar::Null }));
+        for field in ["units", "links"] {
+            sink.event(Event::Key(field));
+            sink.event(Event::BeginSeq(Shape::Inline));
+            sink.event(Event::EndSeq);
+        }
+        sink.event(Event::EndMap);
+    })?;
+    writer.finish()
+}
+
+fn emit_scope(sink: &mut impl Sink, capture: &PreparedCapture, inventory: &GraphInventory<'_>) {
+    let scope = capture.request().request().basis.scope.scope();
+    sink.event(Event::BeginMap(Shape::Inline));
+    emit_str_field(sink, "projection", "retained-directories-and-regular-files");
+    sink.event(Event::Key("max_depth"));
+    sink.event(Event::Scalar(
+        scope.max_depth.map_or(Scalar::Null, |depth| Scalar::U64(depth as u64)),
+    ));
+    emit_bool_field(sink, "follow_symlinks", scope.follow_symlinks);
+    emit_bool_field(sink, "one_filesystem", scope.one_filesystem);
+    emit_bool_field(sink, "exclude_special", scope.exclude_special);
+    emit_bool_field(sink, "read_controls", scope.observes_controls());
+    emit_str_field(sink, "population", scope.population.label());
+    emit_u64_field(sink, "hidden_fingerprint", scope.hidden_fingerprint);
+    emit_u64_field(sink, "ignore_rules_fingerprint", scope.ignore_rules_fingerprint);
+    emit_u64_field(sink, "type_rules_fingerprint", scope.type_rules_fingerprint);
+    emit_u64_field(sink, "reducers_fingerprint", scope.reducers_fingerprint);
+    sink.event(Event::Key("age_reference_ns"));
+    sink.event(Event::Scalar(
+        crate::query::system_time_to_nanos(capture.request().request().now)
+            .map_or(Scalar::Null, Scalar::I64),
+    ));
+    // The graph enumerates retained entries. Report selection is deliberately not
+    // presented as a population filter that this writer has applied.
+    emit_str_field(sink, "selection", "all-retained");
+    sink.event(Event::Key("analyze"));
+    sink.event(Event::BeginSeq(Shape::Inline));
+    sink.event(Event::EndSeq);
+    emit_u64_field(sink, "roots", inventory.roots().len() as u64);
+    sink.event(Event::EndMap);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::UNIX_EPOCH;
+
+    use serde_json::Value;
+
+    use super::*;
+    use crate::CachePolicy;
+    use crate::query::{Bound, Delivery, Roots, RootsRequest, Scope, Selection, ViewSpec};
+
+    fn request(paths: &[PathBuf], scope: Scope) -> RootsRequest {
+        let roots = Roots::resolve(paths).expect("fixture roots");
+        RootsRequest::new(
+            roots,
+            Request::new(
+                Basis::new(paths[0].clone(), scope, AnalysisSet::NONE),
+                Query {
+                    views: vec![ViewSpec::Files],
+                    selection: Selection { limit: Some(Bound::Limit(1)), ..Selection::default() },
+                    ..Query::default()
+                },
+                UNIX_EPOCH,
+            ),
+        )
+    }
+
+    fn prepare(request: &RootsRequest, delivery: &Delivery) -> PreparedCapture {
+        let mut capture = crate::prepare_capture(request, delivery).expect("capture");
+        capture.take_pending_save().join().expect("pending saves");
+        capture
+    }
+
+    fn capture(path: &Path) -> PreparedCapture {
+        prepare(
+            &request(&[path.to_path_buf()], Scope::default()),
+            &Delivery::new(CachePolicy::Off, None),
+        )
+    }
+
+    fn write(capture: &PreparedCapture, encoding: GraphEncoding) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_capture(capture, encoding, &mut bytes, UNIX_EPOCH).expect("write graph");
+        bytes
+    }
+
+    fn records(bytes: &[u8]) -> Vec<Value> {
+        std::str::from_utf8(bytes)
+            .expect("UTF-8 graph")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON record"))
+            .collect()
+    }
+
+    fn equivalent_document(capture: &PreparedCapture) -> Value {
+        let document: Value =
+            serde_json::from_slice(&write(capture, GraphEncoding::Document)).expect("document");
+        let records = records(&write(capture, GraphEncoding::JsonLines));
+        assert_eq!(records[0]["record"], "header");
+        assert_eq!(records.last().expect("summary")["record"], "summary");
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "schema": records[0]["schema"],
+                "inventory": records[0]["inventory"],
+                "nodes": records.iter().filter(|row| row["record"] == "node").map(|row| &row["node"]).collect::<Vec<_>>(),
+                "edges": records.iter().filter(|row| row["record"] == "edge").map(|row| &row["edge"]).collect::<Vec<_>>(),
+                "summary": records.last().expect("summary")["summary"],
+            })
+        );
+        document
+    }
+
+    #[test]
+    fn empty_metadata_export_preserves_document_shape_and_has_no_language_producer() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let capture = capture(temp.path());
+        let document = equivalent_document(&capture);
+        assert_eq!(document["schema"], "fdu.graph/1");
+        assert!(document.get("record").is_none(), "document is not a stream record");
+        assert_eq!(document["nodes"].as_array().expect("nodes").len(), 1);
+        assert_eq!(document["nodes"][0]["key"], "d:r0:u:");
+        assert_eq!(document["nodes"][0]["parent"], Value::Null);
+        assert_eq!(document["edges"], serde_json::json!([]));
+        assert_eq!(document["inventory"]["producers"], serde_json::json!([]));
+        assert_eq!(document["inventory"]["scope"]["analyze"], serde_json::json!([]));
+        assert_eq!(document["summary"]["coverage"]["units"], serde_json::json!([]));
+        assert_eq!(document["summary"]["coverage"]["links"], serde_json::json!([]));
+        assert_eq!(document["summary"]["nodes"], 1);
+        assert_eq!(document["summary"]["complete"], true);
+        assert_eq!(document["inventory"]["snapshot"], capture.snapshot().to_string());
+        assert_eq!(document["inventory"]["revision"], document["inventory"]["snapshot"]);
+        let mut public_stream = Vec::new();
+        capture
+            .write_metadata_graph(GraphEncoding::JsonLines, &mut public_stream)
+            .expect("public metadata writer");
+        assert_eq!(
+            records(&public_stream)[0]["inventory"]["snapshot"],
+            capture.snapshot().to_string()
+        );
+        assert_eq!(
+            document["inventory"]["roots"][0]["provenance"]["tiers"]["content"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn exports_borrow_frozen_facts_and_keep_snapshot_identity_separate_from_root_keys() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let paths = ["alpha", "beta"].map(|name| temp.path().join(name));
+        for path in &paths {
+            fs::create_dir(path).expect("root");
+            fs::write(path.join("same.txt"), b"held").expect("source");
+        }
+        let request = request(&[paths[1].clone(), paths[0].clone()], Scope::default());
+        let delivery = Delivery::new(CachePolicy::Off, None);
+        let held = prepare(&request, &delivery);
+        let independent = prepare(&request, &delivery);
+        assert_eq!(
+            held.indexes().next().expect("root").clock(),
+            independent.indexes().next().expect("root").clock()
+        );
+        assert_ne!(held.snapshot(), independent.snapshot());
+        let before = equivalent_document(&held);
+        fs::remove_file(paths[0].join("same.txt")).expect("remove source");
+        fs::write(paths[1].join("same.txt"), b"different size").expect("replace source");
+        fs::write(paths[0].join("new.txt"), b"new").expect("add source");
+        assert_eq!(before, equivalent_document(&held));
+        assert_eq!(
+            before["nodes"].as_array().expect("nodes").len(),
+            4,
+            "report preview does not bound graph output"
+        );
+        assert_eq!(before["inventory"]["roots"][0]["key"], "r0");
+        assert_eq!(before["inventory"]["roots"][0]["report_position"], 1);
+        assert_eq!(before["inventory"]["roots"][1]["report_position"], 0);
+        let files: Vec<_> = before["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|node| node["kind"] == "file")
+            .collect();
+        assert_eq!(files.len(), 2);
+        assert_ne!(files[0]["key"], files[1]["key"]);
+        assert!(files.iter().all(|file| file["attrs"]["size"] == 4));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn native_root_labels_and_file_paths_keep_distinct_lossless_wire_identities() {
+        use crate::query::NamedRoot;
+        use crate::{Attrs, Index, Observation, Op};
+        use std::sync::Arc;
+
+        #[cfg(unix)]
+        let (root_names, file_names, encoding, root_hex, file_suffixes) = {
+            use std::os::unix::ffi::OsStringExt as _;
+            let native = |bytes: &[u8]| std::ffi::OsString::from_vec(bytes.to_vec());
+            (
+                [native(b"x\xfe"), native(b"x\xff")],
+                [native(b"a\xfe"), native(b"a\xff")],
+                "unix-bytes",
+                ["78fe", "78ff"],
+                ["b:61fe", "b:61ff"],
+            )
+        };
+        #[cfg(windows)]
+        let (root_names, file_names, encoding, root_hex, file_suffixes) = {
+            use std::os::windows::ffi::OsStringExt as _;
+            let native = |units: &[u16]| std::ffi::OsString::from_wide(units);
+            (
+                [native(&[0x78, 0xd800]), native(&[0x78, 0xd801])],
+                [native(&[0x61, 0xd800]), native(&[0x61, 0xd801])],
+                "windows-wtf16le",
+                ["780000d8", "780001d8"],
+                ["w:610000d8", "w:610001d8"],
+            )
+        };
+        let temp = tempfile::tempdir().expect("fixture");
+        let base = temp.path().canonicalize().expect("canonical fixture prefix");
+        // APFS cannot create arbitrary invalid UTF-8 names. State native entry facts in
+        // retained fixtures instead of requiring this host to create every platform name.
+        let mut named = Vec::new();
+        let mut indexes = Vec::new();
+        for name in root_names {
+            let path = base.join(name);
+            named.push(NamedRoot { label: path.clone(), path: path.clone() });
+            let mut index = Index::new(path);
+            index.apply_ok(&Observation::new(
+                file_names
+                    .iter()
+                    .map(|name| Op::Upsert {
+                        path: PathBuf::from(name.as_os_str()),
+                        kind: EntryKind::File,
+                        attrs: Attrs { size: 4, allocated: 4, ..Attrs::default() },
+                    })
+                    .collect(),
+            ));
+            index.set_initial_freshness(true);
+            indexes.push(Arc::new(index));
+        }
+        named.reverse();
+        indexes.reverse();
+        let request = RootsRequest::new(
+            Roots::named(named),
+            Request::new(Basis::held_by(&indexes[0]), Query::default(), UNIX_EPOCH),
+        );
+        let held = PreparedCapture::from_retained_fixture(request, indexes);
+        let document = equivalent_document(&held);
+        let roots = document["inventory"]["roots"].as_array().expect("roots");
+        assert_eq!(roots[0]["label"], roots[1]["label"], "lossy labels collide");
+        assert_ne!(roots[0]["label_raw"], roots[1]["label_raw"]);
+        assert_eq!(roots[0]["label_raw"]["encoding"], encoding);
+        assert!(
+            roots[0]["label_raw"]["hex"].as_str().expect("native label").ends_with(root_hex[0])
+        );
+        assert!(
+            roots[1]["label_raw"]["hex"].as_str().expect("native label").ends_with(root_hex[1])
+        );
+        assert_eq!(roots[0]["report_position"], 1);
+        let nodes = document["nodes"].as_array().expect("nodes");
+        for root in ["r0", "r1"] {
+            for suffix in file_suffixes {
+                let key = format!("f:{root}:{suffix}");
+                let node = nodes.iter().find(|node| node["key"] == key).expect("lossless node");
+                assert_eq!(node["parent"], format!("d:{root}:u:"));
+                assert_eq!(node["path_raw"]["encoding"], encoding);
+            }
+        }
+        #[cfg(unix)]
+        {
+            fs::write(temp.path().join("x\\y"), b"held").expect("literal POSIX backslash");
+            let actual = equivalent_document(&capture(temp.path()));
+            let file = actual["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .find(|node| node["kind"] == "file")
+                .expect("real file");
+            assert_eq!(file["path"], "x\\y");
+            assert_eq!(file["key"], "f:r0:u:785c79");
+            assert!(file.get("path_raw").is_none());
+        }
+    }
+
+    #[test]
+    fn refused_observed_controls_make_metadata_evidence_partial_without_inventing_file_failures() {
+        let temp = tempfile::tempdir().expect("fixture");
+        fs::write(temp.path().join(".gitignore"), b"ignored/\n").expect("control");
+        fs::write(temp.path().join("source.txt"), b"held").expect("source");
+        let mut scope = Scope::default();
+        scope.control_limits.budget = Some(0);
+        let capture = prepare(
+            &request(&[temp.path().to_path_buf()], scope),
+            &Delivery::new(CachePolicy::Off, None),
+        );
+        let document = equivalent_document(&capture);
+        let root = &document["inventory"]["roots"][0];
+        assert_eq!(root["status"]["complete"], true, "metadata inventory itself is complete");
+        assert_eq!(root["ignore_rules"]["refused"], 1);
+        assert_eq!(root["ignore_rules"]["refusals"][0]["root"], "r0");
+        assert_eq!(root["ignore_rules"]["refusals"][0]["path"], ".gitignore");
+        assert_eq!(document["summary"]["complete"], false);
+        assert_eq!(document["summary"]["coverage"]["controls_complete"], false);
+        assert_eq!(document["summary"]["coverage"]["inventory_complete"], true);
+        assert_eq!(document["summary"]["coverage"]["unread_files"], 0);
+        assert_eq!(document["summary"]["coverage"]["unseen_files"], 0);
+
+        let unobserved = prepare(
+            &request(
+                &[temp.path().to_path_buf()],
+                Scope { read_controls: false, ..Scope::default() },
+            ),
+            &Delivery::new(CachePolicy::Off, None),
+        );
+        let document = equivalent_document(&unobserved);
+        assert_eq!(document["inventory"]["scope"]["read_controls"], false);
+        assert_eq!(document["inventory"]["roots"][0]["ignore_rules"], Value::Null);
+        assert_eq!(
+            document["summary"]["complete"], true,
+            "unrequested control evidence is not missing requested evidence"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inaccessible_inventory_preserves_unknown_unseen_files_and_manifest_error_roots() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("fixture");
+        let hidden = temp.path().join("blocked");
+        fs::create_dir(&hidden).expect("directory");
+        fs::write(hidden.join("unknown.txt"), b"held").expect("unseen source");
+        let original = fs::metadata(&hidden).expect("permissions").permissions();
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).expect("deny listing");
+        let capture = crate::prepare_capture(
+            &request(&[temp.path().to_path_buf()], Scope::default()),
+            &Delivery { accept_partial: true, ..Delivery::new(CachePolicy::Off, None) },
+        );
+        fs::set_permissions(&hidden, original).expect("restore permissions");
+        let mut capture = capture.expect("capture partial evidence");
+        capture.take_pending_save().join().expect("no saves");
+        let document = equivalent_document(&capture);
+        let root = &document["inventory"]["roots"][0];
+        assert_eq!(root["status"]["complete"], false);
+        assert_eq!(root["status"]["coverage"]["kind"], "partial");
+        assert!(!root["status"]["errors"].as_array().expect("errors").is_empty());
+        assert!(
+            root["status"]["errors"]
+                .as_array()
+                .expect("errors")
+                .iter()
+                .all(|issue| issue["root"] == "r0")
+        );
+        assert_eq!(document["summary"]["complete"], false);
+        assert_eq!(document["summary"]["coverage"]["unseen_files"], Value::Null);
+        assert_eq!(
+            document["summary"]["coverage"]["unread_files"], 0,
+            "no source content unit was requested"
+        );
+    }
+
+    #[test]
+    fn stale_complete_metadata_keeps_cache_provenance_and_complete_evidence() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let root = temp.path().join("root");
+        fs::create_dir(&root).expect("root");
+        fs::write(root.join("held.txt"), b"held").expect("source");
+        let request = request(std::slice::from_ref(&root), Scope::default());
+        let cached = Delivery::new(CachePolicy::On, Some(temp.path().join("snapshot.fdu")));
+        let first = prepare(&request, &cached);
+        fs::remove_file(root.join("held.txt")).expect("remove live source");
+        let stale =
+            prepare(&request, &Delivery { stale_ok: true, cache: CachePolicy::Auto, ..cached });
+        assert_ne!(first.snapshot(), stale.snapshot());
+        let document = equivalent_document(&stale);
+        let provenance = &document["inventory"]["roots"][0]["provenance"];
+        assert_eq!(provenance["source"], "cache_only");
+        assert_eq!(provenance["freshness"], "stale");
+        assert_eq!(provenance["tiers"]["entries"]["freshness"], "stale");
+        assert_eq!(document["summary"]["complete"], true);
+        assert!(
+            document["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .any(|node| node["path"] == "held.txt")
+        );
+    }
+
+    struct FailingSink {
+        bytes: Vec<u8>,
+        limit: Option<usize>,
+        fail_flush: bool,
+        failed: bool,
+        writes_after_failure: usize,
+        flushes: usize,
+    }
+
+    impl FailingSink {
+        fn new(limit: Option<usize>, fail_flush: bool) -> Self {
+            Self {
+                bytes: Vec::new(),
+                limit,
+                fail_flush,
+                failed: false,
+                writes_after_failure: 0,
+                flushes: 0,
+            }
+        }
+    }
+
+    impl Write for FailingSink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.failed {
+                self.writes_after_failure += 1;
+            }
+            let remaining =
+                self.limit.map_or(usize::MAX, |limit| limit.saturating_sub(self.bytes.len()));
+            if remaining == 0 {
+                self.failed = true;
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "first write failure"));
+            }
+            let accepted = remaining.min(bytes.len());
+            self.bytes.extend_from_slice(&bytes[..accepted]);
+            Ok(accepted)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            if self.fail_flush { Err(io::Error::other("flush failure")) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn both_encodings_stop_at_first_write_failure_and_return_late_write_or_flush_errors() {
+        let temp = tempfile::tempdir().expect("fixture");
+        fs::write(temp.path().join("file.txt"), b"held").expect("source");
+        let capture = capture(temp.path());
+        for encoding in [GraphEncoding::JsonLines, GraphEncoding::Document] {
+            let baseline = write(&capture, encoding);
+            for limit in [0, baseline.len() - 1] {
+                let mut sink = FailingSink::new(Some(limit), false);
+                let failure = write_capture(&capture, encoding, &mut sink, UNIX_EPOCH)
+                    .expect_err("write failure");
+                assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
+                assert_eq!(failure.to_string(), "first write failure");
+                assert_eq!(sink.writes_after_failure, 0);
+                assert_eq!(sink.flushes, 0);
+                if limit == 0 {
+                    assert!(sink.bytes.is_empty(), "no terminal summary after an early failure");
+                } else if encoding == GraphEncoding::JsonLines {
+                    assert_eq!(records(&sink.bytes).last().expect("summary")["record"], "summary");
+                } else {
+                    assert!(
+                        serde_json::from_slice::<Value>(&sink.bytes).is_ok(),
+                        "a final newline failure can leave a valid document"
+                    );
+                }
+            }
+            let mut sink = FailingSink::new(None, true);
+            let failure = write_capture(&capture, encoding, &mut sink, UNIX_EPOCH)
+                .expect_err("flush failure");
+            assert_eq!(failure.to_string(), "flush failure");
+            assert_eq!(sink.bytes, baseline, "all framing may be visible before flush fails");
+            assert_eq!(sink.flushes, 1);
+        }
+        let baseline = write(&capture, GraphEncoding::JsonLines);
+        let header_end = baseline.iter().position(|byte| *byte == b'\n').expect("header") + 1;
+        let mut sink = FailingSink::new(Some(header_end + 2), false);
+        write_capture(&capture, GraphEncoding::JsonLines, &mut sink, UNIX_EPOCH)
+            .expect_err("first node failure");
+        assert_eq!(sink.writes_after_failure, 0);
+        assert_eq!(sink.flushes, 0);
+        assert!(!String::from_utf8_lossy(&sink.bytes).contains("\"record\":\"summary\""));
+    }
+}
