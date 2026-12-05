@@ -295,7 +295,7 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(cold.edge()["binding_outcome"], "authored_imported_class");
     assert_eq!(cold.edge()["to"], cold.class("Base")["key"]);
     let warm_reads = read_pending(&mut index, &prepared, &mut worker)?;
-    assert!(warm_reads.is_empty());
+    assert_eq!(warm_reads, [] as [String; 0]);
     assert!(Arc::ptr_eq(&frozen_index, &index));
     let warm = RevisionGraph::capture(&index, &prepared, &worker)?;
     assert_eq!(warm.bytes, cold.bytes);
@@ -338,7 +338,7 @@ pub(super) fn check() -> io::Result<()> {
     reconcile_revision(&mut index)?;
     assert_retained_importer(&frozen_index, &index, &prepared)?;
     let deleted_reads = read_pending(&mut index, &prepared, &mut worker)?;
-    assert!(deleted_reads.is_empty());
+    assert_eq!(deleted_reads, [] as [String; 0]);
     let deleted = RevisionGraph::capture(&index, &prepared, &worker)?;
     deleted.assert_unresolved(&cold, "missing_local");
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
@@ -348,7 +348,7 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(fresh.outcome, deleted.outcome);
 
     let frozen_reads = read_pending(&mut Arc::clone(&frozen_index), &prepared, &mut worker)?;
-    assert!(frozen_reads.is_empty());
+    assert_eq!(frozen_reads, [] as [String; 0]);
     let frozen = RevisionGraph::capture(&frozen_index, &prepared, &worker)?;
     assert_eq!(frozen.bytes, cold.bytes);
     assert_eq!(frozen.outcome, cold.outcome);
