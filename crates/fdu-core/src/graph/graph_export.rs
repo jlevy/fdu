@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use super::graph_python_export::PythonProjection;
 use super::graph_writer::{GraphWriter, Record};
-use super::{GraphEncoding, GraphInventory, InventoryEntry};
+use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry};
 use crate::content::AnalysisSet;
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::query::{Basis, Query, ReportProvenance, Request, TreeStatus};
@@ -38,6 +38,17 @@ impl PreparedCapture {
         encoding: GraphEncoding,
         output: &mut dyn Write,
     ) -> io::Result<()> {
+        self.write_metadata_graph_with_status(encoding, output).map(|_| ())
+    }
+
+    /// Write a metadata graph and return the coverage in its terminal summary.
+    ///
+    /// Uses the capture and sink behavior of [`Self::write_metadata_graph`].
+    pub fn write_metadata_graph_with_status(
+        &self,
+        encoding: GraphEncoding,
+        output: &mut dyn Write,
+    ) -> io::Result<GraphWriteStatus> {
         write_capture(self, encoding, output, SystemTime::now())
     }
 
@@ -67,7 +78,7 @@ fn write_capture(
     encoding: GraphEncoding,
     output: &mut dyn Write,
     generated_at: SystemTime,
-) -> io::Result<()> {
+) -> io::Result<GraphWriteStatus> {
     let inventory = capture.graph_inventory();
     let mut writer = GraphWriter::new(output, encoding);
     let (inventory_complete, controls_complete) =
@@ -82,8 +93,9 @@ fn write_capture(
         Ok::<_, io::Error>(())
     })?;
     writer.begin_edges()?;
+    let status = GraphWriteStatus { inventory_complete, controls_complete, units_complete: true };
     writer.record(Record::Summary, |sink| {
-        emit_bool_field(sink, "complete", inventory_complete && controls_complete);
+        emit_bool_field(sink, "complete", status.is_complete());
         emit_u64_field(sink, "nodes", nodes);
         emit_u64_field(sink, "edges", 0);
         sink.event(Event::Key("coverage"));
@@ -108,7 +120,8 @@ fn write_capture(
         }
         sink.event(Event::EndMap);
     })?;
-    writer.finish()
+    writer.finish()?;
+    Ok(status)
 }
 
 pub(super) fn write_header(

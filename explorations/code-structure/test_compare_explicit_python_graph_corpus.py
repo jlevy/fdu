@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compare_cli_graph_corpus import check_unit, declaration_row_bytes
 from compare_explicit_python_graph_corpus import (
     CONTROL_SOURCES,
     CONTROL_STATUS,
@@ -36,6 +37,42 @@ from compare_python_corpus import native
 
 def stream(rows):
     return io.StringIO("".join(json.dumps(row) + "\n" for row in rows))
+
+
+class CliAdmissionAccountingTest(unittest.TestCase):
+    def test_each_encoding_checks_admitted_bytes_against_the_independent_charge(self):
+        sources = {"a.py": b"pass", "nested/zero.py": b""}
+        facts = {"files": 3, "prepared": 2, "refused": 1, "bytes_read": 4, "declarations": 1}
+        retained = 4 + 32 + 2 * (len("a.py") + len("nested/zero.py"))
+        coverage = {
+            **facts,
+            "producer": PRODUCER,
+            "unit": "python-declarations",
+            "inapplicable": 0,
+            "complete": False,
+            "admitted_bytes": retained,
+        }
+        document = {
+            "inventory": {"producers": [{"id": PRODUCER, "version": 1, "options_fingerprint": 0}]},
+            "summary": {"coverage": {"units": [coverage]}},
+        }
+        check_unit(document, facts, sources, {"retained_bytes": 1000}, 32)
+        for mutated in (retained + 1, facts["bytes_read"]):
+            with self.subTest(mutated=mutated):
+                changed = copy.deepcopy(document)
+                changed["summary"]["coverage"]["units"][0]["admitted_bytes"] = mutated
+                with self.assertRaisesRegex(ValueError, "admitted byte charge"):
+                    check_unit(changed, facts, sources, {"retained_bytes": 1000}, 32)
+
+    def test_rust_layout_witness_must_agree_for_both_encodings(self):
+        output = {"producer": PRODUCER, "version": 1, "row_bytes": 32}
+        receipt = {"schema": 1, "mode": "metadata", "encodings": [output, output.copy()]}
+        self.assertEqual(declaration_row_bytes(receipt), 32)
+        for bad_stride in (64, True, 0):
+            with self.subTest(bad_stride=bad_stride):
+                receipt["encodings"][1]["row_bytes"] = bad_stride
+                with self.assertRaisesRegex(ValueError, "declaration representation"):
+                    declaration_row_bytes(receipt)
 
 
 class InstalledWheelIdentityTest(unittest.TestCase):

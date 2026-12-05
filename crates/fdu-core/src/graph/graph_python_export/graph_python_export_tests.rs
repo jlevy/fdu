@@ -120,6 +120,41 @@ fn path_writers_share_the_capture_and_refuse_to_overwrite_an_input() {
     assert_eq!(fs::read_dir(dir.path()).expect("list directory").count(), 3);
 }
 
+#[test]
+fn writer_status_matches_terminal_coverage() {
+    let dir = tempfile::tempdir().expect("workspace");
+    fs::write(dir.path().join("source.py"), SOURCE).expect("fixture source");
+    let capture = one_root(dir.path());
+    let mut provider = Provider::new(vec![declaration()]);
+    let mut output = Vec::new();
+    let metadata_status = capture
+        .write_metadata_graph_with_status(GraphEncoding::Document, &mut output)
+        .expect("metadata graph");
+    assert!(metadata_status.is_complete());
+    let metadata: Value = serde_json::from_slice(&output).expect("metadata JSON");
+    assert_eq!(metadata["summary"]["complete"], metadata_status.is_complete());
+
+    for (limits, complete) in
+        [(LIMITS, true), (PythonAdmissionLimits { source_bytes: 0, ..LIMITS }, false)]
+    {
+        output.clear();
+        let (status, report) = capture
+            .write_python_graph_with_status(
+                &mut provider,
+                limits,
+                GraphEncoding::Document,
+                &mut output,
+            )
+            .expect("Python graph");
+        let document: Value = serde_json::from_slice(&output).expect("graph JSON");
+        assert!(status.inventory_complete && status.controls_complete);
+        assert_eq!(status.units_complete, complete);
+        assert_eq!(status.is_complete(), complete);
+        assert_eq!(document["summary"]["complete"], status.is_complete());
+        assert_eq!(document["summary"]["coverage"]["units"][0]["refused"], report.refused);
+    }
+}
+
 fn one_root(path: &Path) -> PreparedCapture {
     capture(&[path.to_path_buf()], Scope::default())
 }
@@ -131,7 +166,7 @@ fn write(
     encoding: GraphEncoding,
 ) -> (Vec<u8>, PythonPreparationReport) {
     let mut bytes = Vec::new();
-    let report = write_capture(capture, provider, limits, encoding, &mut bytes, UNIX_EPOCH)
+    let (_, report) = write_capture(capture, provider, limits, encoding, &mut bytes, UNIX_EPOCH)
         .expect("write Python graph");
     (bytes, report)
 }

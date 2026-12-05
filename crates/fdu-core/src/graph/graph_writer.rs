@@ -17,6 +17,25 @@ pub enum GraphEncoding {
     Document,
 }
 
+/// Coverage reported in a successfully flushed graph's terminal summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GraphWriteStatus {
+    /// The captured inventory accounts for all entries in the requested scope.
+    pub inventory_complete: bool,
+    /// All applicable control evidence is complete.
+    pub controls_complete: bool,
+    /// Every requested graph unit completed across the captured files.
+    pub units_complete: bool,
+}
+
+impl GraphWriteStatus {
+    /// Whether the terminal summary declares complete coverage.
+    pub const fn is_complete(self) -> bool {
+        self.inventory_complete && self.controls_complete && self.units_complete
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Record {
     Header,

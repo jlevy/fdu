@@ -20,7 +20,7 @@ pub use graph_python::{
     PythonPreparationReport, PythonProviderRefusal, PythonSource, PythonSourceProvider,
 };
 pub use graph_python_worker::PythonDeclarationWorker;
-pub use graph_writer::GraphEncoding;
+pub use graph_writer::{GraphEncoding, GraphWriteStatus};
 
 use std::path::{Path, PathBuf};
 
