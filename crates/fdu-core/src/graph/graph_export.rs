@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(root["status"]["complete"], false);
         assert_eq!(root["status"]["coverage"]["kind"], "partial");
         let errors = root["status"]["errors"].as_array().expect("errors");
-        assert_ne!(errors.as_slice(), []);
+        assert_ne!(errors.as_slice(), &[] as &[Value]);
         assert!(errors.iter().all(|issue| issue["root"] == "r0"));
         assert_eq!(document["summary"]["complete"], false);
         assert_eq!(document["summary"]["coverage"]["unseen_files"], Value::Null);
