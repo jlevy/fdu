@@ -336,14 +336,16 @@ function typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed) 
   const constant = list.flags & ts.NodeFlags.Const;
   // The compiler flags bare .d.ts as ambient. Use the native filename and
   // declaration contexts already computed while walking this same source.
-  if (ambient) {
-    return list.declarations.some((declaration) => declaration.initializer && (!constant || declaration.type))
-      ? ambientInitializerError : null;
+  if (ambient && list.declarations.some((declaration) => declaration.initializer && (!constant || declaration.type))) {
+    return ambientInitializerError;
   }
-  if (forEach) return null;
   const requiresInitializer = using || constant;
   for (const declaration of list.declarations) {
-    if (declaration.initializer) continue;
+    if (declaration.exclamationToken) {
+      const error = definiteAssignmentGrammar(declaration.initializer, declaration.type, ambient);
+      if (error) return error;
+    }
+    if (ambient || forEach || declaration.initializer) continue;
     if (!ts.isIdentifier(declaration.name)) return "A destructuring declaration requires an initializer";
     if (requiresInitializer) return "A const or using declaration requires an initializer";
   }
@@ -439,12 +441,15 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
       if (node.declarations.some(({ id, init }) => init && (node.kind !== "const" || id.typeAnnotation))) {
         return ambientInitializerError;
       }
-    } else if (!forEachBinding) {
-      for (const { id, init } of node.declarations) {
-        if (init) continue;
-        if (id.type !== "Identifier") return "A destructuring declaration requires an initializer";
-        if (node.kind === "const") return "A const declaration requires an initializer";
+    }
+    for (const { id, init, definite } of node.declarations) {
+      if (definite) {
+        const error = definiteAssignmentGrammar(init, id.typeAnnotation, ambient);
+        if (error) return error;
       }
+      if (ambient || forEachBinding || init) continue;
+      if (id.type !== "Identifier") return "A destructuring declaration requires an initializer";
+      if (node.kind === "const") return "A const declaration requires an initializer";
     }
   }
   const classMethod = node.type === "MethodDefinition" || node.type === "TSAbstractMethodDefinition";

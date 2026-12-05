@@ -164,6 +164,17 @@ test("incompatible class modifiers refuse before publishing enum members", () =>
   assert.equal(check("enum E { A } abstract class C { protected abstract f(): T; abstract accessor #x: T; }").length, 1);
 });
 
+test("invalid variable definite assignments refuse before publishing enum members", () => {
+  for (const declaration of ["declare let value!: T;", "let value! = q;", "let value!;"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } let value!: T;").length, 1);
+});
+
 test("formal rest commas refuse ordinary files before publishing enum members", () => {
   const source = "enum E { A } function f(...x: T[] /* separator */ ,): T;";
   for (const filename of ["ordinary.ts", ".d.ts"]) {

@@ -555,6 +555,23 @@ test("class definite assignments require a typed ordinary instance field without
   }
 });
 
+test("variable definite assignments require a typed ordinary binding without an initializer", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [["ordinary.ts", "declare let value!: T;"],
+    ["named.d.ts", "const value!: T;"], ["named.d.cts", "var value!: T;"],
+    ["ordinary.ts", "declare namespace N { let value!: T; }"],
+    ["ordinary.ts", 'declare module "q" { let value!: T; }']]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, filename,
+      "A definite assignment assertion '!' is not permitted in this context");
+  }
+  for (const declaration of ["let value! = q;", "let value!: T = q;", "let value!;"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const filename of ["ordinary.ts", ".d.ts"]) {
+    assert.equal(check(`${member} let value!: T; var other!: T;`, filename).length, 1);
+  }
+});
+
 test("direct static prototype names refuse ordinary fields and methods", () => {
   const member = "interface Prior { good: Unknown }";
   for (const declaration of ["class C { static prototype: T; }", 'class C { static "prototype"() {} }',
