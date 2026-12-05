@@ -1,0 +1,729 @@
+$defs:
+  Bindings:
+    additionalProperties: false
+    properties:
+      build_receipt:
+        anyOf:
+        - $ref: '#/$defs/EvidenceReference'
+        - type: 'null'
+      collector_hook_checked:
+        title: Collector Hook Checked
+        type: boolean
+      entity_qualification:
+        $ref: '#/$defs/EvidenceReference'
+      limitations:
+        items:
+          type: string
+        title: Limitations
+        type: array
+      original_qualification:
+        $ref: '#/$defs/EvidenceReference'
+      run:
+        $ref: '#/$defs/EvidenceReference'
+      run_schema:
+        const: fdu-native-frontend-process-run-v1
+        title: Run Schema
+        type: string
+      workload_sha256:
+        description: Canonical JSON digest of the full raw workload, including per-file rows.
+        pattern: ^[0-9a-f]{64}$
+        title: Workload Sha256
+        type: string
+    required:
+    - build_receipt
+    - collector_hook_checked
+    - entity_qualification
+    - limitations
+    - original_qualification
+    - run
+    - run_schema
+    - workload_sha256
+    title: Bindings
+    type: object
+  Build:
+    additionalProperties: false
+    properties:
+      cargo:
+        description: Observed PATH Cargo version.
+        title: Cargo
+        type: string
+      features:
+        items:
+          type: string
+        title: Features
+        type: array
+      manifest_id:
+        pattern: ^[0-9a-f]{64}$
+        title: Manifest Id
+        type: string
+      native_lock_sha256:
+        pattern: ^[0-9a-f]{64}$
+        title: Native Lock Sha256
+        type: string
+      native_tree:
+        pattern: ^[0-9a-f]{40}$
+        title: Native Tree
+        type: string
+      reported_profile:
+        $ref: '#/$defs/CargoProfile'
+      requested_profile:
+        const: release
+        title: Requested Profile
+        type: string
+      rustc:
+        description: Observed PATH rustc version; compiler overrides remain unattested.
+        title: Rustc
+        type: string
+      source_revision:
+        pattern: ^[0-9a-f]{40}$
+        title: Source Revision
+        type: string
+      source_tree:
+        pattern: ^[0-9a-f]{40}$
+        title: Source Tree
+        type: string
+      target:
+        minLength: 1
+        title: Target
+        type: string
+    required:
+    - cargo
+    - features
+    - manifest_id
+    - native_lock_sha256
+    - native_tree
+    - reported_profile
+    - requested_profile
+    - rustc
+    - source_revision
+    - source_tree
+    - target
+    title: Build
+    type: object
+  CargoProfile:
+    additionalProperties: false
+    properties:
+      debug_assertions:
+        title: Debug Assertions
+        type: boolean
+      debuginfo:
+        anyOf:
+        - type: integer
+        - enum:
+          - line-directives-only
+          - line-tables-only
+          type: string
+        - type: 'null'
+        title: Debuginfo
+      opt_level:
+        enum:
+        - '0'
+        - '1'
+        - '2'
+        - '3'
+        - s
+        - z
+        title: Opt Level
+        type: string
+      overflow_checks:
+        title: Overflow Checks
+        type: boolean
+      test:
+        const: false
+        title: Test
+        type: boolean
+    required:
+    - debug_assertions
+    - debuginfo
+    - opt_level
+    - overflow_checks
+    - test
+    title: CargoProfile
+    type: object
+  Complexity:
+    additionalProperties: false
+    description: What the change costs to carry, which the accept rule cannot compute.
+    properties:
+      lines_changed:
+        description: Net lines of production code touched.
+        minimum: 0
+        title: Lines Changed
+        type: integer
+      new_dependencies:
+        description: Crates or packages added. Empty is the goal.
+        items:
+          type: string
+        title: New Dependencies
+        type: array
+      new_failure_modes:
+        description: Ways this can now go wrong that it could not before.
+        items:
+          type: string
+        title: New Failure Modes
+        type: array
+      new_unsafe_blocks:
+        default: 0
+        minimum: 0
+        title: New Unsafe Blocks
+        type: integer
+      notes:
+        default: ''
+        description: Anything else that argues for or against.
+        title: Notes
+        type: string
+    required:
+    - lines_changed
+    title: Complexity
+    type: object
+  EvidenceReference:
+    additionalProperties: false
+    properties:
+      encoding:
+        enum:
+        - json
+        - gzip-json
+        title: Encoding
+        type: string
+      path:
+        title: Path
+        type: string
+      payload_sha256:
+        description: SHA-256 after optional gzip decoding.
+        pattern: ^[0-9a-f]{64}$
+        title: Payload Sha256
+        type: string
+      sha256:
+        description: SHA-256 of exact archived bytes.
+        pattern: ^[0-9a-f]{64}$
+        title: Sha256
+        type: string
+    required:
+    - encoding
+    - path
+    - payload_sha256
+    - sha256
+    title: EvidenceReference
+    type: object
+  Host:
+    additionalProperties: false
+    properties:
+      arch:
+        minLength: 1
+        title: Arch
+        type: string
+      class_id:
+        minLength: 1
+        title: Class Id
+        type: string
+      cpu_count:
+        minimum: 1
+        title: Cpu Count
+        type: integer
+      cpu_model:
+        minLength: 1
+        title: Cpu Model
+        type: string
+      efficiency_cores:
+        anyOf:
+        - minimum: 0
+          type: integer
+        - type: 'null'
+        default: null
+        title: Efficiency Cores
+      filesystem:
+        minLength: 1
+        title: Filesystem
+        type: string
+      memory_bytes:
+        minimum: 1
+        title: Memory Bytes
+        type: integer
+      performance_cores:
+        anyOf:
+        - minimum: 0
+          type: integer
+        - type: 'null'
+        default: null
+        title: Performance Cores
+      power_source:
+        anyOf:
+        - type: string
+        - type: 'null'
+        default: null
+        title: Power Source
+      release:
+        minLength: 1
+        title: Release
+        type: string
+      solid_state:
+        anyOf:
+        - type: boolean
+        - type: 'null'
+        default: null
+        title: Solid State
+      system:
+        enum:
+        - Darwin
+        - Linux
+        title: System
+        type: string
+      thermal_pressure:
+        anyOf:
+        - type: string
+        - type: 'null'
+        default: null
+        title: Thermal Pressure
+      virtualization:
+        enum:
+        - bare-metal
+        - virtualized
+        title: Virtualization
+        type: string
+    required:
+    - arch
+    - class_id
+    - cpu_count
+    - cpu_model
+    - filesystem
+    - memory_bytes
+    - release
+    - system
+    - virtualization
+    title: Host
+    type: object
+  JobResult:
+    additionalProperties: false
+    properties:
+      cell_status:
+        enum:
+        - complete
+        - inconclusive
+        title: Cell Status
+        type: string
+      invalid_samples:
+        minimum: 0
+        title: Invalid Samples
+        type: integer
+      invalid_warmups:
+        minimum: 0
+        title: Invalid Warmups
+        type: integer
+      invalidation_reasons:
+        items:
+          type: string
+        title: Invalidation Reasons
+        type: array
+      job:
+        const: native-authored-entity-process
+        title: Job
+        type: string
+      metrics:
+        additionalProperties:
+          $ref: '#/$defs/Metric'
+        title: Metrics
+        type: object
+      observed_samples:
+        minimum: 0
+        title: Observed Samples
+        type: integer
+      quarantine:
+        enum:
+        - none
+        - invalid-pairs
+        - whole-cell
+        title: Quarantine
+        type: string
+      sample_reasons:
+        items:
+          type: string
+        title: Sample Reasons
+        type: array
+      scheduled_samples:
+        minimum: 1
+        title: Scheduled Samples
+        type: integer
+    required:
+    - cell_status
+    - invalid_samples
+    - invalid_warmups
+    - invalidation_reasons
+    - job
+    - metrics
+    - observed_samples
+    - quarantine
+    - sample_reasons
+    - scheduled_samples
+    title: JobResult
+    type: object
+  Method:
+    additionalProperties: false
+    properties:
+      build:
+        anyOf:
+        - $ref: '#/$defs/Build'
+        - type: 'null'
+      build_binding:
+        enum:
+        - absent
+        - externally-pinned-at-start
+        title: Build Binding
+        type: string
+      candidate:
+        minLength: 1
+        title: Candidate
+        type: string
+      candidate_parser:
+        $ref: '#/$defs/ParserIdentity'
+      confidence_interval:
+        const: paired-bootstrap-median-95-v1
+        title: Confidence Interval
+        type: string
+      control:
+        minLength: 1
+        title: Control
+        type: string
+      control_parser:
+        $ref: '#/$defs/ParserIdentity'
+      executable_sha256:
+        pattern: ^[0-9a-f]{64}$
+        title: Executable Sha256
+        type: string
+      executable_size_bytes:
+        anyOf:
+        - minimum: 1
+          type: integer
+        - type: 'null'
+        title: Executable Size Bytes
+      host_regime:
+        const: quiet
+        title: Host Regime
+        type: string
+      inner_rounds:
+        minimum: 1
+        title: Inner Rounds
+        type: integer
+      interleaved:
+        const: true
+        title: Interleaved
+        type: boolean
+      native_passes_per_child:
+        minimum: 3
+        title: Native Passes Per Child
+        type: integer
+      os_cache:
+        const: warm-steady
+        title: Os Cache
+        type: string
+      resource_scope:
+        title: Resource Scope
+        type: string
+      schedule:
+        const: round-robin-by-ordinal-v1
+        title: Schedule
+        type: string
+      stopping_rule:
+        const: fixed-N-no-optional-stopping-v1
+        title: Stopping Rule
+        type: string
+      trials:
+        minimum: 1
+        title: Trials
+        type: integer
+      warmups:
+        minimum: 1
+        title: Warmups
+        type: integer
+    required:
+    - build
+    - build_binding
+    - candidate
+    - candidate_parser
+    - confidence_interval
+    - control
+    - control_parser
+    - executable_sha256
+    - executable_size_bytes
+    - host_regime
+    - inner_rounds
+    - interleaved
+    - native_passes_per_child
+    - os_cache
+    - resource_scope
+    - schedule
+    - stopping_rule
+    - trials
+    - warmups
+    title: Method
+    type: object
+  Metric:
+    additionalProperties: false
+    properties:
+      candidate_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Candidate Median
+      candidate_p95_over_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Candidate P95 Over Median
+      candidate_samples:
+        minimum: 0
+        title: Candidate Samples
+        type: integer
+      change_pct:
+        anyOf:
+        - type: number
+        - type: 'null'
+        title: Change Pct
+      ci95_high_pct:
+        anyOf:
+        - type: number
+        - type: 'null'
+        title: Ci95 High Pct
+      ci95_low_pct:
+        anyOf:
+        - type: number
+        - type: 'null'
+        title: Ci95 Low Pct
+      control_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Control Median
+      control_p95_over_median:
+        anyOf:
+        - minimum: 0
+          type: number
+        - type: 'null'
+        title: Control P95 Over Median
+      control_samples:
+        minimum: 0
+        title: Control Samples
+        type: integer
+      direction:
+        enum:
+        - improved
+        - regressed
+        - unclear
+        - unknown
+        title: Direction
+        type: string
+      pairs:
+        minimum: 0
+        title: Pairs
+        type: integer
+    required:
+    - candidate_median
+    - candidate_p95_over_median
+    - candidate_samples
+    - change_pct
+    - ci95_high_pct
+    - ci95_low_pct
+    - control_median
+    - control_p95_over_median
+    - control_samples
+    - direction
+    - pairs
+    title: Metric
+    type: object
+  ParserIdentity:
+    additionalProperties: false
+    properties:
+      name:
+        enum:
+        - oxc
+        - swcNext
+        title: Name
+        type: string
+      version:
+        enum:
+        - 0.159.0
+        - 0.7.0
+        title: Version
+        type: string
+    required:
+    - name
+    - version
+    title: ParserIdentity
+    type: object
+  Subject:
+    additionalProperties: false
+    properties:
+      corpus_provenance:
+        minLength: 1
+        title: Corpus Provenance
+        type: string
+      corpus_reconstructible:
+        title: Corpus Reconstructible
+        type: boolean
+      entities:
+        minimum: 0
+        title: Entities
+        type: integer
+      files:
+        minimum: 1
+        title: Files
+        type: integer
+      host:
+        $ref: '#/$defs/Host'
+      language:
+        enum:
+        - javascript
+        - typescript
+        title: Language
+        type: string
+      projection:
+        const: js-ts-authored-entities-v1
+        title: Projection
+        type: string
+      source_bytes:
+        minimum: 0
+        title: Source Bytes
+        type: integer
+      source_manifest_sha256:
+        pattern: ^[0-9a-f]{64}$
+        title: Source Manifest Sha256
+        type: string
+      zero_entity_files:
+        minimum: 0
+        title: Zero Entity Files
+        type: integer
+    required:
+    - corpus_provenance
+    - corpus_reconstructible
+    - entities
+    - files
+    - host
+    - language
+    - projection
+    - source_bytes
+    - source_manifest_sha256
+    - zero_entity_files
+    title: Subject
+    type: object
+  Verdict:
+    additionalProperties: false
+    properties:
+      change_pct:
+        anyOf:
+        - type: number
+        - type: 'null'
+        title: Change Pct
+      commit:
+        anyOf:
+        - type: string
+        - type: 'null'
+        default: null
+        description: Assessment reference; it does not identify a shipped arm.
+        title: Commit
+      decision:
+        enum:
+        - baseline
+        - rejected
+        - in-progress
+        - blocked
+        - superseded
+        title: Decision
+        type: string
+      kept:
+        const: neither
+        title: Kept
+        type: string
+      primary_job:
+        const: native-authored-entity-process
+        title: Primary Job
+        type: string
+      primary_metric:
+        enum:
+        - wall_ns
+        - cpu_ns
+        - user_cpu_ns
+        - system_cpu_ns
+        - blocked_ns
+        - peak_rss_bytes
+        title: Primary Metric
+        type: string
+      reason:
+        minLength: 1
+        title: Reason
+        type: string
+    required:
+    - change_pct
+    - decision
+    - kept
+    - primary_job
+    - primary_metric
+    - reason
+    title: Verdict
+    type: object
+$schema: https://json-schema.org/draft/2020-12/schema
+additionalProperties: false
+properties:
+  bindings:
+    $ref: '#/$defs/Bindings'
+  claim_grade:
+    const: false
+    title: Claim Grade
+    type: boolean
+  complexity:
+    $ref: '#/$defs/Complexity'
+  date:
+    pattern: ^\d{4}-\d{2}-\d{2}$
+    title: Date
+    type: string
+  hypotheses:
+    items:
+      type: string
+    title: Hypotheses
+    type: array
+  id:
+    pattern: ^exp-\d{3}$
+    title: Id
+    type: string
+  kind:
+    const: native-component
+    title: Kind
+    type: string
+  method:
+    $ref: '#/$defs/Method'
+  phase:
+    const: controlled-exploratory
+    title: Phase
+    type: string
+  results:
+    items:
+      $ref: '#/$defs/JobResult'
+    title: Results
+    type: array
+  subject:
+    $ref: '#/$defs/Subject'
+  title:
+    minLength: 1
+    title: Title
+    type: string
+  verdict:
+    $ref: '#/$defs/Verdict'
+required:
+- bindings
+- claim_grade
+- complexity
+- date
+- hypotheses
+- id
+- kind
+- method
+- phase
+- results
+- subject
+- title
+- verdict
+title: NativeComponentExperiment
+type: object
+x-softschema:
+  contract: fdu.performance:NativeComponentExperiment/v1
+  schema_sha256: 2e79cdbb66dfef5d8bb0fc7e607b0989c585e0d0adc636ce4bf0192b08b52ca5

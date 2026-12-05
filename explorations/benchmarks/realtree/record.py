@@ -16,6 +16,7 @@ those are the parts a measurement cannot supply.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ from pydantic import ValidationError
 
 from benchmarks.atomic_write import write_text_atomic
 from benchmarks.realtree import experiment as experiment_model
-from benchmarks.realtree import ledger
+from benchmarks.realtree import ledger, native_frontends
 from benchmarks.realtree.summary import SummaryError, _validator, model_error
 
 EXPERIMENTS_DIR = Path("docs/project/experiments")
@@ -79,7 +80,6 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--complexity-note", default="")
     parser.add_argument(
         "--tree-provenance",
-        required=True,
         help=(
             "How this run's tree was obtained, precisely enough to obtain it again: "
             "the generator command with its arguments and the generator's revision, the "
@@ -99,6 +99,11 @@ def main(argv: Sequence[str]) -> int:
             "workspace or an unpinned clone."
         ),
     )
+    parser.add_argument("--corpus-provenance", help="How the native source inventory can be obtained again")
+    parser.add_argument("--corpus-reconstructible", action="store_true")
+    parser.add_argument("--original-qualification", type=Path)
+    parser.add_argument("--entity-qualification", type=Path)
+    parser.add_argument("--build-receipt", type=Path)
     parser.add_argument("--control-variant", default=None)
     parser.add_argument("--candidate-variant", default=None)
     parser.add_argument("--body", type=Path, help="Markdown body file; a stub is written otherwise")
@@ -106,17 +111,31 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--no-validate", action="store_true")
     arguments = parser.parse_args(list(argv))
 
-    # `required=True` stops the flag being forgotten; this stops it being satisfied with
-    # nothing. `from_run` carries the same rule for callers that do not come through
-    # argparse, including the consistency one: claiming a tree can be rebuilt while
-    # naming no way to rebuild it is a promise the record cannot keep.
-    if not arguments.tree_provenance.strip():
+    if not ((arguments.tree_provenance or "").strip() or (arguments.corpus_provenance or "").strip()):
+        parser.error("provide --tree-provenance for engine evidence or --corpus-provenance for native evidence")
+    try:
+        run = ledger.load(arguments.run)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if not isinstance(run, dict):
+        parser.error("the measurement artifact must contain a JSON object")
+    if run.get("schema") == native_frontends.SCHEMA:
+        try:
+            return _record_native(arguments, run)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+
+    if any((
+        arguments.corpus_provenance, arguments.corpus_reconstructible,
+        arguments.original_qualification, arguments.entity_qualification, arguments.build_receipt,
+    )):
+        parser.error("native evidence arguments require a native frontend process run")
+    if not arguments.tree_provenance or not arguments.tree_provenance.strip():
         parser.error(
             "--tree-provenance may not be empty: name the generator command and its "
             "revision, the clone source and revision, or the reason no recipe exists"
         )
 
-    run = ledger.load(arguments.run)
     try:
         headline = _headline(run, arguments)
         _refuse_an_accept_from_an_inconclusive_cell(run, arguments)
@@ -132,13 +151,7 @@ def main(argv: Sequence[str]) -> int:
         run_artifact=str(arguments.run),
         control_variant=arguments.control_variant,
         candidate_variant=arguments.candidate_variant,
-        complexity={
-            "lines_changed": arguments.lines_changed,
-            "new_dependencies": arguments.new_dependency,
-            "new_unsafe_blocks": arguments.new_unsafe,
-            "new_failure_modes": arguments.failure_mode,
-            "notes": arguments.complexity_note,
-        },
+        complexity=_complexity(arguments),
         verdict={
             "decision": arguments.decision,
             "primary_job": arguments.primary_job,
@@ -163,19 +176,105 @@ def main(argv: Sequence[str]) -> int:
     except ValidationError as error:
         parser.error(model_error(error))
 
-    body = (
-        arguments.body.read_text(encoding="utf-8")
-        if arguments.body
-        else _stub_body(payload)
+    return _write_record(arguments, payload)
+
+
+def _complexity(arguments: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "lines_changed": arguments.lines_changed,
+        "new_dependencies": arguments.new_dependency,
+        "new_unsafe_blocks": arguments.new_unsafe,
+        "new_failure_modes": arguments.failure_mode,
+        "notes": arguments.complexity_note,
+    }
+
+
+def _record_native(arguments: argparse.Namespace, run: Mapping[str, Any]) -> int:
+    from benchmarks.realtree import native_experiment
+
+    if arguments.primary_job != native_frontends.JOB:
+        raise ValueError(f"native evidence uses --primary-job {native_frontends.JOB}")
+    if arguments.tree_provenance or arguments.tree_reconstructible:
+        raise ValueError("native evidence uses --corpus-provenance and --corpus-reconstructible")
+    if not arguments.corpus_provenance or not arguments.corpus_provenance.strip():
+        raise ValueError("--corpus-provenance must name how to obtain the original source inventory")
+    if not arguments.original_qualification or not arguments.entity_qualification:
+        raise ValueError("native evidence requires both --original-qualification and --entity-qualification")
+    if arguments.kept not in (None, "neither") or arguments.control_variant or arguments.candidate_variant:
+        raise ValueError("native evidence has a fixed pair and no retained product arm")
+
+    paths = {
+        "run": arguments.run,
+        "original_qualification": arguments.original_qualification,
+        "entity_qualification": arguments.entity_qualification,
+    }
+    if arguments.build_receipt is not None:
+        paths["build_receipt"] = arguments.build_receipt
+    evidence = {role: _archived_evidence(path) for role, path in paths.items()}
+    payload = replay_native_experiment(
+        run,
+        evidence=evidence,
+        experiment_id=arguments.id,
+        title=arguments.title,
+        hypotheses=arguments.hypotheses,
+        control=arguments.control,
+        candidate=arguments.candidate,
+        decision=arguments.decision,
+        reason=arguments.reason,
+        corpus_provenance=arguments.corpus_provenance,
+        corpus_reconstructible=arguments.corpus_reconstructible,
+        primary_metric=arguments.primary_metric,
+        complexity=_complexity(arguments),
+        commit=arguments.commit,
     )
+    return _write_record(arguments, payload, contract=native_experiment.CONTRACT,
+                         schema_name=native_experiment.SCHEMA_NAME)
+
+
+def _archived_evidence(path: Path) -> tuple[str, bytes]:
+    # The manifest survives a checkout in a different place. Store evidence through
+    # the same repo-relative archive paths that the reader later replays.
+    resolved = path.resolve(strict=True)
+    try:
+        relative = resolved.relative_to(Path.cwd())
+    except ValueError as error:
+        raise ValueError("store native experiment evidence inside the repository before recording") from error
+    return relative.as_posix(), resolved.read_bytes()
+
+
+def replay_native_experiment(
+    run: Mapping[str, Any],
+    *,
+    evidence: Mapping[str, tuple[str, bytes]],
+    **assessment: Any,
+) -> dict[str, Any]:
+    """Recompute the component statistics before constructing a persisted record."""
+    from benchmarks.realtree import native_experiment, native_replay
+
+    build = evidence.get("build_receipt")
+    result = native_replay.replay(
+        run,
+        original_qualification_raw=native_experiment.evidence_payload(*evidence["original_qualification"]),
+        entity_qualification_raw=native_experiment.evidence_payload(*evidence["entity_qualification"]),
+        build_receipt_raw=native_experiment.evidence_payload(*build) if build is not None else None,
+    )
+    return native_experiment.from_run(run, replay=result, evidence=evidence, **assessment)
+
+
+def _write_record(
+    arguments: argparse.Namespace,
+    payload: Mapping[str, Any],
+    *,
+    contract: str = experiment_model.CONTRACT,
+    schema_name: str = SCHEMA_NAME,
+) -> int:
+    body = arguments.body.read_text(encoding="utf-8") if arguments.body else _stub_body(payload)
     destination = arguments.output_dir / f"{arguments.id}-{_slug(arguments.title)}.md"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(destination, _render(payload, body), encoding="utf-8")
+    write_text_atomic(destination, _render(payload, body, contract=contract, schema_name=schema_name),
+                      encoding="utf-8")
     print(f"wrote {destination}", file=sys.stderr)
-
-    if not arguments.no_validate:
-        return _validate(destination)
-    return 0
+    return 0 if arguments.no_validate else _validate(destination, contract=contract)
 
 
 def _headline(run: Mapping[str, Any], arguments: argparse.Namespace) -> Any:
@@ -276,7 +375,13 @@ def _selected_comparison(run: Mapping[str, Any], arguments: argparse.Namespace) 
     return next(iter(comparisons.values()))
 
 
-def _render(payload: Mapping[str, Any], body: str) -> str:
+def _render(
+    payload: Mapping[str, Any],
+    body: str,
+    *,
+    contract: str = experiment_model.CONTRACT,
+    schema_name: str = SCHEMA_NAME,
+) -> str:
     """Emit frontmatter plus body.
 
     YAML is written by hand rather than through a dumper so the key order matches the
@@ -286,8 +391,8 @@ def _render(payload: Mapping[str, Any], body: str) -> str:
     lines: List[str] = ["---"]
     lines.append(f"title: {_scalar(payload['title'])}")
     lines.append("softschema:")
-    lines.append(f"  contract: {experiment_model.CONTRACT}")
-    lines.append(f"  schema: {SCHEMA_NAME}")
+    lines.append(f"  contract: {contract}")
+    lines.append(f"  schema: {schema_name}")
     lines.append("  envelope: experiment")
     lines.append("  status: enforced")
     lines.append("experiment:")
@@ -334,8 +439,7 @@ def _scalar(value: Any) -> str:
         return repr(value)
     text = str(value)
     if _needs_quoting(text):
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
+        return json.dumps(text, ensure_ascii=False)
     return text
 
 
@@ -367,7 +471,7 @@ def _needs_quoting(text: str) -> bool:
     fails the schema for the right reason but the wrong cause. Quoting is decided by
     what YAML would do with the text, not by whether it looks tidy.
     """
-    if text == "" or text.strip() != text:
+    if text == "" or text.strip() != text or any(ord(character) < 32 for character in text):
         return True
     if text.lower() in _YAML_KEYWORDS:
         return True
@@ -422,7 +526,7 @@ _Read the tables in the frontmatter. Say what surprised you._
 """
 
 
-def _validate(path: Path) -> int:
+def _validate(path: Path, *, contract: str = experiment_model.CONTRACT) -> int:
     """Validate through the softschema CLI, if it is reachable."""
     try:
         completed = subprocess.run(
@@ -442,7 +546,7 @@ def _validate(path: Path) -> int:
     if completed.returncode != 0:
         print(stdout or stderr, file=sys.stderr)
         return completed.returncode
-    print("validated against " + experiment_model.CONTRACT, file=sys.stderr)
+    print("validated against " + contract, file=sys.stderr)
     return 0
 
 
