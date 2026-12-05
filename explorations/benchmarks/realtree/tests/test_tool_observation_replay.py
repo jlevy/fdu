@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -19,6 +21,12 @@ def encoded(value):
     return (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
+SAFE_READ_AVAILABLE = replay.os.name == "posix" and all(
+    hasattr(replay.os, flag) for flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_CLOEXEC")
+)
+
+
+@unittest.skipUnless(SAFE_READ_AVAILABLE, "optional replay needs bounded no-follow reads")
 class ToolObservationReplayTests(unittest.TestCase):
     """Synthetic immutable receipts; all workload, host and clock calls are mocked."""
 
@@ -589,6 +597,167 @@ class ToolObservationReplayTests(unittest.TestCase):
         )
         with self.assertRaises(replay.AuditError):
             replay.audit(self.report, self.private, binaries=self.binaries)
+
+
+class RegularEvidenceReadTests(unittest.TestCase):
+    """Descriptor replacement controls use mocks, never FIFO/device paths."""
+
+    @staticmethod
+    def metadata(*, mode=stat.S_IFREG | 0o600, size=3, dev=7, ino=11):
+        return SimpleNamespace(st_mode=mode, st_size=size, st_dev=dev, st_ino=ino)
+
+    def backend(self, *, opened=None, after=None):
+        opened = self.metadata() if opened is None else opened
+        after = opened if after is None else after
+        manager = mock.MagicMock()
+        stream = manager.__enter__.return_value
+        stream.read.return_value = b"abc"
+        backend = SimpleNamespace(
+            name="posix",
+            O_RDONLY=0,
+            O_NONBLOCK=4,
+            O_NOFOLLOW=8,
+            O_CLOEXEC=16,
+            open=mock.Mock(return_value=83),
+            fstat=mock.Mock(side_effect=[opened, after]),
+            fdopen=mock.Mock(return_value=manager),
+            close=mock.Mock(),
+        )
+        return backend, stream
+
+    def read(self, backend, *, before=None, maximum: Any = 100):
+        before = self.metadata() if before is None else before
+        with (
+            mock.patch.object(replay, "os", backend),
+            mock.patch.object(Path, "lstat", return_value=before),
+        ):
+            return replay.read_regular(Path("mocked-evidence"), maximum)
+
+    def test_nonblocking_read_only_open_checks_descriptor_before_a_bounded_read(self):
+        backend, stream = self.backend()
+        self.assertEqual(self.read(backend, maximum=1024 * 1024), b"abc")
+        backend.open.assert_called_once_with(Path("mocked-evidence"), 4 | 8 | 16)
+        backend.fdopen.assert_called_once_with(83, "rb", closefd=False)
+        stream.read.assert_called_once_with(4)
+        self.assertEqual(backend.fstat.call_count, 2)
+        backend.close.assert_called_once_with(83)
+
+    def test_nonregular_replacement_descriptors_are_rejected_without_reading(self):
+        for mode in (
+            stat.S_IFIFO,
+            stat.S_IFCHR,
+            stat.S_IFBLK,
+            stat.S_IFDIR,
+            stat.S_IFSOCK,
+            stat.S_IFLNK,
+        ):
+            with self.subTest(mode=mode):
+                backend, stream = self.backend(opened=self.metadata(mode=mode))
+                with self.assertRaisesRegex(replay.AuditError, "opened evidence is not a regular"):
+                    self.read(backend)
+                backend.fdopen.assert_not_called()
+                stream.read.assert_not_called()
+                backend.close.assert_called_once_with(83)
+
+    def test_changed_or_oversized_opened_files_are_rejected_before_reading(self):
+        for opened in (
+            self.metadata(size=4),
+            self.metadata(size=2),
+            self.metadata(size=-1),
+            self.metadata(dev=8),
+            self.metadata(ino=12),
+        ):
+            with self.subTest(opened=opened):
+                backend, stream = self.backend(opened=opened)
+                with self.assertRaises(replay.AuditError):
+                    self.read(backend, maximum=3)
+                backend.fdopen.assert_not_called()
+                stream.read.assert_not_called()
+                backend.close.assert_called_once_with(83)
+
+    def test_read_limit_and_initial_type_checks_do_not_open_inputs(self):
+        cases = (
+            (self.metadata(mode=stat.S_IFIFO), 3),
+            (self.metadata(size=4), 3),
+            (self.metadata(size=-1), 3),
+            (self.metadata(), -1),
+            (self.metadata(), True),
+            (self.metadata(), 3.0),
+        )
+        for before, maximum in cases:
+            with self.subTest(before=before, maximum=maximum):
+                backend, _ = self.backend()
+                with self.assertRaises(replay.AuditError):
+                    self.read(backend, before=before, maximum=maximum)
+                backend.open.assert_not_called()
+                backend.close.assert_not_called()
+
+    def test_unsupported_platforms_fail_before_any_filesystem_access(self):
+        for missing in ("platform", "O_NONBLOCK", "O_NOFOLLOW", "O_CLOEXEC"):
+            with self.subTest(missing=missing):
+                backend, _ = self.backend()
+                if missing == "platform":
+                    backend.name = "nt"
+                else:
+                    delattr(backend, missing)
+                with (
+                    mock.patch.object(replay, "os", backend),
+                    mock.patch.object(Path, "lstat") as metadata,
+                ):
+                    with self.assertRaisesRegex(replay.AuditError, "unavailable on this platform"):
+                        replay.read_regular(Path("mocked-evidence"), 3)
+                metadata.assert_not_called()
+                backend.open.assert_not_called()
+
+    def test_short_growing_or_changed_reads_fail_and_close_the_descriptor(self):
+        for content, after in (
+            (b"ab", self.metadata()),
+            (b"abcd", self.metadata()),
+            (b"abc", self.metadata(size=4)),
+            (b"abc", self.metadata(ino=12)),
+        ):
+            with self.subTest(content=content, after=after):
+                backend, stream = self.backend(after=after)
+                stream.read.return_value = content
+                with self.assertRaises(replay.AuditError):
+                    self.read(backend)
+                stream.read.assert_called_once_with(4)
+                backend.close.assert_called_once_with(83)
+
+    def test_every_descriptor_failure_path_closes_once(self):
+        for stage in ("open", "first-stat", "fdopen", "read", "last-stat"):
+            with self.subTest(stage=stage):
+                backend, stream = self.backend()
+                failure = OSError("mocked I/O failure")
+                if stage == "open":
+                    backend.open.side_effect = failure
+                elif stage == "first-stat":
+                    backend.fstat.side_effect = failure
+                elif stage == "fdopen":
+                    backend.fdopen.side_effect = failure
+                elif stage == "read":
+                    stream.read.side_effect = failure
+                else:
+                    backend.fstat.side_effect = [self.metadata(), failure]
+                with self.assertRaises(OSError) as caught:
+                    self.read(backend)
+                self.assertIs(caught.exception, failure)
+                if stage == "open":
+                    backend.close.assert_not_called()
+                else:
+                    backend.close.assert_called_once_with(83)
+
+    @unittest.skipUnless(SAFE_READ_AVAILABLE, "optional replay needs bounded no-follow reads")
+    def test_scratch_owned_regular_files_keep_exact_bytes_and_empty_file_support(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "owned-evidence"
+            raw = b"exact\x00\xff\r\n"
+            path.write_bytes(raw)
+            self.assertEqual(replay.read_regular(path, len(raw)), raw)
+            with self.assertRaises(replay.AuditError):
+                replay.read_regular(path, len(raw) - 1)
+            path.write_bytes(b"")
+            self.assertEqual(replay.read_regular(path, 0), b"")
 
 
 if __name__ == "__main__":

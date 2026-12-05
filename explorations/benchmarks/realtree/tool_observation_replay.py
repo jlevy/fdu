@@ -20,7 +20,11 @@ additional notes. Supporting new measured quantities requires explicit semantics
 
 Limits reject oversized input, never truncate it. Defaults may be raised explicitly
 for a preregistered corpus. Gzip identity is its complete uncompressed content, not
-compression headers. Files must remain immutable during this offline audit.
+compression headers. Files and their directory namespace must remain immutable
+during this offline audit. Per-file descriptor checks do not provide a transactional
+snapshot or containment against concurrent ancestor-directory replacement. Optional
+replay fails closed where nonblocking, no-follow opens are unavailable; ordinary
+comparison paths do not invoke it.
 """
 
 from __future__ import annotations
@@ -157,22 +161,44 @@ def parse_json(raw: bytes, label: str) -> dict[str, Any]:
 
 
 def read_regular(path: Path, maximum: int) -> bytes:
-    # Reject final-component links and nonregular files before reading. The private
-    # directories are also checked; the bundle is an immutable offline input.
+    """Read a bounded regular file, refusing unsafe replacement descriptors.
+
+    Nonblocking open avoids waiting on a FIFO substituted after lstat. The descriptor
+    must prove its type, identity and size before any read. This does not impose an
+    I/O deadline on a filesystem or freeze a mutable directory namespace.
+    """
+    integer(maximum, "read limit")
+    if os.name != "posix" or not all(
+        hasattr(os, flag) for flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_CLOEXEC")
+    ):
+        raise AuditError("bounded no-follow evidence reads are unavailable on this platform")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode), "evidence path is not a regular file")
-    require(info.st_size <= maximum, "evidence file exceeds the read limit")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "rb") as handle:
-        opened = os.fstat(handle.fileno())
+    require(0 <= info.st_size <= maximum, "evidence file exceeds the read limit")
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        opened = os.fstat(fd)
+        require(stat.S_ISREG(opened.st_mode), "opened evidence is not a regular file")
+        require(0 <= opened.st_size <= maximum, "opened evidence exceeds the read limit")
         require(
-            (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino),
+            (opened.st_dev, opened.st_ino, opened.st_size)
+            == (info.st_dev, info.st_ino, info.st_size),
             "evidence changed while opening",
         )
-        raw = handle.read(maximum + 1)
-    require(len(raw) <= maximum and len(raw) == info.st_size, "evidence size changed")
-    return raw
+        # Keep one owner even if fdopen itself fails. Read at most the observed size
+        # plus one byte, so concurrent growth cannot consume the entire configured cap.
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(opened.st_size + 1)
+        after = os.fstat(fd)
+        require(
+            (after.st_dev, after.st_ino, after.st_size)
+            == (opened.st_dev, opened.st_ino, opened.st_size),
+            "evidence changed while reading",
+        )
+        require(len(raw) == opened.st_size, "evidence size changed")
+        return raw
+    finally:
+        os.close(fd)
 
 
 def reference(value: Any, expected: str, maximum: int) -> tuple[str, int]:
@@ -861,7 +887,7 @@ def replay_source_hashes() -> dict[str, str]:
     for filename in (__file__, compare_tools.__file__, measure.__file__):
         require(isinstance(filename, str), "replay source file is unavailable")
         source = Path(cast(str, filename))
-        hashes[source.name] = digest(source.read_bytes())
+        hashes[source.name] = digest(read_regular(source, DEFAULT_LIMITS.json_bytes))
     return hashes
 
 

@@ -3,6 +3,7 @@
   "title": "FDU structural tool observation replay",
   "description": "Permissive result of offline structural replay of a sealed comparison.",
   "type": "object",
+  "additionalProperties": true,
   "required": [
     "schema",
     "status",
@@ -68,6 +69,7 @@
     },
     "resource_unavailability_by_phase": {
       "type": "object",
+      "additionalProperties": true,
       "required": [
         "setup",
         "timed"
