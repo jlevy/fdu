@@ -217,7 +217,7 @@ def _intrinsic(sample: dict[str, Any], observation: dict[str, Any], corpus: coll
     for value in pressure.values():
         _object(value, None, "pressure snapshot")
         _require(value.get("system") == regime.initial.get("system"), "sample host system differs")
-    reasons = measure._host_pressure_reasons(regime, pressure["before"], pressure["after"])
+    reasons = collector._sample_pressure_reasons(regime, pressure["before"], pressure["after"])
     _require(type(observation["timed_out"]) is bool, "timeout flag must be boolean")
     _require(observation["exit_code"] is None or type(observation["exit_code"]) is int,
         "exit code must be an integer or null")
@@ -241,6 +241,8 @@ def _intrinsic(sample: dict[str, Any], observation: dict[str, Any], corpus: coll
         _require(len(failures) == 1, "missing unique native refusal reason")
         reasons.extend(failures)
     raw = _object(observation["raw_metrics"], METRICS, "raw metrics")
+    if collector._native_wall_exceeded(native, raw["wall_ns"]):
+        reasons.append(collector.NATIVE_WALL_BOUND_REASON)
     _require(all(value is None or type(value) is int for value in raw.values()),
         "raw resource values must be integers or null")
     floor = observation["peak_rss_floor_bytes"]
