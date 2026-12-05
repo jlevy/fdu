@@ -313,6 +313,68 @@ test("ambient prologues and direct statement lists follow native scope boundarie
   assert.equal(check(`declare namespace N { export const value: T; ${member} }`, "ordinary.ts").length, 1);
 });
 
+test("internal namespaces refuse external module statements but preserve local exports", () => {
+  const member = "interface Prior { good: Unknown }";
+  const statements = [
+    "export default value;",
+    "export default class C {}",
+    "export default function f() {}",
+    "export = value;",
+    'export {value} from "external";',
+    'export * from "external";',
+    "export as namespace Exported;",
+    'import {value} from "external";',
+    'import type {Value} from "external";',
+    'import value = require("external");',
+    'export import value = require("external");',
+  ];
+  const shells = [
+    (statement) => `namespace Local { ${statement} }`,
+    (statement) => `declare namespace Local.Inner { ${statement} }`,
+    (statement) => `declare module Named { ${statement} }`,
+    (statement) => `declare module "outer" { namespace Inner { ${statement} } }`,
+  ];
+  for (const filename of ["ordinary.ts", "ordinary.tsx", "ordinary.cts", "ambient.d.mts", ".d.ts"]) {
+    for (const statement of statements) {
+      for (const wrap of shells) checkAdmissionRefusal(`${member}
+${wrap(statement)}`, filename);
+    }
+  }
+  for (const statement of ["export {value};", "import value = Outer.value;",
+    "export import value = Outer.value;", "export const value = 1;"]) {
+    assert.equal(check(`${member} namespace Local { ${statement} }`, "ordinary.ts").length, 1);
+  }
+  for (const statement of ["export = value;", "export as namespace Exported;",
+    'export {value} from "external";', 'import value = require("external");']) {
+    for (const source of [`${member}
+${statement}`,
+      `${member} declare module "quoted" { ${statement} }`,
+      `${member} export {}; declare global { ${statement} }`]) {
+      assert.equal(check(source, "ordinary.ts").length, 1);
+    }
+  }
+});
+
+test("const admission uses the native ambient filename and explicit declarations", () => {
+  const member = "interface Prior { good: Unknown }";
+  const consts = ["const value: Unknown;", "namespace Local { const value: Unknown; }"];
+  for (const declaration of consts) {
+    for (const filename of ["ordinary.ts", ".d.ts", ".d.mts", ".d.cts"]) {
+      checkAdmissionRefusal(`${member} ${declaration}`, filename);
+    }
+    for (const filename of ["ambient.d.ts", "ambient.d.mts", "ambient.d.cts", "theme.d.css.ts"]) {
+      assert.equal(check(`${member} ${declaration}`, filename).length, 1);
+    }
+  }
+  for (const declaration of [
+    "declare const value: Unknown;",
+    "declare namespace Local { const value: Unknown; }",
+    "const value = 1;",
+    "for (const value in values) {}",
+    "for (const [value] of values) {}",
+  ]) assert.equal(check(`${member} ${declaration}`, ".d.ts").length, 1);
+});
+
 test("modifier checks skip earlier comments in files with many declarations", () => {
   const classes = Array.from({ length: 128 }, (_, index) =>
     `/** documented */ declare /* modifier trivia */ abstract class C${index} {}`

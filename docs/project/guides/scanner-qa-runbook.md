@@ -1017,6 +1017,13 @@ scope. These comparisons qualify the native syntax projection.
 The TypeScript compiler’s whole-project diagnostics are a separate workload.
 A refused file emits no member records.
 
+An internal namespace rejects module imports, module re-exports, export assignments and
+global namespace exports.
+Local aliases and named exports remain valid.
+The filename `.d.ts` alone uses ordinary source initialization rules in the native
+parser. A file such as `package.d.ts` enters ambient context, as does an explicit
+`declare` form where the parser permits it.
+
 Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
 the compiled probe. It matches complete authored signature records and retains the
 expected occurrence count even when the candidate refuses or drops a record.

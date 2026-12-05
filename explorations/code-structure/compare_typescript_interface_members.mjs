@@ -122,17 +122,28 @@ function nativeDeclarationFile(filename) {
 }
 
 const ambientStatementError = "Statements are not allowed in ambient contexts";
+const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
+
+function typeScriptNamespaceRefusal(ts, statement) {
+  return ts.isExportAssignment(statement) || ts.isNamespaceExportDeclaration(statement) ||
+    statement.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword) ||
+    (ts.isExportDeclaration(statement) && !!statement.moduleSpecifier) ||
+    ts.isImportDeclaration(statement) ||
+    (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference));
+}
 
 // Oxc checks the ambient program and named namespace/module lists. A quoted
 // external module or global augmentation has a different statement scope.
-function typeScriptAmbientStatements(ts, node) {
-  const statements = ts.isSourceFile(node) ? node.statements
-    : ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) &&
-      !(node.flags & ts.NodeFlags.GlobalAugmentation) && node.body && ts.isModuleBlock(node.body)
-      ? node.body.statements : null;
+function typeScriptModuleStatements(ts, node, ambient) {
+  const namespace = ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) &&
+    !(node.flags & ts.NodeFlags.GlobalAugmentation) && node.body && ts.isModuleBlock(node.body);
+  const statements = namespace ? node.body.statements
+    : ambient && ts.isSourceFile(node) ? node.statements : null;
   if (statements === null) return null;
   let directivePrologue = true;
   for (const statement of statements) {
+    if (namespace && typeScriptNamespaceRefusal(ts, statement)) return namespaceStatementError;
+    if (!ambient) continue;
     if (directivePrologue && ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) continue;
     directivePrologue = false;
     if (!ts.isDeclarationStatement(statement) && !ts.isVariableStatement(statement)) return ambientStatementError;
@@ -170,7 +181,7 @@ function typeScriptDeclarationGrammar(ts, sourceFile, node, ambient, declareInde
       return "An expression before a decorated class requires a statement separator";
     }
   }
-  return ambient ? typeScriptAmbientStatements(ts, node) : null;
+  return typeScriptModuleStatements(ts, node, ambient);
 }
 
 // The compiler can expose an empty declaration list or a missing initializer
@@ -196,7 +207,9 @@ function typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed) 
   if (ts.isForInStatement(node) && using) {
     return "A for-in left side cannot declare a using binding";
   }
-  if (forEach || (!using && (list.flags & ts.NodeFlags.Ambient))) return null;
+  // The compiler flags bare .d.ts as ambient. Use the native filename and
+  // declaration contexts already computed while walking this same source.
+  if (forEach || ambient) return null;
   const requiresInitializer = using || (list.flags & ts.NodeFlags.Const);
   for (const declaration of list.declarations) {
     if (declaration.initializer) continue;
@@ -229,14 +242,34 @@ const ambientDeclarationKinds = new Set([
   "ExportNamedDeclaration", "TSExportAssignment", "TSNamespaceExportDeclaration",
 ]);
 
+function oxcNamespaceRefusal(statement) {
+  if (statement.type === "ExportNamedDeclaration") {
+    return !!statement.source || (statement.declaration?.type === "TSImportEqualsDeclaration" &&
+      statement.declaration.moduleReference.type === "TSExternalModuleReference");
+  }
+  if (statement.type === "TSImportEqualsDeclaration") {
+    return statement.moduleReference.type === "TSExternalModuleReference";
+  }
+  return statement.type === "ExportDefaultDeclaration" || statement.type === "TSExportAssignment" ||
+    statement.type === "ExportAllDeclaration" || statement.type === "TSNamespaceExportDeclaration" ||
+    statement.type === "ImportDeclaration";
+}
+
 // Oxc 0.95.0 admits these forms, while the native 0.159.0 projection refuses
 // them. Keep that explicit as a projection gate after parsing, not a parser claim.
 function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed) {
-  const ambientStatementList = node.type === "Program" || node.type === "TSModuleBlock" &&
-    parent?.type === "TSModuleDeclaration" && parent.kind !== "global" && parent.id.type !== "Literal";
-  if (ambient && ambientStatementList && node.body.some((statement) =>
+  const namespace = node.type === "TSModuleBlock" && parent?.type === "TSModuleDeclaration" &&
+    parent.kind !== "global" && parent.id.type !== "Literal";
+  if (namespace && node.body.some(oxcNamespaceRefusal)) return namespaceStatementError;
+  if (ambient && (node.type === "Program" || namespace) && node.body.some((statement) =>
     typeof statement.directive !== "string" && !ambientDeclarationKinds.has(statement.type))) {
     return ambientStatementError;
+  }
+  const forEachBinding = (parent?.type === "ForInStatement" || parent?.type === "ForOfStatement") &&
+    parent.left === node;
+  if (!ambient && node.type === "VariableDeclaration" && node.kind === "const" &&
+    !forEachBinding && node.declarations.some((declaration) => !declaration.init)) {
+    return "A const declaration requires an initializer";
   }
   if (ambient && oxcUsingDeclaration(node)) return "A using declaration is not allowed in an ambient context";
   if (node.type === "VariableDeclaration" && node.kind === "await using" && !awaitAllowed) {

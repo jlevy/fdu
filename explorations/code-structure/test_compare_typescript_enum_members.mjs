@@ -139,6 +139,24 @@ test("misplaced export and direct ambient statements refuse through the enum pro
   assert.equal(check('enum E { A } declare module "external" { call(); }').length, 1);
 });
 
+test("namespace exports and bare filename declarations refuse before enum output", () => {
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "namespace N { export = Alias; }"],
+    ["ordinary.cts", "declare namespace N.Inner { export as namespace Global; }"],
+    ["ambient.d.mts", 'namespace N { export {value} from "external"; }'],
+    [".d.ts", "const value: Unknown;"],
+  ]) {
+    for (const project of projectors) {
+      const result = project(filename, Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", `${filename}: ${declaration}`);
+      assert.deepEqual(result.enumMembers, []);
+      assert.ok(result.diagnostics.length);
+    }
+  }
+  assert.equal(check('enum E { A } declare module "quoted" { export = Alias; }').length, 1);
+  assert.equal(check("enum E { A } const value: Unknown;", "ambient.d.ts").length, 1);
+});
+
 test("authored enum facts do not evaluate expressions or resolve merged and duplicate names", () => {
   assert.equal(check("const enum E { A = Missing, A = call(), B, '1' = 2, ['2'] = 3 } enum E { C } ").length, 6);
   assert.equal(check("interface I { get x(): T; set x(value: T); } enum E { A = ({ a: 1 }), B = [1, 2], C = (1, 2) }").length, 3);
