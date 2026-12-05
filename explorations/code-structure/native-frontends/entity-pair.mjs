@@ -12,6 +12,15 @@ const entityKinds = new Set(["function", "class", "interface", "type_alias", "en
 const fields = ["end", "kind", "name", "owner", "start"];
 const offset = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 
+export function isAuthoredEntityArray(rows) {
+  return Array.isArray(rows) && rows.every((row) =>
+    row && JSON.stringify(Object.keys(row).sort()) === JSON.stringify(fields)
+    && entityKinds.has(row.kind) && typeof row.name === "string"
+    && offset(row.start) && offset(row.end) && row.start < row.end
+    && (row.owner === null || offset(row.owner))
+  );
+}
+
 export function classifyNativeRun(run) {
   if (run.error || run.signal || ![0, 2].includes(run.status)) {
     return { status: "native_error", reason: run.error?.message ?? run.signal ?? `exit ${run.status}` };
@@ -31,13 +40,8 @@ export function classifyNativeRun(run) {
   if (!payload || Object.keys(payload).length !== 1 || !Array.isArray(payload.entities)) {
     return { status: "native_error", reason: "expected exactly one entities array" };
   }
-  for (const row of payload.entities) {
-    if (!row || JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(fields)
-        || !entityKinds.has(row.kind) || typeof row.name !== "string"
-        || !offset(row.start) || !offset(row.end) || row.start >= row.end
-        || (row.owner !== null && !offset(row.owner))) {
-      return { status: "native_error", reason: "invalid authored entity fields" };
-    }
+  if (!isAuthoredEntityArray(payload.entities)) {
+    return { status: "native_error", reason: "invalid authored entity fields" };
   }
   return { status: "accepted", entities: payload.entities };
 }

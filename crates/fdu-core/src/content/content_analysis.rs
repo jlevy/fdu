@@ -618,6 +618,43 @@ fn open_capture_file(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Why the original-byte reader could not produce a verified source callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerifiedSourceRefusal {
+    ByteLimit,
+    Allocation,
+    Unavailable(CoverageReason),
+}
+
+/// An explicit graph read, independent of content-tier readiness or metric scheduling.
+/// The ordinary metric reader keeps its existing compile-time capture-off call sites.
+pub(crate) fn read_verified_source<T>(
+    types: &TypeRegistry,
+    candidate: &AnalysisCandidate,
+    limit: usize,
+    parse: impl FnOnce(&[u8]) -> T,
+) -> (Result<T, VerifiedSourceRefusal>, u64) {
+    if candidate.attrs.size > u64::try_from(limit).unwrap_or(u64::MAX) {
+        return (Err(VerifiedSourceRefusal::ByteLimit), 0);
+    }
+    let mut staged = None;
+    let request = AnalysisRequest { profile: super::AnalysisSet::LINES_ONLY, workers: 1 };
+    let (analysis, bytes_read) = analyze_open_file::<true, _>(
+        types,
+        candidate,
+        request,
+        AnalysisLimits::default(),
+        SourceCapture { limit, cancelled: None, parse, staged: &mut staged },
+    );
+    let result = match staged {
+        Some(Ok(value)) => Ok(value),
+        Some(Err(CaptureUnavailable::ByteLimit)) => Err(VerifiedSourceRefusal::ByteLimit),
+        Some(Err(CaptureUnavailable::AllocationFailed)) => Err(VerifiedSourceRefusal::Allocation),
+        None => Err(VerifiedSourceRefusal::Unavailable(analysis.lines.coverage())),
+    };
+    (result, bytes_read)
+}
+
 fn analyze_open_file<const CAPTURE: bool, Output>(
     types: &TypeRegistry,
     candidate: &AnalysisCandidate,
@@ -704,15 +741,32 @@ fn analyze_file<const CAPTURE: bool, Output>(
     let mut bytes_read = 0_u64;
     loop {
         crate::counters::bump(|c| c.file_reads += 1);
-        match file.read(&mut chunk) {
+        let read_limit = if CAPTURE {
+            // One byte past the captured extent distinguishes EOF from growth.
+            let probe = before.size.saturating_sub(bytes_read).saturating_add(1);
+            usize::try_from(probe).unwrap_or(usize::MAX).min(chunk.len())
+        } else {
+            chunk.len()
+        };
+        match file.read(&mut chunk[..read_limit]) {
             Ok(0) => break,
             Ok(count) => {
                 crate::counters::bump(|c| c.bytes_read += count as u64);
                 bytes_read = bytes_read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                if CAPTURE
-                    && let Some(Ok(source)) = &mut source
-                    && bytes_read <= before.size
-                {
+                if CAPTURE && bytes_read > before.size {
+                    return (
+                        record(
+                            types,
+                            candidate,
+                            request,
+                            candidate.classification.clone(),
+                            CoverageReason::ChangedDuringRead,
+                            None,
+                        ),
+                        bytes_read,
+                    );
+                }
+                if CAPTURE && let Some(Ok(source)) = &mut source {
                     source.extend_from_slice(&chunk[..count]);
                 }
                 if prefix.len() < CLASSIFICATION_PREFIX_BYTES {

@@ -6,9 +6,17 @@
 
 mod graph_capture_token;
 mod graph_export;
+mod graph_python;
 pub(crate) mod graph_writer;
 
+pub use crate::content::content_python_declarations::{
+    PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind, PythonProducer, PythonRefusal,
+};
 pub use graph_capture_token::CaptureToken;
+pub use graph_python::{
+    PythonFileFacts, PythonFileOutcome, PythonFileStatus, PythonGraphRefusal,
+    PythonPreparationReport, PythonProviderRefusal, PythonSource, PythonSourceProvider,
+};
 pub use graph_writer::GraphEncoding;
 
 use std::path::{Path, PathBuf};
@@ -417,7 +425,7 @@ mod tests {
         // Some filesystems reject names that the engine must preserve when present in
         // a retained inventory. Exercise both real readers over the same observations.
         let temp = tempfile::tempdir().expect("fixture");
-        let named = NamedRoot {
+        let fixture_root = NamedRoot {
             label: temp.path().to_path_buf(),
             path: temp.path().canonicalize().expect("root"),
         };
@@ -425,7 +433,7 @@ mod tests {
         directory.push(".dir");
         let directory = PathBuf::from(directory);
         let nested = directory.join("child.txt");
-        let mut index = Index::new(named.path.clone());
+        let mut index = Index::new(fixture_root.path.clone());
         let ops = names
             .iter()
             .map(|name| (PathBuf::from(name), EntryKind::File))
@@ -441,7 +449,7 @@ mod tests {
             roots: vec![InventoryRoot {
                 key: "r0".into(),
                 report_position: 0,
-                named: &named,
+                named: &fixture_root,
                 index: &index,
             }],
         };

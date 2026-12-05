@@ -1057,3 +1057,88 @@ fn verified_typescript_parser_returns_admitted_entity_witness() -> io::Result<()
     );
     Ok(())
 }
+
+/// Qualify the production explicit-provider route using the existing bounded real-parser
+/// worker. Environment selection belongs only to this ignored test adapter.
+#[test]
+#[ignore = "requires FDU_VERIFIED_PYTHON_PROBE; production preparation boundary qualification (fdu-ovdc)"]
+fn explicit_python_graph_preparation_uses_the_selected_real_parser_on_metric_hits() -> io::Result<()>
+{
+    use crate::graph::{
+        PythonFileStatus, PythonProviderRefusal, PythonSource, PythonSourceProvider,
+    };
+    use crate::query::{NamedRoot, Query, Roots, RootsRequest};
+    use std::sync::Arc;
+
+    struct SelectedProvider(Worker);
+    impl PythonSourceProvider for SelectedProvider {
+        fn identity(&self) -> crate::graph::PythonProducer {
+            PRODUCER
+        }
+
+        fn declarations(
+            &mut self,
+            source: PythonSource<'_>,
+            limits: crate::graph::PythonAdmissionLimits,
+        ) -> Result<Vec<PythonDeclaration>, PythonProviderRefusal> {
+            let rows = self
+                .0
+                .project::<PythonFacts>("source.py", source.bytes)
+                .map_err(|_| PythonProviderRefusal::Failed)?
+                .into_declarations();
+            if rows.len() > limits.declarations {
+                return Err(PythonProviderRefusal::Failed);
+            }
+            Ok(rows)
+        }
+    }
+
+    let source = "\u{feff}# coding: UTF-8\r\ndef \u{212a}(): pass\r\n".as_bytes();
+    let mut fixture = Fixture::new(source);
+    crate::content::analyze_index(&mut fixture.index, REQUEST);
+    assert!(
+        fixture.index.pending_analysis_candidates(REQUEST).is_empty(),
+        "metrics are already ready"
+    );
+    let metric = fixture
+        .index
+        .content()
+        .expect("metric store")
+        .file(&fixture.candidate.relative_path)
+        .expect("metric result")
+        .clone();
+    let root = fixture.index.root_path().to_path_buf();
+    let request = RootsRequest::new(
+        Roots::named(vec![NamedRoot { label: root.clone(), path: root }]),
+        crate::test_support::read_of(&fixture.index, Query::default()),
+    );
+    let capture =
+        crate::PreparedCapture::from_retained_fixture(request, vec![Arc::new(fixture.index)]);
+    let mut selected = SelectedProvider(worker_from("FDU_VERIFIED_PYTHON_PROBE")?);
+    let mut outcomes = Vec::new();
+    let report = capture.prepare_python_graph(&mut selected, RETAINED_LIMITS, |outcome| {
+        outcomes.push(outcome);
+        Ok::<_, io::Error>(())
+    })?;
+    assert_eq!((report.prepared, report.refused, report.bytes_read), (1, 0, source.len() as u64));
+    assert_eq!(outcomes[0].snapshot, *capture.snapshot());
+    let PythonFileStatus::Prepared(facts) = &outcomes[0].status else {
+        panic!("real-parser declarations")
+    };
+    assert_eq!(facts.source(), source);
+    assert_eq!(
+        facts.declarations(),
+        &[PythonDeclaration::new(PythonDeclarationKind::Function, None, 20, 35, 24, 27, 30)]
+    );
+    assert_eq!(
+        capture
+            .indexes()
+            .next()
+            .expect("index")
+            .content()
+            .expect("unchanged metric store")
+            .file(Path::new("source.py")),
+        Some(&metric)
+    );
+    Ok(())
+}
