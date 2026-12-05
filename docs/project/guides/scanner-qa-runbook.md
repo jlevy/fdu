@@ -496,6 +496,26 @@ refusal before the first byte.
 This verifies reuse of the in-process retained index.
 The public graph paths and disk cache reopening have separate qualification runs.
 
+### Graph and Report Path Identity
+
+Scan reports display paths as text.
+Distinct native paths can have the same display string when their byte or wide-unit
+sequences cannot be represented as Unicode.
+Use the file key and `path_raw` from the same capture to join files.
+A graph parent also refers to its encoded key.
+
+```shell
+cargo test --locked -p fdu-core --lib --no-default-features \
+  report_format::shared_capture_probe::report_and_graph_wire_disambiguate_colliding_native_names \
+  -- --exact
+```
+
+The fixture compares the actual report JSON and private graph stream.
+The Unix case covers invalid UTF-8 names and a literal backslash.
+The Windows case constructs wide names in the index so it does not depend on creating
+those files on disk.
+Both verify distinct file keys, the nested parent key and the completion totals.
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.

@@ -9,9 +9,11 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-use super::graph_sink_probe::CapturedClassGraph;
 pub(crate) use super::graph_sink_probe::{AuthoredBaseLink, AuthoredBaseLinks};
-use super::{Format, hex_bytes, raw_os_identity, render};
+use super::graph_sink_probe::{
+    CapturedClassGraph, assert_complete_records, key_from_identity, path_key, records,
+};
+use super::{Format, hex_bytes, render};
 use crate::content::content_python_declarations::PythonPreparation;
 use crate::content::{AnalysisRequest, AnalysisSet, analyze_index};
 use crate::query::{Bound, Query, Report, Roots, Section, Selection, ViewSpec, report_roots};
@@ -92,11 +94,7 @@ impl Capture {
     }
 
     fn graph_file_key(&self, position: usize, path: &Path) -> String {
-        let (encoding, hex) = match raw_os_identity(path.as_os_str()) {
-            Some((encoding, bytes)) => (encoding, bytes),
-            None => ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())),
-        };
-        file_key(&self.root_keys[position], encoding, &hex)
+        path_key(&self.root_keys[position], EntryKind::File, path)
     }
 
     fn report_keys(&self, report: &Report) -> BTreeMap<String, usize> {
@@ -121,7 +119,10 @@ impl Capture {
                 } else {
                     ("utf8", hex_bytes(row["path"].as_str().expect("display path").bytes()))
                 };
-                (file_key(&self.root_keys[position], encoding, &hex), position)
+                (
+                    key_from_identity(&self.root_keys[position], EntryKind::File, encoding, &hex),
+                    position,
+                )
             })
             .collect();
         assert_eq!(keys.len(), rows.len(), "duplicate report key");
@@ -262,16 +263,6 @@ fn native_root_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-fn file_key(root: &str, encoding: &str, hex: &str) -> String {
-    let tag = match encoding {
-        "utf8" => "u",
-        "unix-bytes" => "b",
-        "windows-wtf16le" => "w",
-        _ => panic!("unexpected report path encoding {encoding}"),
-    };
-    format!("f:{root}:{tag}:{hex}")
-}
-
 fn scan(path: &Path) -> Index {
     crate::scan::scan_into_index(path, &ScanConfig::default()).expect("fixture scan").0
 }
@@ -375,7 +366,10 @@ fn hydration_at_the_same_metadata_clock_requires_a_new_capture() {
 }
 
 #[test]
-fn report_raw_paths_disambiguate_colliding_native_names() {
+fn report_and_graph_wire_disambiguate_colliding_native_names() {
+    use crate::content::content_python_declarations::{PythonAdmissionLimits, PythonProducer};
+    use crate::content::{AnalyzerId, AnalyzerVersion, OptionsFingerprint};
+
     #[cfg(unix)]
     let (names, expected) = {
         use std::os::unix::ffi::OsStringExt as _;
@@ -391,21 +385,96 @@ fn report_raw_paths_disambiguate_colliding_native_names() {
         (names.to_vec(), vec!["f:r0:w:780000d8", "f:r0:w:780001d8"])
     };
     assert_eq!(names[0].to_string_lossy(), names[1].to_string_lossy());
+    let mut directory_name = names[0].clone();
+    directory_name.push(".dir");
+    let directory = PathBuf::from(directory_name);
+    let nested_file = directory.join("child.py");
+    let attrs = Attrs { size: 1, allocated: 1, ..Attrs::default() };
+    let ops = names
+        .into_iter()
+        .map(|name| Op::Upsert { path: PathBuf::from(name), kind: EntryKind::File, attrs })
+        .chain([
+            Op::Upsert { path: directory, kind: EntryKind::Dir, attrs: Attrs::default() },
+            Op::Upsert { path: nested_file.clone(), kind: EntryKind::File, attrs },
+        ])
+        .collect();
     let temp = tempfile::tempdir().expect("fixture directory");
     let mut index = Index::new(temp.path().canonicalize().expect("canonical fixture"));
-    index.apply_ok(&Observation::new(
-        names
-            .into_iter()
-            .map(|name| Op::Upsert {
-                path: PathBuf::from(name),
-                kind: EntryKind::File,
-                attrs: Attrs { size: 1, allocated: 1, ..Attrs::default() },
-            })
-            .collect(),
-    ));
+    index.apply_ok(&Observation::new(ops));
     index.set_initial_freshness(false);
-    let capture = Capture::new(vec![Arc::new(index)]);
-    let join = capture.report_keys(&capture.report(Bound::All).value);
-    assert!(join.keys().map(String::as_str).eq(expected.iter().copied()));
+    // Select only inventory nodes through the real retained report join. Preparing
+    // the slot supplies graph scope identity but admits no language observations.
+    index
+        .prepare_content_analysis(AnalysisRequest { profile: AnalysisSet::LINES_ONLY, workers: 1 });
+    let prepared = index.prepare_python_declarations(
+        PythonProducer {
+            analyzer: AnalyzerId("inventory-path-test"),
+            version: AnalyzerVersion(1),
+            options: OptionsFingerprint(0),
+        },
+        PythonAdmissionLimits {
+            source_bytes: 1,
+            declarations: 1,
+            retained_bytes: 1,
+            retained_files: 1,
+            retained_declarations: 1,
+        },
+    );
+    let snapshot = Arc::new(index);
+    let capture = Capture::new(vec![Arc::clone(&snapshot)]);
+    let report = capture.report(Bound::All);
+    let join = capture.report_keys(&report.value);
+    let nested_key = capture.graph_file_key(0, &nested_file);
+    assert!(expected.iter().all(|key| join.contains_key(*key)));
+    assert!(join.contains_key(&nested_key));
+    assert_eq!(join.len(), expected.len() + 1);
     assert!(capture.graph_files().value.keys().eq(join.keys()));
+
+    let mut bytes = Vec::new();
+    RetainedPythonReportJoin::from_snapshot(snapshot)
+        .expect("join retained report inventory")
+        .write_captured_class_graph(&prepared, std::iter::empty::<&Path>(), None, &mut bytes)
+        .expect("stream the joined inventory");
+    let records = records(&bytes);
+    assert_complete_records(&records, join.len() as u64 + 2);
+    let nodes: BTreeMap<_, _> = records
+        .iter()
+        .filter(|row| row["record"] == "node")
+        .map(|row| {
+            let node = &row["node"];
+            (node["key"].as_str().expect("node key"), node)
+        })
+        .collect();
+    let files: BTreeMap<_, _> = nodes
+        .iter()
+        .filter_map(|(&key, &node)| (node["kind"] == "file").then_some((key, node)))
+        .collect();
+    assert!(files.keys().copied().eq(join.keys().map(String::as_str)));
+    let report_json: Value =
+        serde_json::from_str(&render(&report.value, Format::Json, false).expect("report JSON"))
+            .expect("parsed report JSON");
+    let report_files = report_json["reports"][0]["files"].as_array().expect("report files");
+    for file in report_files {
+        assert_eq!(
+            files
+                .values()
+                .filter(|node| node["path"] == file["path"]
+                    && node.get("path_raw") == file.get("path_raw"))
+                .count(),
+            1,
+            "expected a unique wire node for the complete report path identity"
+        );
+    }
+
+    #[cfg(unix)]
+    let parent_key = "d:r0:b:78fe2e646972";
+    #[cfg(windows)]
+    let parent_key = "d:r0:w:780000d82e00640069007200";
+    assert_eq!(nodes[nested_key.as_str()]["parent"], parent_key);
+    assert_eq!(nodes[parent_key]["parent"], "d:r0:u:");
+    assert!(nodes[parent_key]["path_raw"].is_object());
+    assert_eq!(nodes["d:r0:u:"]["parent"], Value::Null);
+    for key in expected {
+        assert_eq!(nodes[key]["parent"], "d:r0:u:");
+    }
 }
