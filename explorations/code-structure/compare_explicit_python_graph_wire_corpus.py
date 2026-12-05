@@ -14,14 +14,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_explicit_python_graph_corpus import (
     COHORTS,
+    PRODUCER,
     build_provenance,
     check_receipt,
+    exact,
     file_hash,
     limits_for,
     relative_path,
+    retained_declaration_charge,
     run_request,
     stage_originals,
 )
+from graph_verify import PYTHON_UNIT
 from qualify_captured_python_graph_revisions import validate_export_shapes
 from qualify_captured_python_module_inventory import strict_json, write_text_atomic
 from qualify_prepared_metadata_graph import require
@@ -32,8 +36,68 @@ MODES = ("metadata", "metric-ready", "source-capped")
 CAP = 4096
 
 
+def writer_accounting(document, report, admitted, refused, declarations, limits):
+    inventory = document["inventory"]
+    producer = {"id": PRODUCER, "version": 1, "options_fingerprint": 0}
+    producers = inventory["producers"]
+    require(
+        len(producers) == 1
+        and all(exact(producers[0].get(key), value) for key, value in producer.items()),
+        "graph header does not identify the selected Ruff declaration producer",
+    )
+    retained_bytes = retained_declaration_charge(admitted, declarations, report.get("row_bytes"))
+    require(
+        retained_bytes is not None and retained_bytes <= limits["retained_bytes"],
+        "invalid declaration row size or retained byte charge exceeds the requested limit",
+    )
+    shared_totals = {
+        "producer": PRODUCER,
+        "files": len(admitted) + refused,
+        "prepared": len(admitted),
+        "refused": refused,
+        "inapplicable": 0,
+        "bytes_read": sum(map(len, admitted.values())),
+        "declarations": declarations,
+    }
+    expected_report = {
+        **shared_totals,
+        "record": "summary",
+        "version": producer["version"],
+        "options": producer["options_fingerprint"],
+        "snapshot": inventory["snapshot"],
+        "worker_starts": int(bool(admitted)),
+        "limits": limits,
+        "retained_bytes": retained_bytes,
+    }
+    expected_coverage = {
+        **shared_totals,
+        "unit": PYTHON_UNIT,
+        "complete": refused == 0,
+        "admitted_bytes": retained_bytes,
+    }
+    coverage = document["summary"]["coverage"]["units"]
+    mismatches = []
+    if not all(exact(report.get(key), value) for key, value in expected_report.items()):
+        mismatches.append(
+            {
+                "error": "writer identity or workload totals differ",
+                "observed": report,
+                "expected": expected_report,
+            }
+        )
+    if not exact(coverage, [expected_coverage]):
+        mismatches.append(
+            {
+                "error": "wire coverage accounting differs",
+                "observed": coverage,
+                "expected": [expected_coverage],
+            }
+        )
+    return mismatches
+
+
 def qualify_graph(directory, originals, expected, mode, limits):
-    sources = {name for name, raw in originals.items() if len(raw) <= limits["source_bytes"]}
+    sources = {name: raw for name, raw in originals.items() if len(raw) <= limits["source_bytes"]}
     refused = len(originals) - len(sources)
     raw = {
         name: (directory / name).read_bytes()
@@ -44,7 +108,9 @@ def qualify_graph(directory, originals, expected, mode, limits):
         raw["graph.json"], raw["graph.jsonl"], raw["metadata.json"], refused == 0
     )
     inventory = document["inventory"]
-    require(inventory["scope"]["admission_limits"] == limits, "writer changed admission limits")
+    require(
+        exact(inventory["scope"]["admission_limits"], limits), "writer changed admission limits"
+    )
     files = {node["path"]: node for node in document["nodes"] if node["kind"] == "file"}
     require(
         len(files) == sum(node["kind"] == "file" for node in document["nodes"]),
@@ -86,7 +152,7 @@ def qualify_graph(directory, originals, expected, mode, limits):
     ready = mode == "metric-ready"
     receipt = strict_json(raw["writer.json"])
     require(
-        receipt["schema"] == 1
+        exact(receipt["schema"], 1)
         and receipt["mode"] == mode
         and receipt["snapshot"] == inventory["snapshot"]
         and receipt["metric_report_preserved"] is True
@@ -97,28 +163,12 @@ def qualify_graph(directory, originals, expected, mode, limits):
     )
     require(len(receipt["encodings"]) == 2, "both writer results are required")
     require(
-        receipt["encodings"][0] == receipt["encodings"][1], "writer outcomes differ by encoding"
+        exact(receipt["encodings"][0], receipt["encodings"][1]),
+        "writer outcomes differ by encoding",
     )
-    report = receipt["encodings"][0]
-    expected_report = {
-        "snapshot": inventory["snapshot"],
-        "files": len(originals),
-        "prepared": len(sources),
-        "refused": refused,
-        "inapplicable": 0,
-        "worker_starts": int(bool(sources)),
-        "bytes_read": bytes_read,
-        "declarations": declarations,
-        "limits": limits,
-    }
-    if any(report.get(key) != value for key, value in expected_report.items()):
-        mismatches.append(
-            {
-                "error": "writer workload totals differ",
-                "observed": report,
-                "expected": expected_report,
-            }
-        )
+    mismatches.extend(
+        writer_accounting(document, receipt["encodings"][0], sources, refused, declarations, limits)
+    )
     return {
         "exact": not mismatches,
         "files": len(originals),
