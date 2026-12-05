@@ -31,6 +31,40 @@ function childContext(ts, node, child, context) {
   return context;
 }
 
+// Syntactic diagnostics can accept import/value redeclarations. The pinned
+// binder records both declarations in the module's local symbol table, including
+// var declarations hoisted out of statements but not out of functions or classes.
+function hasImportBindingConflict(ts, tree) {
+  const names = new Set();
+  const repeated = (identifier) => {
+    if (!identifier) return false;
+    const name = identifier.escapedText;
+    if (names.has(name)) return true;
+    names.add(name);
+    return false;
+  };
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+    const { name, namedBindings } = statement.importClause;
+    if (repeated(name)) return true;
+    if (namedBindings && ts.isNamespaceImport(namedBindings) && repeated(namedBindings.name)) return true;
+    if (namedBindings && ts.isNamedImports(namedBindings) &&
+        namedBindings.elements.some(({ name }) => repeated(name))) return true;
+  }
+  if (!names.size) return false;
+
+  // No resolution or semantic diagnostics are needed. Exported declarations
+  // may appear as ExportValue in the local table even when their export symbol
+  // has the specific Variable, Class or Function flag.
+  ts.bindSourceFile(tree, {});
+  const valueFlags = ts.SymbolFlags.Variable | ts.SymbolFlags.Class |
+    ts.SymbolFlags.Function | ts.SymbolFlags.ExportValue;
+  for (const name of names) {
+    if ((tree.locals.get(name)?.flags ?? 0) & valueFlags) return true;
+  }
+  return false;
+}
+
 /** Validate once and retain the source, AST and traversal census for projections. */
 export function admitJavaScript(ts, filename, raw) {
   const refused = (diagnostics) => ({ status: "source_refused", diagnostics });
@@ -80,6 +114,7 @@ export function admitJavaScript(ts, filename, raw) {
     ts.forEachChild(node, (child) => { pending.push({ node: child, context: childContext(ts, node, child, context) }); });
   }
   if (diagnostics.length) return refused(diagnostics);
+  if (!script && hasImportBindingConflict(ts, tree)) return refused(["import_binding_conflict"]);
   return { status: "admitted", source, tree, arrowCensus: census };
 }
 
