@@ -1152,6 +1152,53 @@ Generator facts have no qualified positive original witnesses in this population
 mode does not emit them.
 TS/TSX, runtime behavior and public graph delivery have separate acceptance work.
 
+#### Plain TypeScript Class Expression Members
+
+The private `--typescript-class-expression-members` probe mode uses SWC Next 0.7.0 under
+the existing `typescript-5.9.3-syntactic/1` admission profile.
+Build the qualification probe with its existing `swc-next-benchmark` build feature.
+The profile’s TypeScript 5.9.3 syntactic diagnostics remain normative; Oxc 0.95.0
+provides an independent AST witness without its semantic diagnostic pass.
+Any admission or ordered-record disagreement fails the comparison.
+
+The pinned inventory is every immediate `.ts` original in TypeScript’s
+`tests/cases/conformance/classes/classExpressions` directory at commit
+`c63de15a992d37f0d6cec03ac7631872838602cb`. The 15 whole physical files contain 22
+carriers and 19 immediate written members; 14 files have carriers and one has none.
+The 391 tbd originals, two compiler files and one VSCode file add 394 zero-carrier
+witnesses. `typescript-class-expression-corpus.json` pins all positive-cohort paths, Git
+blobs, byte counts and SHA-256 hashes.
+Upstream test directives are source comments, never file-splitting instructions.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_TYPESCRIPT_CLASS_EXPRESSIONS=1 \
+  node --test explorations/code-structure/test_typescript_class_expression_members.mjs
+node explorations/code-structure/compare_typescript_class_expression_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  typescript-class-expressions "$qa/typescript-class-expressions" \
+  "$qa/results/typescript-class-expression-members.json"
+```
+
+Require all 409 originals, including empty carriers and zero-result files.
+Compare every original UTF-8 key range, kind, static/computed flag and immediate owner,
+plus named and anonymous carrier ranges, internal names and counters.
+Overload signatures remain separate written occurrences; constructor parameter
+properties do not become additional body-member records.
+Static blocks have separate spans, and an unsupported body member such as an index
+signature retains its span and prevents a complete-member verdict.
+No async or generator facet, type resolution, runtime behavior or public graph admission
+is qualified here. Existing JavaScript modes retain their output.
+
+The mode accepts only `.ts`, `.mts` and `.cts`, including `.d.ts` names.
+TSX remains tracked in fdu-1f90: keep all 191 upstream JSX-directory originals,
+including the genuine class-expression witness and the empty-JSX-type-argument admission
+disagreement. TypeScript diagnostic 1099 on that source is semantic, not syntactic, so
+changing the normative profile to hide the disagreement is not permitted.
+A separate plain-TypeScript control with `await` in a class field also keeps the
+existing native-profile admission difference visible; it does not become a refused or
+skipped oracle row.
+
 #### JavaScript Function Expressions
 
 This projection records every explicitly written function expression, including

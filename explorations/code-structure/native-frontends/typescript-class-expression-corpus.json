@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "typescript-class-expressions",
+  "repository": "microsoft/TypeScript",
+  "commit": "c63de15a992d37f0d6cec03ac7631872838602cb",
+  "sourceManifestSha256": "b8dc6e968126244e8ff9e19c8abe0fbd444f997bb5c142ddf594bcb1fe54865a",
+  "scope": "Every immediate .ts physical file in the inspected pinned upstream directory; no virtual-file splitting or directives interpreted.",
+  "files": [
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpression1.ts",
+      "bytes": 19,
+      "sha256": "6a13071b24054e3f87157837fe564be9400d7920f0b74327f196d478ef193446",
+      "gitBlobSha1": "809557f49a3eec2019a6dfdd2fd67105ef0acd38"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpression2.ts",
+      "bytes": 42,
+      "sha256": "fdded01d20f491ce2f0ca54d19c12e40b5934c5cc8e7886d8513d28c3d1dbd72",
+      "gitBlobSha1": "6365cd07eba9118916c7e550787922c6a7aaebd4"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpression3.ts",
+      "bytes": 110,
+      "sha256": "5288ed9ac7381d359a7c7ebd7b25934f14cbc089c7aac8f8d45f803329d033f3",
+      "gitBlobSha1": "4267429f759aecb80dfb37a45f0a084cb861637c"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpression4.ts",
+      "bytes": 90,
+      "sha256": "0e89b95314ed2e0301afdc2ab2c19d899f9d4578414f8b113451d57102dc0561",
+      "gitBlobSha1": "9365475fd877ec095981979e453ebe9ad14b32a5"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpression5.ts",
+      "bytes": 64,
+      "sha256": "a39120fb542372799043398550e66a82a4247e51f439e053311094d4094ac6fa",
+      "gitBlobSha1": "be2483ade4d581a099fe8aaa32b0733724523f7f"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classExpressionLoop.ts",
+      "bytes": 96,
+      "sha256": "89c9435fe92a84dbf4a00a5f445a2d1af53ff76edab25416e249a80e3510a509",
+      "gitBlobSha1": "ff039f80940c4c976823996821cb1417213075e8"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterBindingPattern.2.ts",
+      "bytes": 351,
+      "sha256": "b0c8c11a4d7f597d9528268900f878550f27a7223ad08c1ef1cba33c7d08266e",
+      "gitBlobSha1": "e7c43d68c98cd2dce51ca69a13a029bf052823ce"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterBindingPattern.3.ts",
+      "bytes": 339,
+      "sha256": "cf546f70ee6015356e3f2824f8df66c3db27ef4184df1110f50e23ad04538db4",
+      "gitBlobSha1": "7f55d82804fba008adba1787e1bfaee621a9ffae"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterBindingPattern.ts",
+      "bytes": 170,
+      "sha256": "32a49d7cb1c2e06cdf70dfdad61c8af716a9c42bdf1277065cc0564f31d14c6b",
+      "gitBlobSha1": "1d6c683dc7486a6b7100e22e8e5c229f9171b78c"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterInitializer.2.ts",
+      "bytes": 325,
+      "sha256": "cbde279e21441d46e59595c306d7dabdfe2d73ad7518cd83f61bcf3883def461",
+      "gitBlobSha1": "a4f0657f2bfbd9a081a0bc6b521e85dfe00264c0"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterInitializer.3.ts",
+      "bytes": 313,
+      "sha256": "517c3043eac58af6f5f228c6762a84860c28b06df7304dfb54c146abbc0cb7a1",
+      "gitBlobSha1": "ba2b2db8e257dd5087704a5e24b9892200c2c218"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/classWithStaticFieldInParameterInitializer.ts",
+      "bytes": 158,
+      "sha256": "5b762932794f58dae3a2d102c39f8ff7bd6f47d153a18117c561b16ae815781f",
+      "gitBlobSha1": "8b32f84feb35634569f4b821c2c718311cfbc5fe"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/extendClassExpressionFromModule.ts",
+      "bytes": 168,
+      "sha256": "dd582993f3ed4e8fd4a6f718a54e21d1be7a4f58b8696380dc388a97aea066d7",
+      "gitBlobSha1": "d4d25743333fa9a56cbdf3ccba949a8693d00187"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/genericClassExpressionInFunction.ts",
+      "bytes": 601,
+      "sha256": "a9698dc8ece6a21246835fff2b65d5867734d592288ca7d89382d6ca1f59f557",
+      "gitBlobSha1": "14885ca99056c937e34d577cdafe4aeb2af8a18d"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpressions/modifierOnClassExpressionMemberInFunction.ts",
+      "bytes": 180,
+      "sha256": "0651ed41dbae93fa8824d694523d870d065927e430e16ac038ab27389c2d3c83",
+      "gitBlobSha1": "100c04a1d314d4b67e7539342b85ccd9fd56594c"
+    }
+  ]
+}

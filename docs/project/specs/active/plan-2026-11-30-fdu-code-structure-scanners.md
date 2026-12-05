@@ -2076,6 +2076,16 @@ cross-scope target lookup have separate qualification requirements.
 This proof is tracked in `fdu-3u09` under JavaScript parity `fdu-4uhi`.
 [JavaScript class heritage QA](../../guides/scanner-qa-runbook.md#javascript-and-jsx-class-heritage)
 
+The plain TypeScript class-expression member proof uses the existing compiler syntactic
+profile and a SWC Next AST projection, with independent TypeScript and Oxc references.
+The complete 15-file upstream class-expression cohort contributes 22 carriers and 19
+immediate written members; 394 existing non-TSX originals add zero witnesses.
+Signatures remain written occurrences, unsupported member shapes retain ranges, and
+admission differences remain failures.
+This private proof is tracked in `fdu-db4f`; the full 191-file TSX syntax matrix and its
+unresolved admission cases remain under `fdu-1f90`, without a TSX or public graph claim.
+[Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
+
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
 isolated compiler binding receipt on every authored alias RHS reference.
 The five cohorts contain 1,618 root anchors and 39 alias-parameter uses across 403
