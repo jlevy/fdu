@@ -2,7 +2,8 @@
 
 Supply existing pinned rust-analyzer/rustfmt tools; an optional rust-probe candidate
 uses --type-aliases --stdin. No build, macro expansion, binding or type resolution.
-Foreign type declarations are excluded. Direct trait/impl associated types are counted
+RHS-less foreign type declarations are excluded; foreign type bodies are refused by the
+compiler-syntax profile. Direct trait/impl associated types are counted
 separately, while item aliases inside
 function and const bodies remain in the projection. Owners are the nearest original
 SOURCE_FILE, MODULE, IMPL, TRAIT or FN syntax nodes, as for the function projection.
@@ -60,9 +61,12 @@ def project(tree, source):
         children = node.get("children", [])
         if node["kind"] == "TYPE_ALIAS":
             if parent_kind == "EXTERN_ITEM_LIST":
-                # rust-analyzer uses TYPE_ALIAS for foreign declarations as well;
-                # their missing RHS does not turn them into item aliases.
-                pass
+                # rust-analyzer and rustfmt admit a foreign type body, but pinned
+                # rustc rejects it independently of extern_types instability.
+                # A nested "=" in an attribute is not a written foreign RHS.
+                if any(child["kind"] == "EQ" for child in children):
+                    raise AliasProfileRefusal("foreign type declaration has a RHS")
+                # RHS-less foreign declarations remain valid excluded syntax.
             elif parent_kind == "ASSOC_ITEM_LIST" and owner["kind"] in {"TRAIT", "IMPL"}:
                 associated += 1
             else:
@@ -186,7 +190,9 @@ def self_test(analyzer, rustfmt, candidate, profile_results=None):
                 raise ValueError(f"Native profile admitted unsupported syntax: {case['id']}")
             if candidate is not None:
                 rows, _ = invoke(candidate, source)
-                corpus.require(rows is None, "Candidate admitted post-RHS free-alias syntax")
+                corpus.require(
+                    rows is None, "Candidate admitted a refused compiler-syntax profile source"
+                )
             if profile_results is not None:
                 profile_results.append(
                     {
@@ -416,6 +422,7 @@ def main():
         "scope": "Unexpanded item aliases and written spans; nearest source/module/impl/trait/function owner; associated items excluded and counted; foreign declarations excluded",
         "syntax_profile": {
             "free_alias_where_clause": "pre-RHS only",
+            "foreign_type_rhs": "absent",
             "compiler_semantic_check": False,
         },
         "profile_refusals": profile_results,
