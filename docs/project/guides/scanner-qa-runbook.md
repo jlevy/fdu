@@ -465,8 +465,12 @@ For each qualified stream, the comparator assembles the same ordered nodes, edge
 inventory and summary into a standalone graph document and runs its integrity verifier.
 The receipt records both the original stream digest and the derived document digest for
 each arm. The public export entry points retain a separate cross-surface qualification.
-The proof annotates each upgraded edge with `binding_outcome: authored_imported_class`
-and `runtime_availability: unassessed`. These are fields in the private replay.
+A resolved authored import carries `binding_outcome: authored_imported_class` and
+`runtime_availability: unassessed` in the private replay.
+A checked lookup that fails keeps its reason, such as `missing_local`, as the binding
+outcome on an unresolved edge.
+Its source occurrence stays visible and the edge has no target.
+Unchecked occurrences carry their raw result.
 
 ### Python Graph Revisions
 
@@ -501,8 +505,10 @@ The independent qualifier checks both schemas and each emitted record against it
 CPython-derived class nodes, file joins, edge ranges and outcomes.
 The receipt records the literal document and stream digests and the source coverage.
 Cold, warm and frozen captures must reproduce the literal bytes for each encoding.
-The stale proof control tries the original links against the edited capture and requires
-refusal before the first byte.
+The stale proof controls try the original positive result against the edited capture and
+the edited refusal against the deleted capture.
+Both require refusal before the first byte.
+A fresh read of each revision retains its own checked outcome in JSON and JSON Lines.
 This verifies reuse of the in-process retained index.
 The public graph paths and disk cache reopening have separate qualification runs.
 
