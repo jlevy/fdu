@@ -367,6 +367,13 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
 }
 
 pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> {
+    admit_witnessed(ast, diagnostics)?;
+    contextual_computed_keys::admit(ast)
+}
+
+// Reparsed keys share the retained-AST checks without recursively invoking
+// their own source-context validation.
+fn admit_witnessed(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> {
     let mut witnesses = Witnesses {
         ast,
         exceptions: HashMap::new(),
@@ -402,14 +409,6 @@ pub(super) fn admit(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()>
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("ambiguous TSX generic arrow at {span:?}"),
-        ));
-    }
-    if let Some(span) = contextual_computed_keys::refused_span(ast) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "contextual await across a line terminator in a computed class key at {span:?}"
-            ),
         ));
     }
     Ok(())

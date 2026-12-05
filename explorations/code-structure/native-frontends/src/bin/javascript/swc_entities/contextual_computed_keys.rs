@@ -5,10 +5,20 @@
 //! identifiers, keywords, numbers and strings. SWC's unambiguous source mode
 //! instead treats a top-level await as evidence that a source is a module.
 //! Keep that parser decision separate from an authored external-module witness.
+//!
+//! The extra parse selects disjoint source-level key spans. For A witnessed
+//! awaits, metadata sorting is O(A log A). With K retained keys, additional
+//! parser input bytes total at most the original source length plus 2K wrapper
+//! bytes. One reparse arena is live at a time; its diagnostic admission does not
+//! invoke this pass recursively.
+
+use std::{cmp::Reverse, io};
 
 use swc_next_allocator::Allocator;
-use swc_next_ecma_ast::{Ast, GetSpan, Lang, NodeKindData, Span, Visit};
-use swc_next_ecma_parser::{TokenReader, TokenTag};
+use swc_next_ecma_ast::{Ast, GetSpan, Lang, NodeKindData, SourceType, Span, Visit};
+use swc_next_ecma_parser::{
+    CommentMode, NoTokenParserConfig, Options, Parser, TokenReader, TokenTag,
+};
 
 #[derive(Clone, Copy)]
 enum Context {
@@ -33,6 +43,7 @@ struct Keys<'ast, 'source> {
     external_module: bool,
     source_refusal: Option<Span>,
     ordinary_refusal: Option<Span>,
+    source_keys: Vec<Span>,
 }
 
 fn top_level_module_indicator(ast: &Ast<'_>) -> bool {
@@ -94,6 +105,13 @@ impl<'source> Visit<'source> for Keys<'_, 'source> {
             frame.key = None;
         }
         match node {
+            NodeKindData::ExportDefaultDeclaration(_) | NodeKindData::TsExportAssignment(_) => {
+                // TypeScript's export-assignment parser explicitly enables
+                // AwaitContext for its whole expression, including nested
+                // classes, even when a declaration file skips module reparsing.
+                frame.context = Context::Await;
+                frame.key = None;
+            }
             NodeKindData::Function(function) => {
                 frame.context =
                     if function.r#async(ast) { Context::Await } else { Context::Ordinary };
@@ -153,6 +171,13 @@ impl<'source> Visit<'source> for Keys<'_, 'source> {
             }
             NodeKindData::AwaitExpression(expression) => {
                 let span = expression.span(ast);
+                if let Some(key) = frame.key
+                    && key.start <= span.start
+                    && span.end <= key.end
+                    && matches!(frame.context, Context::Source)
+                {
+                    self.source_keys.push(key);
+                }
                 if frame.key.is_some_and(|key| key.start <= span.start && span.end <= key.end)
                     && matches!(frame.context, Context::Source | Context::Ordinary)
                     && self.line_operand(span, expression.argument(ast).span(ast))
@@ -179,7 +204,77 @@ impl<'source> Visit<'source> for Keys<'_, 'source> {
     }
 }
 
-pub(super) fn refused_span(ast: &Ast<'_>) -> Option<Span> {
+fn disjoint_source_keys(mut keys: Vec<Span>) -> io::Result<Vec<Span>> {
+    // A large outer key can contain another computed key. Retain only outermost
+    // ranges: every original byte is parsed at most once in this extra pass.
+    keys.sort_unstable_by_key(|span| (span.start, Reverse(span.end)));
+    let mut previous: Option<Span> = None;
+    let mut crossing = false;
+    keys.retain(|span| {
+        if let Some(outer) = previous
+            && span.start < outer.end
+        {
+            crossing |= span.end > outer.end;
+            return false;
+        }
+        previous = Some(*span);
+        true
+    });
+    if crossing {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "crossing computed-key witnesses"));
+    }
+    Ok(keys)
+}
+
+fn admit_source_key(ast: &Ast<'_>, span: Span) -> io::Result<()> {
+    let Some(source) = ast.source().get(span.start as usize..span.end as usize) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid computed-key byte span"));
+    };
+    // A bare object literal is an expression here, but would be a block as a
+    // standalone statement. Parentheses preserve expression position without
+    // introducing a function or changing the Source/CommonJS grammar context.
+    let expression_source = format!("({source})");
+    let allocator = Allocator::new();
+    // CommonJS's program wrapper permits new.target. Retain that independent
+    // grammar fact while disabling module inference from the await token itself.
+    let source_type = if ast.source_type() == SourceType::CommonJs {
+        SourceType::CommonJs
+    } else {
+        SourceType::Script
+    };
+    let parsed = Parser::init(
+        &allocator,
+        &expression_source,
+        Options {
+            source_type,
+            lang: ast.lang(),
+            preserve_parens: true,
+            comments: CommentMode::None,
+        },
+        NoTokenParserConfig,
+    )
+    .parse();
+    let admitted = super::super::with_ast(&parsed.ast, |key_ast| {
+        let mut statements = key_ast.root_program().body(key_ast).iter();
+        let single_expression = statements.next().is_some_and(|index| {
+            let statement = key_ast.get_node_in_sub_range(index);
+            matches!(key_ast.kind_data(statement.node_id()), NodeKindData::ExpressionStatement(_))
+        }) && statements.next().is_none();
+        // The strict expression-fragment API discards the AST on recoverable
+        // diagnostics. This program parse retains the original witnesses for
+        // empty lists, const initializers and escaped constructor accessors.
+        single_expression && super::admit_witnessed(key_ast, &parsed.diagnostics).is_ok()
+    });
+    if !admitted {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("computed class key is not one expression in source context at {span:?}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn admit(ast: &Ast<'_>) -> io::Result<()> {
     let allocator = Allocator::new();
     let mut keys = Keys {
         ast,
@@ -188,6 +283,7 @@ pub(super) fn refused_span(ast: &Ast<'_>) -> Option<Span> {
         external_module: top_level_module_indicator(ast),
         source_refusal: None,
         ordinary_refusal: None,
+        source_keys: Vec::new(),
     };
     keys.visit_program(ast.root_program());
     // Declaration files skip the compiler's top-level-await reparse, even when
@@ -195,8 +291,29 @@ pub(super) fn refused_span(ast: &Ast<'_>) -> Option<Span> {
     // its explicit AwaitContext, handled while visiting that class.
     let source_refusal =
         (!keys.external_module || ast.lang() == Lang::Dts).then_some(keys.source_refusal).flatten();
-    match (keys.ordinary_refusal, source_refusal) {
+    let refusal = match (keys.ordinary_refusal, source_refusal) {
         (Some(left), Some(right)) => Some(if left.start <= right.start { left } else { right }),
         (left, right) => left.or(right),
+    };
+    if let Some(span) = refusal {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "contextual await across a line terminator in a computed class key at {span:?}"
+            ),
+        ));
     }
+    // A source-level key is the only reparse scope qualified here. Ordinary
+    // functions retain new.target/super and generator context; field values,
+    // static blocks, types and decorators keep the separate boundaries above.
+    // Declaration files skip TypeScript's external-module await reparse.
+    // Explicit exported classes and export-assignment expressions establish
+    // their own AwaitContext above; ordinary modules keep that module context.
+    if !keys.external_module || ast.lang() == Lang::Dts {
+        for span in disjoint_source_keys(keys.source_keys)? {
+            // Each arena and witness table is dropped before the next key.
+            admit_source_key(ast, span)?;
+        }
+    }
+    Ok(())
 }

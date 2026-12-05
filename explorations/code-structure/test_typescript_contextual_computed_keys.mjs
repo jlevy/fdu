@@ -92,3 +92,74 @@ test("function and initializer boundaries retain refusals without borrowing surr
     check("export {};const C=" + expression, filename, false);
   }
 });
+
+test("source keys refuse adjacent operands while preserving valid operator continuations", () => {
+  for (const filename of ["source.ts", "source.tsx", "source.mts", "source.cts"]) {
+    for (const key of ["await !x", "await {x}", "await /x/", "await !!x", "await /x/.source", "foo(await {x})"]) {
+      check("const C=class{[" + key + "](){}}", filename, false);
+    }
+  }
+});
+
+test("source reparses retain profile exceptions and complete positive records", () => {
+  const keys = [
+    "await !+x", "await /x/i", "await /x/ + y", "await\n+x",
+    "await(class Inner<> {})", "await(function(){const x:T;})",
+    "await(class {get constr\\u0075ctor(){}})", "await(class {static{const x:T;}})",
+    "await(class Inner{[await !+x](){}})",
+    "{a:await x}", "{[await x]:1}", "[await x]",
+  ];
+  for (const filename of ["source.ts", "source.tsx", "source.mts", "source.cts", "source.d.ts"]) {
+    for (const key of keys) check("const C=class{[" + key + "](){}}", filename, true);
+  }
+  const siblings = Array.from({ length: 100 }, (_, i) => "[await !+value" + i + "](){}").join("");
+  check("const C=class{" + siblings + "}", "siblings.ts", true);
+});
+
+test("source reparses preserve function new.target and qualified await contexts", () => {
+  for (const key of ["await(new.target)", "await + new.target"]) {
+    check("function outer(){const C=class{[" + key + "](){}};}", "function.cts", true);
+  }
+  for (const filename of ["context.ts", "context.tsx"]) {
+    for (const key of ["await !x", "await {x}", "await /x/"]) {
+      const value = "const C=class{[" + key + "](){}};";
+      for (const body of [
+        "export {};" + value, value + "export {};",
+        "async function outer(){" + value + "}",
+        "class Outer{static{" + value + "}}",
+      ]) check(body, filename, true);
+    }
+  }
+});
+
+test("declaration modules keep source context for unexported class keys", () => {
+  for (const filename of ["module.d.ts", "module.d.mts", "module.d.cts", "module.d.css.ts"]) {
+    for (const key of ["await !x", "await {x}", "await /x/"]) {
+      const value = "const C=class{[" + key + "](){}};";
+      for (const body of [
+        "export {};" + value, value + "export {};",
+        'import type {T} from "m";' + value,
+        'import T = require("m");' + value,
+        "export " + value,
+      ]) check(body, filename, false);
+    }
+  }
+});
+
+test("export assignment expressions explicitly retain their await context", () => {
+  for (const filename of ["module.d.ts", "module.d.mts", "module.d.css.ts", "module.ts", "module.tsx"]) {
+    for (const key of ["await !x", "await {x}", "await /x/", "await\nx"]) {
+      const value = "class Inner{[" + key + "](){}}";
+      for (const body of [
+        "export default (" + value + ");",
+        "export default (0," + value + ");",
+        "export default call(" + value + ");",
+        "export = " + value + ";",
+        "export class Outer extends (" + value + "){}",
+      ]) check(body, filename, true);
+    }
+  }
+  for (const filename of ["module.d.ts", "module.d.mts", "module.d.cts"]) {
+    check("export {};class Outer{static{const C=class{[await !x](){}};}}", filename, true);
+  }
+});
