@@ -43,7 +43,13 @@ test("the original specimens preserve parser admission, adapter facts, and check
     assert.equal(row.native.admitted, false);
     assert.match(row.native.diagnostics, /Decorators are not valid here/u);
     assert.equal(row.native.entityCount, 0);
+    // The compiler parser still accepts the exact source. The TypeScript member
+    // adapter applies the native placement rule and refuses prior member facts.
     assert.equal(row.typescript.admitted, true);
+    assert.equal(row.typescript.projection.interfaceMembers.count, 0);
+    assert.equal(row.typescript.projection.enumMembers.count, 0);
+    assert.equal(row.typescript.projection.interfaceMembers.status, "native_rejected");
+    assert.equal(row.typescript.projection.enumMembers.status, "native_rejected");
     assert.equal(row.legacyOxc.admitted, false);
   }
   const checker = rows.filter(({ id }) => id.startsWith("checker-only-"));

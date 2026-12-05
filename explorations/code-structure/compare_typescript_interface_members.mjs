@@ -101,12 +101,19 @@ const restParameterPropertyError = "A parameter property cannot be declared as a
 const restParameterOptionalError = "A rest parameter cannot be optional";
 const restParameterInitializerError = "A rest parameter cannot have an initializer";
 
-function typeScriptParameterGrammar(ts, node, ambient) {
+function typeScriptParameterGrammar(ts, node, parent, ambient) {
   if (!ambient && node.parameters?.hasTrailingComma && node.parameters.at(-1)?.dotDotDotToken) {
     return restParameterCommaError;
   }
   let optional = false;
   for (const parameter of node.parameters ?? []) {
+    // Native formal parameter parsing admits decorators on TypeScript class methods
+    // and constructors, including rest parameters and class accessors.
+    if (ts.getDecorators(parameter)?.length && (!parent || !ts.isClassLike(parent) ||
+      !(ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
+        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)))) {
+      return "Decorators are not valid here";
+    }
     if (parameter.dotDotDotToken) {
       if (ts.getModifiers(parameter)?.length) return restParameterPropertyError;
       if (parameter.questionToken) return restParameterOptionalError;
@@ -658,7 +665,7 @@ export function projectTypeScriptInterfaceMembers(ts, filename, raw) {
     // Oxc enters +Await in static blocks, even in a .cts source.
     const awaitAllowed = ts.isFunctionLike(node) ? !!node.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
       : ts.isModuleDeclaration(node) ? false : ts.isClassStaticBlockDeclaration(node) ? true : enclosingAwait;
-    const grammarError = typeScriptParameterGrammar(ts, node, ambient) ?? typeScriptVariance(ts, node) ??
+    const grammarError = typeScriptParameterGrammar(ts, node, parent, ambient) ?? typeScriptVariance(ts, node) ??
       typeScriptDeclarationGrammar(ts, sourceFile, node, parent, ambient, declareIndex) ??
       typeScriptVariableGrammar(ts, sourceFile, node, ambient, awaitAllowed);
     if (grammarError) return reject(grammarError);
