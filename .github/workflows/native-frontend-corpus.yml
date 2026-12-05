@@ -260,6 +260,7 @@ jobs:
           FDU_SWC_PARSER_BENCHMARK: 1
           FDU_SWC_ENTITY_PAIR_SMOKE: 1
           FDU_SWC_ORIGINAL_ENTITIES: 1
+          FDU_SWC_COMPILER_PROFILE_ENTITIES: 1
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/fdu-native-frontend"
@@ -597,6 +598,7 @@ jobs:
         shell: bash
         env:
           FDU_SWC_ORIGINAL_ENTITIES: 1
+          FDU_SWC_COMPILER_PROFILE_ENTITIES: 1
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TMPDIR: ${{ runner.temp }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
@@ -870,6 +872,19 @@ jobs:
                receipt_sha256:($measurements | split("\n") | map(split("  ") |
                  {key:.[1], value:.[0]}) | from_entries)}
             ' > native-benchmark-manifest.json
+      - name: Check SWC compiler-profile admission and authored entities
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          references="$tools/references/node_modules"
+          TYPESCRIPT_DIR="$references/typescript" node --test "$tools/compiler-profile-entities.test.mjs"
+          node "$tools/compiler-profile-entities.mjs" contexts \
+            "$references/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            "$results/typescript-contexts-swc-compiler-profile-entities.json"
+          node "$tools/compiler-profile-entities.mjs" check "$results"
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
