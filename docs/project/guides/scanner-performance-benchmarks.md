@@ -158,8 +158,31 @@ qualified file list.
 Each process reads the corpus, checks one preflight and one warmup pass, and samples
 only the selected backend.
 Whole-process CPU and RSS include startup, source loading, all passes, record validation
-and serialization. The collector still needs the independent receipt and controlled
-alternating process schedule.
+and serialization.
+
+On a controlled Darwin or Linux host, collect alternating pairs on one qualified
+JavaScript or TypeScript cell at a time.
+Keep the quiet host and the approved scratch configuration in place throughout the run.
+
+```shell
+PYTHONPATH=explorations python3.12 -B -m benchmarks.realtree.native_frontends \
+  --probe "$JAVASCRIPT_PROBE" --source "$corpus" \
+  --qualification "$original_qualification" \
+  --entity-qualification "$evidence/swc-entity-parity.json" \
+  --host-regime quiet --inner-rounds "$rounds" \
+  > "$evidence/native-process-comparison.json"
+```
+
+The collector binds the probe executable, both independent qualification receipts, the
+original file inventory and each file’s ordered record checksum.
+It records the raw observations, the child resources and the native wall stages.
+A pressure violation or child failure excludes its entire pair.
+A source or executable identity change invalidates the cell.
+Exit 3 reports an inconclusive cell and preserves the observations for diagnosis.
+A complete cell is controlled exploratory evidence.
+The component run uses its own source-manifest digest, and still needs the ledger’s
+component-workload contract before it can enter the published evidence report.
+Run the ordinary-request guard separately on production FDU.
 
 For Python, the paired command reads and verifies the captured Git blobs once before
 warming the two arms.
