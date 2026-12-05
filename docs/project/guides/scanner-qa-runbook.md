@@ -181,6 +181,40 @@ Neither may publish a truncated graph.
 In a writable directory, verify that the private staging file is also removed.
 Filesystem failures during cleanup can leave a private sibling for later removal.
 
+### Command-Line Graph Export
+
+Prepare a fixture directory named `extract`. The three ordinary invocations still report
+on that directory. Pass the explicit extraction flag to stream a graph.
+The graph stream defaults to JSON Lines.
+Use `--format=json` for a single document.
+
+```shell
+fdu extract
+fdu -- extract
+fdu ./extract
+fdu --extract=graph ./extract > metadata.jsonl
+```
+
+Graph extraction uses every retained directory and regular file within the requested
+scan scope. Report-only selectors and format controls cannot filter the export.
+Choose Python declarations by passing the unit, the absolute trusted worker path, and
+all five admission limits.
+Choose a fresh output path outside the scanned tree when redirecting stdout.
+
+```shell
+fdu --extract=graph --format=jsonl --graph-unit=python-declarations \
+  --graph-python-worker="$PYTHON_DECLARATION_PROBE" \
+  --graph-source-bytes=65536 --graph-declarations=512 \
+  --graph-retained-bytes=1048576 --graph-retained-files=100 \
+  --graph-retained-declarations=4096 ./extract > declarations.jsonl
+```
+
+Join file keys and original byte extents against the ordinary file report.
+Replay both wire encodings and a source cap.
+Check the terminal coverage and the exit status for partial extraction.
+A broken or short export stream must fail.
+Verify the same invocations through the console script from the installed wheel.
+
 ### Installed Wheel Graph Export
 
 Install the candidate wheel in a fresh CPython 3.12.13 environment away from the

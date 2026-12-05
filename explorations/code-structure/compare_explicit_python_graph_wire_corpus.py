@@ -97,12 +97,18 @@ def writer_accounting(document, report, admitted, refused, declarations, limits)
 
 
 def qualify_wire_facts(raw, originals, expected, mode, limits):
-    sources = {name: raw for name, raw in originals.items() if len(raw) <= limits["source_bytes"]}
-    refused = len(originals) - len(sources)
+    complete = all(len(source) <= limits["source_bytes"] for source in originals.values())
     validate_export_shapes({mode: (raw["graph.json"], raw["graph.jsonl"])})
     document = compare_capture_encodings(
-        raw["graph.json"], raw["graph.jsonl"], raw["metadata.json"], refused == 0
+        raw["graph.json"], raw["graph.jsonl"], raw["metadata.json"], complete
     )
+    sources, facts = qualify_document_facts(document, originals, expected, limits)
+    return document, sources, facts
+
+
+def qualify_document_facts(document, originals, expected, limits):
+    sources = {name: raw for name, raw in originals.items() if len(raw) <= limits["source_bytes"]}
+    refused = len(originals) - len(sources)
     inventory = document["inventory"]
     require(
         exact(inventory["scope"]["admission_limits"], limits), "writer changed admission limits"
@@ -154,7 +160,7 @@ def qualify_wire_facts(raw, originals, expected, mode, limits):
         "zero_entity_files": sum(not expected[name] for name in sources),
         "mismatches": mismatches,
     }
-    return document, sources, facts
+    return sources, facts
 
 
 def qualify_graph(directory, originals, expected, mode, limits):

@@ -44,6 +44,25 @@ Usage: fdu [OPTIONS] <PATH>...
 ARGUMENTS
   [PATH]...  Report roots, disjoint; optional only for the discovery and cache-lifecycle flags
 
+EXTRACTION
+      --extract <KIND>
+          Stream the retained path graph instead of a report: graph [possible values: graph]
+      --graph-unit <UNIT>
+          Explicit graph content unit: python-declarations. Without it, export metadata only
+          [possible values: python-declarations]
+      --graph-python-worker <PATH>
+          Absolute path to a trusted Python declaration worker; never discovered automatically
+      --graph-source-bytes <N>
+          Maximum original source bytes per Python file; required for Python declarations
+      --graph-declarations <N>
+          Maximum declarations per Python file; required for Python declarations
+      --graph-retained-bytes <N>
+          Maximum cumulative admitted source, row and path bytes; required for Python declarations
+      --graph-retained-files <N>
+          Maximum cumulative admitted Python file payloads; required for Python declarations
+      --graph-retained-declarations <N>
+          Maximum cumulative admitted declarations; required for Python declarations
+
 SCOPE
       --scan-depth <N>               Limit scanning and retention to N entry levels
       --one-filesystem               Stay on the filesystem the root lives on
@@ -95,7 +114,8 @@ CONTENT ANALYSIS
 
 OUTPUT
       --format <FORMAT>  Format: tree (list default), paths, long (size/age/path), json, jsonl,
-                         yaml, or automatic text [default: text]
+                         yaml, or automatic text. Graph extraction accepts json/jsonl and defaults
+                         to jsonl [default: text]
       --tree             Display the list as the default directory tree
       --long             Display flat matching paths with size and age
       --color <WHEN>     Colorize human output: auto, always, or never [default: auto]

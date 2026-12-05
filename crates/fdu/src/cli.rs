@@ -42,6 +42,9 @@ use crate::progress_line::{
 use crate::progress_ticker::{ProgressIo, Ticker};
 use crate::skill_install;
 
+#[path = "cli/cli_graph_extraction.rs"]
+mod cli_graph_extraction;
+
 const SKILL_TEMPLATE: &str = include_str!("skills/SKILL.md");
 
 /// Repository-measurement switch for the compact installed-command path.
@@ -614,9 +617,9 @@ fn is_usage_error(error: &anyhow::Error) -> bool {
 /// exit status 2, so scripts can opt into them without confusing them with complete data.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RunOutcome {
-    /// Every path in scope was read successfully.
+    /// The requested answer is complete.
     Complete,
-    /// Output was produced, but one or more filesystem paths could not be read.
+    /// Output was produced with incomplete inventory or requested-unit coverage.
     Partial,
 }
 
@@ -661,6 +664,38 @@ pub struct Cli {
         help_heading = "ARGUMENTS"
     )]
     pub paths: Vec<PathBuf>,
+
+    /// Stream the retained path graph instead of a report: graph.
+    #[arg(long, value_name = "KIND", value_parser = ["graph"], help_heading = "EXTRACTION")]
+    pub extract: Option<String>,
+
+    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
+    #[arg(long, value_name = "UNIT", value_parser = ["python-declarations"], requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_unit: Option<String>,
+
+    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
+    #[arg(long, value_name = "PATH", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_python_worker: Option<PathBuf>,
+
+    /// Maximum original source bytes per Python file; required for Python declarations.
+    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_source_bytes: Option<usize>,
+
+    /// Maximum declarations per Python file; required for Python declarations.
+    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_declarations: Option<usize>,
+
+    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
+    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_retained_bytes: Option<usize>,
+
+    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
+    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_retained_files: Option<usize>,
+
+    /// Maximum cumulative admitted declarations; required for Python declarations.
+    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
+    pub graph_retained_declarations: Option<usize>,
 
     /// Limit scanning and retention to N entry levels.
     #[arg(long, value_name = "N", help_heading = "SCOPE")]
@@ -808,7 +843,7 @@ pub struct Cli {
     pub words_per_page: u64,
 
     // ---- format: how the report is serialized ----
-    /// Format: tree (list default), paths, long (size/age/path), json, jsonl, yaml, or automatic text.
+    /// Format: tree (list default), paths, long (size/age/path), json, jsonl, yaml, or automatic text. Graph extraction accepts json/jsonl and defaults to jsonl.
     #[arg(long, value_name = "FORMAT", default_value = "text", help_heading = "OUTPUT")]
     pub format: String,
 
@@ -943,6 +978,9 @@ impl Cli {
         progress_io: ProgressIo,
     ) -> anyhow::Result<RunOutcome> {
         let stderr_is_terminal = terminal.stderr_is_terminal;
+        if self.extract.is_some() {
+            return self.run_graph_extraction(out, diagnostic);
+        }
         if self.docs {
             let color =
                 ColorContext::from_environment(self.color, false, false, stdout_is_terminal)
@@ -2299,11 +2337,19 @@ fn run_with_io(
         }
     };
 
-    let result =
+    let result = cli_graph_extraction::validate_matches(&matches, &cli).and_then(|()| {
         cli.run(out, diagnostic, stdout_is_terminal, terminal, progress_io).and_then(|outcome| {
             out.flush()?;
             Ok(outcome)
-        });
+        })
+    });
+    // A complete bulk stream requires every write and flush to succeed. Ordinary
+    // report pipelines keep their conventional successful closed-reader exit.
+    let result = if cli.extract.is_some() {
+        result.map_err(cli_graph_extraction::stream_error)
+    } else {
+        result
+    };
     let diagnostic_color =
         ColorContext::from_environment(cli.color, false, false, stderr_is_terminal).enabled();
     finish(result, diagnostic, diagnostic_color)
@@ -2376,7 +2422,7 @@ fn finish(result: anyhow::Result<RunOutcome>, diagnostic: &mut dyn Write, color:
     match result {
         Ok(RunOutcome::Complete) => 0,
         Ok(RunOutcome::Partial) => 2,
-        Err(error) if is_broken_pipe(&error) => 0,
+        Err(error) if is_broken_pipe(&error) && !cli_graph_extraction::is_stream_error(&error) => 0,
         Err(error) if is_usage_error(&error) => {
             let _ = writeln!(diagnostic, "{} {error}", paint("fdu:", STYLE_ERROR, color));
             2
@@ -2867,6 +2913,14 @@ mod tests {
     fn cli() -> Cli {
         Cli {
             paths: vec![PathBuf::from(".")],
+            extract: None,
+            graph_unit: None,
+            graph_python_worker: None,
+            graph_source_bytes: None,
+            graph_declarations: None,
+            graph_retained_bytes: None,
+            graph_retained_files: None,
+            graph_retained_declarations: None,
             scan_depth: None,
             one_filesystem: false,
             gitignore_budget: None,

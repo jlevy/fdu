@@ -72,6 +72,8 @@ on:
       - explorations/code-structure/test_qualify_prepared_python_graph.py
       - explorations/code-structure/compare_explicit_python_graph_wire_corpus.py
       - explorations/code-structure/compare_installed_python_graph_corpus.py
+      - explorations/code-structure/compare_cli_graph_corpus.py
+      - crates/fdu/**
       - crates/fdu-py/**
       - explorations/code-structure/test_graph_schema.py
       - docs/project/specs/active/schemas/graph-export.schema.json
@@ -915,6 +917,7 @@ jobs:
           done
           exit "$status"
       - name: Replay the installed Python graph export on original projects
+        id: installed-python-graph
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -945,6 +948,35 @@ jobs:
               --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --wheel "${wheels[0]}" \
               --scratch "$work" --output "$work/results/installed-python-wire-$cohort.json" \
               --raw-dir "$work/results/installed-python-wire-$cohort" || status=$?
+          done
+          exit "$status"
+      - name: Replay native and installed command-line graph extraction on original projects
+        if: ${{ !cancelled() && steps.installed-python-graph.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-installed-python-graph-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          environment="$work/installed-graph"
+          cargo build --locked --release -p fdu --bin fdu
+          status=0
+          for surface in native installed; do
+            executable="$CARGO_TARGET_DIR/release/fdu"
+            if [[ "$surface" == installed ]]; then executable="$environment/bin/fdu"; fi
+            for cohort in fdu metabrowser; do
+              repo="$GITHUB_WORKSPACE"
+              if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+              label="cli-python-wire-$surface-$cohort"
+              "$environment/bin/python" -I -B explorations/code-structure/compare_cli_graph_corpus.py \
+                --cohort "$cohort" --repo "$repo" \
+                --qualification "$work/results/python-$cohort-declarations.json" \
+                --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --executable "$executable" \
+                --scratch "$work" --output "$work/results/$label.json" \
+                --raw-dir "$work/results/$label" || status=$?
+            done
           done
           exit "$status"
       - name: Record benchmark build provenance

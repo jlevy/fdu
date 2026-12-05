@@ -7,9 +7,10 @@ use std::time::SystemTime;
 use super::graph_export::{emit_entry, write_header};
 use super::graph_writer::{GraphWriter, Record};
 use super::{
-    GraphEncoding, PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind,
-    PythonFileOutcome, PythonFileStatus, PythonGraphRefusal, PythonPreparationReport,
-    PythonProducer, PythonProviderRefusal, PythonRefusal, PythonSourceProvider,
+    GraphEncoding, GraphWriteStatus, PythonAdmissionLimits, PythonDeclaration,
+    PythonDeclarationKind, PythonFileOutcome, PythonFileStatus, PythonGraphRefusal,
+    PythonPreparationReport, PythonProducer, PythonProviderRefusal, PythonRefusal,
+    PythonSourceProvider,
 };
 use crate::content::CoverageReason;
 use crate::emit::{Event, Scalar, Shape, Sink};
@@ -89,6 +90,20 @@ impl PreparedCapture {
         encoding: GraphEncoding,
         output: &mut dyn Write,
     ) -> io::Result<PythonPreparationReport> {
+        self.write_python_graph_with_status(provider, limits, encoding, output)
+            .map(|(_, preparation)| preparation)
+    }
+
+    /// Write a Python declaration graph and return the coverage in its terminal summary.
+    ///
+    /// Uses the capture, provider, and sink behavior of [`Self::write_python_graph`].
+    pub fn write_python_graph_with_status(
+        &self,
+        provider: &mut dyn PythonSourceProvider,
+        limits: PythonAdmissionLimits,
+        encoding: GraphEncoding,
+        output: &mut dyn Write,
+    ) -> io::Result<(GraphWriteStatus, PythonPreparationReport)> {
         write_capture(self, provider, limits, encoding, output, SystemTime::now())
     }
 
@@ -121,7 +136,7 @@ fn write_capture(
     encoding: GraphEncoding,
     output: &mut dyn Write,
     generated_at: SystemTime,
-) -> io::Result<PythonPreparationReport> {
+) -> io::Result<(GraphWriteStatus, PythonPreparationReport)> {
     let inventory = capture.graph_inventory();
     let projection = PythonProjection { producer: provider.identity(), limits };
     let mut writer = GraphWriter::new(output, encoding);
@@ -167,12 +182,13 @@ fn write_capture(
         },
     )?;
     writer.begin_edges()?;
+    let status = GraphWriteStatus {
+        inventory_complete,
+        controls_complete,
+        units_complete: report.refused == 0,
+    };
     writer.record(Record::Summary, |sink| {
-        emit_bool_field(
-            sink,
-            "complete",
-            inventory_complete && controls_complete && report.refused == 0,
-        );
+        emit_bool_field(sink, "complete", status.is_complete());
         emit_u64_field(sink, "nodes", nodes);
         emit_u64_field(sink, "edges", 0);
         sink.event(Event::Key("coverage"));
@@ -214,7 +230,7 @@ fn write_capture(
         sink.event(Event::EndMap);
     })?;
     writer.finish()?;
-    Ok(report)
+    Ok((status, report))
 }
 
 fn entity_key(file: &str, start: u32) -> String {
