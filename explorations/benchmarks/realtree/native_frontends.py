@@ -28,6 +28,31 @@ SCHEMA: Literal["fdu-native-frontend-process-run-v1"] = "fdu-native-frontend-pro
 JOB = "native-authored-entity-process"
 BACKENDS = ("oxc", "swcNext")
 VERSIONS = {"oxc": "0.159.0", "swcNext": "0.7.0"}
+# The pinned SingleReport metadata in parser_pair/projected.rs is part of the
+# retained contract. Raw stdout may contain other fields; it is retained only by hash.
+NATIVE_METADATA = {
+    "qualification": (
+        "not verified by this instrument; requires an independent exact full-original "
+        "entity receipt for this executable"
+    ),
+    "options": (
+        "fresh default arena per file, comments and parentheses retained, no tokens; "
+        "decoded owned names, lexical owners and ordered original identifier spans"
+    ),
+    "timing": (
+        "summed per-file wall endpoints; parse includes arena creation; parse-and-entities "
+        "includes admission, projection and sorting before AST destruction; final endpoint "
+        "includes the clock reads and AST/arena destruction but excludes owned-row "
+        "destruction; exact row comparisons and serialization are outside all endpoints"
+    ),
+    "resources": (
+        "CPU and peak RSS are not measured here; a collector's whole-child values include "
+        "startup, source reads, selected-backend preflight, warmup and samples, exact row "
+        "verification, serialization and exit; peak RSS includes preloaded sources and "
+        "retained expected rows; these are not per-parse CPU or RSS"
+    ),
+}
+NATIVE_TIMINGS = ("parseNs", "parseAndEntitiesNs", "parseAndEntitiesAndAstDropNs")
 EXTENSIONS = {
     "javascript": {".js", ".jsx", ".mjs", ".cjs"},
     "typescript": {".ts", ".tsx", ".mts", ".cts"},
@@ -104,6 +129,18 @@ def _receipt_contract() -> Any:
     return module
 
 
+def _receipt_object(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise CollectionError(f"{label} must be a JSON object")
+    return value
+
+
+def _receipt_records(value: Any, label: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+        raise CollectionError(f"{label} must be an array of JSON objects")
+    return value
+
+
 def bind_qualifications(
     original_raw: bytes,
     entity_raw: bytes,
@@ -111,13 +148,24 @@ def bind_qualifications(
     read_source: Callable[[str], bytes],
 ) -> QualifiedCorpus:
     """Bind both independent receipts to all original bytes and ordered entity rows."""
-    contract = _receipt_contract()
     try:
-        original = json.loads(original_raw)
-        entity = json.loads(entity_raw)
+        original = _receipt_object(json.loads(original_raw), "original receipt")
+        entity = _receipt_object(json.loads(entity_raw), "entity receipt")
+        cases = _receipt_records(original.get("cases"), "original cases")
+        entity_files = _receipt_records(entity.get("files"), "entity files")
+        comparison = _receipt_object(
+            original.get("authoredEntityComparison"), "original entity comparison"
+        )
+        _receipt_object(comparison.get("summary"), "original entity summary")
+        _receipt_object(original.get("summary"), "original summary")
+        _receipt_object(entity.get("summary"), "entity summary")
+        for row in cases:
+            _receipt_object(row.get("authoredEntities"), "original authored entities")
+        for row in entity_files:
+            _receipt_records(row.get("entities"), "qualified entity rows")
+        contract = _receipt_contract()
         language = original["language"]
         files = contract.qualified_files(original)
-        comparison = original["authoredEntityComparison"]
         if (
             type(original["schema"]) is not int
             or original["schema"] != 1
@@ -238,7 +286,10 @@ def _verify_report(
     inner_rounds: int,
 ) -> dict[str, Any]:
     if (
-        type(report["schema"]) is not int
+        not isinstance(report, dict)
+        or not isinstance(report.get("files"), list)
+        or not isinstance(report.get("samples"), list)
+        or type(report["schema"]) is not int
         or report["schema"] != 1
         or report["scope"] != "native-single-backend-authored-entities-instrument"
         or report["projection"] != "js-ts-authored-entities-v1"
@@ -253,13 +304,29 @@ def _verify_report(
         or len(report["samples"]) != inner_rounds
         or len(report["files"]) != len(corpus.files)
         or "pairs" in report
+        or any(report.get(key) != value for key, value in NATIVE_METADATA.items())
     ):
         raise CollectionError("not the selected symmetric single-frontend workload")
     normalized = []
     for observed, expected in zip(report["files"], corpus.files, strict=True):
+        suffix = PurePosixPath(expected.path).suffix
+        language = (
+            "jsx" if suffix in EXTENSIONS["javascript"]
+            else "dts" if expected.path.endswith((".d.ts", ".d.mts", ".d.cts"))
+            else "tsx" if suffix == ".tsx"
+            else "ts"
+        )
+        source_type = (
+            "module" if suffix in {".mjs", ".mts"}
+            else "commonjs" if suffix in {".cjs", ".cts"}
+            else "unambiguous"
+        )
         if (
-            type(observed["bytes"]) is not int
+            not isinstance(observed, dict)
+            or type(observed["bytes"]) is not int
             or type(observed["entityCount"]) is not int
+            or observed["language"] != language
+            or observed["sourceType"] != source_type
             or (
                 observed["path"], observed["bytes"], observed["sourceChecksum"],
                 observed["entityCount"], observed["entityChecksum"],
@@ -270,18 +337,40 @@ def _verify_report(
             )
         ):
             raise CollectionError(f"native source or ordered-row digest differs: {expected.path}")
-        normalized.append({**observed, "path": expected.path})
+        normalized.append({
+            "path": expected.path,
+            "bytes": expected.bytes,
+            "sourceChecksum": expected.source_checksum,
+            "language": language,
+            "sourceType": source_type,
+            "entityCount": expected.entities,
+            "entityChecksum": expected.entity_checksum,
+        })
+    timings = []
     for sample in report["samples"]:
-        values = [
-            sample[key]
-            for key in ("parseNs", "parseAndEntitiesNs", "parseAndEntitiesAndAstDropNs")
-        ]
+        if not isinstance(sample, dict):
+            raise CollectionError("native timings must be JSON objects")
+        values = [sample[key] for key in NATIVE_TIMINGS]
         if (
             any(type(value) is not int for value in values)
             or not 0 < values[0] <= values[1] <= values[2]
         ):
             raise CollectionError("inconsistent native wall endpoints")
-    return {**report, "files": normalized}
+        timings.append(dict(zip(NATIVE_TIMINGS, values, strict=True)))
+    return {
+        "schema": 1,
+        "scope": "native-single-backend-authored-entities-instrument",
+        "projection": "js-ts-authored-entities-v1",
+        "backend": backend,
+        "backendVersion": VERSIONS[backend],
+        "claimGrade": False,
+        **NATIVE_METADATA,
+        "checksum": "fnv1a64",
+        "preflightPasses": 1,
+        "warmupPasses": 1,
+        "files": normalized,
+        "samples": timings,
+    }
 
 
 def run_collector(

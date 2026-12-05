@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import unittest
 from contextlib import contextmanager
@@ -93,10 +94,12 @@ class Fixtures:
             "schema": 1, "scope": "native-single-backend-authored-entities-instrument",
             "projection": "js-ts-authored-entities-v1", "backend": backend,
             "backendVersion": native.VERSIONS[backend], "claimGrade": False, "checksum": "fnv1a64",
+            **native.NATIVE_METADATA,
             "preflightPasses": 1, "warmupPasses": 1,
             "files": [{"path": str(ROOT / file.path), "bytes": file.bytes,
                 "sourceChecksum": file.source_checksum, "entityCount": file.entities,
-                "entityChecksum": file.entity_checksum} for file in self.corpus.files],
+                "entityChecksum": file.entity_checksum, "language": "ts",
+                "sourceType": "unambiguous"} for file in self.corpus.files],
             "samples": [{"parseNs": 1, "parseAndEntitiesNs": 2,
                 "parseAndEntitiesAndAstDropNs": 3} for _ in range(inner_rounds)],
         }
@@ -169,6 +172,118 @@ class NativeFrontendTests(unittest.TestCase):
         self.assertEqual(comparison["metrics"]["wall_ns"]["pairs"], 3)
         self.assertFalse(comparison["qualification"]["confirmable"])
 
+    def test_unvalidated_native_extras_are_not_retained_or_serialized(self):
+        fixture = Fixtures()
+        private_path = "/private/unvalidated/debug-path"
+
+        def spawn(argv, **kwargs):
+            observed = fixture.spawn(argv, **kwargs)
+            report = json.loads(observed["stdout"])
+            for row in (report, *report["files"], *report["samples"]):
+                row.update(debugPath=private_path, debugNumber=float("nan"))
+            observed["stdout"] = json.dumps(report).encode()
+            return observed
+
+        document = fixture.run(spawn=spawn)
+        self.assertEqual(document["cell_status"], "complete")
+        self.assertEqual(document["provenance"]["before"], provenance())
+        self.assertEqual(document["observations"][0]["raw_metrics"]["cpu_ns"], 120)
+        for sample in document["samples"]:
+            retained = sample["probe"]
+            expected = fixture.report(sample["variant"], 2)
+            for row, file in zip(expected["files"], fixture.corpus.files, strict=True):
+                row["path"] = file.path
+            self.assertEqual(retained, expected)
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(native, "collect", return_value=document),
+            mock.patch("sys.stdout", stdout),
+        ):
+            result = native.main([
+                "--probe", str(PROBE), "--source", str(ROOT),
+                "--qualification", "/original.json", "--entity-qualification", "/entities.json",
+                "--host-regime", "quiet", "--inner-rounds", "2",
+            ])
+        self.assertEqual(result, 0)
+        self.assertNotIn(private_path, stdout.getvalue())
+        self.assertNotIn("debugNumber", stdout.getvalue())
+        self.assertNotIn("NaN", stdout.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue())["samples"], document["samples"])
+
+    def test_invalid_receipt_containers_refuse_before_helpers_or_source_reads(self):
+        original_raw, entity_raw = receipts()
+        invalid_values = (None, True, 1, "invalid", {}, [None], [False], ["row"], [[]])
+        for field in ("cases", "files"):
+            for value in invalid_values:
+                with self.subTest(field=field, value=value):
+                    original, entity = json.loads(original_raw), json.loads(entity_raw)
+                    (original if field == "cases" else entity)[field] = value
+                    read_source = mock.Mock()
+                    with mock.patch.object(native, "_receipt_contract") as helpers:
+                        with self.assertRaises(native.CollectionError):
+                            native.bind_qualifications(
+                                json.dumps(original).encode(), json.dumps(entity).encode(),
+                                native._sha256(PROBE_BYTES), read_source,
+                            )
+                    helpers.assert_not_called()
+                    read_source.assert_not_called()
+        for original, entity in (
+            (None, json.loads(entity_raw)),
+            ([], json.loads(entity_raw)),
+            (json.loads(original_raw), None),
+            (json.loads(original_raw), []),
+        ):
+            with self.assertRaises(native.CollectionError):
+                native.bind_qualifications(
+                    json.dumps(original).encode(), json.dumps(entity).encode(),
+                    native._sha256(PROBE_BYTES), SOURCES.__getitem__,
+                )
+        for mutate in (
+            lambda original, entity: original.update(authoredEntityComparison=None),
+            lambda original, entity: original["authoredEntityComparison"].update(summary=[]),
+            lambda original, entity: original.update(summary=None),
+            lambda original, entity: original["cases"][0].update(authoredEntities=[]),
+            lambda original, entity: entity.update(summary=None),
+            lambda original, entity: entity["files"][0].update(entities=None),
+            lambda original, entity: entity["files"][1].update(entities=[None]),
+        ):
+            original, entity = json.loads(original_raw), json.loads(entity_raw)
+            mutate(original, entity)
+            with mock.patch.object(native, "_receipt_contract") as helpers:
+                with self.assertRaises(native.CollectionError):
+                    native.bind_qualifications(
+                        json.dumps(original).encode(), json.dumps(entity).encode(),
+                        native._sha256(PROBE_BYTES), SOURCES.__getitem__,
+                    )
+            helpers.assert_not_called()
+
+    def test_invalid_receipt_container_reaches_cli_refusal(self):
+        original_raw, entity_raw = receipts()
+        original = json.loads(original_raw)
+        original["cases"] = [None]
+        contents = {
+            str(PROBE): PROBE_BYTES,
+            "/original.json": json.dumps(original).encode(),
+            "/entities.json": entity_raw,
+        }
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(Path, "resolve", lambda path, **kwargs: path),
+            mock.patch.object(Path, "read_bytes", lambda path: contents[str(path)]),
+            mock.patch.object(native, "_receipt_contract") as helpers,
+            mock.patch("sys.stdout", stdout),
+            mock.patch("sys.stderr", stderr),
+        ):
+            result = native.main([
+                "--probe", str(PROBE), "--source", str(ROOT),
+                "--qualification", "/original.json", "--entity-qualification", "/entities.json",
+                "--host-regime", "quiet", "--inner-rounds", "2",
+            ])
+        self.assertEqual(result, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("collection refused: original cases must be an array", stderr.getvalue())
+        helpers.assert_not_called()
+
     def test_pressure_and_censored_rss_quarantine_whole_ordinals_without_retry(self):
         for failure in ("pressure", "rss", "rss-floor", "rows", "launch"):
             with self.subTest(failure=failure):
@@ -211,11 +326,14 @@ class NativeFrontendTests(unittest.TestCase):
             lambda report: report.update(claimGrade=True),
             lambda report: report.update(preflightPasses=2),
             lambda report: report.update(warmupPasses=0),
+            lambda report: report.update(timing="wrong timing boundaries"),
             lambda report: report["samples"].pop(),
             lambda report: report["samples"][0].update(parseNs=9),
             lambda report: report["files"][0].update(path="other.ts"),
             lambda report: report["files"][1].update(sourceChecksum="wrong"),
             lambda report: report["files"][1].update(entityCount=True),
+            lambda report: report["files"][1].update(language="jsx"),
+            lambda report: report["files"][1].update(sourceType="module"),
         )
         for mutate in mutations:
             report = fixture.report("oxc", 2)
