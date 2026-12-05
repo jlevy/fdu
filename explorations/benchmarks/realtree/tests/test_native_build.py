@@ -86,6 +86,17 @@ class Fixture:
 
 
 class NativeBuildReceiptTests(unittest.TestCase):
+    def test_cargo_artifact_debug_levels_follow_the_message_contract(self):
+        for level in (None, 0, 1, 2, "line-directives-only", "line-tables-only"):
+            with self.subTest(level=level):
+                profile = dict(artifact()["profile"], debuginfo=level)
+                self.assertEqual(receipt._profile(profile), profile)
+        for invalid in (-1, 3, True, "2", "full", []):
+            with self.subTest(invalid=invalid):
+                profile = dict(artifact()["profile"], debuginfo=invalid)
+                with self.assertRaisesRegex(receipt.ReceiptError, "invalid observed Cargo release profile"):
+                    receipt._profile(profile)
+
     def test_capture_reuses_source_facts_but_hashes_the_separate_native_lock(self):
         facts = {
             "commit": "a" * 40, "clean": True, "remote": "https://github.com/jlevy/fdu",

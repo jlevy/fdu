@@ -151,11 +151,16 @@ class Observers:
 
 def _profile(value: Any) -> dict[str, Any]:
     profile = _object(value, PROFILE_FIELDS, "Cargo profile")
+    debuginfo = profile["debuginfo"]
+    valid_debuginfo = (
+        debuginfo is None
+        or (type(debuginfo) is int and debuginfo in (0, 1, 2))
+        or (isinstance(debuginfo, str) and debuginfo in ("line-directives-only", "line-tables-only"))
+    )
     if (
         not isinstance(profile["opt_level"], str)
         or profile["opt_level"] not in {"0", "1", "2", "3", "s", "z"}
-        or (profile["debuginfo"] is not None and type(profile["debuginfo"]) is not int)
-        or (type(profile["debuginfo"]) is int and profile["debuginfo"] < 0)
+        or not valid_debuginfo
         or any(
             type(profile[key]) is not bool
             for key in ("debug_assertions", "overflow_checks", "test")
