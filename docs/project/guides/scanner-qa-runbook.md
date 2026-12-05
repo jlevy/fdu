@@ -169,6 +169,16 @@ A protocol, producer or options mismatch must refuse the source before any sourc
 is written. A negotiated worker must still finish a later valid source after a source
 refusal. The older diagnostic commands retain their own wire shapes.
 
+For file destinations, use the prepared graph creation methods and compare the result
+with the stream writer over the same capture.
+The methods publish a synced file under a new name, so a pre-existing file, symlink or
+concurrent writer keeps its destination.
+Prepare the capture before staging the output, even when it is inside the scanned root.
+A complete file can still report partial source coverage.
+Use a directory that supports hard links for atomic creation, or supply your own stream
+writer. Check an existing destination and a staged write failure.
+Neither may expose a truncated graph or leave a temporary file.
+
 ### Retained Python Declaration Handoff
 
 After changes to private producer admission or retained access, run the same original

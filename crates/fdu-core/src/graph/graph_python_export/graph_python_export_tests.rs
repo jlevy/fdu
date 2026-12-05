@@ -83,6 +83,43 @@ fn capture(paths: &[PathBuf], scope: Scope) -> PreparedCapture {
     capture
 }
 
+#[test]
+fn path_writers_share_the_capture_and_refuse_to_overwrite_an_input() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let input = dir.path().join("source.py");
+    fs::write(&input, SOURCE).expect("fixture source");
+    let capture = one_root(dir.path());
+    let mut provider = Provider::new(vec![declaration()]);
+
+    let collision = capture
+        .create_python_graph_file(&mut provider, LIMITS, GraphEncoding::Document, &input)
+        .expect_err("output must preserve the source");
+    assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
+    assert!(provider.calls.is_empty());
+    assert_eq!(fs::read(&input).expect("input preserved"), SOURCE);
+
+    let metadata = dir.path().join("metadata.json");
+    capture
+        .create_metadata_graph_file(GraphEncoding::Document, &metadata)
+        .expect("metadata publication");
+    let metadata: Value = serde_json::from_slice(&fs::read(metadata).expect("metadata bytes"))
+        .expect("metadata JSON");
+    let target = dir.path().join("graph.jsonl");
+    let result = capture
+        .create_python_graph_file(&mut provider, LIMITS, GraphEncoding::JsonLines, &target)
+        .expect("Python graph publication");
+    assert_eq!(result.prepared, 1);
+    assert_eq!(provider.calls, [PathBuf::from("source.py")]);
+    let bytes = fs::read_to_string(target).expect("graph bytes");
+    let records: Vec<Value> = bytes
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("framed graph record"))
+        .collect();
+    assert_eq!(records[0]["inventory"]["snapshot"], metadata["inventory"]["snapshot"]);
+    assert_eq!(records.last().expect("summary")["summary"]["complete"], true);
+    assert_eq!(fs::read_dir(dir.path()).expect("list directory").count(), 3);
+}
+
 fn one_root(path: &Path) -> PreparedCapture {
     capture(&[path.to_path_buf()], Scope::default())
 }

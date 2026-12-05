@@ -1221,6 +1221,47 @@ fn replace_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Stream into a private sibling and publish under a previously unused name.
+pub(crate) fn write_new_file_atomically<T>(
+    path: &Path,
+    write_contents: impl FnOnce(&mut dyn Write) -> io::Result<T>,
+) -> io::Result<T> {
+    if path.file_name().is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "output already exists")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let (path_to_temp, file) = create_temp_file(path, parent_dir(path)).map_err(|error| {
+        let kind = match &error {
+            Error::Io { source, .. } => source.kind(),
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error)
+    })?;
+    let temporary = UnpublishedFile(path_to_temp);
+    let mut output = io::BufWriter::new(file);
+    let result = write_contents(&mut output)?;
+    output.flush()?;
+    output.get_ref().sync_all()?;
+    drop(output);
+
+    // A link publishes one complete file and fails if another caller already won the name.
+    fs::hard_link(&temporary.0, path)?;
+    Ok(result)
+}
+
+struct UnpublishedFile(PathBuf);
+
+impl Drop for UnpublishedFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// Leave `path` in place when it already holds exactly `bytes`, moving only its mtime to
 /// now.
 ///
@@ -1410,6 +1451,34 @@ mod tests {
     use super::*;
     use crate::engine_contract::Observation;
     use crate::index::ExtTally;
+
+    #[test]
+    fn streaming_publication_cleans_up_after_writer_failure() {
+        let dir = tempfile::tempdir().expect("output directory");
+        let target = dir.path().join("graph.jsonl");
+        let error = write_new_file_atomically(&target, |sink| {
+            sink.write_all(b"header")?;
+            assert!(!target.exists(), "an incomplete file must stay unpublished");
+            Err::<(), _>(io::Error::other("producer failed"))
+        })
+        .expect_err("failure must propagate");
+        assert_eq!(error.to_string(), "producer failed");
+        assert_eq!(fs::read_dir(dir.path()).expect("list directory").count(), 0);
+    }
+
+    #[test]
+    fn streaming_publication_preserves_an_output_claimed_while_writing() {
+        let dir = tempfile::tempdir().expect("output directory");
+        let target = dir.path().join("graph.jsonl");
+        let error = write_new_file_atomically(&target, |sink| {
+            sink.write_all(b"complete output from the losing writer")?;
+            fs::write(&target, b"winner")
+        })
+        .expect_err("a concurrent destination wins the name");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).expect("read winning file"), b"winner");
+        assert_eq!(fs::read_dir(dir.path()).expect("list directory").count(), 1);
+    }
 
     fn attrs(size: u64, mtime_ns: i64) -> Attrs {
         Attrs {
