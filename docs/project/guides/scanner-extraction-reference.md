@@ -167,6 +167,36 @@ Constant values, declaration merging, resolved targets and retained graph entiti
 require their own comparison.
 [Enum member replay](scanner-qa-runbook.md#typescript-enum-members)
 
+### Plain TypeScript Class Expression Members
+
+A separate opt-in native projection uses SWC Next 0.7.0 under the existing TypeScript
+compiler syntactic profile.
+TypeScript 5.9.3 and Oxc 0.95.0 independently extract the ordered carriers and immediate
+written members from the same original bytes.
+All 15 pinned TypeScript `classExpressions` originals match: 22 carriers, including five
+named and five with no members, and 19 members.
+Another 394 non-TSX originals qualify the zero-carrier cases.
+
+Each member retains its original key bytes, range, kind, static/computed flags and
+owning class-expression start.
+Overload signatures remain separate occurrences.
+Static blocks have separate spans; an unknown member shape retains its span and prevents
+complete-member qualification.
+Class declarations and constructor parameter properties do not add body members to this
+projection.
+
+A separate audit retains all 16 plain-TypeScript originals in the parent `classes`
+directory: 14 exact files with 10 carriers and 9 members, one joint refusal, and one
+compiler-admitted source refused by Oxc and native.
+That unresolved original, `awaitAndYieldInProperty.ts`, retains the compiler’s one
+carrier and four field records in the audit.
+These 16 files do not extend the strict 409-file qualification.
+
+TSX, async/generator facets, type resolution and public graph delivery remain separate
+work. Known admission differences remain explicit audit outcomes; changed outcomes fail
+the audit without converting disagreements into exact results.
+[Plain TypeScript replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
+
 ### TypeScript Constructor Parameter Properties
 
 The native candidate emits a record for each written parameter property in an

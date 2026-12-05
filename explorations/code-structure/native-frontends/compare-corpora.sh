@@ -103,6 +103,12 @@ compare_javascript() {
             "$reports/javascript-function-expressions.json" || return
     fi
     if [[ "$language" == typescript && -z "$verified_test" ]]; then
+        TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$oxc" \
+            JAVASCRIPT_PROBE="$binaries/javascript-probe" FDU_REQUIRE_NATIVE_TYPESCRIPT_CLASS_EXPRESSIONS=1 \
+            node --test "$scripts/test_typescript_class_expression_members.mjs" || return
+        node "$scripts/compare_typescript_class_expression_members.mjs" \
+            "$references/typescript" "$oxc" "$binaries/javascript-probe" tbd "$root" \
+            "$reports/tbd-typescript-class-expression-members.json" || return
         node "$scripts/compare_typescript_compiler_profile_corpus.mjs" \
             "$references/typescript" "$binaries/javascript-probe" "$root" "$source_inventory" \
             "$reports/tbd-typescript-compiler-profile-corpus.json" || return

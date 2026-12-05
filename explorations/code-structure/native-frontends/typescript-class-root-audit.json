@@ -1,0 +1,444 @@
+{
+  "schema": 1,
+  "name": "typescript-class-root",
+  "repository": "microsoft/TypeScript",
+  "commit": "c63de15a992d37f0d6cec03ac7631872838602cb",
+  "directory": "tests/cases/conformance/classes",
+  "directoryTreeSha1": "921e868a0220cef7f131f5b146e2368da8d238f0",
+  "sourceManifestSha256": "a10a29a11f580853973851d9b21164ead1f62a0158ece68e3b0d7e57af876338",
+  "scope": "Every immediate .ts physical original in this pinned Git tree; separate admission audit, never added to the strict 409-file qualification. No directives interpreted or virtual files split.",
+  "expectedSummary": {
+    "files": 16,
+    "exactFiles": 14,
+    "refusedFiles": 1,
+    "disagreementFiles": 1,
+    "zeroExpressionFiles": 7,
+    "expressions": 10,
+    "members": 9,
+    "referenceExpressions": 11,
+    "referenceMembers": 13
+  },
+  "files": [
+    {
+      "path": "tests/cases/conformance/classes/awaitAndYieldInProperty.ts",
+      "bytes": 399,
+      "sha256": "76612a39472769971bd1a8852dd1b1b41fa970257fa383beef7ace42b12c1580",
+      "gitBlobSha1": "0de782de2132bfd99f565d4e7c0049940a8998d2",
+      "expected": {
+        "status": "disagreement",
+        "typescript": "projected",
+        "oxc": "source_refused",
+        "native": "source_refused",
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 4,
+          "computedMembers": 4,
+          "staticMembers": 2,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "expectedReference": {
+        "status": "projected",
+        "expressions": [
+          {
+            "span": [
+              253,
+              397
+            ],
+            "internalName": null,
+            "members": [
+              {
+                "kind": "field",
+                "start": 270,
+                "end": 277,
+                "owner": 253,
+                "static": false,
+                "computed": true,
+                "name": "await x"
+              },
+              {
+                "kind": "field",
+                "start": 306,
+                "end": 313,
+                "owner": 253,
+                "static": true,
+                "computed": true,
+                "name": "await x"
+              },
+              {
+                "kind": "field",
+                "start": 336,
+                "end": 343,
+                "owner": 253,
+                "static": false,
+                "computed": true,
+                "name": "yield 1"
+              },
+              {
+                "kind": "field",
+                "start": 372,
+                "end": 379,
+                "owner": 253,
+                "static": true,
+                "computed": true,
+                "name": "yield 3"
+              }
+            ],
+            "staticBlocks": [],
+            "otherMembers": []
+          }
+        ],
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 4,
+          "computedMembers": 4,
+          "staticMembers": 2,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "ecadcfbef25182708d6d90a89a18aeca6d8368030a150ab94d0efdd107f75da6"
+    },
+    {
+      "path": "tests/cases/conformance/classes/classExpression.ts",
+      "bytes": 112,
+      "sha256": "b71eb67b58f2a3c72eae3c455450396fc42a5440ee86e4a3d3f28912233bfc5f",
+      "gitBlobSha1": "31d234bf13672a3409b080acbcc46e92e60ace79",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 3,
+          "named": 3,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 3
+        }
+      },
+      "observationSha256": "60487683fe752c417efa28e067419d6f17314ee51d0c008873a935405e5a20ea"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAbstractClasses.2.ts",
+      "bytes": 942,
+      "sha256": "8ca7829d495328ee5da0b418ab9233bab86b96c0e2d2402a84ad434c5ccf64e7",
+      "gitBlobSha1": "1c4798e076d109b16f99210e01e7b0697058211c",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAbstractClasses.ts",
+      "bytes": 877,
+      "sha256": "7f1135c4765b06713dab4c619343063c6e46ba1acdc2be3c3c23a395b63c4ec5",
+      "gitBlobSha1": "5bfad6b769a3e782b59150f88ef9105346210304",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAbstractClassesReturnTypeInference.ts",
+      "bytes": 686,
+      "sha256": "12c302adf6807049fdbda570005c6712bf089cc9160423957cb08084a82e2228",
+      "gitBlobSha1": "3adf08a6b6e51d2f315895670b2f76d6b2babf23",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessModifiers.ts",
+      "bytes": 2965,
+      "sha256": "264e42fb7f7ca75cd0e8489d5c94c121c53075fe1cda5f9603f00286d3899e61",
+      "gitBlobSha1": "554d8b6a312a1ddc0d98d31b5ab06db0eb7b71e4",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessors1.ts",
+      "bytes": 584,
+      "sha256": "3ba7b50f16feb4882dc3483074e0d63422cce190d647529cf4d0a6fdf0ccb498",
+      "gitBlobSha1": "b8c0a451767ccac3c74e28f7eea6cb8ed5d8c5ab",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 1,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "8955d0d5d5164a879bf1c8e76543aff94eb3c9067da985ce0325a126ca47ad15"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessors2.ts",
+      "bytes": 307,
+      "sha256": "383b9dfe0a9adca378fb593d795e9030c2f0d0ca93ba78d35c0dd47152afa47b",
+      "gitBlobSha1": "afd15551b8e3d009844006b837c7144799f86f30",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 1,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "197a84a0f467a5f6963b2a65189ea43e9ef764c79b272fc7da4acc308838c6ed"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessors3.ts",
+      "bytes": 348,
+      "sha256": "6f5ec5bfc0f79a357879ce935f4a82067ef4463038f30ed77b85e2549bb2df68",
+      "gitBlobSha1": "2524df67d6915696d56d93ae030e61f9037808d7",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 1,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "5cbac1104be1a09d165dcce227fbe86deea408db5471d292cf0a7eb7c94bb9e7"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessors4.ts",
+      "bytes": 420,
+      "sha256": "739b8ef68984b4cdccfe23a9783dc8ac105474b8de5e2d0536195ea43fade3de",
+      "gitBlobSha1": "1109aa6273d2687e9e6484a270cf7b772a067343",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 1,
+          "named": 1,
+          "members": 1,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "016f8a5b1050fe36e0a7b51869dbf86e1af770fe7433ee100167583e7bffa99f"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinAccessors5.ts",
+      "bytes": 497,
+      "sha256": "03a0b0d679dc5200b60f3cb58139d905a1b77df6e755cfeb18b9e8bcba98b90a",
+      "gitBlobSha1": "c92fd59326423446dc44b0922f29324a12f180f8",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinClassesAnnotated.ts",
+      "bytes": 1329,
+      "sha256": "14778a9add220aab5766c1deef56d4e51188c8d5c42981ea633ab400bcde8ac0",
+      "gitBlobSha1": "62f5e30c9a00d84624826670a73c2adc76670a1e",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 1,
+          "named": 0,
+          "members": 2,
+          "computedMembers": 0,
+          "staticMembers": 1,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "2ca70844b46f6ad2da3ab4e72ffccad51cb10ad9822ec14103625ee690f5916a"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinClassesAnonymous.ts",
+      "bytes": 1287,
+      "sha256": "716b3f9d86bf3fe48f4acb53e959cb0b81e5f17b41fd4ad038aacaff31366a41",
+      "gitBlobSha1": "0e422888087623c5a360a9c06e9ddb06dcf78916",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 2,
+          "named": 0,
+          "members": 3,
+          "computedMembers": 0,
+          "staticMembers": 1,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "265f9656eec3fbdd483caab84c4a41b7161f6433c28fa6fefb9c4c4784821453"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinClassesMembers.ts",
+      "bytes": 1688,
+      "sha256": "44538b0a27ead42d6146234cd79585e7917c1b63ef266205e4cb217ba352178c",
+      "gitBlobSha1": "905518c88f8efe861144ecc2dc03b78fdf6154ef",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/mixinWithBaseDependingOnSelfNoCrash1.ts",
+      "bytes": 369,
+      "sha256": "2c3dfa568d44107e366f5d49a9e1fd3944c038f0516e484bc53608808de3fc5f",
+      "gitBlobSha1": "d8ccc12c4630c5407b4739198098321a20909e47",
+      "expected": {
+        "status": "exact",
+        "typescript": "projected",
+        "oxc": "projected",
+        "native": "projected",
+        "census": {
+          "expressions": 0,
+          "named": 0,
+          "members": 0,
+          "computedMembers": 0,
+          "staticMembers": 0,
+          "staticBlocks": 0,
+          "otherMembers": 0,
+          "zeroMemberExpressions": 0
+        }
+      },
+      "observationSha256": "0eb3224ed1a502fb84d7b97811af4cd04a9c1a0c2333fbc43e4eda2c607f6a05"
+    },
+    {
+      "path": "tests/cases/conformance/classes/nestedClassDeclaration.ts",
+      "bytes": 175,
+      "sha256": "05391b7dc73c8d1b70e746cbbd57a24e5e8cbf5f671056742d7d2286dac60e3c",
+      "gitBlobSha1": "6ad29b16697f40eea3845052cfa5632fbcd06008",
+      "expected": {
+        "status": "source_refused",
+        "typescript": "source_refused",
+        "oxc": "source_refused",
+        "native": "source_refused",
+        "census": null
+      },
+      "observationSha256": "9f5c5f78dae5cd53c4a42572299bc0753c307fd7d4708d4e1f8f5b9fe0a7e63d"
+    }
+  ]
+}

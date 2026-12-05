@@ -13,9 +13,9 @@ use super::{MemberAnchor, MemberFact, admission};
 type Range = (u32, u32);
 
 #[derive(Serialize)]
-struct Name {
-    name: String,
-    span: Range,
+pub(super) struct Name {
+    pub(super) name: String,
+    pub(super) span: Range,
 }
 
 #[derive(Serialize)]
@@ -60,17 +60,17 @@ pub(super) struct Projection<'source> {
     census: Census,
 }
 
-struct AnchorMember {
-    fact: MemberAnchor,
-    r#async: Option<bool>,
+pub(super) struct AnchorMember {
+    pub(super) fact: MemberAnchor,
+    pub(super) r#async: Option<bool>,
 }
 
-struct Anchor {
-    span: Range,
-    internal_name: Option<Name>,
-    members: Vec<AnchorMember>,
-    static_blocks: Vec<Range>,
-    other_members: Vec<Range>,
+pub(super) struct Anchor {
+    pub(super) span: Range,
+    pub(super) internal_name: Option<Name>,
+    pub(super) members: Vec<AnchorMember>,
+    pub(super) static_blocks: Vec<Range>,
+    pub(super) other_members: Vec<Range>,
 }
 
 fn range(span: Span) -> Range {
@@ -143,14 +143,22 @@ fn project_with_async<'source, const INCLUDE_ASYNC: bool>(
     let program = admission::parse(&allocator, source, path)?;
     let mut collector = Collector::<INCLUDE_ASYNC>::default();
     collector.visit_program(program);
-    collector.expressions.sort_unstable_by_key(|item| item.span.0);
+    materialize::<INCLUDE_ASYNC>(source, collector.expressions)
+}
+
+/// Shared source-range validation and wire shape; callers own syntax admission.
+pub(super) fn materialize<const INCLUDE_ASYNC: bool>(
+    source: &str,
+    mut anchors: Vec<Anchor>,
+) -> io::Result<Projection<'_>> {
+    anchors.sort_unstable_by_key(|item| item.span.0);
     let mut census = Census {
         methods: INCLUDE_ASYNC.then_some(0),
         async_methods: INCLUDE_ASYNC.then_some(0),
         ..Census::default()
     };
     let mut expressions = Vec::new();
-    for anchor in collector.expressions {
+    for anchor in anchors {
         let mut members = Vec::new();
         for member in anchor.members {
             let computed = member.fact.computed;

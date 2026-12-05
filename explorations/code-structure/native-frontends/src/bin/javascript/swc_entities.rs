@@ -16,6 +16,9 @@ use swc_next_ecma_parser::{NoTokenParserConfig, ParseReturn, Parser};
 
 use super::{EntityFact, EntityKind, EntityProjection, parser_pair::Dialect};
 
+#[path = "swc_entities/typescript_class_expression_members.rs"]
+pub(super) mod typescript_class_expression_members;
+
 #[path = "swc_entities/compiler_profile.rs"]
 mod compiler_profile;
 

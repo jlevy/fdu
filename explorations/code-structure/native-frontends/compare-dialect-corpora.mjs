@@ -257,6 +257,56 @@ function compareCompilerProfileCohort(name, root, inventory, work) {
   }
 }
 
+function compareTypeScriptClassExpressionMembers(cohort, root, work) {
+  assert.ok(replayNode("compare_typescript_class_expression_members.mjs", [
+    typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), cohort.name, root,
+    resolve(reports, `${cohort.name}-class-expression-members.json`),
+  ], work), `${cohort.name}: plain TypeScript class-expression members differ`);
+}
+
+function compareTypeScriptClassExpressionWitnesses(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-class-expression-corpus.json", import.meta.url)));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-class-expressions");
+  assert.equal(cohort.repository, "microsoft/TypeScript");
+  assert.match(cohort.commit, /^[a-f0-9]{40}$/u);
+  assert.equal(cohort.files.length, 15);
+  assert.equal(new Set(cohort.files.map(({ path }) => path)).size, 15);
+  for (const { path } of cohort.files) {
+    assert.match(path, /^tests\/cases\/conformance\/classes\/classExpressions\/[\w.-]+\.ts$/u);
+  }
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  compareTypeScriptClassExpressionMembers(cohort, root, work);
+}
+
+function compareTypeScriptClassRootAudit(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-class-root-audit.json", import.meta.url)));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-class-root");
+  assert.equal(cohort.repository, "microsoft/TypeScript");
+  const fetched = spawnSync("gh", ["api", "--method", "GET",
+    `repos/${cohort.repository}/git/trees/${cohort.directoryTreeSha1}`], { encoding: "utf8", timeout: 30_000 });
+  if (fetched.error) throw fetched.error;
+  assert.equal(fetched.status, 0, fetched.stderr);
+  const tree = JSON.parse(fetched.stdout);
+  assert.equal(tree.sha, cohort.directoryTreeSha1);
+  assert.equal(tree.truncated, false);
+  const members = tree.tree.filter(({ type, path }) => type === "blob" && path.endsWith(".ts"))
+    .map(({ path, sha, size }) => ({ path: `${cohort.directory}/${path}`, gitBlobSha1: sha, bytes: size }));
+  assert.deepEqual(cohort.files.map(({ path, gitBlobSha1, bytes }) => ({ path, gitBlobSha1, bytes })), members,
+    "Class-root audit must include every immediate .ts original in the pinned Git tree");
+  assert.equal(members.length, 16);
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  const receipt = resolve(reports, "typescript-class-root-admission-audit.json");
+  assert.ok(replayNode("audit_typescript_class_expression_members.mjs", [
+    typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), root, receipt,
+  ], work), "TypeScript class-root admission audit changed");
+  assert.ok(replayNode("test_typescript_class_expression_admission_audit.mjs", [receipt], work),
+    "TypeScript class-root audit failure controls failed");
+}
+
 function compare(cohort, work) {
   const root = join(work, cohort.name);
   const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
@@ -410,6 +460,9 @@ function compare(cohort, work) {
   for (const witness of Object.keys(cohort.additionalWitnesses ?? {})) {
     requireDialectWitness(cohort, witnessCounts[witness], witness);
   }
+  if (["typescript-enums", "vscode-computed-members"].includes(cohort.name)) {
+    compareTypeScriptClassExpressionMembers(cohort, root, work);
+  }
   return exact && swcExact;
 }
 
@@ -500,6 +553,8 @@ try {
   }
   compareAliasImportWitness(work);
   compareInterfaceLibraryWitness(work);
+  compareTypeScriptClassExpressionWitnesses(work);
+  compareTypeScriptClassRootAudit(work);
 } finally {
   rmSync(work, { recursive: true });
 }
