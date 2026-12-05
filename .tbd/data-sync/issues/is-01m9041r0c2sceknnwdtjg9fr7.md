@@ -5,7 +5,7 @@ title: Prove production graph, row and edge equivalence end to end
 kind: task
 status: in_progress
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -22,11 +22,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:03.210Z
-updated_at: 2026-12-05T19:14:03.271Z
+updated_at: 2026-12-05T19:27:20.127Z
 started_at: 2026-12-05T19:13:59.190Z
 ---
 Exercise actual graph writer, stable source identity/ownership, explicit unsuccessful resolution outcomes, same-capture rows and export, JSON/JSONL equivalence, and cold/warm/one-file edits across CLI, Rust and Python.
 
 ## Notes
 
-Finite production-surface replay passed on a five-file APFS fixture across native CLI, the installed smoke-package console script, and the Python PreparedGraph API. All three agree on full graph records and file sizes for cold, explicit cache-only, same-byte-length edit and deletion captures. Both graph encodings validate. A held Python capture refuses the changed source and retains its original rows. Repeated metadata one-shots cold-scan by design, so the cache-only phase explicitly uses stale_ok. The receipt names the build revision 52de4d05 and confirms identical product-source inputs at #448 head 755aec2e. See cross-surface-graph-revisions/20261205T191230Z/receipt.json. This tests the packaged runtime and public declarations, leaving exact-current wheel with registered original corpora, metric-ready warm revalidation, production edge coverage and downstream opened-root acceptance open.
+Finite packaged runtime replay across native CLI, installed console and Python PreparedGraph passed on a five-file APFS fixture for cold, explicit cache-only, same-byte-length edit and deletion. Both graph encodings validate, and a held Python capture refuses changed source while retaining its rows. The follow-up also proves a Python metric-ready cold scan and warm revalidation retain the same complete normalized graph records and revalidated content tier. Receipt cross-surface-graph-revisions/20261205T192644Z/receipt.json identifies build 52de4d05 with byte-identical production sources at #450 head a7f68c69. Exact-current wheel and registered-original corpus replay, broader supported production edge coverage and downstream opened-root scope remain open.
