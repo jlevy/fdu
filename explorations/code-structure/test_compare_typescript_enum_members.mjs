@@ -175,6 +175,18 @@ test("invalid variable definite assignments refuse before publishing enum member
   assert.equal(check("enum E { A } let value!: T;").length, 1);
 });
 
+test("invalid abstract-field and private-name modifiers refuse before publishing enum members", () => {
+  for (const declaration of ["abstract class C { abstract async x: T; }",
+    "abstract class C { public abstract accessor #x: T; }"]) {
+    for (const project of projectors) {
+      const result = project("ordinary.ts", Buffer.from(`enum E { A } ${declaration}`));
+      assert.equal(result.status, "native_rejected", declaration);
+      assert.deepEqual(result.enumMembers, []);
+    }
+  }
+  assert.equal(check("enum E { A } abstract class C { abstract async: T; abstract accessor #x: T; }").length, 1);
+});
+
 test("invalid order and readonly method modifiers refuse before publishing enum members", () => {
   for (const declaration of ["abstract class C { override abstract f(): T; }", "abstract class C { accessor abstract x: T; }",
     "class C { readonly f(): T; }", "class C { readonly constructor(); }"]) {

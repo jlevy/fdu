@@ -520,6 +520,21 @@ test("abstract class members refuse incompatible modifiers and private identifie
   }
 });
 
+test("class field prefixes distinguish async modifiers and accessibility on private names", () => {
+  const member = "interface Prior { good: Unknown }";
+  checkAdmissionRefusal(`${member} abstract class C { abstract /* async */ async x: T; }`, "ordinary.ts",
+    "'async' modifier cannot be used with 'abstract' modifier");
+  checkAdmissionRefusal(`${member} abstract class C { async abstract x: T; }`, "ordinary.ts");
+  for (const declaration of ["abstract class C { public abstract accessor #x: T; }",
+    "abstract class C { protected abstract accessor #x: T; }", "class C { private accessor #x: T; }",
+    "class C { public #x: T; }", "class C { protected get #x(): T; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  assert.equal(check(`${member} abstract class C { abstract async: T; abstract accessor #x: T; ` +
+    "public accessor ordinary: T; protected accessor [name]: T; }").length, 1);
+  assert.equal(check(`${member} abstract class C { abstract async\nx: T; }`).length, 1);
+});
+
 test("class modifier order follows the native member dispatch", () => {
   const member = "interface Prior { good: Unknown }";
   for (const [declaration, message] of [

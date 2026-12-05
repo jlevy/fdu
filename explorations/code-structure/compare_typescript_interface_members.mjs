@@ -137,6 +137,8 @@ const ambientGeneratorError = "Generators are not allowed in an ambient context"
 const generatorOverloadError = "An overload signature cannot be declared as a generator";
 const staticPrototypeError = "Classes may not have a static property named 'prototype'";
 const readonlyMethodError = "'readonly' modifier can only appear on a property declaration or index signature";
+const abstractPrivateNameError = "'abstract' modifier cannot be used with a private identifier";
+const privateNameAccessibilityError = "An accessibility modifier cannot be used with a private identifier";
 const namespaceStatementError = "Module import or export is not allowed in an internal namespace";
 const typeOnlyAliasError = "A local import alias cannot use import type";
 const redundantDeclareError = "A declare modifier cannot be used in an already ambient context";
@@ -168,11 +170,10 @@ function typeScriptModuleStatements(ts, node, ambient) {
   return null;
 }
 
-function abstractModifierGrammar(staticMember, privateModifier, asyncModifier, privateIdentifier) {
+function abstractModifierGrammar(staticMember, privateModifier, asyncModifier) {
   if (staticMember) return "'static' modifier cannot be used with 'abstract' modifier";
   if (privateModifier) return "'private' modifier cannot be used with 'abstract' modifier";
-  if (asyncModifier) return "'async' modifier cannot be used with 'abstract' modifier";
-  return privateIdentifier ? "'abstract' modifier cannot be used with a private identifier" : null;
+  return asyncModifier ? "'async' modifier cannot be used with 'abstract' modifier" : null;
 }
 
 function abstractModifierOrder(abstract, override, declare, accessor) {
@@ -241,9 +242,7 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
     if (error) return error;
   }
   if (abstract) {
-    const privateIdentifier = !autoAccessor && node.name && ts.isPrivateIdentifier(node.name);
-    const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private,
-      flags & ts.ModifierFlags.Async, privateIdentifier);
+    const error = abstractModifierGrammar(staticMember, flags & ts.ModifierFlags.Private, flags & ts.ModifierFlags.Async);
     if (error) return error;
     if (flags & (ts.ModifierFlags.Override | ts.ModifierFlags.Ambient | ts.ModifierFlags.Accessor)) {
       const modifiers = (ts.getModifiers(node) ?? []).map(({ kind }) => kind);
@@ -252,6 +251,12 @@ function typeScriptClassMemberGrammar(ts, node, ambient) {
         modifiers.indexOf(ts.SyntaxKind.AccessorKeyword));
       if (orderError) return orderError;
     }
+  }
+  if (node.name && ts.isPrivateIdentifier(node.name)) {
+    if (flags & (ts.ModifierFlags.Public | ts.ModifierFlags.Protected | ts.ModifierFlags.Private)) {
+      return privateNameAccessibilityError;
+    }
+    if (abstract && !autoAccessor) return abstractPrivateNameError;
   }
   if ((flags & ts.ModifierFlags.Ambient) && (autoAccessor || method)) {
     return autoAccessor ? "'accessor' modifier cannot be used with 'declare' modifier"
@@ -477,19 +482,22 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     }
   }
   const classMethod = node.type === "MethodDefinition" || node.type === "TSAbstractMethodDefinition";
+  const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
+  const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
   const abstract = node.type === "TSAbstractMethodDefinition" || node.type === "TSAbstractPropertyDefinition" ||
     node.type === "TSAbstractAccessorProperty";
   if (abstract) {
-    const privateIdentifier = node.type !== "TSAbstractAccessorProperty" && node.key.type === "PrivateIdentifier";
-    const error = abstractModifierGrammar(node.static, node.accessibility === "private",
-      classMethod && node.value.async, privateIdentifier);
-    if (error) return error;
-    if (node.override || node.declare || node.type === "TSAbstractAccessorProperty") {
-      const modifiers = oxcClassElementModifiers(node, source, comments);
-      const orderError = abstractModifierOrder(modifiers.indexOf("abstract"), modifiers.indexOf("override"),
+    const modifiers = (!classMethod || node.override || node.declare) ? oxcClassElementModifiers(node, source, comments) : [];
+    // The older ESTree field nodes omit `async` from their modifiers.
+    const asyncModifier = classMethod ? node.value.async : modifiers.includes("async");
+    const error = abstractModifierGrammar(node.static, node.accessibility === "private", asyncModifier) ??
+      abstractModifierOrder(modifiers.indexOf("abstract"), modifiers.indexOf("override"),
         modifiers.indexOf("declare"), modifiers.indexOf("accessor"));
-      if (orderError) return orderError;
-    }
+    if (error) return error;
+  }
+  if ((classMethod || field || autoAccessor) && node.key.type === "PrivateIdentifier") {
+    if (node.accessibility) return privateNameAccessibilityError;
+    if (abstract && !autoAccessor) return abstractPrivateNameError;
   }
   if (ambient && (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction") && node.body) {
     return ambientImplementationError;
@@ -509,8 +517,6 @@ function oxcNativeGrammar(node, parent, source, comments, ambient, awaitAllowed)
     if (ambient) return ambientGeneratorError;
     if (!functionNode.body) return generatorOverloadError;
   }
-  const field = node.type === "PropertyDefinition" || node.type === "TSAbstractPropertyDefinition";
-  const autoAccessor = node.type === "AccessorProperty" || node.type === "TSAbstractAccessorProperty";
   const accessor = (classMethod || node.type === "Property") && (node.kind === "get" || node.kind === "set");
   const directName = (field || classMethod) && !node.computed &&
     (node.key.type === "Identifier" ? node.key.name : node.key.type === "Literal" && node.key.value);
