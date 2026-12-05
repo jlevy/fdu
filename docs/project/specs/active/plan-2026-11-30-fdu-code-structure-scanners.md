@@ -1773,6 +1773,15 @@ recovered records even when valid declarations precede the error.
 Verify the complete sorted or source-ordered records with the facet’s specified ordering
 and compare resolved graph edges against their independent reference.
 
+The pinned SWC version drops ambient function bodies even when TypeScript retains a body
+under the isolated syntactic profile.
+Matching an error’s location to a surviving node can establish an admission exception
+only when the surviving tree preserves every requested fact.
+A fixture with an authored declaration inside the ambient body tests that requirement.
+Qualify a frontend that preserves the full tree, starting with the pinned TypeScript
+compiler, and measure the cost and coverage of its use before choosing the production
+route.
+
 In the graph adapter, parse each admitted file once and use that result for all
 requested declaration and relationship facets.
 A separate member extractor cannot change the file’s syntax verdict.
