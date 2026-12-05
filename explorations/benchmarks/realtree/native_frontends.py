@@ -53,6 +53,7 @@ NATIVE_METADATA = {
     ),
 }
 NATIVE_TIMINGS = ("parseNs", "parseAndEntitiesNs", "parseAndEntitiesAndAstDropNs")
+NATIVE_WALL_BOUND_REASON = "serial native timings exceed whole-child wall time"
 EXTENSIONS = {
     "javascript": {".js", ".jsx", ".mjs", ".cjs"},
     "typescript": {".ts", ".tsx", ".mts", ".cts"},
@@ -407,6 +408,31 @@ def _verify_report(
     }
 
 
+def _sample_pressure_reasons(
+    regime: measure.HostRegime, before: Mapping[str, Any], after: Mapping[str, Any],
+) -> list[str]:
+    reasons = measure._host_pressure_reasons(regime, before, after)
+    for boundary, snapshot in (("before", before), ("after", after)):
+        cpu_occupancy = measure._gates_on_cpu_busy(snapshot)
+        metric = "cpu_busy_pct" if cpu_occupancy else "load_1m_per_cpu"
+        value = snapshot.get(metric)
+        if value is not None and (
+            type(value) not in {int, float}
+            or not 0 <= value < math.inf
+            or (cpu_occupancy and value > 100)
+        ):
+            reasons.append(f"quiet-host {metric} was out of range {boundary} the sample")
+    return reasons
+
+
+def _native_wall_exceeded(native: Mapping[str, Any], wall_ns: Any) -> bool:
+    if not native or type(wall_ns) is not int or wall_ns <= 0:
+        return False
+    # The widest endpoint of every measured pass is serialized within the child
+    # lifetime. Startup, verification and untimed passes only increase that lifetime.
+    return sum(sample[NATIVE_TIMINGS[-1]] for sample in native["samples"]) > wall_ns
+
+
 def run_collector(
     corpus: QualifiedCorpus,
     *,
@@ -488,7 +514,7 @@ def run_collector(
                     "launch_error": type(error).__name__,
                 }
             pressure_after = observers.pressure(regime)
-            reasons = measure._host_pressure_reasons(regime, pressure_before, pressure_after)
+            reasons = _sample_pressure_reasons(regime, pressure_before, pressure_after)
             if outcome["timed_out"] or outcome["exit_code"] != 0:
                 reasons.append("child timed out or did not exit successfully")
             if outcome["stderr"]:
@@ -504,6 +530,8 @@ def run_collector(
                 reasons.append(
                     "native workload identity, ordered rows or wall endpoints did not verify"
                 )
+            if _native_wall_exceeded(native, outcome["wall_ns"]):
+                reasons.append(NATIVE_WALL_BOUND_REASON)
             metrics = {**outcome["resources"], "wall_ns": outcome["wall_ns"]}
             for key in ("wall_ns", "user_cpu_ns", "system_cpu_ns", "peak_rss_bytes"):
                 value = metrics.get(key)
