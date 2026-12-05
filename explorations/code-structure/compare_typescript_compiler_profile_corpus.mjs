@@ -39,7 +39,7 @@ function inside(root, path) {
   return remainder !== ".." && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder);
 }
 
-function pinInventory(paths, pin, readSource) {
+export function pinInventory(paths, pin, readSource) {
   assert.match(pin, /^[a-f0-9]{64}$/u, "Registered source manifest SHA-256 required");
   assert.ok(paths.length, "No TypeScript originals supplied");
   assert.deepEqual(paths, [...new Set(paths)].sort(), "Source paths must be sorted and unique");

@@ -6,15 +6,18 @@
 
 #![deny(unsafe_code)]
 
-use std::{io, path::Path};
+use std::{ffi::OsStr, io, path::Path};
 
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
     Ast, AstCtx, BindingIdentifier, ClassType, FunctionType, GetSpan, NodeKindData, Visit,
 };
-use swc_next_ecma_parser::{NoTokenParserConfig, Parser};
+use swc_next_ecma_parser::{NoTokenParserConfig, ParseReturn, Parser};
 
 use super::{EntityFact, EntityKind, EntityProjection, parser_pair::Dialect};
+
+#[path = "swc_entities/compiler_profile.rs"]
+mod compiler_profile;
 
 fn named_entity(ast: &Ast<'_>, node: NodeKindData) -> Option<(EntityKind, BindingIdentifier)> {
     match node {
@@ -73,7 +76,11 @@ impl<'source> Visit<'source> for Entities<'_, 'source> {
     }
 }
 
-pub(super) fn project(source: &str, path: &Path) -> io::Result<EntityProjection> {
+fn parse<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
+    path: &Path,
+) -> io::Result<ParseReturn<'a>> {
     if u32::try_from(source.len()).is_err() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -81,8 +88,12 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<EntityProjection>
         ));
     }
     let dialect = Dialect::from_path(path)?;
+    Ok(Parser::init(allocator, source, dialect.swc, NoTokenParserConfig).parse())
+}
+
+pub(super) fn project(source: &str, path: &Path) -> io::Result<EntityProjection> {
     let allocator = Allocator::new();
-    let parsed = Parser::init(&allocator, source, dialect.swc, NoTokenParserConfig).parse();
+    let parsed = parse(&allocator, source, path)?;
     if !parsed.diagnostics.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -93,13 +104,36 @@ pub(super) fn project(source: &str, path: &Path) -> io::Result<EntityProjection>
     Ok(entity_facts(&parsed.ast))
 }
 
-pub(super) fn entity_facts(context: &AstCtx<'_>) -> EntityProjection {
+pub(super) fn project_compiler_profile(source: &str, path: &Path) -> io::Result<EntityProjection> {
+    if !matches!(path.extension().and_then(OsStr::to_str), Some("ts" | "tsx" | "mts" | "cts")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the TypeScript compiler-profile candidate requires a TypeScript source name",
+        ));
+    }
+    let allocator = Allocator::new();
+    let parsed = parse(&allocator, source, path)?;
+    with_ast(&parsed.ast, |ast| {
+        compiler_profile::admit(ast, &parsed.diagnostics)?;
+        Ok(project_ast(ast))
+    })
+}
+
+fn with_ast<'source, T>(context: &AstCtx<'source>, inspect: impl FnOnce(&Ast<'source>) -> T) -> T {
     // SAFETY: The immutable context borrow prevents mutation during traversal.
     // The visitor obtains every handle from this same AST, retains none across
-    // calls, and copies strings and offsets into owned facts before returning.
+    // calls, and copies strings and offsets into owned results before returning.
     // No handle can enter from or escape to another AST.
     #[expect(unsafe_code, reason = "SWC Next requires a read-only AST context borrow")]
     let ast = unsafe { context.ast() };
+    inspect(ast)
+}
+
+pub(super) fn entity_facts(context: &AstCtx<'_>) -> EntityProjection {
+    with_ast(context, project_ast)
+}
+
+fn project_ast(ast: &Ast<'_>) -> EntityProjection {
     let mut visitor = Entities { ast, owners: Vec::new(), facts: Vec::new() };
     visitor.visit_program(ast.root_program());
     debug_assert!(visitor.owners.is_empty());
@@ -110,6 +144,17 @@ pub(super) fn entity_facts(context: &AstCtx<'_>) -> EntityProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRIOR: &str = "\u{feff}// 🦀\r\ninterface Prior { p: number } enum PriorEnum { A }\r\n";
+
+    fn assert_prior_facts(source: &str, projection: &EntityProjection) {
+        for (fact, expected) in projection.entities.iter().zip(["Prior", "PriorEnum"]) {
+            assert_eq!(fact.name, expected);
+            assert_eq!(&source[fact.start as usize..fact.end as usize], expected);
+            assert_eq!(fact.owner, None);
+        }
+        assert!(projection.entities.len() >= 2);
+    }
 
     #[test]
     fn every_authored_field_matches_with_overloads_decorators_and_expression_containment() {
@@ -142,5 +187,91 @@ mod tests {
             let result = project(source, Path::new(filename));
             assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData));
         }
+    }
+
+    #[test]
+    fn compiler_profile_admits_only_the_witnessed_const_and_await_diagnostics() {
+        for (filename, tail, original_refuses) in [
+            ("test.ts", "const value: T;", true),
+            ("test.tsx", "const value!: T;", true),
+            ("test.cts", "const value: T, other = 1, last: T;", true),
+            ("test.d.ts", "for (const value: T; condition; step()) {}", true),
+            ("test.mts", "for (const value: T; condition; step()) { const local: T; }", true),
+            ("test.mts", "interface WithIndex { [await: string]: number }", true),
+            ("test.mts", "class WithIndex { [await: string]: number }", true),
+            ("test.mts", "const value = class { [await: string]: number };", true),
+            ("test.mts", "type WithIndex = { [await: string]: number };", true),
+            ("test.mts", r"interface WithIndex { [aw\u0061it: string]: number }", true),
+            ("test.mts", "for (const value of values) {} const initialized = 1;", false),
+        ] {
+            let source = format!("{PRIOR}{tail}");
+            let path = Path::new(filename);
+            assert_eq!(project(&source, path).is_err(), original_refuses, "{tail}");
+            let projected = project_compiler_profile(&source, path)
+                .unwrap_or_else(|error| panic!("{tail}: {error}"));
+            assert_prior_facts(&source, &projected);
+        }
+    }
+
+    #[test]
+    fn compiler_profile_checks_escaped_bare_class_constructor_byte_spans() {
+        for filename in ["test.ts", "test.tsx", "test.mts", "test.cts", "test.d.ts"] {
+            for (modifier, signature) in
+                [("", "(public x: T) {}"), ("static ", "(x: T) {}"), ("", "(x: T);")]
+            {
+                let key = r"constr\u{75}ctor";
+                let source = format!("{PRIOR}class C {{ {modifier}{key}{signature} }}");
+                let path = Path::new(filename);
+                assert_prior_facts(&source, &project(&source, path).unwrap());
+                let error = project_compiler_profile(&source, path).unwrap_err();
+                let start = source.find(key).unwrap();
+                let end = start + key.len();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(
+                    error.to_string(),
+                    format!("escaped bare constructor keyword at {start}..{end}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compiler_profile_preserves_non_keyword_constructor_spellings() {
+        for tail in [
+            r"class C { constructor() {} }",
+            r"class C { 'constr\u0075ctor'() {} }",
+            r"class C { ['constr\u0075ctor']() {} }",
+            r"class C { [constr\u0075ctor]() {} }",
+            r"class C { static get constr\u0075ctor() { return 1; } }",
+            r"class C { static set constr\u0075ctor(value: number) {} }",
+            r"class C { static *constr\u0075ctor() {} }",
+            r"const x = { constr\u0075ctor() {} }; interface I { constr\u0075ctor(): void; }",
+            r"const x = 'constr\u0075ctor'; class C { \u006dethod() {} } // constr\u0075ctor",
+        ] {
+            let source = format!("{PRIOR}{tail}");
+            let path = Path::new("test.ts");
+            let raw = project(&source, path).unwrap_or_else(|error| panic!("{tail}: {error}"));
+            assert_prior_facts(&source, &raw);
+            assert_eq!(project_compiler_profile(&source, path).unwrap(), raw, "{tail}");
+        }
+    }
+
+    #[test]
+    fn compiler_profile_withholds_facts_when_any_other_error_remains() {
+        for tail in [
+            "const value: T; function broken(",
+            "const value: T; const await = 1;",
+            "const value: T; const { broken };",
+            "for (const value: T; condition; step()) {} for (const [broken]; ; ) {}",
+            "interface WithIndex { [await: string]: number } using disconnected;",
+        ] {
+            let source = format!("{PRIOR}{tail}");
+            let result = project_compiler_profile(&source, Path::new("test.mts"));
+            assert!(
+                matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData),
+                "{tail}"
+            );
+        }
+        assert!(project_compiler_profile("function before() {}", Path::new("test.js")).is_err());
     }
 }
