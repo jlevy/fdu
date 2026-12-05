@@ -251,6 +251,7 @@ class GraphVerifyTest(unittest.TestCase):
             ("end", 97, "declaration range"),
             ("entity_kind", "method", "declaration kind"),
             ("key", "new", "declaration range"),
+            ("name", "", "declaration name"),
         ):
             with self.subTest(field=field, value=value):
                 graph = python_example()

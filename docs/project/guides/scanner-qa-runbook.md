@@ -144,7 +144,7 @@ summaries and no declarations.
 
 ```shell
 FDU_PYTHON_GRAPH_QA="$evidence/prepared-python-graph" "$FDU_VERIFIED_SOURCE_TEST" \
-  --ignored --exact graph::graph_python_export::tests::emit_prepared_python_graph_qa
+  --ignored --exact graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
 UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
   uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
   python -I -B explorations/code-structure/qualify_prepared_python_graph.py \
