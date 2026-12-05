@@ -320,6 +320,11 @@ def validate_controls(lines):
         if case == "unknown-population":
             expected = (0, 1, 1)
         parser_required = case in {"empty", "syntax-refused", "retained-byte-limit"}
+        expected_limits = limits_for({"files": 8, "declarations": 32768})
+        if case == "source-byte-limit":
+            expected_limits["source_bytes"] = len(CONTROL_SOURCES[case]) - 1
+        if case == "retained-byte-limit":
+            expected_limits["retained_bytes"] = 1
         stats = {
             "prepared": expected[0],
             "refused": expected[1],
@@ -332,6 +337,7 @@ def validate_controls(lines):
         }
         checks = {
             "file population": [row["file"] for row in case_files[case]] == wanted_files,
+            "admission limits": exact(end.get("limits"), expected_limits),
             "summary identity": exact(
                 [end.get("producer"), end.get("version"), end.get("options")], [PRODUCER, 1, 0]
             ),

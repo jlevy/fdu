@@ -342,6 +342,15 @@ class ExplicitCorpusTest(unittest.TestCase):
                     "producer": PRODUCER,
                     "version": 1,
                     "options": 0,
+                    "limits": {
+                        "source_bytes": len(source) - 1
+                        if case == "source-byte-limit"
+                        else 2 * 1024 * 1024,
+                        "declarations": 32768,
+                        "retained_bytes": 1 if case == "retained-byte-limit" else 8 * 1024 * 1024,
+                        "retained_files": 8,
+                        "retained_declarations": 32768,
+                    },
                 }
             )
         rows.append({"record": "summary", "cases": len(CONTROL_STATUS)})
@@ -451,6 +460,28 @@ class ExplicitCorpusTest(unittest.TestCase):
                 summary.update(payload)
                 with self.subTest(case=case, payload=payload):
                     self.assertFalse(validate_controls(stream(rows))["exact"])
+
+    def test_control_proof_requires_exact_typed_admission_limits(self):
+        for case, field, replacement in (
+            ("source-byte-limit", "source_bytes", 2 * 1024 * 1024),
+            ("retained-byte-limit", "retained_bytes", 8 * 1024 * 1024),
+            ("retained-byte-limit", "retained_bytes", True),
+            ("empty", None, None),
+        ):
+            rows = self.control_rows()
+            summary = next(
+                row
+                for row in rows
+                if row.get("case") == case and row.get("record") == "case-summary"
+            )
+            if field is None:
+                del summary["limits"]
+            else:
+                summary["limits"][field] = replacement
+            with self.subTest(case=case, field=field):
+                result = validate_controls(stream(rows))
+                self.assertFalse(result["exact"])
+                self.assertIn({"case": case, "error": "admission limits"}, result["errors"])
 
     def test_build_messages_must_bind_exact_binary_manifest_and_target(self):
         row = {
