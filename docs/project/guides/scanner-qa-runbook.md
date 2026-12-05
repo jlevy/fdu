@@ -1092,6 +1092,10 @@ Class-member controls distinguish an access modifier from a private identifier a
 whether a declaration admits `declare`. A constructor can have a parameter property
 followed by a separate rest argument.
 The rest argument itself cannot be a parameter property.
+The suite also exercises constructor modifiers, accessor parameter counts, rest defaults
+and optionality, and variable definite assignments.
+Class and object accessor controls include an explicit `this` parameter.
+Type-signature accessors have a separate rule.
 
 ```shell
 TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
@@ -1128,6 +1132,24 @@ Preserve the original half-open byte ranges and the optional and readonly flags.
 Direct accessors are explicitly unsupported.
 Controls check construct signatures, malformed index parameters and modifiers, and
 changes to the record order, owner and ranges.
+
+#### TypeScript Parser Admission Differences
+
+Use the reduced syntax controls to compare the pinned TypeScript, older npm Oxc, and
+native Oxc parser outcomes directly.
+The fixture includes both directions of refusal and examples that parse with only a
+separate checker diagnostic.
+
+```shell
+node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+  --typescript-dir "$TYPESCRIPT_PACKAGE_DIR" --legacy-oxc-dir "$OXC_PACKAGE_DIR" \
+  --native-probe "$qa/native-target/release/javascript-probe"
+```
+
+Add `--aligned-oxc-dir` with the separately audited npm Oxc 0.159.0 package directory to
+evaluate version alignment.
+The report preserves that arm as unmeasured when the package is absent.
+Recheck whole-file members before changing the production qualification scope.
 
 #### TypeScript Enum Members
 

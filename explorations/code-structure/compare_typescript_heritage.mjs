@@ -12,10 +12,10 @@ import { loadTypeScript, materializeHeritage, projectHeritage } from "./collect_
 const extensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
 const oxcVersion = "0.95.0";
 
-export async function loadOxc(packageDirectory) {
+export async function loadOxc(packageDirectory, expectedVersion = oxcVersion) {
   const metadata = JSON.parse(readFileSync(resolve(packageDirectory, "package.json"), "utf8"));
   assert.equal(metadata.name, "oxc-parser");
-  assert.equal(metadata.version, oxcVersion);
+  assert.equal(metadata.version, expectedVersion);
   return import(pathToFileURL(resolve(packageDirectory, metadata.main)).href);
 }
 

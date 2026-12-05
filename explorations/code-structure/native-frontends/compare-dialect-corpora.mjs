@@ -266,6 +266,14 @@ function compare(cohort, work) {
   writeFileAtomicSync(resolve(reports, comparisonName), compared);
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  let swcExact = true;
+  if (process.env.FDU_SWC_ORIGINAL_ENTITIES === "1" && exact) {
+    const receipt = resolve(reports, `${cohort.name}-swc-entity-parity.json`);
+    swcExact = replayNode("native-frontends/entity-corpus.mjs", [
+      typescriptPath, resolve(binaries, "javascript-probe"), root, comparison,
+      cohort.sourceManifestSha256, receipt,
+    ], work);
+  }
   if (cohort.name === "preact-jsx") {
     const arrows = resolve(reports, `${cohort.name}-module-arrows.json`);
     assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
@@ -380,7 +388,7 @@ function compare(cohort, work) {
   for (const witness of Object.keys(cohort.additionalWitnesses ?? {})) {
     requireDialectWitness(cohort, witnessCounts[witness], witness);
   }
-  return exact;
+  return exact && swcExact;
 }
 
 function compareEsmWitness(work) {

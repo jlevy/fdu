@@ -520,6 +520,44 @@ test("abstract class members refuse incompatible modifiers and private identifie
   }
 });
 
+test("class field prefixes distinguish async modifiers and accessibility on private names", () => {
+  const member = "interface Prior { good: Unknown }";
+  checkAdmissionRefusal(`${member} abstract class C { abstract /* async */ async x: T; }`, "ordinary.ts",
+    "'async' modifier cannot be used with 'abstract' modifier");
+  checkAdmissionRefusal(`${member} abstract class C { async abstract x: T; }`, "ordinary.ts");
+  for (const declaration of ["abstract class C { public abstract accessor #x: T; }",
+    "abstract class C { protected abstract accessor #x: T; }", "class C { private accessor #x: T; }",
+    "class C { public #x: T; }", "class C { protected get #x(): T; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  assert.equal(check(`${member} abstract class C { abstract async: T; abstract accessor #x: T; ` +
+    "public accessor ordinary: T; protected accessor [name]: T; }").length, 1);
+  assert.equal(check(`${member} abstract class C { abstract async\nx: T; }`).length, 1);
+});
+
+test("class modifier order follows the native member dispatch", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [declaration, message] of [
+    ["override abstract f(): T;", "'abstract' modifier must precede 'override' modifier"],
+    ["override /* comment */ abstract[foo](): T;", "'abstract' modifier must precede 'override' modifier"],
+    ["abstract declare x: T;", "'declare' modifier must precede 'abstract' modifier"],
+    ["accessor abstract x: T;", "'abstract' modifier must precede 'accessor' modifier"],
+  ]) checkAdmissionRefusal(`${member} abstract class C { ${declaration} }`, "ordinary.ts", message);
+  for (const declaration of ["abstract override f(): T;", "abstract /* override */ override[foo](): T;",
+    "declare abstract x: T;", "abstract accessor x: T;", "readonly abstract x: T;"]) {
+    assert.equal(check(`${member} abstract class C { ${declaration} }`, "ordinary.ts").length, 1);
+  }
+});
+
+test("readonly uses separate ordinary method, constructor, and accessor rules", () => {
+  const member = "interface Prior { good: Unknown }";
+  checkAdmissionRefusal(`${member} class C { readonly f(): T; }`, "ordinary.ts");
+  checkAdmissionRefusal(`${member} class C { readonly /* constructor */ constructor(); }`, "ordinary.ts",
+    "'readonly' modifier can only appear on a property declaration or index signature");
+  assert.equal(check(`${member} class C { readonly field: T; readonly get x(): T; readonly set x(v: T); }`,
+    "ordinary.ts").length, 1);
+});
+
 test("class declare belongs on ordinary fields and can be inherited by methods and accessors", () => {
   const member = "interface Prior { good: Unknown }";
   for (const filename of ["ordinary.ts", "named.d.ts"]) {
@@ -552,6 +590,23 @@ test("class definite assignments require a typed ordinary instance field without
     "Declarations with definite assignment assertions must also have type annotations");
   for (const filename of ["ordinary.ts", ".d.ts"]) {
     assert.equal(check(`${member} class C { field!: T; accessor x!: T; }`, filename).length, 1);
+  }
+});
+
+test("variable definite assignments require a typed ordinary binding without an initializer", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const [filename, declaration] of [["ordinary.ts", "declare let value!: T;"],
+    ["named.d.ts", "const value!: T;"], ["named.d.cts", "var value!: T;"],
+    ["ordinary.ts", "declare namespace N { let value!: T; }"],
+    ["ordinary.ts", 'declare module "q" { let value!: T; }']]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, filename,
+      "A definite assignment assertion '!' is not permitted in this context");
+  }
+  for (const declaration of ["let value! = q;", "let value!: T = q;", "let value!;"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const filename of ["ordinary.ts", ".d.ts"]) {
+    assert.equal(check(`${member} let value!: T; var other!: T;`, filename).length, 1);
   }
 });
 
@@ -589,6 +644,26 @@ test("formal rest trailing commas follow the native ambient context", () => {
   }
 });
 
+test("constructor declarations apply their own modifier and signature grammar", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["class C { declare constructor(); }",
+    'class C { public /* modifier */ declare/**/"constructor"(); }',
+    'class C { @dec("constructor") declare constructor() {} }',
+    "abstract class C { abstract constructor(); }", "class C { constructor(): T {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} ${declaration}`, "named.d.ts");
+  }
+  for (const declaration of ["class C { constructor(this: C) {} }", "class C { constructor<T>() {} }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { @dec("declare") /* declare */ constructor() {} }',
+    "class C { protected declare\nconstructor() {} }", "abstract class C { protected constructor() {} }",
+    'class C { static constructor(): T; ["constructor"](): T; }',
+    "declare class C { constructor(); }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
 test("constructor parameter properties cannot be rest parameters", () => {
   const member = "interface Prior { good: Unknown }";
   for (const modifiers of ["public", "private", "protected", "readonly", "protected readonly", "public override"]) {
@@ -598,6 +673,72 @@ test("constructor parameter properties cannot be rest parameters", () => {
   }
   assert.equal(check(`${member} class C { constructor(public value: T, ...args: T[]) {} }`).length, 1);
   assert.equal(check(`${member} declare class C { constructor(readonly value: T, ...args: T[],); }`).length, 1);
+});
+
+test("native parameter decorators are limited to class methods and constructors", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const filename of ["ordinary.ts", ".d.ts", "ordinary.cts"]) {
+    for (const declaration of ["function f(@dec value:T) {}", "function f(@dec ...args:T[]) {}",
+      "export default function f(@dec ...args:T[]) {}", "const f = function(@dec ...args:T[]) {};",
+      "const f = (@dec ...args:T[]) => 1;", "const o = { m(@dec value:T) {} };",
+      "const o = { m(@dec ...args:T[]) {} };", "const o = { set x(@dec value:T) {} };",
+      "class C { field = function(@dec value:T) {}; }"]) {
+      checkAdmissionRefusal(`${member} ${declaration}`, filename);
+    }
+  }
+  for (const declaration of ["class C { m(@dec value:T) {} }", "class C { constructor(@dec public value:T) {} }",
+    "class C { set x(@dec value:T) {} }", "const C = class { m(@dec value:T) {} };",
+    "declare class C { constructor(@dec value:T); }"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+  // The pinned older Oxc parser refuses decorated class rest parameters before extraction.
+  // Native and TypeScript still admit these inputs with their decorators intact.
+  for (const declaration of ["class C { constructor(@dec ...args:T[]) {} }",
+    "class C { m(@dec ...args:T[]) {} }", "declare class C { m(@dec ...args:T[],): T; }"]) {
+    const source = `${member} ${declaration}`;
+    const result = projectTypeScriptInterfaceMembers(ts, "ordinary.ts", Buffer.from(source));
+    assert.equal(result.status, "accepted", declaration);
+    assert.equal(result.interfaceMembers.length, 1);
+    checkNativeSyntax("ordinary.ts", source, "accepted");
+  }
+});
+
+test("native formal rest parameters refuse optionality and initializers", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const declaration of ["function f(...x?: T[]): T;", "function f(...x: T[] = []): T;",
+    "function f(...x = []) {}", "class C { m(...x?: T[]): T; }",
+    "const o = { m(...x = []) {} };", "const f = (...x?: T[]) => 1;",
+    "type F = (...x?: T[]) => T;"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  checkAdmissionRefusal(`${member} declare function f(...x?: T[]): T;`, "ordinary.ts");
+  checkAdmissionRefusal(`${member} function f(...x: T[] = []): T;`, "named.d.mts");
+  for (const declaration of ["function f(x?: T, ...tail: T[]): T;", "function f(x = [], ...tail: T[]): T;",
+    "function f(...[first]: T[]): T;", "function f(...tail: [value?: T]): T;"]) {
+    assert.equal(check(`${member} ${declaration}`, "ordinary.ts").length, 1);
+  }
+});
+
+test("native class and object accessors apply their formal parameter grammar", () => {
+  const member = "interface Prior { good: Unknown }";
+  for (const accessor of ["get x<T>() { return 1; }", "get x(v: T) { return 1; }", "set x(this: C) {}",
+    "set x(v: T, extra: T) {}", "set x(v: T): void {}", "set x(v?: T) {}", "set x(v: T = q) {}",
+    "set x(...v: T[]) {}"]) {
+    checkAdmissionRefusal(`${member} class C { ${accessor} }`, "ordinary.ts");
+    checkAdmissionRefusal(`${member} const o = { ${accessor} };`, "ordinary.ts");
+  }
+  for (const declaration of ['class C { get "constructor"() { return 1; } }', "class C { accessor x?: T; }"]) {
+    checkAdmissionRefusal(`${member} ${declaration}`, "ordinary.ts");
+  }
+  checkAdmissionRefusal(`${member} class C { set x(v: T): void; }`, "named.d.ts");
+  checkAdmissionRefusal(`${member} interface I { set x(this: C, v: T); }`, "ordinary.ts");
+  for (const [filename, declaration] of [
+    ["ordinary.ts", "class C { get x(this: C) { return 1; } set x(this: C, v: T) {} }"],
+    ["ordinary.ts", "class C { set x({v}: T) {} accessor y: T; }"],
+    ["ordinary.ts", 'class C { static get constructor() { return 1; } set ["constructor"](x: T) {} }'],
+    ["ordinary.ts", "const o = { get constructor() { return 1; }, get x(this: C) { return 1; }, set x(this: C, v: T) {} };"],
+    ["named.d.ts", "class C { get x(this: C): T; set x(this: C, v: T); }"],
+  ]) assert.equal(check(`${member} ${declaration}`, filename).length, 1);
 });
 
 test("bare declaration filenames require initialization for destructuring bindings", () => {
