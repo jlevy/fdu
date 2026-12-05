@@ -149,7 +149,8 @@ fn records(bytes: &[u8]) -> io::Result<Vec<Value>> {
 }
 
 struct RevisionGraph {
-    bytes: Vec<u8>,
+    jsonl: Vec<u8>,
+    document: Vec<u8>,
     rows: Vec<Value>,
     outcome: String,
 }
@@ -160,8 +161,22 @@ impl RevisionGraph {
         prepared: &PythonPreparation,
         worker: &Worker,
     ) -> io::Result<Self> {
-        let mut bytes = Vec::new();
-        capture_projection(index, prepared, worker, ModuleProjection::AuthoredGraph, &mut bytes)?;
+        let mut jsonl = Vec::new();
+        capture_projection(
+            index,
+            prepared,
+            worker,
+            ModuleProjection::AuthoredGraph(GraphEncoding::JsonLines),
+            &mut jsonl,
+        )?;
+        let mut document = Vec::new();
+        capture_projection(
+            index,
+            prepared,
+            worker,
+            ModuleProjection::AuthoredGraph(GraphEncoding::Document),
+            &mut document,
+        )?;
         let mut targets = Vec::new();
         capture_projection(
             index,
@@ -170,7 +185,7 @@ impl RevisionGraph {
             ModuleProjection::AuthoredTargets,
             &mut targets,
         )?;
-        let rows = records(&bytes)?;
+        let rows = records(&jsonl)?;
         let targets = records(&targets)?;
         let proof = targets
             .iter()
@@ -185,7 +200,8 @@ impl RevisionGraph {
         let bases = child["bases"].as_array().expect("authored bases");
         assert_eq!(bases.len(), 1);
         let outcome = bases[0]["outcome"].as_str().expect("base target outcome").to_owned();
-        Ok(Self { bytes, rows, outcome })
+        assert_document_matches_records(&document, &rows);
+        Ok(Self { jsonl, document, rows, outcome })
     }
 
     fn edge(&self) -> &Value {
@@ -222,7 +238,14 @@ impl RevisionGraph {
         output: &mut dyn io::Write,
         phase: &str,
         reads: &[String],
+        exports: &Path,
     ) -> io::Result<()> {
+        for (extension, bytes) in [("json", &self.document), ("jsonl", &self.jsonl)] {
+            let destination = exports.join(format!("{phase}.{extension}"));
+            let mut temporary = capture_file(&destination)?;
+            temporary.write_all(bytes)?;
+            persist_capture(temporary, &destination)?;
+        }
         write_line(
             output,
             &serde_json::json!({
@@ -279,6 +302,12 @@ fn write_frozen_link(
 
 pub(super) fn check() -> io::Result<()> {
     let destination = required_path("FDU_VERIFIED_SOURCE_OUTPUT")?;
+    let exports = required_path("FDU_VERIFIED_GRAPH_EXPORTS")?;
+    if !exports.is_dir() {
+        return Err(io::Error::other(
+            "FDU_VERIFIED_GRAPH_EXPORTS must be an existing output directory",
+        ));
+    }
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
     std::fs::create_dir_all(root.join("src/pkg"))?;
@@ -301,7 +330,8 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(warm_reads, [] as [String; 0]);
     assert!(Arc::ptr_eq(&frozen_index, &index));
     let warm = RevisionGraph::capture(&index, &prepared, &worker)?;
-    assert_eq!(warm.bytes, cold.bytes);
+    assert_eq!(warm.jsonl, cold.jsonl);
+    assert_eq!(warm.document, cold.document);
     assert_eq!(warm.outcome, cold.outcome);
     let mut replay = Vec::new();
     write_frozen_link(
@@ -312,7 +342,7 @@ pub(super) fn check() -> io::Result<()> {
         GraphEncoding::JsonLines,
         &mut replay,
     )?;
-    assert_eq!(replay, cold.bytes, "the cold control proof reproduces the accepted edge");
+    assert_eq!(replay, cold.jsonl, "the cold control proof reproduces the accepted edge");
     let mut document = Vec::new();
     write_frozen_link(
         &frozen_index,
@@ -322,23 +352,25 @@ pub(super) fn check() -> io::Result<()> {
         GraphEncoding::Document,
         &mut document,
     )?;
-    assert_document_matches_records(&document, &cold.rows);
+    assert_eq!(document, cold.document);
 
     crate::snapshot::write_atomically(&root.join(BASE), REPLACEMENT).map_err(io::Error::other)?;
     reconcile_revision(&mut index)?;
     assert_retained_importer(&frozen_index, &index, &prepared)?;
     let mut refused = Vec::new();
-    assert!(
-        capture_projection(
-            &index,
-            &prepared,
-            &worker,
-            ModuleProjection::AuthoredGraph,
-            &mut refused
-        )
-        .is_err()
-    );
-    assert!(refused.is_empty(), "incomplete capture must not emit a graph prefix");
+    for encoding in [GraphEncoding::JsonLines, GraphEncoding::Document] {
+        assert!(
+            capture_projection(
+                &index,
+                &prepared,
+                &worker,
+                ModuleProjection::AuthoredGraph(encoding),
+                &mut refused,
+            )
+            .is_err()
+        );
+        assert!(refused.is_empty(), "incomplete capture must not emit a graph prefix");
+    }
     let edited_reads = read_pending(&mut index, &prepared, &mut worker)?;
     assert_eq!(edited_reads, [BASE]);
     let edited = RevisionGraph::capture(&index, &prepared, &worker)?;
@@ -359,7 +391,8 @@ pub(super) fn check() -> io::Result<()> {
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
     assert_eq!(fresh_reads, [INITIALIZER, BASE, CHILD]);
     let fresh = RevisionGraph::capture(&fresh, &fresh_prepared, &worker)?;
-    assert_eq!(fresh.bytes, edited.bytes);
+    assert_eq!(fresh.jsonl, edited.jsonl);
+    assert_eq!(fresh.document, edited.document);
     assert_eq!(fresh.outcome, edited.outcome);
 
     std::fs::remove_file(root.join(BASE))?;
@@ -372,13 +405,15 @@ pub(super) fn check() -> io::Result<()> {
     let (fresh, fresh_prepared, fresh_reads) = fresh_revision(root, &mut worker)?;
     assert_eq!(fresh_reads, [INITIALIZER, CHILD]);
     let fresh = RevisionGraph::capture(&fresh, &fresh_prepared, &worker)?;
-    assert_eq!(fresh.bytes, deleted.bytes);
+    assert_eq!(fresh.jsonl, deleted.jsonl);
+    assert_eq!(fresh.document, deleted.document);
     assert_eq!(fresh.outcome, deleted.outcome);
 
     let frozen_reads = read_pending(&mut Arc::clone(&frozen_index), &prepared, &mut worker)?;
     assert_eq!(frozen_reads, [] as [String; 0]);
     let frozen = RevisionGraph::capture(&frozen_index, &prepared, &worker)?;
-    assert_eq!(frozen.bytes, cold.bytes);
+    assert_eq!(frozen.jsonl, cold.jsonl);
+    assert_eq!(frozen.document, cold.document);
     assert_eq!(frozen.outcome, cold.outcome);
     let mut frozen_document = Vec::new();
     write_frozen_link(
@@ -393,11 +428,11 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(worker.starts(), 1, "all analysis uses the same pinned worker process");
 
     let mut output = Vec::new();
-    cold.write_phase(&mut output, "cold", &cold_reads)?;
-    warm.write_phase(&mut output, "warm", &warm_reads)?;
-    edited.write_phase(&mut output, "edited", &edited_reads)?;
-    deleted.write_phase(&mut output, "deleted", &deleted_reads)?;
-    frozen.write_phase(&mut output, "frozen", &frozen_reads)?;
+    cold.write_phase(&mut output, "cold", &cold_reads, &exports)?;
+    warm.write_phase(&mut output, "warm", &warm_reads, &exports)?;
+    edited.write_phase(&mut output, "edited", &edited_reads, &exports)?;
+    deleted.write_phase(&mut output, "deleted", &deleted_reads, &exports)?;
+    frozen.write_phase(&mut output, "frozen", &frozen_reads, &exports)?;
     let mut temporary = capture_file(&destination)?;
     temporary.write_all(&output)?;
     persist_capture(temporary, &destination)

@@ -478,10 +478,13 @@ the earlier imported-base proof.
 
 ```shell
 test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
-FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" \
+mkdir -p -- "$revision_exports"
+FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" FDU_VERIFIED_GRAPH_EXPORTS="$revision_exports" \
   "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
-"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
-  --runner-output "$revision_streams" --output "$revision_report"
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
+  --runner-output "$revision_streams" --exports-dir "$revision_exports" --output "$revision_report"
 ```
 
 | Capture | Sources read | Authored base |
@@ -493,8 +496,11 @@ FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" \
 | Frozen original | 0 | Original link and graph bytes |
 
 The retained reader compares edited and deleted graphs with fresh scans.
-The CPython qualifier reconstructs the expected class nodes, file joins, edge ranges and
-outcomes for every phase.
+Rust writes both JSON and JSON Lines from the same capture for each phase.
+The independent qualifier checks both schemas and each emitted record against its
+CPython-derived class nodes, file joins, edge ranges and outcomes.
+The receipt records the literal document and stream digests and the source coverage.
+Cold, warm and frozen captures must reproduce the literal bytes for each encoding.
 The stale proof control tries the original links against the edited capture and requires
 refusal before the first byte.
 This verifies reuse of the in-process retained index.
