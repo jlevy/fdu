@@ -1,0 +1,16 @@
+---
+type: is
+id: is-01m931j3jg7w66cy2rcb89x5zj
+title: Match class-owned Python type-alias annotation scope
+kind: bug
+status: open
+priority: 2
+version: 1
+spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+labels: []
+dependencies: []
+parent_id: is-01m92wgk4zts22x6tmg2x5zgnp
+created_at: 2026-12-05T12:06:16.896Z
+updated_at: 2026-12-05T12:06:16.896Z
+---
+Direct CPython 3.12.13 refuses a lambda or any comprehension in the value, bound or constraint of a type alias whose nearest lexical body is a class. Current #443 misses that owner context; Barry future-flag handling exposes newly admitted examples, while the basic gap predates it. Preserve module and function scope, nested methods, class-body compound statements, spans and whole-file refusal.
