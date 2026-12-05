@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01m93nj7aynx7fwbb10yjawjf5
-title: Finish exact-head reviews across both FDU semantic stacks
+title: Finish exact-head reviews across the three FDU semantic stacks
 kind: task
 status: in_progress
 priority: 2
-version: 16
+version: 17
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -17,7 +17,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T17:55:52.285Z
-updated_at: 2026-12-05T21:27:02.904Z
+updated_at: 2026-12-05T22:32:49.943Z
 started_at: 2026-12-05T17:58:27.162Z
 ---
 Audit every formal stack #357 draft against repository tbd review requirements. Verify each live head/base, independently reviewed diff, applicable separate correctness/security/performance reviews, included finding or suggestion IDs and marked dispositions, exact hosted workflow outcomes, and guided reference resolution. Initial 88-layer snapshot found formal branch order intact with 86 marked reviews, 72 current head/base marker sets, two drafts without comments or reviews (#420/#424), and 14 with only older markers. Evaluate actual carry-forward evidence before marking any layer reviewed. Retain dated snapshots outside Git and retry independent Astra for gaps.
@@ -25,3 +25,5 @@ Audit every formal stack #357 draft against repository tbd review requirements. 
 ## Notes
 
 Both 100-layer formal stacks are verified through #455 at edd81ab9. The 40 upper guided steps and 12 affected individual #452–455 steps resolve at the exact new heads. #365 is updated. Latest Rust #452 6805a991, Lean observer #453 19d06076, Python QA #454 dda71a4c and Lean candidate #455 edd81ab9 advanced atomically with no rewriting. Astra #455 A/B/C approved the prior exact code and D confirmed the new exact own delta and CRLF documentation. #450 D/E/F repaired B1/B2 and no additional findings. Hosted/native and all required owner dispositions remain separate. Historical changed-delta and carry-forward queues remain open. See guided-stack-review-audit receipts through edd81ab9.
+
+The third formal stack #458 now extends through #462 f3f10272. Total 206 linked PRs across #240, #357 and #458, with 201 drafts and five existing open ready PRs. At the 22:21 UTC census all formal bases aligned and no thread retrieval was truncated. All 18 cumulative and 18 individual continuation guide steps resolve, and #455/#365 point to the new tip. See linked-ancestry-through-462.json and the three exact snapshots in guided-stack-review-audit. #452 current E 7446677890 and #453 current E 7446717645 confirm the previous technical repairs. #452 full make check and both hosted checks passed, and owner A/C replies 7446771498 and 7446771954 record dispositions, with C1 separate in fdu-d7gm. #456 exact full make check and hosted gates passed. #461 all hosted green and exact A/B, #460 hosted green and exact A/B/C, #462 exact A/B/C clean and local full plus hosted checks ongoing. #459 A1 remains deferred until successor gates and owner reply. Finish exact source review and per-finding disposition audit across the older heads, #453 owner A, and new continuation layers before any readiness decision.
