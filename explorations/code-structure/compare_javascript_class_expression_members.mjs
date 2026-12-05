@@ -78,7 +78,7 @@ export function classifyNativeRun(run) {
     return { status: "candidate_failed", reason: run.error?.message ?? run.signal ?? `exit ${run.status}`, stdout, stderr };
   }
   if (run.status === 2) {
-    return stdout === "" && stderr.trim() ? { status: "source_refused" }
+    return stdout === "" && stderr.trim() ? { status: "source_refused", stderr }
       : { status: "invalid_output", stdout, stderr };
   }
   try {
@@ -92,8 +92,11 @@ export function classifyNativeRun(run) {
 }
 
 export function compareProjections(reference, second, native) {
-  if (reference.status === "source_refused" && second.status === "source_refused"
-    && (!native || isDeepStrictEqual(native, { status: "source_refused" }))) {
+  const nativeRefused = !native || (
+    typeof native.stderr === "string" && native.stderr.trim() !== ""
+    && isDeepStrictEqual(native, { status: "source_refused", stderr: native.stderr })
+  );
+  if (reference.status === "source_refused" && second.status === "source_refused" && nativeRefused) {
     return { status: "source_refused", reference, second, native };
   }
   if (reference.status !== "projected" || !isDeepStrictEqual(reference, second)

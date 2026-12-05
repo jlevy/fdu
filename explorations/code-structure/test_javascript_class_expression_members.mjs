@@ -160,7 +160,15 @@ test("omitted, duplicate, reordered, misowned and metadata-corrupt facts cannot 
 test("transport errors and refused payloads remain failures rather than empty successes", () => {
   const valid = { status: 0, stdout: JSON.stringify({ expressions: [], census: {} }), stderr: "" };
   assert.equal(classifyNativeRun(valid).status, "projected");
-  assert.equal(classifyNativeRun({ status: 2, stdout: "", stderr: "source refused" }).status, "source_refused");
+  for (const stderr of ["source refused\n", "unsupported JSX context\n"]) {
+    const refused = { status: "source_refused" };
+    const native = classifyNativeRun({ status: 2, stdout: "", stderr });
+    assert.deepEqual(native, { ...refused, stderr });
+    assert.deepEqual(compareProjections(refused, refused, native), {
+      ...refused, reference: refused, second: refused, native: { ...refused, stderr },
+    });
+    assert.equal(compareProjections(refused, refused, { ...native, expressions: [] }).status, "disagreement");
+  }
   for (const run of [
     { ...valid, error: new Error("timeout") }, { ...valid, signal: "SIGABRT" },
     { ...valid, stderr: "unexpected warning" }, { ...valid, stdout: "{" },
