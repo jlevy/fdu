@@ -145,6 +145,14 @@ test("JSX uses separate hand-checked identifier role controls", () => {
 
 const renamedImport = 'import { external as x } from "package";';
 const importBindingCases = [
+  [renamedImport, 'const x = require("other");', false],
+  [renamedImport, 'var x = require("other").x;', false],
+  [renamedImport, 'let { x } = require("other");', false],
+  [renamedImport, 'const x = require("other")["x"];', false],
+  [renamedImport, 'if (flag) { var [x] = require("other"); }', false],
+  [renamedImport, '{ const x = require("other"); }', true],
+  [renamedImport, 'function load() { var x = require("other").x; }', true],
+  [renamedImport, 'class Loader { static { var { x } = require("other"); } }', true],
   [renamedImport, "const x = 1;", false],
   ['import x from "package";', "export default class x {}", false],
   ['import * as x from "package";', "export function* x() {}", false],
@@ -157,6 +165,7 @@ const importBindingCases = [
   [renamedImport, "for (var { x } of source) {}", false],
   [renamedImport, "switch (flag) { case 1: var x; }", false],
   [renamedImport, "try {} catch (error) {} finally { var x; }", false],
+  [renamedImport, 'try {} catch (error) { var x = require("other"); }', false],
   [renamedImport, "label: do { var x; } while (false);", false],
   [renamedImport, 'import x from "other";', false],
   [renamedImport, 'import { x as y } from "other";', true],
@@ -200,16 +209,15 @@ test("JSX import bindings distinguish lexical declarations from element names an
   }
 });
 
-test("the TypeScript import check binds only when a module declares an import name", () => {
-  let calls = 0;
-  const counted = { ...typescript, bindSourceFile(...args) {
-    calls++;
-    return typescript.bindSourceFile(...args);
-  } };
-  for (const source of [sentinel, `import "side-effect"; ${sentinel}`, `import {} from "empty"; ${sentinel}`]) {
-    assert.equal(admitJavaScript(counted, "imports.mjs", Buffer.from(source)).status, "admitted");
+test("side-effect imports, empty clauses and different aliases leave local names available", () => {
+  for (const importDeclaration of [
+    'import "side-effect";',
+    'import {} from "empty";',
+    'import { x as alias } from "package";',
+  ]) {
+    const filename = "imports.mjs";
+    const source = `${sentinel}${importDeclaration} const x = require("other");`;
+    assert.equal(checkNode(source, filename), true);
+    checkProjections(filename, source, true);
   }
-  assert.equal(calls, 0);
-  assert.equal(admitJavaScript(counted, "imports.mjs", Buffer.from(renamedImport + sentinel)).status, "admitted");
-  assert.equal(calls, 1);
 });

@@ -31,9 +31,26 @@ function childContext(ts, node, child, context) {
   return context;
 }
 
-// Syntactic diagnostics can accept import/value redeclarations. The pinned
-// binder records both declarations in the module's local symbol table, including
-// var declarations hoisted out of statements but not out of functions or classes.
+// Only binding elements declare names in a pattern. Initializers and object
+// property keys can refer to an import without redeclaring it.
+function bindsImport(ts, name, names) {
+  const pending = [name];
+  while (pending.length) {
+    const binding = pending.pop();
+    if (ts.isIdentifier(binding)) {
+      if (names.has(binding.escapedText)) return true;
+    } else {
+      for (const element of binding.elements) {
+        if (ts.isBindingElement(element)) pending.push(element.name);
+      }
+    }
+  }
+  return false;
+}
+
+// The compiler's binder treats some require-valued declarations as aliases.
+// Their original binding names still participate in JavaScript redeclaration
+// rules, so use the parsed declarations and their module or hoist scope.
 function hasImportBindingConflict(ts, tree) {
   const names = new Set();
   const repeated = (identifier) => {
@@ -53,14 +70,27 @@ function hasImportBindingConflict(ts, tree) {
   }
   if (!names.size) return false;
 
-  // No resolution or semantic diagnostics are needed. Exported declarations
-  // may appear as ExportValue in the local table even when their export symbol
-  // has the specific Variable, Class or Function flag.
-  ts.bindSourceFile(tree, {});
-  const valueFlags = ts.SymbolFlags.Variable | ts.SymbolFlags.Class |
-    ts.SymbolFlags.Function | ts.SymbolFlags.ExportValue;
-  for (const name of names) {
-    if ((tree.locals.get(name)?.flags ?? 0) & valueFlags) return true;
+  const pending = [...tree.statements];
+  while (pending.length) {
+    const node = pending.pop();
+    if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
+      if (node.parent === tree && node.name && names.has(node.name.escapedText)) return true;
+      continue;
+    }
+    if (ts.isVariableDeclarationList(node)) {
+      const moduleStatement = ts.isVariableStatement(node.parent) && node.parent.parent === tree;
+      const hoisted = !(node.flags & ts.NodeFlags.BlockScoped);
+      if ((moduleStatement || hoisted) && node.declarations.some(({ name }) => bindsImport(ts, name, names))) return true;
+      continue;
+    }
+    // These are statement containers. Skipping expressions and class and
+    // function bodies prevents their declarations from escaping their scopes.
+    ts.forEachChild(node, (child) => {
+      if (ts.isStatement(child) || ts.isBlock(child) || ts.isVariableDeclarationList(child)
+        || ts.isCatchClause(child) || ts.isCaseBlock(child) || ts.isCaseOrDefaultClause(child)) {
+        pending.push(child);
+      }
+    });
   }
   return false;
 }
