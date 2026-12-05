@@ -769,6 +769,25 @@ Run the separate byte, no-execution, and profile controls with the pinned interp
 python3.12 -I -B explorations/code-structure/test_python_compiler_admission.py
 ```
 
+The private compiler endpoint adds a separate transport test.
+Run it with the pinned CPython 3.12.13 installed by uv.
+
+```shell
+uv run --no-project --python 3.12.13 python -I -B -S \
+  explorations/code-structure/test_python_compiler_worker.py -v
+```
+
+The tests start the endpoint as a subprocess, check the versioned hello, and compare the
+admission result and byte receipt with direct compilation.
+Controls cover original UTF-8 with a BOM, CRLF, and non-ASCII characters, and verify
+that a refusal leaves the process available for the next file.
+Frame faults end the process without a result for that request.
+The byte receipt checks the test transfer, and process identity comes from selecting the
+executable.
+The native corpus workflow runs these controls on the same pinned interpreter
+as the direct compiler comparison.
+The endpoint has no installed graph entry point.
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The

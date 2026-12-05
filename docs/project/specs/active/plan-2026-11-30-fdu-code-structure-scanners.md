@@ -2078,6 +2078,24 @@ bounds and installed throughput before deciding on production use (`fdu-a3b3`,
 available.
 [Written alias QA](../../guides/scanner-qa-runbook.md#python-written-type-aliases)
 
+The standalone endpoint under `fdu-0bd4` qualifies the private
+`fdu.python-compiler-worker/1` protocol independently of Rust integration.
+A versioned hello identifies the compile profile and frame limits.
+Each request carries a strictly increasing ID and a byte count, and the endpoint
+compiles the original UTF-8 bytes with source execution disabled.
+The reply separates accepted source, refused source, and operational unavailability.
+The QA receipt identifies the bytes the endpoint compiled.
+It cannot authenticate the selected executable or its standard library.
+
+The endpoint bounds the original source and the JSON request frame separately.
+Quotes, backslashes, or control characters can make a request exceed the frame limit
+even when the original source fits its own limit.
+A supervisor must check the encoded request size before sending it and preserve that
+outcome separately from compiler refusal.
+Qualifying the installed provider still requires trusted runtime selection, deadlines
+and process cleanup, exact original-file replay through the supervisor, and measurement
+against direct compilation.
+
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
 It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted

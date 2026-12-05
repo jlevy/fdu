@@ -45,6 +45,8 @@ on:
       - explorations/code-structure/test_python_written_type_aliases.py
       - explorations/code-structure/python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_admission.py
+      - explorations/code-structure/test_python_compiler_worker.py
+      - crates/fdu-core/src/graph/graph_python_worker/compiler_admission.py
       - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
@@ -326,6 +328,7 @@ jobs:
               ($expected[0].refusals | map({path,git_blob}) | sort_by(.path))' \
             "$work/results/python-cpython-type-aliases-full-lib-audit.json"
           "$PYTHON312" -I -B explorations/code-structure/test_python_compiler_admission.py
+          "$PYTHON312" -I -B -S explorations/code-structure/test_python_compiler_worker.py
           # The legacy qualification remains unchanged. This separate audit distinguishes
           # compiler refusals from inputs excluded by the native UTF-8 byte profile.
           compiler_status=0
