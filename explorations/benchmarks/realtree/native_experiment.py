@@ -13,6 +13,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
+from statistics import median
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -26,6 +27,19 @@ SCHEMA_NAME = "native-component-experiment.schema.yaml"
 METRICS = ("wall_ns", "cpu_ns", "user_cpu_ns", "system_cpu_ns", "blocked_ns", "peak_rss_bytes")
 Decision = Literal["baseline", "rejected", "in-progress", "blocked", "superseded"]
 PrimaryMetric = Literal["wall_ns", "cpu_ns", "user_cpu_ns", "system_cpu_ns", "blocked_ns", "peak_rss_bytes"]
+STAGE_ENDPOINTS = {
+    "parse": "parseNs",
+    "parse_and_entities": "parseAndEntitiesNs",
+    "through_ast_drop": "parseAndEntitiesAndAstDropNs",
+}
+STAGE_LABELS = {
+    "parse": "Parse",
+    "parse_and_entities": "Parse + exact projection",
+    "through_ast_drop": "Through AST drop",
+}
+STAGE_RESOURCE_SCOPE = (
+    "CPU, RSS, source reads, row verification and serialization have no per-stage observations"
+)
 
 
 class NativeStrict(Strict):
@@ -224,6 +238,54 @@ class Metric(NativeStrict):
         return self
 
 
+class Throughput(NativeStrict):
+    """Medians of each child's exact bytes / serial stage wall, in MiB/s."""
+
+    control_median: float | None = Field(ge=0)
+    candidate_median: float | None = Field(ge=0)
+    control_samples: int = Field(ge=0)
+    candidate_samples: int = Field(ge=0)
+
+
+class Stage(NativeStrict):
+    endpoint: Literal["parseNs", "parseAndEntitiesNs", "parseAndEntitiesAndAstDropNs"]
+    wall_ns: Metric
+    throughput_mib_s: Throughput
+
+    @model_validator(mode="after")
+    def _same_samples(self) -> Stage:
+        for arm in ("control", "candidate"):
+            count = getattr(self.wall_ns, f"{arm}_samples")
+            rate = getattr(self.throughput_mib_s, f"{arm}_median")
+            if (getattr(self.throughput_mib_s, f"{arm}_samples") != count
+                or (rate is None) != (count == 0)):
+                raise ValueError("stage wall and throughput must describe the same children")
+        return self
+
+
+class StageEvidence(NativeStrict):
+    aggregation: Literal["serial-total-per-child-v1"]
+    sample_unit: Literal["valid-nonwarmup-child-ordinal-v1"]
+    inner_rounds: int = Field(ge=1)
+    source_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_bytes_per_round: int = Field(ge=0)
+    source_bytes_per_child: int = Field(ge=0)
+    wall_scope: str
+    resource_scope: str
+    cell_status: Literal["complete", "inconclusive"]
+    stages: dict[str, Stage]
+
+    @model_validator(mode="after")
+    def _fixed_scope(self) -> StageEvidence:
+        if (set(self.stages) != set(STAGE_ENDPOINTS)
+            or any(self.stages[name].endpoint != endpoint for name, endpoint in STAGE_ENDPOINTS.items())
+            or self.source_bytes_per_child != self.source_bytes_per_round * self.inner_rounds
+            or self.wall_scope != collector.NATIVE_METADATA["timing"]
+            or self.resource_scope != STAGE_RESOURCE_SCOPE):
+            raise ValueError("stage endpoints, scope or byte normalization differ from the native work")
+        return self
+
+
 class JobResult(NativeStrict):
     job: Literal["native-authored-entity-process"]
     cell_status: Literal["complete", "inconclusive"]
@@ -277,6 +339,9 @@ class NativeComponentExperiment(NativeStrict):
     method: Method
     bindings: Bindings
     results: list[JobResult]
+    stage_evidence: StageEvidence | None = Field(
+        default=None, description="Replayed cumulative wall endpoints; absent on older compact records."
+    )
     complexity: Complexity
     verdict: Verdict
 
@@ -301,6 +366,18 @@ class NativeComponentExperiment(NativeStrict):
         if any(max(value.control_samples, value.candidate_samples, value.pairs) > self.method.trials
             for value in result.metrics.values()):
             raise ValueError("metric samples cannot exceed the fixed trial count")
+        stages = self.stage_evidence
+        if stages is not None:
+            if (stages.source_manifest_sha256 != self.subject.source_manifest_sha256
+                or stages.source_bytes_per_round != self.subject.source_bytes
+                or stages.inner_rounds != self.method.inner_rounds
+                or stages.cell_status != result.cell_status):
+                raise ValueError("stage evidence must bind the same corpus, rounds and cell status")
+            wall = result.metrics["wall_ns"]
+            for stage in stages.stages.values():
+                if ((stage.wall_ns.control_samples, stage.wall_ns.candidate_samples, stage.wall_ns.pairs)
+                    != (wall.control_samples, wall.candidate_samples, wall.pairs)):
+                    raise ValueError("stage evidence must retain the same valid child ordinals")
         expected = metric.change_pct if result.cell_status == "complete" else None
         if self.verdict.change_pct != expected:
             raise ValueError("verdict headline must match its complete-cell paired metric or remain null")
@@ -331,6 +408,61 @@ def _same(left: Any, right: Any, label: str) -> None:
         raise ValueError(f"{label} differs from the supplied replay")
 
 
+def _compact_metric(statistics: Mapping[str, Any], samples: Sequence[measure.Sample], name: str) -> dict[str, Any]:
+    arms = [statistics["variants"][arm]["metrics"][name] for arm in collector.BACKENDS]
+    absolute_pairs = measure._pairs(samples, collector.JOB, *collector.BACKENDS, name)
+    # Percentage changes require a nonzero control in each contributing pair.
+    percentage_pairs = sum(control != 0 for control, _ in absolute_pairs)
+    comparison = statistics["comparisons"]["swcNext_vs_oxc"]["metrics"]
+    entry = comparison[name] if percentage_pairs >= 3 else None
+    interval = (entry or {}).get("ci95_change_pct") or [None, None]
+    return {
+        "control_median": (arms[0] or {}).get("median"), "candidate_median": (arms[1] or {}).get("median"),
+        "control_samples": (arms[0] or {}).get("count", 0), "candidate_samples": (arms[1] or {}).get("count", 0),
+        "pairs": percentage_pairs,
+        "change_pct": (entry or {}).get("median_change_pct"),
+        "ci95_low_pct": interval[0], "ci95_high_pct": interval[1],
+        "control_p95_over_median": (arms[0] or {}).get("p95_over_median"),
+        "candidate_p95_over_median": (arms[1] or {}).get("p95_over_median"),
+        "direction": measure._direction(*interval),
+    }
+
+
+def _stage_evidence(run: Mapping[str, Any]) -> dict[str, Any]:
+    """Project checked endpoints without treating inner passes as independent trials."""
+    source_bytes = sum(row["bytes"] for row in run["workload"]["files"])
+    rounds = run["conditions"]["inner_rounds"]
+    bytes_per_child = source_bytes * rounds
+    stages = {}
+    for name, endpoint in STAGE_ENDPOINTS.items():
+        samples = [measure.Sample(
+            variant=row["variant"], job=collector.JOB, ordinal=row["ordinal"],
+            warmup=row["warmup"], valid=row["valid"],
+            metrics={"wall_ns": sum(inner[endpoint] for inner in row["probe"]["samples"])
+                if row["valid"] else None},
+        ) for row in run["samples"]]
+        statistics = measure.summarize({
+            "samples": [sample.as_json() for sample in samples],
+            "variants": dict.fromkeys(collector.BACKENDS), "variant_order": list(collector.BACKENDS),
+            "jobs": {collector.JOB: {}}, "conditions": run["conditions"],
+        })[collector.JOB]
+        rates = {}
+        for arm, backend in zip(("control", "candidate"), collector.BACKENDS, strict=True):
+            values = [bytes_per_child * 1e9 / (2**20 * sample.metrics["wall_ns"])
+                for sample in samples if sample.variant == backend and sample.valid and not sample.warmup]
+            rates[f"{arm}_median"] = median(values) if values else None
+            rates[f"{arm}_samples"] = len(values)
+        stages[name] = {"endpoint": endpoint, "wall_ns": _compact_metric(statistics, samples, "wall_ns"),
+            "throughput_mib_s": rates}
+    return {
+        "aggregation": "serial-total-per-child-v1", "sample_unit": "valid-nonwarmup-child-ordinal-v1",
+        "inner_rounds": rounds, "source_manifest_sha256": run["workload"]["source_manifest_sha256"],
+        "source_bytes_per_round": source_bytes, "source_bytes_per_child": bytes_per_child,
+        "wall_scope": collector.NATIVE_METADATA["timing"], "resource_scope": STAGE_RESOURCE_SCOPE,
+        "cell_status": run["cell_status"], "stages": stages,
+    }
+
+
 def from_run(
     run: Mapping[str, Any], *, replay: native_replay.ReplayResult,
     evidence: Mapping[str, tuple[str, bytes]], experiment_id: str, title: str,
@@ -339,7 +471,9 @@ def from_run(
     primary_metric: PrimaryMetric = "wall_ns", complexity: Mapping[str, Any] | None = None,
     commit: str | None = None,
 ) -> dict[str, Any]:
-    """Promote the measured projection of this replay; caller owns replay/issuer validation."""
+    """Record the projection that the archived inputs alone can replay."""
+    if replay.collector_hook_checked:
+        raise ValueError("caller-supplied issuer hooks have no archived verification receipt")
     expected_roles = {"run", "original_qualification", "entity_qualification"}
     if primary_metric not in METRICS:
         raise ValueError("primary metric is not a native whole-child metric")
@@ -389,26 +523,8 @@ def from_run(
     host_facts.update(filesystem=source["filesystem"]["type"], solid_state=source["filesystem"].get("solid_state"),
         power_source=(host.get("power") or {}).get("source"), thermal_pressure=(host.get("thermal") or {}).get("pressure"))
     statistics = replay.statistics[collector.JOB]
-    comparison = statistics["comparisons"]["swcNext_vs_oxc"]["metrics"]
     samples = [measure.Sample(**row) for row in run["samples"]]
-    metrics = {}
-    for name in METRICS:
-        arms = [statistics["variants"][arm]["metrics"][name] for arm in collector.BACKENDS]
-        absolute_pairs = measure._pairs(samples, collector.JOB, *collector.BACKENDS, name)
-        # Percentage changes require a nonzero control in each contributing pair.
-        percentage_pairs = sum(control != 0 for control, _ in absolute_pairs)
-        entry = comparison[name] if percentage_pairs >= 3 else None
-        interval = (entry or {}).get("ci95_change_pct") or [None, None]
-        metrics[name] = {
-            "control_median": (arms[0] or {}).get("median"), "candidate_median": (arms[1] or {}).get("median"),
-            "control_samples": (arms[0] or {}).get("count", 0), "candidate_samples": (arms[1] or {}).get("count", 0),
-            "pairs": percentage_pairs,
-            "change_pct": (entry or {}).get("median_change_pct"),
-            "ci95_low_pct": interval[0], "ci95_high_pct": interval[1],
-            "control_p95_over_median": (arms[0] or {}).get("p95_over_median"),
-            "candidate_p95_over_median": (arms[1] or {}).get("p95_over_median"),
-            "direction": measure._direction(*interval),
-        }
+    metrics = {name: _compact_metric(statistics, samples, name) for name in METRICS}
     conditions = run["conditions"]
     global_reasons = run["invalidation_reasons"]
     invalid = run["invalid_samples"] + run["invalid_warmups"]
@@ -440,7 +556,8 @@ def from_run(
         "bindings": {"workload_sha256": _sha256(native_replay._encoded(workload).encode()),
             "run_schema": run["schema"], **refs, "build_receipt": refs.get("build_receipt"),
             "collector_hook_checked": replay.collector_hook_checked, "limitations": list(replay.limitations)},
-        "results": [job], "complexity": dict(complexity) if complexity is not None else {"lines_changed": 0},
+        "results": [job], "stage_evidence": _stage_evidence(run),
+        "complexity": dict(complexity) if complexity is not None else {"lines_changed": 0},
         "verdict": {"decision": decision, "primary_job": collector.JOB, "primary_metric": primary_metric,
             "change_pct": metrics[primary_metric]["change_pct"] if replay.cell_status == "complete" else None,
             "reason": reason, "kept": "neither", "commit": commit},
@@ -504,5 +621,11 @@ def verify_archived_experiment(experiment: Mapping[str, Any]) -> None:
         complexity=experiment["complexity"],
         commit=verdict["commit"],
     )
+    if experiment.get("stage_evidence") is None:
+        # Older compact records predate this projection, while their raw runs still replay.
+        if "stage_evidence" in experiment:
+            reconstructed["stage_evidence"] = None
+        else:
+            reconstructed.pop("stage_evidence")
     if reconstructed != experiment:
         raise ValueError("native experiment differs from its archived measurements and receipts")

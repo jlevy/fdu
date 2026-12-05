@@ -1026,6 +1026,7 @@ fn prepare_roots_internal(
 #[non_exhaustive]
 #[must_use = "join the pending saves before exiting or a snapshot may be abandoned"]
 pub struct PreparedCapture {
+    snapshot: crate::graph::CaptureToken,
     request: RootsRequest,
     indexes: Vec<std::sync::Arc<crate::Index>>,
     pending: PendingSave,
@@ -1033,6 +1034,32 @@ pub struct PreparedCapture {
 }
 
 impl PreparedCapture {
+    #[cfg(test)]
+    pub(crate) fn from_retained_fixture(
+        request: RootsRequest,
+        indexes: Vec<std::sync::Arc<crate::Index>>,
+    ) -> Self {
+        assert_eq!(request.roots().as_slice().len(), indexes.len());
+        for (root, index) in request.roots().into_iter().zip(&indexes) {
+            assert_eq!(root.path.as_path(), index.root_path());
+        }
+        Self {
+            snapshot: crate::graph::CaptureToken::new().expect("fixture capture identity"),
+            request,
+            indexes,
+            pending: PendingSave::none(),
+            performance: Vec::new(),
+        }
+    }
+
+    /// Opaque identity of the immutable retained facts held by this preparation.
+    ///
+    /// Independent preparations have distinct identities, even at the same metadata
+    /// clock. This token does not cover live volume capacity or report generation time.
+    pub fn snapshot(&self) -> &crate::graph::CaptureToken {
+        &self.snapshot
+    }
+
     /// The shared request and validated roots, in the caller's order.
     pub fn request(&self) -> &RootsRequest {
         &self.request
@@ -1041,6 +1068,14 @@ impl PreparedCapture {
     /// The retained indexes, in the same order as the request's roots.
     pub fn indexes(&self) -> impl ExactSizeIterator<Item = &crate::Index> {
         self.indexes.iter().map(AsRef::as_ref)
+    }
+
+    /// Borrow a graph inventory over these same captured indexes.
+    ///
+    /// Graph keys identify paths, not capture equivalence. Independently prepared
+    /// captures can reuse keys while holding different facts.
+    pub fn graph_inventory(&self) -> crate::graph::GraphInventory<'_> {
+        crate::graph::GraphInventory::new(self)
     }
 
     /// Each root's walk telemetry, in request order.
@@ -1080,7 +1115,8 @@ impl PreparedCapture {
 /// and join the returned writes before exiting.
 ///
 /// # Errors
-/// As [`prepare_roots_report`] during preparation. Report reads can fail separately.
+/// As [`prepare_roots_report`] during preparation. Returns [`Error::CaptureIdentity`]
+/// if the system cannot mint an identity. Report reads can fail separately.
 pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<PreparedCapture> {
     let RootsRun { states, pending, performance, .. } =
         run_roots(request, delivery, InventoryRequirement::Full, false, None)?;
@@ -1094,7 +1130,14 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
             index
         })
         .collect();
-    Ok(PreparedCapture { request: request.clone(), indexes, pending, performance })
+    let snapshot = match crate::graph::CaptureToken::new() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            drop(pending.join_all());
+            return Err(error);
+        }
+    };
+    Ok(PreparedCapture { snapshot, request: request.clone(), indexes, pending, performance })
 }
 
 struct RootsRun {

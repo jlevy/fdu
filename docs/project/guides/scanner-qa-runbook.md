@@ -1794,6 +1794,11 @@ A different commit can reproduce an older baseline but cannot verify the landed 
 
 ## 4. Decide What the Results Establish
 
+Check the [acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md) for
+the current reference pins and exact results.
+Update the row for each capability after the replay and keep the original comparison
+receipt.
+
 For a qualification run, add `--require-exact` to the Python and JS/TS corpus commands,
 or `--require-exact-headers` to the Lean corpus command.
 The Rust corpus command already fails on an inexact file.
@@ -1894,6 +1899,31 @@ with the locked schema engine.
 Retain a short witness for JSON and JSON Lines equivalence on the same capture before
 testing a large export.
 [Draft graph schema and coverage contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
+
+### Native Metadata Graph Writer
+
+Run the public Rust writer and retain both wire encodings and a report from each
+prepared fixture. The complete fixture has two roots in reversed report order and a
+filename shared by both roots.
+The partial fixture refuses an observed ignore file while keeping the retained inventory
+and its regular files available.
+
+```shell
+export FDU_PREPARED_GRAPH_QA="$qa/results/prepared-metadata-graph"
+"$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+  graph::graph_export::tests::emit_prepared_metadata_graph_qa
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_prepared_metadata_graph.py \
+  "$FDU_PREPARED_GRAPH_QA" "$qa/results/prepared-metadata-graph-qualification.json"
+```
+
+The qualifier validates both compiled schema roots and the graph integrity checks.
+It matches each file key and its retained size with the report, checks parent keys and
+controlled fixture facts, and compares both ordered graph encodings.
+Only the generation timestamp varies between serializations of one capture.
+Keep the raw streams and the qualification receipt with the exact native build.
+This fixture exercises the metadata writer before adding language producers.
 
 ### Diagnostic Graph from Qualified Native Facts
 
