@@ -42,10 +42,15 @@ def entity_facts(rows, file_key):
 
 
 def cpython_facts(source):
-    rows, failure, count = native(source, "source.py")
     require(
-        failure is None and count == 5, f"native fixture changed: {failure or count}"
+        sys.implementation.name == "cpython"
+        and sys.version_info[:3] == (3, 12, 13)
+        and sys.version_info.releaselevel == "final"
+        and sys.flags.optimize == 0,
+        "the declaration oracle requires CPython 3.12.13 with assertions enabled",
     )
+    rows, failure, count = native(source, "source.py")
+    require(failure is None and count == 5, f"native fixture changed: {failure or count}")
     kinds = {start: kind for kind, _, _, start, *_ in rows}
     projected = []
     for kind, name, owner, *ranges in rows:
@@ -58,14 +63,29 @@ def cpython_facts(source):
     return projected
 
 
+def compare_capture_scope(python_scope, metadata_scope):
+    require(
+        metadata_scope.get("projection") == "retained-directories-and-regular-files"
+        and metadata_scope.get("analyze") == [],
+        "expected the prepared metadata projection without an analysis unit",
+    )
+    metadata_fields = {"projection", "analyze"}
+    python_fields = metadata_fields | {"offsets", "declaration_kinds", "links", "admission_limits"}
+    require(
+        canonical({key: value for key, value in python_scope.items() if key not in python_fields})
+        == canonical(
+            {key: value for key, value in metadata_scope.items() if key not in metadata_fields}
+        ),
+        "captured scope differs between Python and metadata",
+    )
+
+
 def qualify(phase, document_raw, lines, metadata_raw, source, facts):
     complete = phase == "complete"
     document = strict_json(document_raw)
     metadata = strict_json(metadata_raw)
     require(verify_document(metadata) is True, "metadata inventory lost completeness")
-    require(
-        verify_document(document) is complete, "unexpected Python document completeness"
-    )
+    require(verify_document(document) is complete, "unexpected Python document completeness")
     require(
         verify_json_lines(io.StringIO(lines.decode("utf-8"))) is complete,
         "unexpected Python stream completeness",
@@ -88,6 +108,7 @@ def qualify(phase, document_raw, lines, metadata_raw, source, facts):
             document["inventory"][field] == metadata["inventory"][field],
             f"capture {field} differs",
         )
+    compare_capture_scope(document["inventory"]["scope"], metadata["inventory"]["scope"])
     path_nodes = [
         {key: value for key, value in node.items() if key != "coverage"}
         for node in document["nodes"]
@@ -100,9 +121,7 @@ def qualify(phase, document_raw, lines, metadata_raw, source, facts):
     )
     files = {node["path"]: node for node in document["nodes"] if node["kind"] == "file"}
     require(set(files) == {"source.py", "notes.txt"}, "unexpected fixture inventory")
-    require(
-        files["source.py"]["attrs"]["size"] == len(source), "source byte size differs"
-    )
+    require(files["source.py"]["attrs"]["size"] == len(source), "source byte size differs")
     require(
         files["notes.txt"]["coverage"][0]["outcome"] == "inapplicable",
         "text file was analyzed",
@@ -120,8 +139,7 @@ def qualify(phase, document_raw, lines, metadata_raw, source, facts):
     )
     entities = [node for node in document["nodes"] if node["kind"] == "entity"]
     require(
-        entity_facts(entities, files["source.py"]["key"])
-        == (facts if complete else []),
+        entity_facts(entities, files["source.py"]["key"]) == (facts if complete else []),
         "ordered original declaration spans, names or owners differ from CPython",
     )
     unit = document["summary"]["coverage"]["units"][0]
@@ -147,8 +165,7 @@ def main():
     phases = ("complete", "capped", "unread")
     exports = {
         phase: tuple(
-            (args.exports / phase / name).read_bytes()
-            for name in ("graph.json", "graph.jsonl")
+            (args.exports / phase / name).read_bytes() for name in ("graph.json", "graph.jsonl")
         )
         for phase in phases
     }
