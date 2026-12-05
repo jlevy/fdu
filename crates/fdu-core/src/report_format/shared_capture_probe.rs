@@ -9,7 +9,9 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
-pub(crate) use super::graph_sink_probe::{AuthoredBaseLink, AuthoredBaseLinks};
+pub(crate) use super::graph_sink_probe::{
+    AuthoredBaseLink, AuthoredBaseLinks, GraphEncoding, assert_document_matches_records,
+};
 use super::graph_sink_probe::{
     CapturedClassGraph, assert_complete_records, key_from_identity, path_key, records,
 };
@@ -207,6 +209,7 @@ impl RetainedPythonReportJoin {
             prepared,
             self.pending,
             None,
+            GraphEncoding::JsonLines,
             output,
         )
     }
@@ -223,6 +226,17 @@ impl RetainedPythonReportJoin {
         prepared: &PythonPreparation,
         paths: impl Iterator<Item = impl AsRef<Path>>,
         links: Option<CapturedAuthoredBaseLinks>,
+        output: &mut dyn io::Write,
+    ) -> io::Result<()> {
+        self.write_captured_graph_as(prepared, paths, links, GraphEncoding::JsonLines, output)
+    }
+
+    pub(crate) fn write_captured_graph_as(
+        self,
+        prepared: &PythonPreparation,
+        paths: impl Iterator<Item = impl AsRef<Path>>,
+        links: Option<CapturedAuthoredBaseLinks>,
+        encoding: GraphEncoding,
         output: &mut dyn io::Write,
     ) -> io::Result<()> {
         let links = match links {
@@ -245,6 +259,7 @@ impl RetainedPythonReportJoin {
             prepared,
             self.pending,
             Some(CapturedClassGraph { files, links }),
+            encoding,
             output,
         )
     }
@@ -431,12 +446,24 @@ fn report_and_graph_wire_disambiguate_colliding_native_names() {
     assert!(capture.graph_files().value.keys().eq(join.keys()));
 
     let mut bytes = Vec::new();
-    RetainedPythonReportJoin::from_snapshot(snapshot)
+    RetainedPythonReportJoin::from_snapshot(Arc::clone(&snapshot))
         .expect("join retained report inventory")
         .write_captured_class_graph(&prepared, std::iter::empty::<&Path>(), None, &mut bytes)
         .expect("stream the joined inventory");
     let records = records(&bytes);
     assert_complete_records(&records, join.len() as u64 + 2);
+    let mut document = Vec::new();
+    RetainedPythonReportJoin::from_snapshot(snapshot)
+        .expect("join the same retained report inventory")
+        .write_captured_graph_as(
+            &prepared,
+            std::iter::empty::<&Path>(),
+            None,
+            GraphEncoding::Document,
+            &mut document,
+        )
+        .expect("write the native paths as a standalone document");
+    assert_document_matches_records(&document, &records);
     let nodes: BTreeMap<_, _> = records
         .iter()
         .filter(|row| row["record"] == "node")
