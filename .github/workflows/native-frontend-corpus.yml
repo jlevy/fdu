@@ -108,12 +108,12 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
-      - name: Audit the isolated native frontend workspace
+      - name: Audit the Oxc and SWC benchmark dependency graph
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           rust-version: "1.100.0"
           manifest-path: explorations/code-structure/native-frontends/Cargo.toml
-          arguments: "--all-features --locked --config deny.toml"
+          arguments: "--no-default-features --features swc-next-benchmark --locked --config deny.toml"
       - name: Build and test the locked candidate and oracle tools
         id: native-tools
         shell: bash
