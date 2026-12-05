@@ -833,6 +833,32 @@ bytes. Check the pack against pinned Git blobs and record its digest before repl
 A mismatch produces a retained failing row.
 A malformed pack withholds the receipt.
 
+On Linux or macOS, the portable driver builds the pack from local Git objects and
+compares the Rust receipt to direct compilation.
+Set `supervisor_test` to the absolute unit-test executable reported by
+`cargo test --no-run` with the build options above.
+Record and supply the interpreter and test executable SHA-256 digests, and point each
+repository variable at a clone containing the pinned corpus commit.
+Use a fresh output directory for each run.
+
+```shell
+"$PYTHON312" -I -B -S explorations/code-structure/replay_python_compiler_supervisor.py \
+  --python "$PYTHON312" --python-sha256 "$python_sha256" \
+  --test-binary "$supervisor_test" --test-binary-sha256 "$supervisor_test_sha256" \
+  --repo "fdu=$fdu_repo" --repo "metabrowser=$metabrowser_repo" \
+  --repo "cpython=$cpython_repo" --output "$supervisor_output"
+```
+
+Check `report.json` for a complete report with all registered originals, and keep it
+with the pack digest and Rust receipts.
+The driver verifies the pinned Git inventory before accepting any cohort.
+A missing blob or invalid receipt leaves the run unqualified.
+The driver checks and hashes the same bounded receipt snapshot.
+If the retained receipt changes before qualification, the report preserves the
+observations and records the run as unavailable (`fdu-l5tu`). An explicit `--corpus`
+selection is useful when diagnosing a cohort and cannot satisfy the full population
+gate.
+
 The separate Rust replay matches all 2,257 pinned originals in one worker session with
 2,240 admissions and 17 refusals.
 Each reply’s byte count and digest match the original.

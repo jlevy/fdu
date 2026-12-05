@@ -2091,9 +2091,13 @@ Raw source framing makes capacity depend on source length alone.
 It preserves compiler observations for sources that the graph capture’s UTF-8
 eligibility rules exclude, and avoids escape-dependent frame overhead.
 Runtime trust comes from selecting and qualifying the executable and its standard
-library. The supervised Rust QA client (`fdu-oxvc`) still needs trusted runtime
-selection, deadlines and cleanup, exact original-file replay through the supervisor and
-measurement against direct compilation.
+library. The supervised Rust QA client (`fdu-oxvc`) uses the bounded direct-child
+transport. The original-file replay matches direct compilation on all 2,257 pinned
+sources and verifies receipt byte counts and digests.
+The portable driver reconstructs the inputs from checked Git inventories for FDU,
+Metabrowser, and CPython, and keeps capture-encoding exclusions separate from compiler
+refusals. Installed executable selection and controlled comparisons against direct
+compilation remain to be qualified.
 
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
