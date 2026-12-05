@@ -3,14 +3,22 @@ type: is
 id: is-01m92ybqw5sbkv8h29mpd7zv3p
 title: Bound compression buffers for raw benchmark evidence
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 3
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
+delegate: claude-code@spud10
 labels: []
 dependencies: []
 parent_id: is-01m92tra0e48smsvfrrpqaxw5j
+hold: null
+hold_until: null
 created_at: 2026-12-05T11:10:22.596Z
-updated_at: 2026-12-05T11:10:22.596Z
+updated_at: 2026-12-05T11:13:39.800Z
+started_at: 2026-12-05T11:13:38.826Z
 ---
 PR #441 Review A1 pinned 3f6899bf. One-shot zlib input and duplicate gzip verification create additional memory proportional to graph output size. Use fixed-size memoryview input and chunked verification against original bytes. Retain a deterministic large-output allocation guard without using traced Python allocation as a production RSS claim. https://github.com/jlevy/fdu/pull/441#issuecomment-7436975918
+
+## Notes
+
+Corrected at 035a7cb7 on #441. Compression and existing-blob verification use 128 KiB slices. The 8 MiB synthetic allocation control measures extra peaks of 802,045 and 452,934 bytes versus 22,680,500 and 16,967,556 pre-fix. All 81 targeted tests pass. Exact-head full checks and independent performance review in progress.
