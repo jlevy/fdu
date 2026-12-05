@@ -5,7 +5,7 @@ title: Reach exact Python declarations, containment, attributes and edges
 kind: task
 status: in_progress
 priority: 1
-version: 12
+version: 13
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -24,10 +24,11 @@ child_order_hints:
   - is-01m90w5z225wyv0rpy61cq92hk
   - is-01m90zewfd4kj5stqpvzddd387
   - is-01m92rwkq53srwzvpnt8t5azst
+  - is-01m944s6fjeennjcrxs14gcynw
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:51:59.991Z
-updated_at: 2026-12-05T09:34:43.940Z
+updated_at: 2026-12-05T22:21:49.422Z
 started_at: 2026-12-04T12:47:40.276Z
 ---
 Use observed first parameter and default stops as regression cases, then cover full declared syntax and graph facets. Compare all facts on FDU, Metabrowser, CPython and a separate typed corpus.
