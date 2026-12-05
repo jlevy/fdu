@@ -2119,13 +2119,18 @@ seven cohorts, including every one of the 191 pinned JSX-directory TSX originals
 It requires native/compiler agreement on 606 projections (34 carriers and 33 members)
 and 16 whole-file refusals; the TSX subset is 176 projections and 15 refusals.
 Oxc refusals and lazy serialization failure have a separate pinned audit verdict.
-Empty JSX type arguments follow the compiler syntactic profile, including its different
-tokenization at adjacent line comments.
-Open cases include context-dependent admission and class roles across await and yield
-line breaks (`fdu-01f8`, `fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), non-JSX empty
-arguments (`fdu-lkpz`), and bare generator methods named constructor (`fdu-ixe7`). The
-private proof under `fdu-db4f` and the finite TSX layer qualify those registered
-projections. Public graph delivery has its own acceptance checks.
+Empty type arguments follow the compiler syntactic profile in JSX and in the non-JSX
+contexts registered under `fdu-lkpz`. The native candidate requires an empty argument
+list in the retained AST and the pinned diagnostic at its closing token.
+SWC emits that diagnostic before splitting combined tokens, so a nested close or a
+following equals sign can share the diagnostic span.
+TSX still distinguishes an adjacent closing-tag token from a comment.
+The focused controls compare the full class-member projection and keep malformed
+surrounding syntax refused.
+Open cases include empty declaration type parameters (`fdu-7t7x`), contextual computed
+keys and class roles across await and yield line breaks (`fdu-01f8`, `fdu-jftg`), U+200B
+lexer trivia (`fdu-oyrg`), and bare generator methods named constructor (`fdu-ixe7`).
+Public graph delivery has its own acceptance checks.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
@@ -2259,7 +2264,7 @@ directly so a shared input or normalization error cannot hide a discrepancy.
 | Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
 | Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
 | JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
-| TypeScript and TSX | Contextual computed keys, class roles, empty type arguments, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-lkpz`, `fdu-oyrg`, `fdu-ixe7` |
+| TypeScript and TSX | Contextual computed keys, class roles, empty declaration type parameters, lexer trivia, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-7t7x`, `fdu-oyrg`, `fdu-ixe7` |
 | Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
 | Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
 | Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |

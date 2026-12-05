@@ -94,12 +94,81 @@ test("escaped constructor admission and native grammar remain distinct", () => {
   }
 });
 
-test("empty non-JSX type references and calls remain visible unqualified boundaries", () => {
-  for (const source of ["type T=X<>;const C=class{m(){}};", "f<>();const C=class{m(){}};"]) {
-    for (const suffix of ["ts", "tsx"]) {
-      const result = project(source, `a.${suffix}`);
-      assert.equal(result.reference.status, "projected"); assert.equal(result.native.status, "source_refused");
-      assert.equal(compareCompilerProjections(result.reference, result.native), "disagreement");
+test("empty non-JSX type arguments preserve complete compiler-profile class records", () => {
+  const prefix = "\ufeff// café 🦀\r\n";
+  const tails = [
+    (args) => `type T=Value${args}; const C=class{tail(){}};`,
+    (args) => `type T=Outer<Value${args}>; const C=class{tail(){}};`,
+    (args) => `type T=Outer<Middle<Value${args}>>; const C=class{tail(){}};`,
+    (args) => `type T=ns.Value${args}; const C=class{tail(){}};`,
+    (args) => `type T=typeof make${args}; const C=class{tail(){}};`,
+    (args) => `type T=import("./mod").Value${args}; const C=class{tail(){}};`,
+    (args) => `const C=class{field=make${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=make?.${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=new Box${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=make${args};tail(){}};`,
+    (args) => `const C=class extends Base${args}{tail(){}};`,
+    (args) => `class Named implements Member${args}{} const C=class{tail(){}};`,
+    (args) => `interface Named extends Member${args}{} const C=class{tail(){}};`,
+    (args) => `function f<T extends Member${args}>(){} const C=class{tail(){}};`,
+  ];
+  for (const extension of ["ts", "tsx"]) {
+    for (const tail of tails) {
+      for (const trivia of ["", " ", "/*x*/", " //x\r\n", "//x\r\n", ",", "string"]) {
+        const source = prefix + tail(`<${trivia}>`);
+        const result = project(source, `a.${extension}`);
+        const refused = trivia === "," || (extension === "tsx" && trivia.startsWith("//"));
+        const expected = refused ? "source_refused" : "exact";
+        assert.equal(compareCompilerProjections(result.reference, result.native), expected,
+          JSON.stringify({ source, extension, reference: result.reference, native: result.native }));
+        if (refused) assert.ok(!("expressions" in result.native));
+        else assert.ok(result.native.census.members > 0);
+      }
+    }
+  }
+});
+
+test("empty argument diagnostics can include the equals sign after nested closers", () => {
+  for (const extension of ["ts", "tsx", "mts", "cts"]) {
+    for (const tail of [
+      "type Alias<T=Value<>>=T;",
+      "type Alias<T=Outer<Value<>>>=T;",
+      "type Alias<T extends Value<>=unknown>=T;",
+    ]) {
+      const source = "\ufeff// café 🦀\r\n" + tail + " const C=class{tail(){}};";
+      const { reference, native } = project(source, `a.${extension}`);
+      assert.equal(compareCompilerProjections(reference, native), "exact", source);
+      assert.equal(native.census.members, 1);
+    }
+  }
+});
+
+test("a JSX opening tag can share the combined token with text beginning in equals", () => {
+  for (const trivia of ["", "/*x*/", " //x\r\n"]) {
+    for (const text of ["=", "={class{inner(){}}}"]) {
+      const source = `const C=class{field=<X<${trivia}>>${text}</X>; tail(){}};`;
+      const { reference, native } = project(source);
+      assert.equal(compareCompilerProjections(reference, native), "exact", source);
+      assert.ok(native.census.members >= 2);
+    }
+  }
+  for (const jsx of ["<X<>>>=</X>", "<X<>>=></X>", "<X<//x\n>>=</X>"]) {
+    const source = `const C=class{field=${jsx}; tail(){}};`;
+    const { reference, native } = project(source);
+    assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+    assert.ok(!("expressions" in native));
+  }
+});
+
+test("empty argument witnesses do not recover unrelated syntax errors", () => {
+  for (const extension of ["ts", "tsx"]) {
+    const filename = `a.${extension}`;
+    for (const tail of ["type T=Outer<Value<,,,>>;", "type T=Value< >; const broken=;",
+      "const C=class{field=f<>(); broken(){return (}};"]) {
+      const source = "const Prior=class{tail(){}};" + tail;
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+      assert.ok(!("expressions" in native));
     }
   }
 });
