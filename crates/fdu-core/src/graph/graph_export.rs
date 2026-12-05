@@ -78,7 +78,7 @@ fn write_capture(
             emit_report_provenance(sink, &provenance);
             sink.event(Event::Key("ignore_rules"));
             emit_control_coverage(sink, &controls, |sink, _| {
-                emit_str_field(sink, "root", &root.key)
+                emit_str_field(sink, "root", &root.key);
             });
             sink.event(Event::EndMap);
         }
