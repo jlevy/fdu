@@ -22,6 +22,7 @@ on:
       - explorations/code-structure/*compare_typescript_interface_members.mjs
       - explorations/code-structure/*compare_typescript_enum_members.mjs
       - explorations/code-structure/*compare_typescript_syntax_admission.mjs
+      - explorations/code-structure/*compare_typescript_compiler_profile.mjs
       - explorations/code-structure/fixtures/typescript-syntax-admission.json
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
