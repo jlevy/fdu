@@ -428,6 +428,42 @@ and 450 bases and 21 links in the 269 Metabrowser files.
 Use the `reference` action with no runner output to compute the reference alone.
 The receipt lists every per-base outcome.
 
+### Python Cross-File Edges in the Retained Graph
+
+After the authored-base run, replay its capture as two graph streams.
+The unlinked run is a control.
+It emits the same complete file inventory and the same file-owned classes as the linked
+run. Both use the retained import-dependency producer.
+Files outside the selected Python sources appear as inventory nodes without Python
+coverage.
+
+Use the same capture root, import root, worker, and limits from the authored-base run.
+
+```shell
+test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+FDU_RETAINED_PYTHON_FORMAT=unlinked-authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$unlinked_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+FDU_RETAINED_PYTHON_FORMAT=authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$linked_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_cross_file_graph.py \
+  --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --authored "$authored_result" --baseline "$unlinked_raw" --graph "$linked_raw" \
+  --output "$linked_result"
+```
+
+The test joins a base by source file key, class start byte, base ordinal, and retained
+base span.
+The target must be an emitted class node with the qualified file key and class
+start byte. An undersized cycle budget refuses the capture before it publishes the
+stream.
+
+The independent comparator rechecks the pinned Git originals with CPython and compares
+every node and edge in both streams.
+It requires exactly one cross-file link in FDU and 21 in Metabrowser, within the same 52
+and 450 base records.
+The proof annotates each upgraded edge with `binding_outcome: authored_imported_class`
+and `runtime_availability: unassessed`. These are fields in the private replay.
+
 ### Python Declarations
 
 Use CPython 3.12.13 and set `METABROWSER_REPO` to the local clone.

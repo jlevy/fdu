@@ -1,7 +1,7 @@
 //! Exercise candidate graph joins against the real report reader and retained index.
 #![cfg(any(unix, windows))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,6 +9,8 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
+use super::graph_sink_probe::CapturedClassGraph;
+pub(crate) use super::graph_sink_probe::{AuthoredBaseLink, AuthoredBaseLinks};
 use super::{Format, hex_bytes, raw_os_identity, render};
 use crate::content::content_python_declarations::PythonPreparation;
 use crate::content::{AnalysisRequest, AnalysisSet, analyze_index};
@@ -196,6 +198,29 @@ impl RetainedPythonReportJoin {
             &self.capture.indexes[0],
             prepared,
             self.pending,
+            None,
+            output,
+        )
+    }
+
+    pub(crate) fn write_captured_class_graph(
+        self,
+        prepared: &PythonPreparation,
+        paths: impl Iterator<Item = impl AsRef<Path>>,
+        links: AuthoredBaseLinks,
+        output: &mut dyn io::Write,
+    ) -> io::Result<()> {
+        let mut files = BTreeSet::new();
+        for path in paths {
+            if !files.insert(self.verify_file_key(path.as_ref())?) {
+                return Err(io::Error::other("duplicate selected graph file"));
+            }
+        }
+        super::graph_sink_probe::write_retained_class_graph(
+            &self.capture.indexes[0],
+            prepared,
+            self.pending,
+            Some(CapturedClassGraph { files, links }),
             output,
         )
     }
