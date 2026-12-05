@@ -293,7 +293,7 @@ fn explicit_python_corpus() -> io::Result<()> {
     let mut output = BufWriter::new(temporary.as_file());
     match mode.as_str() {
         "metadata" | "metric-ready" => {
-            corpus(&required_path("FDU_EXPLICIT_PYTHON_ROOT")?, &mode, &pin, &mut output)?
+            corpus(&required_path("FDU_EXPLICIT_PYTHON_ROOT")?, &mode, &pin, &mut output)?;
         }
         "controls" => controls(&pin, &mut output)?,
         _ => return Err(io::Error::other("unknown explicit Python proof mode")),
