@@ -5,7 +5,7 @@ title: Finish exact-head reviews across the three FDU semantic stacks
 kind: task
 status: in_progress
 priority: 2
-version: 20
+version: 21
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -18,7 +18,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T17:55:52.285Z
-updated_at: 2026-12-05T23:57:30.492Z
+updated_at: 2026-12-06T17:43:04.379Z
 started_at: 2026-12-05T17:58:27.162Z
 ---
 Audit every formal stack #357 draft against repository tbd review requirements. Verify each live head/base, independently reviewed diff, applicable separate correctness/security/performance reviews, included finding or suggestion IDs and marked dispositions, exact hosted workflow outcomes, and guided reference resolution. Initial 88-layer snapshot found formal branch order intact with 86 marked reviews, 72 current head/base marker sets, two drafts without comments or reviews (#420/#424), and 14 with only older markers. Evaluate actual carry-forward evidence before marking any layer reviewed. Retain dated snapshots outside Git and retry independent Astra for gaps.
@@ -32,3 +32,5 @@ The third formal stack #458 now extends through #462 f3f10272. Total 206 linked 
 Live 23:21 snapshot: formal #240/#357/#458 remain 100/100/6 linked with every hosted rollup successful and no branch-base mismatches. #357 now has 92 exact-head marked reviews, and #458 has all six. #418 B 7447384590, #436 E 7447386418 and #422 B 7447348104 confirm those owned residuals. #422 A1 owner fixed 7447368704, fdu-cpov closed. #453 A owner reply posted and #457 current local full check passed. #459 A1 deferred to #462 and #460 C1 deferred to fdu-sgdx. Historic #378 current exact follow-up and A1/B1 owner responses remain under review; prior-only scoped trees and full dedicated coverage remain separate. #462 local full failed on two Python worker startup deadlines despite exact hosted success and twenty serial successes, tracked as fdu-wpqb. Full local retry queued. Reports in guided-stack-review-audit/snapshot-20261205T2321.
 
 2026-12-05 23:57 UTC. Formal stack #458 through #463 at aee407adc50cf6bfb5a6acf2e07266f49832c06d is 7 links, 207 total across all 3 stacks. Metabrowser 22 cumulative anchors and both mirror links verified, full local and both hosted gates green. #463 exact independent A/B/C/D 7447737393/7447740288/7447743204/7447803738, owner P2-1 disposition 7447960031. #378 whole-layer D/E/F 7447746226/7447746894/7447747681 approved and read back, A1/B1 owner markers present. Other historical review debt stays open.
+
+2026-12-06 check-in. Exact full local gates for draft #455 edd81ab9 and #462 f3f102722 both exited 0. The #462 host scheduling issue fdu-wpqb is closed with the original failure preserved. #463 remains draft and all 23 exact hosted checks passed. The 207-layer review matrix remains open with 91/93/7 exact marked review sets in the latest broad snapshot.
