@@ -1,9 +1,12 @@
-//! Qualify a private compile-only worker before deciding on a graph provider.
+//! Explicit compile-only admission for verified Python source bytes.
 
+#[cfg(test)]
 mod graph_python_worker_compiler_replay;
+#[cfg(test)]
 mod graph_python_worker_compiler_tests;
 
 // Keep the corpus opt-in entry outside the hosted compiler smoke test filter.
+#[cfg(test)]
 pub(super) fn replay_verified_originals() {
     graph_python_worker_compiler_replay::run();
 }
@@ -15,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer};
 
-use super::SOURCE_BYTES;
 use super::graph_python_worker_wire::{WorkerProcess, invalid, remaining_time};
+use super::{PythonProviderRefusal, SOURCE_BYTES};
 
 const ENDPOINT: &str = include_str!("compiler_admission.py");
 const PROTOCOL: &str = "fdu.python-compiler-worker/1";
@@ -125,6 +128,7 @@ fn present_error<'de, D: Deserializer<'de>>(value: D) -> Result<Option<ReplyErro
 #[derive(Debug)]
 struct Observation {
     status: Status,
+    #[cfg(test)]
     source_sha256: String,
 }
 
@@ -161,10 +165,14 @@ fn check_reply(payload: &[u8], id: u32, source_len: usize) -> io::Result<Observa
         return Err(invalid("compiler worker reply is inconsistent"));
     }
 
-    Ok(Observation { status: reply.status, source_sha256: reply.source_sha256 })
+    Ok(Observation {
+        status: reply.status,
+        #[cfg(test)]
+        source_sha256: reply.source_sha256,
+    })
 }
 
-struct CompilerWorker {
+pub(super) struct CompilerWorker {
     runtime: PathBuf,
     process: Option<WorkerProcess>,
     next_id: Option<u32>,
@@ -173,7 +181,7 @@ struct CompilerWorker {
 }
 
 impl CompilerWorker {
-    fn new(runtime: &Path) -> io::Result<Self> {
+    pub(super) fn new(runtime: &Path) -> io::Result<Self> {
         if !runtime.is_absolute() {
             return Err(invalid("CPython executable path must be absolute"));
         }
@@ -207,8 +215,33 @@ impl CompilerWorker {
         Ok(())
     }
 
+    pub(super) fn admit(
+        &mut self,
+        source: &[u8],
+        started: Instant,
+        timeout: Duration,
+    ) -> Result<(), PythonProviderRefusal> {
+        let observation = self
+            .compile_started(source, started, timeout)
+            .map_err(|_| PythonProviderRefusal::Failed)?;
+        match observation.status {
+            Status::Accepted => Ok(()),
+            Status::Refused => Err(PythonProviderRefusal::Unsupported),
+            Status::Unavailable => Err(PythonProviderRefusal::Failed),
+        }
+    }
+
+    #[cfg(test)]
     fn compile(&mut self, source: &[u8], timeout: Duration) -> io::Result<Observation> {
-        let started = Instant::now();
+        self.compile_started(source, Instant::now(), timeout)
+    }
+
+    fn compile_started(
+        &mut self,
+        source: &[u8],
+        started: Instant,
+        timeout: Duration,
+    ) -> io::Result<Observation> {
         let id = self.next_id.ok_or_else(|| invalid("compiler request IDs exhausted"))?;
         let wire = frame(id, source)?;
         if self.process.is_none() {

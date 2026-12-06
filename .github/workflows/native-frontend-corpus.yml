@@ -332,6 +332,11 @@ jobs:
           "$PYTHON312" -I -B -S explorations/code-structure/test_replay_python_compiler_supervisor.py
           FDU_QA_CPYTHON312="$PYTHON312" cargo test --locked -p fdu-core --lib \
             --no-default-features graph_python_worker_compiler:: -- --include-ignored
+          FDU_QA_CPYTHON312="$PYTHON312" \
+          FDU_QA_PYTHON_DECLARATIONS="$FDU_NATIVE_RELEASE_DIR/python-probe" \
+            cargo test --locked -p fdu-core --lib --no-default-features \
+              compiled_provider_qualifies_the_same_verified_bytes_before_graph_emission \
+              -- --include-ignored
           # The legacy qualification remains unchanged. This separate audit distinguishes
           # compiler refusals from inputs excluded by the native UTF-8 byte profile.
           compiler_status=0

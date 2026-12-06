@@ -1,6 +1,5 @@
 //! An explicit declaration worker over original verified Python source.
 
-#[cfg(test)]
 mod graph_python_worker_compiler;
 pub(crate) mod graph_python_worker_wire;
 
@@ -14,6 +13,7 @@ use serde::Deserialize;
 use super::{PythonAdmissionLimits, PythonDeclaration, PythonProducer, PythonProviderRefusal};
 use super::{PythonSource, PythonSourceProvider};
 use crate::content::{AnalyzerId, AnalyzerVersion, OptionsFingerprint};
+use graph_python_worker_compiler::CompilerWorker;
 use graph_python_worker_wire::{
     RESPONSE_BYTES, RefusalCode, ReplyPayload, Request, WorkerProcess, declaration_rows, invalid,
     remaining_time, reply_payload, request_frame,
@@ -26,6 +26,11 @@ const MODE: &str = "--declaration-worker-v1";
 const PROTOCOL: &str = "fdu.python-declarations-worker/1";
 const PRODUCER: PythonProducer = PythonProducer::new(
     AnalyzerId("ruff-python-parser-0.0.23/py312/declarations"),
+    AnalyzerVersion(1),
+    OptionsFingerprint(0),
+);
+const COMPILED_PRODUCER: PythonProducer = PythonProducer::new(
+    AnalyzerId("ruff-python-parser-0.0.23/py312/declarations+cpython-3.12.13/compile"),
     AnalyzerVersion(1),
     OptionsFingerprint(0),
 );
@@ -62,7 +67,7 @@ pub struct PythonDeclarationWorker {
     starts: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     RawSourceLimit,
     EncodedRequestLimit,
@@ -152,12 +157,30 @@ impl PythonDeclarationWorker {
         bytes: &[u8],
         limits: PythonAdmissionLimits,
     ) -> Result<Vec<PythonDeclaration>, Failure> {
+        let started = Instant::now();
+        let (source, request) = self.prepare_request(bytes, limits.source_bytes)?;
+        self.project_prepared(source, request, limits.declarations, started)
+    }
+
+    fn prepare_request<'source>(
+        &self,
+        bytes: &'source [u8],
+        source_limit: usize,
+    ) -> Result<(&'source str, Vec<u8>), Failure> {
         if self.incompatible {
             return Err(Failure::InvalidSelection);
         }
-        let started = Instant::now();
+        declaration_request(self.next_id, bytes, source_limit)
+    }
+
+    fn project_prepared(
+        &mut self,
+        source: &str,
+        request: Vec<u8>,
+        declaration_limit: usize,
+        started: Instant,
+    ) -> Result<Vec<PythonDeclaration>, Failure> {
         let id = self.next_id;
-        let (source, request) = declaration_request(id, bytes, limits.source_bytes)?;
         self.next_id = id.checked_add(1).ok_or(Failure::RequestIdLimit)?;
         if self.process.is_none() {
             self.launch(started)?;
@@ -166,7 +189,7 @@ impl PythonDeclarationWorker {
         let response = remaining(started)
             .and_then(|wait| process.exchange(request, wait).map_err(|err| exchange_failure(&err)))
             .and_then(|frame| {
-                let parsed = decode_declarations(&frame, id, source, limits.declarations);
+                let parsed = decode_declarations(&frame, id, source, declaration_limit);
                 remaining(started)?;
                 parsed
             });
@@ -193,10 +216,62 @@ impl PythonSourceProvider for PythonDeclarationWorker {
         source: PythonSource<'_>,
         limits: PythonAdmissionLimits,
     ) -> Result<Vec<PythonDeclaration>, PythonProviderRefusal> {
-        self.project(source.bytes, limits).map_err(|failure| match failure {
-            Failure::Encoding => PythonProviderRefusal::Unsupported,
-            _ => PythonProviderRefusal::Failed,
+        self.project(source.bytes, limits).map_err(provider_refusal)
+    }
+}
+
+/// An explicitly selected Ruff declaration worker preceded by pinned `CPython` admission.
+///
+/// The caller supplies absolute paths to both trusted executables and a `CPython` 3.12.13
+/// installation with its standard library. The engine launches the children lazily and
+/// gives both workers the same verified source bytes. The compiler compiles those bytes
+/// without executing the source. A compiler refusal withholds the entire file's facts.
+///
+/// Both child exchanges share a per-file wait budget. Each direct child has its own
+/// bounded frame sizes and restart budget. Process creation and cleanup are operating
+/// system operations outside the wait bound. A caller can use the same capture with
+/// either declaration provider, and their results carry distinct producer identities.
+pub struct PythonCompilerDeclarationWorker {
+    declaration: PythonDeclarationWorker,
+    compiler: CompilerWorker,
+}
+
+impl PythonCompilerDeclarationWorker {
+    /// Resolve both explicitly trusted executable paths without starting either child.
+    pub fn new(declaration_executable: &Path, cpython_executable: &Path) -> io::Result<Self> {
+        Ok(Self {
+            declaration: PythonDeclarationWorker::new(declaration_executable)?,
+            compiler: CompilerWorker::new(cpython_executable)?,
         })
+    }
+}
+
+impl PythonSourceProvider for PythonCompilerDeclarationWorker {
+    fn identity(&self) -> PythonProducer {
+        COMPILED_PRODUCER
+    }
+
+    fn declarations(
+        &mut self,
+        source: PythonSource<'_>,
+        limits: PythonAdmissionLimits,
+    ) -> Result<Vec<PythonDeclaration>, PythonProviderRefusal> {
+        let started = Instant::now();
+        let (source, request) = self
+            .declaration
+            .prepare_request(source.bytes, limits.source_bytes)
+            .map_err(provider_refusal)?;
+        self.compiler.admit(source.as_bytes(), started, DEADLINE)?;
+        self.declaration
+            .project_prepared(source, request, limits.declarations, started)
+            .map_err(provider_refusal)
+    }
+}
+
+fn provider_refusal(failure: Failure) -> PythonProviderRefusal {
+    match failure {
+        Failure::Encoding => PythonProviderRefusal::Unsupported,
+        _ => PythonProviderRefusal::Failed,
     }
 }
 

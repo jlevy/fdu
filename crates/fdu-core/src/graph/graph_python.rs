@@ -531,6 +531,163 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires explicitly selected CPython 3.12.13 and the pinned native declaration worker"]
+    fn compiled_provider_qualifies_the_same_verified_bytes_before_graph_emission() {
+        use crate::graph::{PythonCompilerDeclarationWorker, PythonDeclarationWorker};
+
+        let runtime = std::env::var_os("FDU_QA_CPYTHON312").expect("select the pinned compiler");
+        let declarations = std::env::var_os("FDU_QA_PYTHON_DECLARATIONS")
+            .expect("select the pinned declaration worker");
+        let declarations = Path::new(&declarations);
+        let mut provider = PythonCompilerDeclarationWorker::new(declarations, Path::new(&runtime))
+            .expect("select both absolute executable paths");
+        let ordinary = PythonDeclarationWorker::new(declarations).expect("select Ruff worker");
+        let identity = provider.identity();
+        assert_ne!(identity, ordinary.identity());
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let valid = b"\xef\xbb\xbfdef visible(): pass\r\n";
+        let refused = b"def must_not_publish(): pass\nreturn\n";
+        let zero = b"# No declarations.\n";
+        for (path, bytes) in [
+            ("a-refused.py", refused.as_slice()),
+            ("b-valid.py", valid.as_slice()),
+            ("c-zero.py", zero.as_slice()),
+            ("d-nul.py", b"def ignored(): pass\0\n"),
+            ("e-other.txt", b"ordinary text\n"),
+        ] {
+            fs::write(dir.path().join(path), bytes).expect("write original fixture");
+        }
+        let capture = prepare(dir.path(), AnalysisSet::LINES_ONLY, Scope::default());
+        let before = capture.report().expect("metric report before graph preparation");
+        let mut statuses = std::collections::BTreeMap::new();
+        let report = capture
+            .prepare_python_graph(&mut provider, LIMITS, |outcome| {
+                assert_eq!(outcome.producer, identity);
+                assert_eq!(outcome.snapshot, *capture.snapshot());
+                statuses.insert(outcome.path, outcome.status);
+                Ok::<_, ()>(())
+            })
+            .expect("complete file outcomes");
+        assert_eq!(
+            (
+                report.files,
+                report.prepared,
+                report.refused,
+                report.inapplicable,
+                report.declarations
+            ),
+            (5, 2, 2, 1, 1),
+        );
+        assert_eq!(report.producer, identity);
+        assert!(matches!(
+            statuses.get(Path::new("a-refused.py")),
+            Some(PythonFileStatus::Refused(PythonGraphRefusal::Provider(
+                PythonProviderRefusal::Unsupported
+            )))
+        ));
+        let Some(PythonFileStatus::Prepared(facts)) = statuses.get(Path::new("b-valid.py")) else {
+            panic!("a valid file after a refusal still prepares facts");
+        };
+        assert_eq!(facts.source(), valid);
+        assert_eq!(
+            facts.declarations(),
+            &[PythonDeclaration::new(PythonDeclarationKind::Function, None, 3, 22, 7, 14, 17)]
+        );
+        let Some(PythonFileStatus::Prepared(facts)) = statuses.get(Path::new("c-zero.py")) else {
+            panic!("compiler admission preserves an accepted zero-declaration file");
+        };
+        assert_eq!(facts.source(), zero);
+        assert_eq!(facts.declarations(), []);
+        assert!(matches!(
+            statuses.get(Path::new("d-nul.py")),
+            Some(PythonFileStatus::Refused(PythonGraphRefusal::Source(_)))
+        ));
+        assert!(matches!(
+            statuses.get(Path::new("e-other.txt")),
+            Some(PythonFileStatus::Inapplicable)
+        ));
+        assert_composite_graph_encodings(&capture, &mut provider);
+        let after = capture.report().expect("metric report after graph preparation");
+        assert_eq!(format!("{:?}", before.sections), format!("{:?}", after.sections));
+    }
+
+    #[test]
+    fn failed_compiler_prevents_declaration_dispatch() {
+        use crate::graph::PythonCompilerDeclarationWorker;
+
+        let directory = tempfile::tempdir().expect("fixture");
+        fs::write(directory.path().join("valid.py"), b"def valid(): pass\n")
+            .expect("write valid fixture");
+        // The test executable exits on CPython's flags before sending a worker hello.
+        let incompatible = std::env::current_exe().expect("absolute test executable");
+        let mut provider = PythonCompilerDeclarationWorker::new(&incompatible, &incompatible)
+            .expect("resolve paths without launching workers");
+        let capture = prepare(directory.path(), AnalysisSet::LINES_ONLY, Scope::default());
+        let report = capture
+            .prepare_python_graph(&mut provider, LIMITS, |outcome| {
+                assert_eq!(outcome.path, Path::new("valid.py"));
+                assert!(matches!(
+                    outcome.status,
+                    PythonFileStatus::Refused(PythonGraphRefusal::Provider(
+                        PythonProviderRefusal::Failed
+                    ))
+                ));
+                Ok::<_, ()>(())
+            })
+            .expect("report the operational refusal");
+        assert_eq!((report.prepared, report.refused, report.declarations), (0, 1, 0));
+    }
+
+    fn assert_composite_graph_encodings(
+        capture: &PreparedCapture,
+        provider: &mut dyn PythonSourceProvider,
+    ) {
+        use crate::graph::GraphEncoding;
+        use serde_json::Value;
+
+        let export = |provider: &mut dyn PythonSourceProvider, encoding| {
+            let mut output = Vec::new();
+            let (status, report) = capture
+                .write_python_graph_with_status(provider, LIMITS, encoding, &mut output)
+                .expect("write the full graph with typed file outcomes");
+            assert_eq!((report.prepared, report.refused, report.declarations), (2, 2, 1));
+            assert!(!status.units_complete);
+            output
+        };
+        let document: Value = serde_json::from_slice(&export(provider, GraphEncoding::Document))
+            .expect("graph document");
+        let lines = export(provider, GraphEncoding::JsonLines);
+        let records: Vec<Value> = lines
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).expect("graph stream record"))
+            .collect();
+        let header = records.first().expect("graph stream header");
+        assert_eq!(header["schema"], "fdu.graph/1");
+        assert_eq!(document["schema"], header["schema"]);
+        for key in ["snapshot", "producers"] {
+            assert_eq!(document["inventory"][key], header["inventory"][key]);
+        }
+        let nodes = document["nodes"].as_array().expect("graph document nodes");
+        let streamed_nodes: Vec<_> = records
+            .iter()
+            .filter(|record| record["record"] == "node")
+            .map(|record| record["node"].clone())
+            .collect();
+        assert_eq!(nodes, &streamed_nodes);
+        let entities: Vec<_> = nodes.iter().filter(|node| node["kind"] == "entity").collect();
+        let [visible] = entities.as_slice() else {
+            panic!("only the compiler-admitted function supplies an entity");
+        };
+        assert_eq!(visible["name"], "visible");
+        assert_eq!(visible["name_start"], 7);
+        assert_eq!(visible["name_end"], 14);
+        assert_eq!(visible["producer"], provider.identity().analyzer.0);
+        assert_eq!(document["summary"], records.last().expect("terminal summary")["summary"]);
+    }
+
+    #[test]
     fn metadata_only_capture_prepares_python_without_creating_a_metric_store() {
         let temp = tempfile::tempdir().expect("fixture");
         fs::write(temp.path().join("source.py"), SOURCE).expect("source");

@@ -2096,8 +2096,19 @@ transport. The original-file replay matches direct compilation on all 2,257 pinn
 sources and verifies receipt byte counts and digests.
 The portable driver reconstructs the inputs from checked Git inventories for FDU,
 Metabrowser, and CPython, and keeps capture-encoding exclusions separate from compiler
-refusals. Installed executable selection and controlled comparisons against direct
-compilation remain to be qualified.
+refusals.
+
+A separate core provider candidate uses both an explicitly selected CPython runtime and
+the existing Ruff declaration worker (`fdu-noj0`). The source read and its original byte
+slices still belong to the prepared capture.
+The provider holds the bounded declaration request, compiles those same source bytes and
+publishes declaration facts only after both stages accept.
+One per-file wait budget covers both child exchanges and their handshakes.
+The distinct producer identity identifies the two-stage admission and extraction
+contract without changing existing identities or the graph wire version.
+
+Installed executable selection and controlled comparisons against direct compilation
+remain to be qualified.
 
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.

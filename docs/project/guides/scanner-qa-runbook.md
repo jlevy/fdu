@@ -866,6 +866,24 @@ Keep graph encoding eligibility and compiler admission as separate observations.
 Use the hosted smoke test for the real-process, timeout and protocol fault controls, and
 the full replay for original populations.
 
+The explicit core provider test exercises one prepared capture with both pinned workers
+and both graph encodings.
+Select the trusted native declaration probe and `CPython` executables by absolute path.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" FDU_QA_PYTHON_DECLARATIONS="$python_probe" \
+  cargo test --locked -p fdu-core --lib --no-default-features \
+  compiled_provider_qualifies_the_same_verified_bytes_before_graph_emission \
+  -- --include-ignored
+```
+
+Compare the compiler-refused file, the next admitted file, an accepted zero-declaration
+file and a capture-refused input.
+Both graph outputs preserve the same coverage and producer identity, and the admitted
+entity retains the original BOM-relative byte range.
+Verify that the capture’s ordinary metric report is unchanged.
+The installed CLI and Python replay is a separate step.
+
 ### Rust Function Names and Records
 
 Set `RUST_ANALYZER` to rust-analyzer 0.3.3049 and `RUSTFMT` to rustfmt 1.11.0. The
