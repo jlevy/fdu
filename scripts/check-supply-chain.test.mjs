@@ -342,6 +342,56 @@ jobs:
       ]),
     /write each job's name unquoted/,
   );
+  // Multi-line `run: |` and `run: >` blocks and named `run:` steps must also disable
+  // npm lifecycle scripts, and a trailing comment cannot satisfy `--ignore-scripts`.
+  assert.doesNotThrow(() =>
+    validateWorkflowSecurity([
+      {
+        path: ".github/workflows/ci.yml",
+        text: valid.replace(
+          "      - run: npm ci --ignore-scripts",
+          "      - name: Install references\n        run: |\n          set -euo pipefail\n          npm ci --ignore-scripts --prefix references",
+        ),
+      },
+    ]),
+  );
+  assert.doesNotThrow(() =>
+    validateWorkflowSecurity([
+      {
+        path: ".github/workflows/ci.yml",
+        text: valid.replace(
+          "      - run: npm ci --ignore-scripts",
+          "      - name: Install folded\n        run: >\n          npm ci\n          --ignore-scripts\n          --prefix references",
+        ),
+      },
+    ]),
+  );
+  for (const [label, replacement] of Object.entries({
+    "multi-line run: | without --ignore-scripts":
+      "      - name: Install references\n        run: |\n          set -euo pipefail\n          npm ci --prefix references",
+    "multi-line run: |- without --ignore-scripts":
+      "      - name: Install references\n        run: |-\n          npm ci --prefix references",
+    "multi-line run: > without --ignore-scripts":
+      "      - name: Install folded\n        run: >\n          npm ci\n          --prefix references",
+    "named single-line run without --ignore-scripts":
+      "      - name: Install\n        run: npm ci",
+    "chained command where one npm ci omits --ignore-scripts":
+      "      - name: Chained\n        run: |\n          npm ci --prefix a && npm ci --ignore-scripts --prefix b",
+    "commented-out --ignore-scripts":
+      "      - name: Commented flag\n        run: |\n          npm ci # --ignore-scripts",
+  })) {
+    assert.throws(
+      () =>
+        validateWorkflowSecurity([
+          {
+            path: ".github/workflows/ci.yml",
+            text: valid.replace("      - run: npm ci --ignore-scripts", replacement),
+          },
+        ]),
+      /npm ci must explicitly disable lifecycle scripts/,
+      label,
+    );
+  }
 });
 
 // A pull-request workflow whose test job runs `step` before its build.
@@ -888,6 +938,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
   assert.throws(() => parseCargoLock(lock), /example@1.0.0 is missing a checksum/);
 });
 
+test("Cargo lockfiles fail closed on non-crates.io sources while allowing local packages", () => {
+  const checksum = "a".repeat(64);
+  const valid = `version = 4
+
+[[package]]
+name = "local-workspace-pkg"
+version = "0.1.0"
+
+[[package]]
+name = "example"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "${checksum}"
+`;
+  assert.deepEqual(parseCargoLock(valid), [{ name: "example", version: "1.0.0", checksum }]);
+  for (const [label, source] of Object.entries({
+    "git dependency": "git+https://github.com/example/evil.git?rev=0123456789abcdef0123456789abcdef01234567#0123456789abcdef0123456789abcdef01234567",
+    "alternate registry": "registry+https://evil.example/index",
+    "sparse registry": "sparse+https://evil.example/index/",
+  })) {
+    const bad = `${valid}
+[[package]]
+name = "evil"
+version = "0.1.0"
+source = "${source}"
+`;
+    assert.throws(() => parseCargoLock(bad), /evil@0\.1\.0 uses an unexpected source/, label);
+  }
+});
+
 test("uv registry artifacts require hashes and upload times", () => {
   const lock = `version = 1
 revision = 3
@@ -1328,4 +1408,44 @@ test("an npm source outside the registry fails unless it is a vendored first-par
     /must be a submodule of https:\/\/github\.com\/owner\/kit\.git/,
   );
   assert.throws(() => validateVendoredNpm(vendored, [VENDORED], ""), /must be a submodule/);
+});
+
+test("frontend reference npm lockfiles fail closed on file:, link, and missing resolved entries", () => {
+  assert.deepEqual(
+    parseNpmLock(npmLock({ "node_modules/a": REGISTRY_PACKAGE }), { allowVendored: false }).map((item) => item.name),
+    ["a"],
+  );
+  assert.throws(
+    () =>
+      parseNpmLock(
+        npmLock({
+          "node_modules/a": REGISTRY_PACKAGE,
+          "node_modules/evil": { version: "1.0.0", resolved: "file:../evil" },
+        }),
+        { allowVendored: false },
+      ),
+    /resolves outside the registry: file:\.\.\/evil/,
+  );
+  assert.throws(
+    () =>
+      parseNpmLock(
+        npmLock({
+          "node_modules/a": REGISTRY_PACKAGE,
+          "node_modules/evil": { version: "1.0.0" },
+        }),
+        { allowVendored: false },
+      ),
+    /missing a registry resolved URL/,
+  );
+  assert.throws(
+    () =>
+      parseNpmLock(
+        npmLock({
+          "node_modules/a": REGISTRY_PACKAGE,
+          "node_modules/evil": { resolved: "packages/evil", link: true },
+        }),
+        { allowVendored: false },
+      ),
+    /local link outside the registry/,
+  );
 });

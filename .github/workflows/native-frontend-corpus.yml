@@ -91,6 +91,7 @@ on:
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
+      - deny.toml
       - scripts/atomic-write.mjs
       - scripts/atomic_write.py
       - scripts/check-supply-chain.mjs
@@ -143,12 +144,12 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
-      - name: Audit the Oxc and SWC benchmark dependency graph
+      - name: Audit the native frontend dependency graph
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           rust-version: "1.100.0"
           manifest-path: explorations/code-structure/native-frontends/Cargo.toml
-          arguments: "--no-default-features --features swc-next-benchmark --locked --config deny.toml"
+          arguments: "--all-features --locked --config deny.toml"
       - name: Build and test the locked candidate and oracle tools
         id: native-tools
         shell: bash
@@ -159,7 +160,9 @@ jobs:
         run: |
           set -euo pipefail
           tools=explorations/code-structure/native-frontends
-          npm ci --ignore-scripts --prefix "$tools/references"
+          npm ci --ignore-scripts --no-audit --prefix "$tools/references"
+          npm audit --audit-level=moderate --prefix "$tools/references"
+          npm audit signatures --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           node --test "$tools/benchmark-js-ts-entity-adapters.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
@@ -197,6 +200,10 @@ jobs:
             --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --github-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json")"
+          [[ "$native_build_receipt_sha" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "invalid native build receipt sha256" >&2; exit 1; }
+          [[ -n "$FDU_NATIVE_RELEASE_DIR" && "$FDU_NATIVE_RELEASE_DIR" != *$'\n'* && "$FDU_NATIVE_RELEASE_DIR" != *$'\r'* ]] \
+            || { echo "invalid FDU_NATIVE_RELEASE_DIR" >&2; exit 1; }
           printf 'FDU_NATIVE_RELEASE_DIR=%s\nFDU_NATIVE_BUILD_RECEIPT_SHA256=%s\n' \
             "$FDU_NATIVE_RELEASE_DIR" "$native_build_receipt_sha" >> "$GITHUB_ENV"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
@@ -253,6 +260,7 @@ jobs:
           mkdir -p "$results"
           npm ci --ignore-scripts --no-audit --prefix "$aligned"
           npm audit --audit-level=moderate --prefix "$aligned"
+          npm audit signatures --prefix "$aligned"
           node explorations/code-structure/compare_typescript_syntax_admission.mjs \
             --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
             --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
@@ -602,7 +610,15 @@ jobs:
             gh api "repos/nodejs/node/contents/$file?ref=$commit" \
               --header 'Accept: application/vnd.github.raw+json' > "$root/$file"
           done
+          unset GH_TOKEN GITHUB_TOKEN
           heritage="$work/results/javascript-node-class-extends.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
+          jq -e '.summary == {
+            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
+            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
+            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
+          }' "$heritage"
           node explorations/code-structure/compare_javascript_module_arrows.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-module-arrows.json"
@@ -618,13 +634,6 @@ jobs:
           node explorations/code-structure/compare_javascript_function_expressions.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-function-expressions.json"
-          node explorations/code-structure/compare_javascript_class_extends.mjs \
-            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
-          jq -e '.summary == {
-            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
-            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
-            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
-          }' "$heritage"
       - name: Compare Rust function, use, and type alias records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -638,7 +647,8 @@ jobs:
           mkdir -p "$work/results"
           archive="$work/rust-analyzer.gz"
           analyzer="$work/rust-analyzer"
-          curl --fail --location --retry 3 \
+          curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+            --fail --location --retry 3 \
             https://github.com/rust-lang/rust-analyzer/releases/download/2026-09-14/rust-analyzer-x86_64-unknown-linux-gnu.gz \
             --output "$archive"
           printf '%s  %s\n' \

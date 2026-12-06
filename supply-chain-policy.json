@@ -141,7 +141,10 @@
           "rust-toolchain.toml",
           ".github/workflows/ci.yml",
           ".github/workflows/path-independence.yml",
-          ".github/workflows/release.yml"
+          ".github/workflows/release.yml",
+          ".github/workflows/lean-native.yml",
+          ".github/workflows/python-structure-corpus.yml",
+          ".github/workflows/native-frontend-corpus.yml"
         ]
       },
       {
@@ -162,7 +165,9 @@
           ".github/workflows/ci.yml",
           ".github/workflows/path-independence.yml",
           ".github/workflows/release.yml",
-          ".github/workflows/lean-native.yml"
+          ".github/workflows/lean-native.yml",
+          ".github/workflows/python-structure-corpus.yml",
+          ".github/workflows/native-frontend-corpus.yml"
         ]
       }
     ],

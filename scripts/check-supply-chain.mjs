@@ -224,17 +224,25 @@ function quotedField(block, name) {
   return block.match(new RegExp(`^${name} = "([^"]+)"`, "m"))?.[1];
 }
 
+const CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index";
+
 export function parseCargoLock(text) {
   if (!/^version = 4$/m.test(text)) {
     fail("Cargo.lock must use the reviewed version 4 format");
   }
   const packages = [];
   for (const block of packageBlocks(text)) {
-    if (!/^source = "registry\+/m.test(block)) {
+    const sourceLine = block.match(/^source = (.+)$/m)?.[1];
+    if (sourceLine === undefined) {
+      // Local workspace or path-only package without an external source.
       continue;
     }
     const name = requiredString(quotedField(block, "name"), "Cargo package name");
     const version = requiredString(quotedField(block, "version"), `Cargo package ${name} version`);
+    const source = quotedField(block, "source");
+    if (source !== CRATES_IO_SOURCE) {
+      fail(`Cargo package ${name}@${version} uses an unexpected source: ${source ?? sourceLine.trim()}`);
+    }
     const checksum = quotedField(block, "checksum");
     if (!checksum) {
       fail(`Cargo package ${name}@${version} is missing a checksum`);
@@ -250,7 +258,7 @@ export function parseCargoLock(text) {
   return packages;
 }
 
-export function parseNpmLock(text) {
+export function parseNpmLock(text, { allowVendored = true } = {}) {
   let lock;
   try {
     lock = JSON.parse(text);
@@ -262,9 +270,25 @@ export function parseNpmLock(text) {
   }
   const packages = [];
   for (const [packagePath, record] of Object.entries(lock.packages)) {
-    if (!packagePath || record.resolved === undefined || record.resolved.startsWith("file:")) {
-      // The root, links, and `file:` sources, which validateVendoredNpm holds to the policy.
+    if (!packagePath) {
+      // The workspace root "" entry.
       continue;
+    }
+    if (typeof record !== "object" || record === null) {
+      fail(`npm package ${packagePath} must be an object`);
+    }
+    if (record.link) {
+      fail(`npm package ${packagePath} is a local link outside the registry`);
+    }
+    if (typeof record.resolved !== "string" || record.resolved.trim() === "") {
+      fail(`npm package ${packagePath} is missing a registry resolved URL`);
+    }
+    if (record.resolved.startsWith("file:")) {
+      if (allowVendored) {
+        // `file:` sources are held to the policy by validateVendoredNpm.
+        continue;
+      }
+      fail(`npm package ${packagePath} resolves outside the registry: ${record.resolved}`);
     }
     if (!record.resolved.startsWith("https://registry.npmjs.org/")) {
       fail(`npm package ${packagePath} resolves outside the registry: ${record.resolved}`);
@@ -724,12 +748,87 @@ function validateJobTimeouts(workflowPath, jobs, workflowPaths) {
   }
 }
 
+/**
+ * Require every `npm ci` invocation in a workflow — single-line `run:`, multi-line
+ * `run: |` / `run: >` block scalars, or any non-comment fallback line — to disable
+ * lifecycle scripts with `--ignore-scripts`.
+ */
+function validateNpmCiSteps(workflowPath, text) {
+  const lines = text.split("\n");
+  const checked = new Set();
+  const checkCommand = (command) => {
+    const logical = command.replace(/\\\r?\n/g, " ");
+    for (const rawLine of logical.split("\n")) {
+      const withoutComment = rawLine.replace(/(^|\s)#.*$/, "");
+      for (const segment of withoutComment.split(/&&|\|\||[;|&]/)) {
+        if (/\bnpm\s+ci\b/.test(segment) && !/(?:^|\s)--ignore-scripts(?:\s|$)/.test(segment)) {
+          fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
+        }
+      }
+    }
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(/^( *)(- +)?run:[ \t]*(.*)$/);
+    if (!match) {
+      continue;
+    }
+    checked.add(index);
+    const [, indent, , rest] = match;
+    const trimmed = rest.trim();
+    const blockHeader = /^([|>])[-+]?\d*(?:\s+#.*)?$/.exec(trimmed);
+    if (!blockHeader) {
+      const scalar = oneLineScalar(rest);
+      checkCommand(typeof scalar === "string" ? scalar : trimmed);
+      continue;
+    }
+    const folded = blockHeader[1] === ">";
+    const minIndent = indent.length + 1;
+    let contentIndent;
+    const body = [];
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const line = lines[next];
+      if (line.trim() === "") {
+        body.push("");
+        checked.add(next);
+        continue;
+      }
+      const lineIndent = line.match(/^ */)[0].length;
+      if (contentIndent === undefined) {
+        if (lineIndent < minIndent) {
+          break;
+        }
+        contentIndent = lineIndent;
+      } else if (lineIndent < contentIndent) {
+        break;
+      }
+      body.push(line.slice(contentIndent));
+      checked.add(next);
+    }
+    checkCommand(folded ? body.join(" ") : body.join("\n"));
+  }
+
+  for (let index = 0; index < lines.length; index += 1) {
+    if (checked.has(index) || ignorableLine(lines[index])) {
+      continue;
+    }
+    if (/^\s*(?:- +)?name:/.test(lines[index])) {
+      continue;
+    }
+    const withoutComment = lines[index].replace(/(^|\s)#.*$/, "");
+    if (/\bnpm\s+ci\b/.test(withoutComment) && !/(?:^|\s)--ignore-scripts(?:\s|$)/.test(withoutComment)) {
+      fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
+    }
+  }
+}
+
 export function validateWorkflowSecurity(workflows) {
   const workflowPaths = new Set(workflows.map((workflow) => workflow.path));
   for (const workflow of workflows) {
     const { text } = workflow;
     if (!/^\s{2}pull_request:\s*$/m.test(text)) {
       validateNoCache(workflow.path, text);
+      validateNpmCiSteps(workflow.path, text);
       validateJobTimeouts(workflow.path, workflowJobs(workflow), workflowPaths);
       continue;
     }
@@ -746,11 +845,7 @@ export function validateWorkflowSecurity(workflows) {
       fail(`${workflow.path}: reusable cache writes are forbidden in pull-request jobs`);
     }
     validateRustCacheSteps(workflow.path, text);
-    for (const line of text.matchAll(/^\s*- run:\s*npm ci(.*)$/gm)) {
-      if (!line[1].includes("--ignore-scripts")) {
-        fail(`${workflow.path}: npm ci must explicitly disable lifecycle scripts`);
-      }
-    }
+    validateNpmCiSteps(workflow.path, text);
 
     const lines = text.split("\n");
     for (let index = 0; index < lines.length; index += 1) {
@@ -1517,7 +1612,10 @@ async function main() {
       `${item.name}@${item.version}:${item.checksum}`, item,
     ]),
   ).values()];
-  const npm = [npmText, ...frontendReferenceTexts].flatMap(parseNpmLock);
+  const npm = [
+    ...parseNpmLock(npmText),
+    ...frontendReferenceTexts.flatMap((text) => parseNpmLock(text, { allowVendored: false })),
+  ];
   // A vendored first-party package is built from its own lockfile, so CI installs that
   // tree too: verify it as strictly as this one. A missing lockfile means the submodule
   // was not checked out, which would otherwise pass as an empty tree.
@@ -1530,7 +1628,7 @@ async function main() {
     const vendoredText = await readFile(lockPath, "utf8").catch((error) => {
       throw new Error(`${directory}/package-lock.json is missing; check out submodules first`, { cause: error });
     });
-    npm.push(...parseNpmLock(vendoredText));
+    npm.push(...parseNpmLock(vendoredText, { allowVendored: false }));
   }
   const python = uvTexts.flatMap((text) => parseUvLock(text));
   const actions = parseActionUses(workflows);

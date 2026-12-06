@@ -340,8 +340,8 @@ def main(argv: list[str]) -> int:
                 target=args.target, builder=builder,
             )
             raw = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-            write_text_atomic(args.output, raw, encoding="utf-8")
-            print(hashlib.sha256(raw.encode()).hexdigest())
+            write_text_atomic(args.output, raw, encoding="utf-8", newline="\n")
+            print(hashlib.sha256(raw.encode("utf-8")).hexdigest())
         else:
             verify(
                 args.receipt.read_bytes(), receipt_sha256=args.receipt_sha256,
