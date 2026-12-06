@@ -5,7 +5,7 @@ title: Finish exact-head reviews across the three FDU semantic stacks
 kind: task
 status: in_progress
 priority: 2
-version: 23
+version: 24
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -18,7 +18,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T17:55:52.285Z
-updated_at: 2026-12-06T18:22:07.258Z
+updated_at: 2026-12-06T18:34:17.695Z
 started_at: 2026-12-05T17:58:27.162Z
 ---
 Audit every formal stack #357 draft against repository tbd review requirements. Verify each live head/base, independently reviewed diff, applicable separate correctness/security/performance reviews, included finding or suggestion IDs and marked dispositions, exact hosted workflow outcomes, and guided reference resolution. Initial 88-layer snapshot found formal branch order intact with 86 marked reviews, 72 current head/base marker sets, two drafts without comments or reviews (#420/#424), and 14 with only older markers. Evaluate actual carry-forward evidence before marking any layer reviewed. Retain dated snapshots outside Git and retry independent Astra for gaps.
@@ -38,3 +38,5 @@ Live 23:21 snapshot: formal #240/#357/#458 remain 100/100/6 linked with every ho
 Dec 6 follow-up. #428 exact 19ccafe7 has verified A/D/F/G owner dispositions 7462358306/7462359084/7462359877/7462360804. Current Windows confirms all seven writer tests, including native path and reversed 16 roots. Metabrowser verifies its two individual guide anchors after the module move. #451 exact Review D 7462340896 reproduces the current tree from the reviewed two-file delta and verifies both hosted archives; all older A/B/C and D found no unresolved findings. Adjacent writer capture/metadata dedicated lanes remain open.
 
 Dec 6 exact #419 A/C owner dispositions verified 7462397200 and 7462397959. Exact #423 A/B owner dispositions verified 7462398891 and 7462399673. Exact hosted gates passed. Dedicated Astra correctness reviews underway for both; parent fdu-ugeq/fdu-ovdc and #419 fork/PID runtime follow-up fdu-1y6y stay open.
+
+Dec 6. #419 independent exact correctness E 7462530830 clean. #423 independent exact correctness D 7462462666 and security E 7462557154 clean, remaining performance started. #429 exact A/B dispositions 7462544616/7462545435 and #431 exact B disposition 7462547838 verified, seven narrow fixes closed. Both guided walkthroughs fixed and four Metabrowser anchors resolved. Exact #429 correctness and #431 security started; broad production gates stay open.
