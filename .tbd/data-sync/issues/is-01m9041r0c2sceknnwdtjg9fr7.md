@@ -5,7 +5,7 @@ title: Prove production graph, row and edge equivalence end to end
 kind: task
 status: in_progress
 priority: 1
-version: 18
+version: 23
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -27,10 +27,15 @@ child_order_hints:
   - is-01m969x0vhyc12r88vd3g4rw8t
   - is-01m96ak4tqbarxf7g7ffjhbbwz
   - is-01m96ayvybcfrpzspedczv70ck
+  - is-01m96j7nap1nz56g8f2yjnhn9f
+  - is-01m96j88t3c725j1zxtc1zeb6y
+  - is-01m96k99jba769xe9g6ryzs1mk
+  - is-01m96kdzjsm17nh244e4xm5adp
+  - is-01m96kegjr7jhzs6ckpxknz6qk
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:03.210Z
-updated_at: 2026-12-06T18:48:15.562Z
+updated_at: 2026-12-06T21:16:36.821Z
 started_at: 2026-12-05T19:13:59.190Z
 ---
 Exercise actual graph writer, stable source identity/ownership, explicit unsuccessful resolution outcomes, same-capture rows and export, JSON/JSONL equivalence, and cold/warm/one-file edits across CLI, Rust and Python.
