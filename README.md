@@ -645,7 +645,9 @@ cargo install --locked --path crates/fdu
 - [Python package](crates/fdu-py/README.md) and Rust API on
   [docs.rs](https://docs.rs/fdu)
 - [Performance measurements](docs/performance-measurements.md)
-- [Documentation index](docs/README.md): architecture, research, and release process
+- [Documentation index](docs/README.md) for architecture, research, and releases
+- [Graph extraction draft](docs/project/guides/graph-extraction.md) for batch exports,
+  file identity, and the evidence required before shipping
 - [Changelog](CHANGELOG.md) and [security policy](SECURITY.md)
 
 ## Development

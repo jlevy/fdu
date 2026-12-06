@@ -50,8 +50,14 @@ inventory. It compares report file keys, graph entities and relationships, succe
 failure outcomes, coverage, and JSON and JSON Lines.
 It also checks cold, warm, frozen and edited captures, interrupted output, downstream
 validation, and ignored or unsupported inputs.
-The graph remains a draft while the production readers and this evidence are being
-built. [Graph export QA](../guides/scanner-qa-runbook.md#5-check-a-graph-export)
+The draft batch implementation shares one capture across its report, metadata export,
+and explicitly selected Python declarations.
+The broader relationship and live serving gates remain open.
+See the implemented route and the owning beads before treating a finite replay as a
+release qualification.
+[Graph extraction overview](../guides/graph-extraction.md) ·
+[Graph export QA](../guides/scanner-qa-runbook.md#5-check-a-graph-export) ·
+[Release work](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#release-qualification-and-review)
 
 ## Performance Qualification
 

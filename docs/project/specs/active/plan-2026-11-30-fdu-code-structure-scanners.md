@@ -18,6 +18,10 @@ totals of all of that rolled up by directory, so a treemap can be sized by defin
 as easily as by bytes and a separate tool can draw an outline or a file dependency
 graph. Call graphs follow the initial structure rollout.
 
+The drafts already support batch metadata and explicit Python declaration exports.
+This plan specifies the broader structure analysis and its release gates.
+[Graph extraction overview](../../guides/graph-extraction.md)
+
 The first prototypes extend fdu’s streaming line counters with small structure scanners.
 The counters already track strings, comments, raw strings, heredocs, and regular
 expressions. The prototypes add bracket or indentation stacks and use them to place
@@ -35,20 +39,20 @@ produce independent facts in the test harness.
 If a language needs a parser in production, the qualification suite must still use an
 independent oracle for facts otherwise tested only by replaying the same parser.
 
-What the scanners find is assembled into **one graph**, reported as a view of fdu’s
-ordinary report: directories, files, and every entity (types, classes, functions,
-methods, fields, and the rest) as nodes, containment from folders down to members, and
-direct dependencies such as imports, inheritance and type uses as edges, within and
-across files. Rows gain entity tallies, the number of classes, functions, and so on per
-file and per directory, beside code lines, and entities have a metrics slot for later
-measures such as complexity.
+The planned report presents scanner results as **one graph**. Directories, files, and
+entities such as types, classes, functions, methods, and fields become nodes.
+Containment connects folders, files, and their contents.
+Edges describe direct dependencies such as imports, inheritance, and type uses within
+and across files. Rows gain entity tallies, the number of classes, functions, and so on
+per file and per directory, beside code lines, and entities have a metrics slot for
+later measures such as complexity.
 Structure records are generated on request.
 The performance gate bounds the cost on other requests.
 
-The cache already lets structure be added without cost to what is cached today: layer 2
-(#241) gives each analyzer unit its own cached records, so asking for structure never
-evicts line counts, and a file is analyzed again only when it changes or when an
-analyzer its unit depends on does.
+The per-analyzer cache in layer 2 (#241) separates existing metric units.
+The planned structure sidecar can use that boundary to preserve line counts when a
+producer changes. The current batch declaration writer reads verified source for each
+request and keeps its results outside the sidecar.
 
 ## Goals
 
@@ -1389,14 +1393,40 @@ implementation passes the exactness gates in this plan.
 The SCIP and `.ilean` spikes (`fdu-q4hv`, `fdu-3nno`) and Metabrowser’s path
 (`fdu-77wc`) sit outside the stack, and entity metrics (`fdu-twc0`) come after it.
 
+### Release Qualification and Review
+
+The batch path already exports the retained metadata inventory and explicitly selected
+Python declarations through Rust, the command line, and Python.
+The release gate covers only supported work, with a separate receipt for each language,
+projection, and surface.
+A prepared capture enables stable file joins even when an applicable source lacks a
+complete result. The general graph report and live Metabrowser serving have their own
+bounds and maturity requirements.
+[Implemented graph path](../../guides/graph-extraction.md)
+
+| Work | Evidence Still Required | Tracking |
+| --- | --- | --- |
+| Supported language facts | Record admission and complete original-byte fields against pinned references for every enabled facet. Keep zero records, refusals and unavailable comparisons distinct. | `fdu-l22g`, `fdu-b1k1` |
+| Python batch extraction | Qualify installed compiler selection and typed encoding refusals on the registered originals. Check source identity, ordered facts, and identical coverage in both encodings. | `fdu-scty`, `fdu-61lj` |
+| Other language producers | Finish JavaScript and TypeScript declaration and relationship contracts, and Rust and Lean source-declared coverage. Give each unresolved parser behavior a reproduction and owner. | `fdu-4uhi`, `fdu-cmer`, `fdu-qqfp`, `fdu-p62m` |
+| Production graph and consumers | Reconcile files, entities, and edges across surfaces and revisions, measure bounded report output, and verify Metabrowser’s opened-root contract. | `fdu-23kl`, `fdu-1a5s`, `fdu-g27f`, `fdu-77wc` |
+| Reviews and performance | Review the assembled writer path, record exact comparison and finding dispositions, and run controlled equal-work benchmarks and the ordinary-request guard. | `fdu-qxkw`, `fdu-fsan`, `fdu-rf5d`, `fdu-o1vs` |
+
+Read the [acceptance evidence](../../reports/report-2026-12-05-scanner-acceptance.md)
+and the [QA runbook](../../guides/scanner-qa-runbook.md) before promoting a producer.
+The [guided stack](https://github.com/jlevy/fdu/pull/365) locates implementation and
+review artifacts. GitHub readiness opens review.
+Merge readiness also requires the applicable review passes, tracked finding
+dispositions, and exact checks.
+
 ### Delivery Map
 
 The rows identify the work that can proceed independently and the dependencies that must
 be satisfied before building the next layer.
 The layer checklist below defines implementation tests.
 The semantic work is tracked under `fdu-0dc4`, with current status and ownership in its
-beads. The [stack guide](https://github.com/jlevy/fdu/pull/247) carries review order and
-evidence.
+beads. Follow the [guided review](https://github.com/jlevy/fdu/pull/365) and its
+[continuation](https://github.com/jlevy/fdu/pull/463) for review order and evidence.
 
 | Work | PR boundary and status | Tracking |
 | --- | --- | --- |
@@ -1409,7 +1439,7 @@ evidence.
 | Native reference and speed evidence | Compare FDU with a pinned frontend on identical source and metrics, first on fixtures and then on corpora. Put each language through the paired performance loop with a code-only control and a comparable frontend baseline. | `fdu-i1ac`, `fdu-fsan`, `fdu-mxr2` |
 | Metrics preset acceptance | Keep the released `--analyze=all` preset fixed to lines, code and words. Add `--analyze=metrics` as an equivalent alias and verify ordinary requests before and after explicit graph work. | `fdu-25n3` |
 | Graph reports and linking | Land bounded graph reports after the shared Q16 node budget. Define Rust dependency-alias resolution before implementing the linker. Bound import-closure and candidate work separately from the report budget. | Layers 9–10, `fdu-g27f`, `fdu-1a5s`, `fdu-rfl4`, `fdu-qkpq` |
-| Batch export | Review the shared capture and inventory evidence in #272, the ownership proposal in #267, and the explicit export request. The writer follows those decisions and the linker. Verify schema, references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee` |
+| Batch export | The prepared writer supports draft metadata and explicit Python declaration exports. [CLI delivery #437](https://github.com/jlevy/fdu/pull/437) and [installed corpus QA #451](https://github.com/jlevy/fdu/pull/451) exercise those paths. Cross-file relationship export depends on producer ownership and the link pass. Qualify its references, equal-scope joins, and large-dump behavior. | `fdu-nfox`, `fdu-02p2`, `fdu-knnm`, `fdu-jx8n`, `fdu-ijee` |
 | Field projection and adapters | Field projection and the columnar format can proceed once their report and graph tables are ready. Adapters build on those tables and the compact format. | `fdu-1blp`, `fdu-gjdc` |
 | Metabrowser and later analysis | Prepare the row totals, classification, type bounds and parity handoff after #247 lands. Metabrowser #1009 provides the downstream conformance reference. Live opened-root graph retention, imported indexes, calls and complexity have separate design or evidence requirements. | `fdu-uyup`, `fdu-77wc`, `fdu-q4hv`, `fdu-3nno`, `fdu-twc0`, [Metabrowser #1009](https://github.com/jlevy/metabrowser/pull/1009) |
 
@@ -2543,12 +2573,13 @@ and cost.
 | `--analyze=graph` | A bounded graph by default, for outlines and relationship views | Load the entity and relationship records the chosen view needs. An explicit `--view` chooses a different projection. |
 | Explicit bulk extraction | The available graph across the requested roots and selection, with record-level coverage | Read the retained records and link the available graph. Emit the export incrementally. |
 
-The released `--analyze=all` preset and its `--analyze=metrics` alias select the fixed
-lines, code and words units.
+FDU v0.7.0 exposes `--analyze=all` for the fixed lines, code and words units.
+The scanner draft adds `--analyze=metrics` as an alias for that preset.
 Both normalize to the same request and default views, answers, cache identities and work
 counters. The shared grammar and ordinary-request acceptance are tracked in `fdu-kmow`.
 Acceptance after explicit graph requests remains in `fdu-25n3`. New analyzers require
-explicit selection. Bare `--view=graph` still produces a metadata projection.
+explicit selection. In the planned report, bare `--view=graph` produces the metadata
+projection.
 
 | Stage | Preset handling and defaults |
 | --- | --- |
@@ -2562,21 +2593,19 @@ Any explicit view wins.
 Rust and Python use the engine’s same normalization rules, and the request echo names
 the analyzer units in that normalized set.
 
-The full export is a separate request over the same index.
-Prefer `--extract=graph` for the prototype.
-The current CLI treats every positional argument as a root, so `fdu extract` already
-means a report on a path named `extract`. An explicit flag lets batch callers choose a
-graph stream while keeping this grammar.
-Test `fdu extract`, `fdu -- extract`, `fdu ./extract`, and
-`fdu --extract=graph ./extract --format=jsonl` against the same fixture before
-committing to the public spelling.
+The draft implements `--extract=graph` as a separate batch request with metadata and
+explicit Python declaration projections.
+The flag preserves the positional grammar.
+`fdu extract` continues to report on a path named `extract`. The batch request defaults
+to JSON Lines and accepts `--format=json`. It rejects report-only selectors before
+opening a root.
+[Command-line QA](../../guides/scanner-qa-runbook.md#command-line-graph-export)
 
-The CLI would pass the same normalized roots and selection to a dedicated export
-request, and the engine would own its admission, work, and serialization.
-Rust and Python can request the same result from a retained index.
-The prototype should validate report-only flags and graph formats before opening a root.
-The design review still needs to settle those combinations and the default format.
-The export uses the inventory’s root-relative file keys and carries the
+The engine owns admission, execution, and serialization.
+The CLI supplies normalized roots and scan scope.
+Rust and Python can reuse a prepared capture for a file report and export.
+The graph covers the retained scan scope independently of the file report’s view and row
+limits. The export uses the inventory’s root-relative file keys and carries the
 [shared capture](#shared-capture-and-file-identity) that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
 The graph’s separate output contract can evolve independently of report rows.
@@ -2824,7 +2853,9 @@ stateful verifier; the schemas do not establish them.
 | Relationships | Stable source key, relation kind, original reference text, resolution and producer. A resolved edge gives the stable target key. A target outside the selection carries `target_omitted: true`. |
 | Summary | Counts of emitted node and edge records and file coverage by outcome. File outcome counts can overlap across producers. `complete` is false when eligible requested data was missed or limited by an extraction or link budget. A terminal summary shows that the writer reached the end, including when coverage is partial. |
 
-For example, this stream describes one source file with an external import:
+This diagnostic example illustrates the planned relationship records with an external
+TypeScript import. For the current batch writer, see the
+[metadata example](../../guides/graph-extraction.md#run-a-metadata-export).
 
 ```jsonl
 {"record":"header","schema":"fdu.graph/1","inventory":{"roots":[{"key":"demo","label":"demo"}],"revision":"demo-1","scope":{},"producers":[{"id":"typescript","version":1}]}}
@@ -2873,10 +2904,12 @@ Use softschema for YAML structure.
 The JSON Lines reader keeps one record at a time, with a node index for checking
 references and containment.
 Coverage counts each file once per outcome, even if several producers report that
-outcome.
-An unsupported file has no eligible scanner and can appear in a complete export.
-A valid partial export has exit status zero and reports partial coverage.
-A missing terminal summary fails verification.
+outcome. A file classified as inapplicable to a requested unit can appear in a complete
+export. An unsupported result for an applicable file makes coverage partial.
+`graph_verify.py` exits 0 when a partial export passes its checks and reports partial
+coverage. `fdu --extract=graph` exits 2 by default when extraction succeeds with partial
+coverage. `--allow-partial` accepts that result.
+A missing terminal summary or any record after it fails verification.
 
 ### TypeScript Oracle Fixture
 
