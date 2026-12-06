@@ -5,7 +5,7 @@ title: Verify ordinary-path and graph performance on the exact implementation
 kind: task
 status: in_progress
 priority: 1
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels:
@@ -20,7 +20,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-04T08:52:03.712Z
-updated_at: 2026-12-06T19:35:05.263Z
+updated_at: 2026-12-06T19:35:10.334Z
 started_at: 2026-12-06T19:35:05.262Z
 ---
 Replay paired noninferiority for ordinary metadata, code and words, measure cold/warm structure and streaming export at scale, and verify platform, memory, cache and artifact compatibility on the exact candidate.
+
+## Notes
+
+2026-12-06. Registered updated correctness-qualified workload boundaries through #465 for all five languages, preserving existing +3% ordinary gate and separating parser/projection, compiler admission, resource scope, batch graph and edit/warm scenarios. E/scanner-performance-registration/qualified-workloads-through-465.md SHA 091799cd7eb607c211b76fcde1f8276e3af2e071bf5b479dcfbaacec2647f01f. Controlled timings have not run while active exact build/QA passes occupy the host.
