@@ -26,7 +26,11 @@ from compare_explicit_python_graph_corpus import (
 )
 from compare_explicit_python_graph_wire_corpus import CAP, qualify_document_facts
 from graph_verify import PYTHON_UNIT, verify_document, verify_json_lines
-from qualify_captured_python_graph_revisions import native_records, validate_export_shapes
+from qualify_captured_python_graph_revisions import (
+    native_records,
+    validate_export_shapes,
+    validate_graph_shape,
+)
 from qualify_captured_python_module_inventory import (
     strict_json,
     write_bytes_atomic,
@@ -196,7 +200,8 @@ def qualify_report(directory, base, source, metadata, originals):
     }
     require(
         len(files) == len(report_rows)
-        and files == graph_files == {n: len(raw) for n, raw in originals.items()},
+        and exact(files, graph_files)
+        and exact(files, {name: len(raw) for name, raw in originals.items()}),
         "CLI report and metadata graph files do not join to pinned originals",
     )
 
@@ -266,6 +271,7 @@ def main():
             args.raw_dir, "metadata.json", [*base, "--extract=graph", "--format=json", str(source)]
         )
         metadata = strict_json(raw_metadata)
+        validate_graph_shape(metadata, "document", "metadata.json")
         require(verify_document(metadata) is True, "metadata graph is incomplete")
         qualify_report(args.raw_dir, base, source, metadata, originals)
         result["metadata_sha256"] = hashlib.sha256(raw_metadata).hexdigest()

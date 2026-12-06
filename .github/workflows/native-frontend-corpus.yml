@@ -734,7 +734,8 @@ jobs:
           prepared_python_graph="$work/results/prepared-python-graph"
           FDU_PYTHON_GRAPH_QA="$prepared_python_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
             graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
-          "$PYTHON312" -I -B explorations/code-structure/test_qualify_prepared_python_graph.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_qualify_prepared_python_graph.py
           UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
             explorations/code-structure/qualify_prepared_python_graph.py \
             "$prepared_python_graph" "$work/results/prepared-python-graph-qualification.json"

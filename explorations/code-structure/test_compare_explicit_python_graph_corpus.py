@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_cli_graph_corpus import check_unit, declaration_row_bytes
+from compare_cli_graph_corpus import check_unit, declaration_row_bytes, qualify_report
 from compare_explicit_python_graph_corpus import (
     CONTROL_SOURCES,
     CONTROL_STATUS,
@@ -40,6 +40,23 @@ def stream(rows):
 
 
 class CliAdmissionAccountingTest(unittest.TestCase):
+    @patch("compare_cli_graph_corpus.run_to_file")
+    def test_cli_report_checks_size_types_against_original_bytes(self, run):
+        row = {"kind": "file", "path": "a.py", "bytes": 1}
+        report = {"status": {"complete": True}, "reports": [{"view": "files", "files": [row]}]}
+        metadata = {"nodes": [{"kind": "file", "path": "a.py", "attrs": {"size": 1}}]}
+        args = (Path("/output"), [], Path("/source"), metadata, {"a.py": b"a"})
+        run.return_value = json.dumps(report).encode()
+        qualify_report(*args)
+        for invalid in (True, 1.0):
+            row["bytes"] = invalid
+            run.return_value = json.dumps(report).encode()
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(ValueError, "pinned originals"),
+            ):
+                qualify_report(*args)
+
     def test_each_encoding_checks_admitted_bytes_against_the_independent_charge(self):
         sources = {"a.py": b"pass", "nested/zero.py": b""}
         facts = {"files": 3, "prepared": 2, "refused": 1, "bytes_read": 4, "declarations": 1}

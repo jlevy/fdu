@@ -6,6 +6,7 @@ import argparse
 import ast
 import json
 import sys
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -137,20 +138,25 @@ def native_records(raw):
     return [strict_json(line) for line in raw[:-1].decode("utf-8").split("\n")]
 
 
-def validate_export_shapes(exports):
+@cache
+def schema_validator(shape):
     from jsonschema.validators import validator_for
 
-    document_schema, record_schema = (graph_schema(shape) for shape in ("document", "record"))
-    document_validator = validator_for(document_schema)(document_schema)
-    record_validator = validator_for(record_schema)(record_schema)
+    schema = graph_schema(shape)
+    return validator_for(schema)(schema)
+
+
+def validate_graph_shape(value, shape, label):
+    error = next(schema_validator(shape).iter_errors(value), None)
+    if error is not None:
+        raise ValueError(f"{label}: {error.message}")
+
+
+def validate_export_shapes(exports):
     for phase, (document, jsonl) in exports.items():
-        error = next(document_validator.iter_errors(strict_json(document)), None)
-        if error is not None:
-            raise ValueError(f"{phase}.json: {error.message}")
+        validate_graph_shape(strict_json(document), "document", f"{phase}.json")
         for number, record in enumerate(native_records(jsonl), start=1):
-            error = next(record_validator.iter_errors(record), None)
-            if error is not None:
-                raise ValueError(f"{phase}.jsonl:{number}: {error.message}")
+            validate_graph_shape(record, "record", f"{phase}.jsonl:{number}")
 
 
 def qualify_revisions(raw, exports):
@@ -211,11 +217,7 @@ def main():
     parser.add_argument("--exports-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if (
-        not __debug__
-        or sys.implementation.name != "cpython"
-        or sys.version_info[:3] != (3, 12, 13)
-    ):
+    if not __debug__ or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 12, 13):
         parser.error("qualification requires CPython 3.12.13 without optimization")
     inputs = [args.runner_output]
     inputs.extend(
