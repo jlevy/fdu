@@ -24,10 +24,10 @@ It is packaged for convenience as a CLI installable via PyPI and uv, so you can 
 on most platforms instantly via `uvx fdu@latest` or `uv tool install fdu@latest`. It
 offers APIs and agent-friendly use as a skill.
 
-![fdu on the Linux kernel source](docs/media/fdu-demo.gif)
+![fdu on the Linux kernel source](docs/media/fdu-demo.webp)
 
-*fdu v0.5.0 on the Linux 7.3-rc6 source (1.7 GiB, 95,938 files), recorded in real time
-on an older Mac M1 Pro.*
+*fdu v0.7.0 on the Linux 7.3-rc6 source (1.7 GiB, 95,938 files), recorded in real time
+on an older Mac M1 Pro with [vidtk 0.2.0](https://github.com/jlevy/vidtk).*
 
 <!-- The tagline is duplicated as the description in crates/fdu/Cargo.toml (the first
 line of `fdu --help`) and crates/fdu-py/pyproject.toml, the heading of
