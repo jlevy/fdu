@@ -332,13 +332,13 @@ A release whose commit declares the demo video also attaches it, as a twelfth fi
 
 ### The Demo Video
 
-The README shows a tracked animated preview from `docs/media/`; the
-[README recording workflow](demo-videos.md#the-readme-preview) keeps it legible and
-credits vidtk. A standalone preview needs no media upload.
+The README shows `docs/media/fdu-demo.webp`, fdu on the Linux kernel source (the older
+`docs/media/fdu-demo.gif` stays tracked alongside it so existing public links keep
+working). A standalone README preview needs no media upload.
 If it links to a full-resolution recording, the link must show that same take.
 Before publication, a public GitHub attachment can host a full-resolution recording; a
-release carries it as `fdu-demo.mp4`. Only the animated preview is tracked, because
-GitHub serves a release asset as a download (`application/octet-stream` with
+release carries it as `fdu-demo.mp4`. Only the animated preview images are tracked,
+because GitHub serves a release asset as a download (`application/octet-stream` with
 `Content-Disposition: attachment`), so an image shown inline cannot come from one.
 The MP4 is never committed.
 Git keeps every committed version for good, and a recording is about 4 MiB (the 0.4.0
@@ -422,7 +422,7 @@ A commit that links the video this way must declare it, and preflight checks tha
 does. It is no registry file: the manifest and `SHA256SUMS` never name it, and no crate
 or wheel carries it.
 
-To replace the MP4 attached to releases, record the Linux scenario
+To re-record the demo, record the Linux scenario
 [`scripts/demo/linux.yaml`](../../../scripts/demo/linux.yaml), whose header names what
 it needs: this repository’s release build and a shallow Linux clone, without its `.git`,
 under `$FDU_DEMO_TREES`, both on an internal disk.
@@ -432,13 +432,13 @@ checks the programs it drives (asciinema, ffmpeg, and Chrome).
 `DEMO_OUT`:
 
 ```shell
-make demo DEMO_SCENARIO=scripts/demo/linux.yaml DEMO_OUT=~/fdu-demo
+make demo DEMO_OUT=~/fdu-demo
 ```
 
 That delivers `~/fdu-demo/linux.mp4`, `~/fdu-demo/linux.gif`, and
 `~/fdu-demo/linux.webp`. Review the WebP at the README’s display width, copy it over
-`docs/media/fdu-demo.webp`, update the README caption, and write the video’s
-declaration:
+`docs/media/fdu-demo.webp`, update the README caption, and—when also replacing the
+release MP4—write the video’s declaration:
 
 ```shell
 jq -n --arg sha256 "$(shasum -a 256 ~/fdu-demo/linux.mp4 | cut -d ' ' -f 1)" \

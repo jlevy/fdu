@@ -340,7 +340,7 @@ golden-observability: $(NODE_INSTALL_STAMP)
 # it, without running anything, and tests the helper. FDU_DEMO_TREES is only expanded
 # there, never read, so a placeholder stands in when it is unset.
 VIDTK := node_modules/.bin/vidtk
-DEMO_SCENARIO ?= scripts/demo/readme.yaml
+DEMO_SCENARIO ?= scripts/demo/linux.yaml
 DEMO_OUT ?= $(HOME)/fdu-demo
 
 demo-check: uv-version $(NODE_INSTALL_STAMP)
@@ -531,6 +531,7 @@ audit:
 
 npm-audit: $(NODE_INSTALL_STAMP)
 	$(NPM) audit --audit-level=moderate
+	$(NPM) audit signatures
 
 python-concurrency:
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \
