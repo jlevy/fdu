@@ -1237,7 +1237,15 @@ pub(crate) fn write_new_file_atomically<T>(
         Err(error) => return Err(error),
     }
 
-    let (path_to_temp, file) = create_temp_file(path, parent_dir(path)).map_err(|error| {
+    // Bound staging names independently of the destination length. Keep the first
+    // digit distinct when the filesystem folds case or drops leading periods from
+    // a short filename alias.
+    let destination_prefix = path.file_name().and_then(|name| {
+        name.as_encoded_bytes().iter().copied().find(|byte| !matches!(byte, b'.' | b' '))
+    });
+    let basename =
+        Path::new(if destination_prefix == Some(b'0') { "1-fdu-graph" } else { "0-fdu-graph" });
+    let (path_to_temp, file) = create_temp_file(basename, parent_dir(path)).map_err(|error| {
         let kind = match &error {
             Error::Io { source, .. } => source.kind(),
             _ => io::ErrorKind::Other,
@@ -1453,6 +1461,93 @@ mod tests {
     use super::*;
     use crate::engine_contract::Observation;
     use crate::index::ExtTally;
+
+    #[test]
+    fn streaming_publication_never_stages_at_a_temporary_shaped_destination() {
+        const CHILD: &str = "FDU_PUBLICATION_TEMP_NAME_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "snapshot::tests::streaming_publication_never_stages_at_a_temporary_shaped_destination",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("run isolated temporary-name test");
+            assert!(
+                result.status.success(),
+                "isolated temporary-name test failed: {}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("output directory");
+        for prefix in ["0-fdu-graph", "1-fdu-graph"] {
+            for uppercase in [false, true] {
+                let sequence = NEXT_TEMP_FILE.load(Ordering::Relaxed);
+                let name =
+                    temp_name(Path::new(prefix), sequence).into_string().expect("ASCII name");
+                let target =
+                    dir.path().join(if uppercase { name.to_ascii_uppercase() } else { name });
+                write_new_file_atomically(&target, |sink| {
+                    assert!(!target.exists(), "staging must preserve destination invisibility");
+                    sink.write_all(b"complete graph")
+                })
+                .expect("publish at a temporary-shaped destination");
+                assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+                fs::remove_file(&target).expect("remove completed graph");
+                assert_eq!(fs::read_dir(dir.path()).expect("no staging leftovers").count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_publication_uses_a_distinct_prefix_for_short_aliases() {
+        let dir = tempfile::tempdir().expect("output directory");
+        for (name, expected_staging) in [("0-FDU-~1.1", ".1"), ("1-FDU-~1.1", ".0")] {
+            let target = dir.path().join(name);
+            write_new_file_atomically(&target, |sink| {
+                let staged = fs::read_dir(dir.path())?.next().expect("staged graph")?;
+                assert!(
+                    staged.file_name().as_encoded_bytes().starts_with(expected_staging.as_bytes())
+                );
+                assert!(!target.exists(), "an alias must not expose staged data");
+                sink.write_all(b"complete graph")
+            })
+            .expect("publish to a short-name-shaped destination");
+            assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+            fs::remove_file(&target).expect("remove completed graph");
+        }
+        assert_eq!(fs::read_dir(dir.path()).expect("no staging leftovers").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_publication_supports_long_file_names() {
+        let dir = tempfile::tempdir().expect("output directory");
+        for length in [230, 250, 255] {
+            let target = dir.path().join("x".repeat(length));
+            fs::write(&target, b"host accepts this name").expect("create long target directly");
+            fs::remove_file(&target).expect("remove preflight target");
+            write_new_file_atomically(&target, |sink| {
+                assert!(!target.exists(), "partial output must stay private");
+                sink.write_all(b"complete graph")
+            })
+            .expect("publish at a supported long filename");
+            assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+            let error = write_new_file_atomically(&target, |_| -> io::Result<()> {
+                panic!("an existing output must be refused before writing")
+            })
+            .expect_err("preserve the published graph");
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&target).expect("preserved graph"), b"complete graph");
+            fs::remove_file(&target).expect("remove completed output");
+            assert_eq!(fs::read_dir(dir.path()).expect("list output directory").count(), 0);
+        }
+    }
 
     #[test]
     fn streaming_publication_cleans_up_after_writer_failure() {
