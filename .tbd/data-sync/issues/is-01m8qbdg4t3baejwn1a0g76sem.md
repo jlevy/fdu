@@ -5,7 +5,7 @@ title: "Plan: code structure from fdu-owned scanners (design review)"
 kind: task
 status: in_progress
 priority: 2
-version: 29
+version: 30
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels:
@@ -29,7 +29,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-11-30T23:07:38.507Z
-updated_at: 2026-12-06T18:28:14.706Z
+updated_at: 2026-12-06T18:32:18.400Z
 started_at: 2026-12-02T07:37:17.923Z
 ---
 Approve the shared scanner framework after the independent design review. The draft and delivery map live in docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md.
@@ -41,3 +41,5 @@ Phase 1 work can land independently. The production scanner starts under fdu-7os
 ## Notes
 
 Independent Astra max design passes are published in #229 review E and #247 review B. The active plan record tracks explicit structure requests, a distinct bulk export, finite dialect/backend qualification, shared file identity and producer ownership. Current guided review is formal stack #357, mirrored in #365. Keep the public design gate open for verified production row/export equivalence (fdu-23kl), scope and freshness (fdu-knnm), backend selection (fdu-kako), cache/version decisions, and controlled ordinary-path and graph timings (fdu-rf5d).
+
+2026-12-06. Graph extraction overview and stale-contract fixes now have an independent reviewed candidate under fdu-c1b3. The design approval continues to require broader production graph relationships and controlled performance.
