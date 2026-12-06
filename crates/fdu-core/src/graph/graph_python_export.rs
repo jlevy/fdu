@@ -246,7 +246,7 @@ fn write_declarations(
         return Ok(());
     };
     let key = file.key();
-    let source = std::str::from_utf8(facts.source()).map_err(io::Error::other)?;
+    let source = facts.source_str();
     for row in facts.declarations() {
         // Admission has checked these byte boundaries and every owner witness.
         let name = &source[row.name_start as usize..row.name_end as usize];

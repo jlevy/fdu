@@ -105,7 +105,7 @@ class RetainedCorpusTest(unittest.TestCase):
             "declarations": count,
             "retained_bytes": size
             + count * 32
-            + sum(2 * len(r["path"].encode()) for r in pins),
+            + sum(len(r["path"].encode()) for r in pins),
             "row_bytes": 32,
             "worker_starts": 1,
             "metrics_preserved": True,

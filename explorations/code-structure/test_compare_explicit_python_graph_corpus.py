@@ -60,7 +60,7 @@ class CliAdmissionAccountingTest(unittest.TestCase):
     def test_each_encoding_checks_admitted_bytes_against_the_independent_charge(self):
         sources = {"a.py": b"pass", "nested/zero.py": b""}
         facts = {"files": 3, "prepared": 2, "refused": 1, "bytes_read": 4, "declarations": 1}
-        retained = 4 + 32 + 2 * (len("a.py") + len("nested/zero.py"))
+        retained = 4 + 32 + len("a.py") + len("nested/zero.py")
         coverage = {
             **facts,
             "producer": PRODUCER,
@@ -177,7 +177,7 @@ class ExplicitWireAccountingTest(unittest.TestCase):
             "options": 0,
             "worker_starts": 1,
             "row_bytes": 32,
-            "retained_bytes": 50,
+            "retained_bytes": 42,
             "limits": self.limits,
         }
         self.producer = {"id": PRODUCER, "version": 1, "options_fingerprint": 0}
@@ -185,7 +185,7 @@ class ExplicitWireAccountingTest(unittest.TestCase):
             **self.totals,
             "unit": "python-declarations",
             "complete": False,
-            "admitted_bytes": 50,
+            "admitted_bytes": 42,
         }
         self.document = {
             "inventory": {"snapshot": self.report["snapshot"], "producers": [self.producer]},
@@ -305,7 +305,7 @@ class ExplicitCorpusTest(unittest.TestCase):
             "row_bytes": 32,
             "retained_bytes": sum(map(len, self.originals.values()))
             + count * 32
-            + sum(2 * len(os.fsencode(Path(name))) for name in self.originals),
+            + sum(len(os.fsencode(Path(name))) for name in self.originals),
             "worker_starts": 1,
             "all_source_bytes_match": True,
             "metric_report_preserved": True,
@@ -533,7 +533,7 @@ class ExplicitCorpusTest(unittest.TestCase):
                     "bytes_read": len(source) if parser_required else 0,
                     "worker_starts": int(parser_required),
                     "declarations": 0,
-                    "retained_bytes": 18 if case == "empty" else 0,
+                    "retained_bytes": 9 if case == "empty" else 0,
                     "producer": PRODUCER,
                     "version": 1,
                     "options": 0,

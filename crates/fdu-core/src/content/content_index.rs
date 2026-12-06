@@ -249,12 +249,32 @@ impl PathKey {
     }
 }
 
+fn needs_normalization(bytes: &[u8]) -> bool {
+    let sep = std::path::MAIN_SEPARATOR as u8;
+    if std::path::MAIN_SEPARATOR != '/' && std::path::is_separator('/') && bytes.contains(&b'/') {
+        return true;
+    }
+    if bytes.len() > 1 && bytes.last() == Some(&sep) {
+        return true;
+    }
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] == sep {
+            let next = bytes[index + 1];
+            if next == sep
+                || (next == b'.' && (index + 2 == bytes.len() || bytes[index + 2] == sep))
+            {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 /// `path` spelled the way [`PathKey`] spells it.
-fn normalized(path: &Path) -> Cow<'_, Path> {
-    if std::path::MAIN_SEPARATOR != '/'
-        && std::path::is_separator('/')
-        && path.as_os_str().as_encoded_bytes().contains(&b'/')
-    {
+pub(super) fn normalized(path: &Path) -> Cow<'_, Path> {
+    if needs_normalization(path_bytes(path)) {
         Cow::Owned(path.components().collect())
     } else {
         Cow::Borrowed(path)
@@ -282,7 +302,7 @@ impl Borrow<[u8]> for PathKey {
     }
 }
 
-fn path_bytes(path: &Path) -> &[u8] {
+pub(super) fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_encoded_bytes()
 }
 
@@ -436,12 +456,12 @@ impl ContentIndex {
     }
 
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
+        let key = PathKey::new(path);
         // A fresh metrics read or sidecar restoration does not prove an old
         // declaration result describes its bytes, even for the same fingerprint.
         if let Some(python) = &mut self.python {
-            python.remove_file(&path);
+            python.remove_file_bytes(key.bytes());
         }
-        let key = PathKey::new(path);
         if let Some(previous) = self.files.remove(key.bytes())
             && update_rollups
         {
@@ -508,10 +528,9 @@ impl ContentIndex {
 
     pub(crate) fn commit_python(
         &mut self,
-        path: PathBuf,
         observation: Box<PythonObservation>,
     ) -> Result<(), PythonRefusal> {
-        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(path, observation)
+        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(observation)
     }
 
     #[cfg(test)]

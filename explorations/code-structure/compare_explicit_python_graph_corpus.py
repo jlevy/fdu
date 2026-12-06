@@ -60,13 +60,13 @@ def exact(left, right):
 
 
 def retained_declaration_charge(originals, declarations, row_bytes):
-    """Account for admitted source, declaration rows and both retained native paths."""
+    """Account for admitted source, declaration rows and the retained native path."""
     if type(row_bytes) is not int or row_bytes <= 0:
         return None
     return (
         sum(map(len, originals.values()))
         + declarations * row_bytes
-        + sum(2 * len(os.fsencode(Path(*relative_path(name).parts))) for name in originals)
+        + sum(len(os.fsencode(Path(*relative_path(name).parts))) for name in originals)
     )
 
 
@@ -335,7 +335,7 @@ def validate_controls(lines):
             "inapplicable": expected[2],
             "files": len(wanted_files),
             "declarations": 0,
-            "retained_bytes": 2 * len(os.fsencode(primary)) if case == "empty" else 0,
+            "retained_bytes": len(os.fsencode(primary)) if case == "empty" else 0,
             "worker_starts": int(parser_required),
             "bytes_read": len(CONTROL_SOURCES[case]) if parser_required else 0,
         }

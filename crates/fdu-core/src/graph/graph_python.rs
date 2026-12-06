@@ -93,6 +93,10 @@ impl PythonFileFacts {
         self.observed.source()
     }
 
+    pub(crate) fn source_str(&self) -> &str {
+        self.observed.source_str()
+    }
+
     /// Complete admitted declaration witnesses in source order.
     pub fn declarations(&self) -> &[PythonDeclaration] {
         self.observed.declarations()
@@ -298,9 +302,7 @@ impl PreparedCapture {
                     if !observed.validate_input(&candidate) {
                         return Err(PythonGraphRefusal::Admission(PythonRefusal::Input));
                     }
-                    usage
-                        .admit(limits, &observed, entry.path)
-                        .map_err(PythonGraphRefusal::Admission)?;
+                    usage.admit(limits, &observed).map_err(PythonGraphRefusal::Admission)?;
                     Ok(observed)
                 });
                 match admitted {
