@@ -3,12 +3,15 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use fdu_core::graph::{GraphEncoding, PythonAdmissionLimits, PythonDeclarationWorker};
+use fdu_core::graph::{
+    GraphEncoding, PythonAdmissionLimits, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
+    PythonSourceProvider,
+};
 use fdu_core::query::{
     AxisNames, Delivery, Request, RequestSpec, RootsRequest, parse_cache_policy,
 };
 use fdu_core::{PreparedCapture, prepare_capture};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -52,7 +55,7 @@ impl PyPreparedGraph {
 
     #[pyo3(signature = (
         destination, *, worker, source_bytes, declarations, retained_bytes, retained_files,
-        retained_declarations, format = "jsonl"
+        retained_declarations, format = "jsonl", compiler = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn write_python<'py>(
@@ -66,10 +69,14 @@ impl PyPreparedGraph {
         retained_files: usize,
         retained_declarations: usize,
         format: &str,
+        compiler: Option<PathBuf>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let encoding = graph_encoding(format)?;
         if !worker.is_absolute() {
             return Err(PyValueError::new_err("worker path must be absolute"));
+        }
+        if compiler.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(PyValueError::new_err("compiler path must be absolute"));
         }
         let limits = PythonAdmissionLimits::new(
             source_bytes,
@@ -78,15 +85,22 @@ impl PyPreparedGraph {
             retained_files,
             retained_declarations,
         );
-        let report = py
-            .detach(move || {
-                let mut provider = PythonDeclarationWorker::new(&worker)
-                    .map_err(|source| fdu_core::Error::Io { path: worker, source })?;
-                self.capture
-                    .create_python_graph_file(&mut provider, limits, encoding, &destination)
-                    .map_err(|source| fdu_core::Error::Io { path: destination, source })
-            })
-            .map_err(to_py_err)?;
+        let report = py.detach(move || {
+            let mut provider: Box<dyn PythonSourceProvider> =
+                if let Some(compiler) = compiler {
+                    // This constructor checks two paths; its error does not identify which one.
+                    Box::new(PythonCompilerDeclarationWorker::new(&worker, &compiler).map_err(
+                        |source| PyOSError::new_err((source.raw_os_error(), source.to_string())),
+                    )?)
+                } else {
+                    Box::new(PythonDeclarationWorker::new(&worker).map_err(|source| {
+                        to_py_err(fdu_core::Error::Io { path: worker, source })
+                    })?)
+                };
+            self.capture
+                .create_python_graph_file(provider.as_mut(), limits, encoding, &destination)
+                .map_err(|source| to_py_err(fdu_core::Error::Io { path: destination, source }))
+        })?;
         let result = PyDict::new(py);
         result.set_item("snapshot", report.snapshot.to_string())?;
         result.set_item("producer", report.producer.analyzer.0)?;

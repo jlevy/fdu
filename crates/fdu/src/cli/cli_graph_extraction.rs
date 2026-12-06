@@ -5,7 +5,10 @@ use std::time::SystemTime;
 
 use clap::{ArgMatches, CommandFactory, parser::ValueSource};
 use fdu_core::content::AnalysisSet;
-use fdu_core::graph::{GraphEncoding, PythonAdmissionLimits, PythonDeclarationWorker};
+use fdu_core::graph::{
+    GraphEncoding, PythonAdmissionLimits, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
+    PythonSourceProvider,
+};
 use fdu_core::query::{
     AxisNames, Delivery, ReportProvenance, ReportSource, Request, RequestSpec, RootsRequest,
 };
@@ -19,6 +22,7 @@ const ALLOWED: &[&str] = &[
     "format",
     "graph_unit",
     "graph_python_worker",
+    "graph_python_compiler",
     "graph_source_bytes",
     "graph_declarations",
     "graph_retained_bytes",
@@ -100,6 +104,11 @@ impl Cli {
         if !worker.is_absolute() {
             return Err(usage(&anyhow::anyhow!("--graph-python-worker must be an absolute path")));
         }
+        if self.graph_python_compiler.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(usage(&anyhow::anyhow!(
+                "--graph-python-compiler must be an absolute path"
+            )));
+        }
         Ok(Some((
             worker.clone(),
             PythonAdmissionLimits::new(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4]),
@@ -143,13 +152,22 @@ impl Cli {
                 },
             )?;
         // Select the trusted worker without launching it, before capturing roots.
-        let mut provider =
-            projection.as_ref().map(|(path, _)| PythonDeclarationWorker::new(path)).transpose()?;
+        let mut provider = projection
+            .as_ref()
+            .map(|(path, _)| -> std::io::Result<Box<dyn PythonSourceProvider>> {
+                match self.graph_python_compiler.as_deref() {
+                    Some(compiler) => {
+                        Ok(Box::new(PythonCompilerDeclarationWorker::new(path, compiler)?))
+                    }
+                    None => Ok(Box::new(PythonDeclarationWorker::new(path)?)),
+                }
+            })
+            .transpose()?;
         let mut capture = fdu_core::prepare_capture(&request, &delivery).map_err(walk_error)?;
         let written = if let Some((_, limits)) = projection {
             capture
                 .write_python_graph_with_status(
-                    provider.as_mut().expect("explicit provider"),
+                    provider.as_deref_mut().expect("explicit provider"),
                     limits,
                     encoding,
                     out,

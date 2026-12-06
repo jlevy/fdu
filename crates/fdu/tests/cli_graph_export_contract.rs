@@ -259,3 +259,72 @@ fn stale_ok_emits_stderr_warning_accepts_case_insensitive_formats_and_elides_dup
     assert!(stderr.starts_with("fdu: "), "{stderr}");
     assert!(!stderr.contains("caused by:"), "duplicate I/O cause:\n{stderr}");
 }
+
+#[test]
+fn compiler_selection_requires_python_unit_and_absolute_existing_path() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let worker = fixture.path().join("selected-worker");
+    fs::write(&worker, b"not launched").expect("worker selection");
+    let output =
+        run(fixture.path(), &[OsStr::new("--graph-python-compiler=python3"), OsStr::new(".")]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--graph-unit"));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let mut args = python_args(&worker);
+    args.push("--graph-python-compiler".into());
+    args.push("python3".into());
+    let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--graph-python-compiler must be an absolute path")
+    );
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    args.pop();
+    args.push(fixture.path().join("no-such-compiler").into_os_string());
+    let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+}
+
+#[test]
+#[ignore = "requires FDU_VERIFIED_PYTHON_PROBE and pinned FDU_QA_CPYTHON312"]
+fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_formats() {
+    let worker =
+        std::env::var_os("FDU_VERIFIED_PYTHON_PROBE").expect("explicit declaration worker");
+    let compiler = std::env::var_os("FDU_QA_CPYTHON312").expect("explicit CPython 3.12.13");
+    let fixture = tempfile::tempdir().expect("fixture");
+    fs::write(fixture.path().join("good.py"), b"def kept(): pass\n").expect("accepted source");
+    fs::write(fixture.path().join("refused.py"), b"def withheld(): pass\nreturn\n")
+        .expect("compiler-refused source");
+    for format in ["--format=json", "--format=jsonl"] {
+        let mut args = python_args(Path::new(&worker));
+        args[2] = "--graph-source-bytes=4096".into();
+        args.push(format.into());
+        let original =
+            run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert!(original.status.success(), "{original:?}");
+        let body = text(&original);
+        assert!(body.contains("\"id\": \"ruff-python-parser-0.0.23/py312/declarations\""));
+        assert!(body.contains("\"name\": \"withheld\""));
+        assert!(body.contains("\"complete\": true"));
+        args.extend([OsString::from("--graph-python-compiler"), compiler.clone()]);
+        let result = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert_eq!(result.stderr, [] as [u8; 0]);
+        let body = text(&result);
+        assert!(body.contains(
+            "\"id\": \"ruff-python-parser-0.0.23/py312/declarations+cpython-3.12.13/compile\""
+        ));
+        assert!(body.contains("\"name\": \"kept\""));
+        assert!(!body.contains("\"name\": \"withheld\""));
+        assert!(body.contains("\"reason\": \"unsupported\""));
+        assert!(body.contains("\"complete\": false"));
+        args.push("--allow-partial".into());
+        assert!(
+            run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>())
+                .status
+                .success()
+        );
+    }
+}

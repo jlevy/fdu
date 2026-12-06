@@ -677,6 +677,16 @@ pub struct Cli {
     #[arg(long, value_name = "PATH", requires = "graph_unit", help_heading = "EXTRACTION")]
     pub graph_python_worker: Option<PathBuf>,
 
+    /// Optional compiler admission before Python declaration projection.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION",
+        help = "Also require compilation by this trusted absolute CPython 3.12.13 executable"
+    )]
+    pub graph_python_compiler: Option<PathBuf>,
+
     /// Maximum original source bytes per Python file; required for Python declarations.
     #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
     pub graph_source_bytes: Option<usize>,
@@ -2919,6 +2929,7 @@ mod tests {
             extract: None,
             graph_unit: None,
             graph_python_worker: None,
+            graph_python_compiler: None,
             graph_source_bytes: None,
             graph_declarations: None,
             graph_retained_bytes: None,

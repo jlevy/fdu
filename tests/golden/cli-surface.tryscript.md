@@ -52,6 +52,8 @@ EXTRACTION
           [possible values: python-declarations]
       --graph-python-worker <PATH>
           Absolute path to a trusted Python declaration worker; never discovered automatically
+      --graph-python-compiler <PATH>
+          Also require compilation by this trusted absolute CPython 3.12.13 executable
       --graph-source-bytes <N>
           Maximum original source bytes per Python file; required for Python declarations
       --graph-declarations <N>

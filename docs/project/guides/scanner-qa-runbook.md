@@ -209,6 +209,13 @@ fdu --extract=graph --format=jsonl --graph-unit=python-declarations \
   --graph-retained-declarations=4096 ./extract > declarations.jsonl
 ```
 
+Select compile-only admission by adding `--graph-python-compiler="$PYTHON312"` to that
+command. Use the absolute path to a trusted CPython 3.12.13 executable with its standard
+library. The compiler checks the verified original bytes before the declaration worker
+runs. A refused source still has a file row, with coverage instead of entities.
+The graph identifies this provider separately.
+Omitting the option selects the original Ruff-only provider.
+
 Join file keys and original byte extents against the ordinary file report.
 Replay both wire encodings and a source cap.
 Check the terminal coverage and the exit status for partial extraction.
@@ -234,6 +241,9 @@ Use `fdu.prepare_graph(...)` to keep an immutable inventory.
 Read that capture’s ordinary file report with `report()` and write metadata or Python
 declarations to a new path with `write_metadata` or `write_python`. The latter requires
 an absolute path to the trusted declaration worker and all five `PythonAdmissionLimits`.
+To select the same compiler-backed provider, pass the executable path as the optional
+`compiler` keyword to `write_python`. Exercise a refused source and an unavailable
+compiler when qualifying this path.
 Run both graph encodings, a warm ordinary metric capture and the source cap control.
 After an edit, check the held capture’s refusal and a fresh capture’s new declaration.
 
