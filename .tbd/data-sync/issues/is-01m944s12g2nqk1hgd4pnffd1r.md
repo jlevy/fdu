@@ -5,7 +5,7 @@ title: Qualify the explicit compiler-backed core Python declaration provider
 kind: task
 status: in_progress
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -18,7 +18,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-05T22:21:43.887Z
-updated_at: 2026-12-06T19:02:32.776Z
+updated_at: 2026-12-06T19:08:17.722Z
 started_at: 2026-12-05T22:21:44.801Z
 ---
 Add and qualify an explicit core provider that first applies pinned CPython compile-only admission, then extracts native Ruff declarations on the same borrowed verified source. Preserve a distinct producer identity, no fallback or implicit runtime discovery, total per-file wait, bounded framing and restart, no partial facts on rejection, zero-record files, and ordinary-provider behavior. Test exact Rust capture and graph writer coverage including non-text, source refusal and operational unavailability. Leave public default selection and every machine schema unchanged.
@@ -28,3 +28,5 @@ Add and qualify an explicit core provider that first applies pinned CPython comp
 Independent P3 review db059e20713eb38dd8a06150d08b1c2436cc60b44c15058b8d38edbb24d5e762 clean on exact staged 9b76d592. 27 compiled tests, traced 9 compiler requests/3 refusals/6 Ruff dispatches, both wire encodings and four failure paths; exact original bytes. Combined P2/P3 preflight has only a plan paragraph conflict with prepared resolution; prospective P3 957eae2d and P4 d08d94e4 (p3-p4-forward-preflight.json). Live merge-forward and full gates remain.
 
 2026-12-05 23:36 UTC. Merged forward onto verified draft #463. Actual staged tree 957eae2d9e32e3e82ba81f2a66c0ba77140a67e7 equals the preflight, with four reviewed source blobs unchanged. Full external make check queued after #462 retry. See E/python-composite-provider/exact-957eae2d-make-check.*.
+
+2026-12-06: #464 is open and ready at a3b7f726437feacbf5fcd863d6c883a19654568f over #463, exact local make check exit 0 and 25 guided stack anchors verified. Independent B/C clear, and senior A carried forward across identical four Rust blobs. Dedicated performance D1 is tracked as fdu-omlb; tests reproduce extra compiler launch/dispatch after terminal declaration failure. Exact hosted and integrated release performance gates remain.
