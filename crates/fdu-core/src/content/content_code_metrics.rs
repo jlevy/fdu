@@ -107,7 +107,7 @@ enum LexicalContext {
 }
 
 impl LexicalContext {
-    fn for_state(state: &State, language: Language) -> Self {
+    fn for_state(state: &State, language: Language, python: Option<&python::FString>) -> Self {
         match state {
             State::Normal => Self::Code,
             State::BlockComment { .. } | State::RubyBlock => Self::Comment,
@@ -119,7 +119,7 @@ impl LexicalContext {
             | State::RubyPercent { .. } => Self::String,
             State::Regex { .. } => Self::Regex,
             State::Heredoc { .. } => Self::HeredocBody,
-            State::Python(python) => python.context(),
+            State::Python => python.expect("active python f-string").context(),
         }
     }
 }
@@ -150,6 +150,8 @@ struct CodeMachine<S> {
     line: LineScan,
     javascript: JavaScriptContext,
     shell: ShellContext,
+    /// Persistent Python f-string state reused across top-level f-strings in the file.
+    python: Option<Box<python::FString>>,
     metrics: MetricValues,
 }
 
@@ -367,7 +369,7 @@ enum State {
     RubyPercent { open: u8, close: u8, depth: usize },
     Regex { escaped: bool, in_class: bool },
     RubyBlock,
-    Python(Box<python::FString>),
+    Python,
 }
 
 const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
@@ -453,6 +455,7 @@ impl<S: ClassifierSink> CodeMachine<S> {
             line: LineScan::default(),
             javascript: JavaScriptContext::default(),
             shell: ShellContext::default(),
+            python: None,
             metrics: MetricValues::default(),
         })
     }
@@ -493,8 +496,8 @@ impl<S: ClassifierSink> CodeMachine<S> {
         } else if bom_only && S::ENABLED {
             self.sink.fragment(LexicalContext::Bom, &self.window);
         }
-        if let State::Python(python) = &mut self.state
-            && python.finish_input()
+        if matches!(self.state, State::Python)
+            && self.python.as_deref_mut().expect("active python f-string").finish_input()
             && S::ENABLED
         {
             self.sink.context_lost();
@@ -528,7 +531,9 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 State::Quoted { .. } | State::TripleQuoted { .. } => {
                     python::NewlineMode::OrdinaryLiteral
                 }
-                State::Python(python) => python.newline_mode(),
+                State::Python => {
+                    self.python.as_deref().expect("active python f-string").newline_mode()
+                }
                 _ => python::NewlineMode::Opaque,
             };
             self.sink.python_newline(mode);
@@ -567,13 +572,15 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 self.state = State::Normal;
             }
             State::Quoted { multiline: true, escaped, .. } => *escaped = false,
-            State::Python(python) => match python.finish_line() {
-                python::LineEnd::LostContext if S::ENABLED => self.sink.context_lost(),
-                python::LineEnd::ResumeExpression if S::ENABLED && has_line_ending => {
-                    self.sink.python_boundary(python::Boundary::FormatResume, 0);
+            State::Python => {
+                match self.python.as_deref_mut().expect("active python f-string").finish_line() {
+                    python::LineEnd::LostContext if S::ENABLED => self.sink.context_lost(),
+                    python::LineEnd::ResumeExpression if S::ENABLED && has_line_ending => {
+                        self.sink.python_boundary(python::Boundary::FormatResume, 0);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             _ => {}
         }
         self.metrics.physical_lines = self.metrics.physical_lines.saturating_add(1);
@@ -620,12 +627,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
         } else if self.line.heredoc.is_some() {
             self.probe_heredoc(final_piece);
         } else {
-            // Lean's scan is its own instance of the loop, so no other language pays for
-            // the identifier tracking only Lean reads.
-            let piece = if self.syntax.language == Language::Lean {
-                scan_piece::<true, S>(self, final_piece)
-            } else {
-                scan_piece::<false, S>(self, final_piece)
+            // Lean and Python have specialized instances of the scan loop, so other
+            // languages pay neither for Lean identifier tracking nor for Python f-string
+            // prefix probing.
+            let piece = match self.syntax.language {
+                Language::Lean => scan_piece::<true, false, S>(self, final_piece),
+                Language::Python => scan_piece::<false, true, S>(self, final_piece),
+                _ => scan_piece::<false, false, S>(self, final_piece),
             };
             let stalled = piece.consumed == 0 && !final_piece;
             self.drop_consumed(piece.consumed);
@@ -663,7 +671,8 @@ impl<S: ClassifierSink> CodeMachine<S> {
                 | State::Heredoc { .. }
                 | State::RubyPercent { .. }
                 | State::Regex { .. }
-        ) || matches!(&self.state, State::Python(python) if python.starts_code_line());
+        ) || (matches!(self.state, State::Python)
+            && self.python.as_deref().expect("active python f-string").starts_code_line());
         self.line.comment = matches!(self.state, State::BlockComment { .. });
         if matches!(self.state, State::Heredoc { .. }) {
             self.line.heredoc = Some(HeredocProbe::default());
@@ -803,6 +812,72 @@ fn heredoc_could_continue(language: Language, rest: &[u8]) -> bool {
     tail.iter().all(|byte| is_tag_byte(*byte))
 }
 
+/// Coalesces adjacent committed bytes sharing one [`LexicalContext`] before flushing to
+/// the sink, and forces a flush before any sideband boundary or context-loss event so the
+/// sink observes the exact byte offset of the event.
+struct FragmentBatch<'a, S> {
+    sink: &'a mut S,
+    window: &'a [u8],
+    start: usize,
+    end: usize,
+    context: LexicalContext,
+}
+
+impl<'a, S: ClassifierSink> FragmentBatch<'a, S> {
+    fn new(sink: &'a mut S, window: &'a [u8]) -> Self {
+        Self { sink, window, start: 0, end: 0, context: LexicalContext::Code }
+    }
+
+    /// Append bytes `self.end..index` tagged with `context`, flushing the pending span
+    /// only when the context changes.
+    #[inline]
+    fn commit(&mut self, index: usize, context: LexicalContext) {
+        if !S::ENABLED || index <= self.end {
+            return;
+        }
+        if self.end == self.start {
+            self.context = context;
+        } else if context != self.context {
+            self.sink.fragment(self.context, &self.window[self.start..self.end]);
+            self.start = self.end;
+            self.context = context;
+        }
+        self.end = index;
+    }
+
+    /// Emit any pending coalesced bytes up to `self.end`.
+    #[inline]
+    fn flush(&mut self) {
+        if S::ENABLED && self.end > self.start {
+            self.sink.fragment(self.context, &self.window[self.start..self.end]);
+            self.start = self.end;
+        }
+    }
+
+    /// Flush pending bytes so the sink is aligned at the current byte offset before
+    /// receiving a boundary or context-loss notification.
+    #[inline]
+    fn sink_at_boundary(&mut self) -> &mut S {
+        self.flush();
+        self.sink
+    }
+}
+
+/// Cheap guard before probing Python's full f-string opener: rejects identifier bodies
+/// like `for`, `return`, and plain raw strings `r"..."` on `rest[1]` without calling
+/// `previous_byte` or `python::formatted_open`.
+#[inline]
+fn maybe_python_formatted_open(byte: u8, rest: &[u8], final_piece: bool) -> bool {
+    match rest.get(1) {
+        Some(&next) => match byte {
+            b'f' | b'F' => matches!(next, b'\'' | b'"' | b'r' | b'R'),
+            b'r' | b'R' => matches!(next, b'f' | b'F'),
+            _ => false,
+        },
+        None => !final_piece && matches!(byte, b'f' | b'F' | b'r' | b'R'),
+    }
+}
+
 /// Classify the bytes `window` holds of the current line, from its start, as far as
 /// they can be decided.
 ///
@@ -812,10 +887,9 @@ fn heredoc_could_continue(language: Language, rest: &[u8]) -> bool {
 /// line's end every site decides on what there is, so the decisions are the ones the
 /// whole line gives.
 ///
-/// `LEAN` is whether `syntax` is Lean's. Its sites, and the identifier flag only they
-/// read, are compiled out of every other language's instance: a language's counter pays
-/// for its own lexer and no other's.
-fn scan_piece<const LEAN: bool, S: ClassifierSink>(
+/// `LEAN` and `PYTHON` specialize the scan for Lean and Python so other languages pay for
+/// neither Lean's identifier tracking nor Python's f-string prefix checks.
+fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
     machine: &mut CodeMachine<S>,
     final_piece: bool,
 ) -> PieceScan {
@@ -824,6 +898,7 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
         state,
         javascript,
         shell,
+        python,
         line,
         window,
         sink,
@@ -836,20 +911,18 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
     // Only the dispatch in `CodeMachine::scan` keeps these equal; a caller that
     // paired them wrongly would run one language's file through another's lexer.
     debug_assert_eq!(LEAN, syntax.language == Language::Lean);
+    debug_assert_eq!(PYTHON, syntax.language == Language::Python);
     let mut index = 0;
     let mut rest_ignored = false;
-    let mut fragment_start = 0;
+    let mut fragments = FragmentBatch::new(sink, window);
     let mut context = LexicalContext::Code;
     // Whether a site needing `need` bytes must wait for them.
     let short = |index: usize, need: usize| !final_piece && window.len() - index < need;
 
     'scan: while index < window.len() {
+        fragments.commit(index, context);
         if S::ENABLED {
-            if index > fragment_start {
-                sink.fragment(context, &window[fragment_start..index]);
-                fragment_start = index;
-            }
-            context = LexicalContext::for_state(state, syntax.language);
+            context = LexicalContext::for_state(state, syntax.language, python.as_deref());
         }
         let rest = &window[index..];
         if let State::Delimited { close } = state {
@@ -864,8 +937,8 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             continue;
         }
-        // The ordinary arms bind only `Copy` fields; Python borrows its owning state.
-        // No byte clones a state or its buffers.
+        // The ordinary arms bind only `Copy` fields; Python borrows its owning state on
+        // the machine. No byte clones a state or its buffers.
         match *state {
             State::BlockComment { mut depth } => {
                 line.comment = true;
@@ -875,7 +948,7 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                     if S::ENABLED && LEAN && depth == u16::MAX {
                         // The counting depth saturates, so a later close cannot
                         // establish where this comment actually ends.
-                        sink.context_lost();
+                        fragments.sink_at_boundary().context_lost();
                     }
                     depth = depth.saturating_add(1);
                     *state = State::BlockComment { depth };
@@ -910,8 +983,10 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                             continue;
                         }
                     }
-                    if S::ENABLED && syntax.language == Language::Python {
-                        sink.python_boundary(python::Boundary::LiteralEnd, 1);
+                    if S::ENABLED && PYTHON {
+                        fragments
+                            .sink_at_boundary()
+                            .python_boundary(python::Boundary::LiteralEnd, 1);
                     }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
@@ -925,16 +1000,16 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             State::TripleQuoted { quote, width } => {
                 line.code = true;
-                if (line.python_triple_escape || rest[0] == b'\\')
-                    && syntax.language == Language::Python
-                {
+                if PYTHON && (line.python_triple_escape || rest[0] == b'\\') {
                     line.python_triple_escape = !line.python_triple_escape;
                     index += 1;
                     continue;
                 }
                 if rest.len() >= width && rest[..width].iter().all(|b| *b == quote) {
-                    if S::ENABLED && syntax.language == Language::Python {
-                        sink.python_boundary(python::Boundary::LiteralEnd, width);
+                    if S::ENABLED && PYTHON {
+                        fragments
+                            .sink_at_boundary()
+                            .python_boundary(python::Boundary::LiteralEnd, width);
                     }
                     *state = State::Normal;
                     if syntax.language == Language::JavaScript {
@@ -1013,7 +1088,8 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             State::Heredoc { .. } => unreachable!("heredoc lines are probed, not scanned"),
             State::RubyBlock => unreachable!("Ruby block lines are decided at their start"),
-            State::Python(ref mut python) => {
+            State::Python => {
+                let python = python.as_deref_mut().expect("active python f-string");
                 let previous = previous_byte(window, index, *last_dropped, *consumed, line.bom);
                 let step = python.step(rest, previous, final_piece);
                 if step.consumed == 0 {
@@ -1028,10 +1104,10 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 }
                 if S::ENABLED {
                     if let Some(boundary) = step.boundary {
-                        sink.python_boundary(boundary, step.consumed);
+                        fragments.sink_at_boundary().python_boundary(boundary, step.consumed);
                     }
                     if step.lost_context {
-                        sink.context_lost();
+                        fragments.sink_at_boundary().context_lost();
                     }
                 }
                 if python.is_complete() {
@@ -1044,27 +1120,6 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
             }
             State::Normal => {
                 let byte = rest[0];
-                // Only a candidate prefix needs a boundary check. Looking behind in the
-                // retained window (or its last dropped byte) avoids tracking every Python
-                // identifier and still handles prefixes split between pieces.
-                if syntax.language == Language::Python && matches!(byte, b'f' | b'F' | b'r' | b'R')
-                {
-                    let previous = previous_byte(window, index, *last_dropped, *consumed, line.bom);
-                    match python::formatted_open(rest, previous, final_piece) {
-                        python::Probe::Wait => break,
-                        python::Probe::Open(open) => {
-                            if S::ENABLED {
-                                sink.python_boundary(open.boundary(), open.consumed);
-                            }
-                            context = LexicalContext::String;
-                            line.code = true;
-                            index += open.consumed;
-                            *state = State::Python(Box::new(python::FString::new(open)));
-                            continue;
-                        }
-                        python::Probe::Other => {}
-                    }
-                }
                 if byte.is_ascii_whitespace() {
                     context = LexicalContext::Whitespace;
                     line.whitespace_boundary = true;
@@ -1094,6 +1149,33 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                         }
                         index += width;
                         continue;
+                    }
+                }
+                // Only a candidate prefix needs a boundary check. Looking behind in the
+                // retained window (or its last dropped byte) avoids tracking every Python
+                // identifier and still handles prefixes split between pieces.
+                if PYTHON && maybe_python_formatted_open(byte, rest, final_piece) {
+                    let previous = previous_byte(window, index, *last_dropped, *consumed, line.bom);
+                    match python::formatted_open(rest, previous, final_piece) {
+                        python::Probe::Wait => break,
+                        python::Probe::Open(open) => {
+                            if S::ENABLED {
+                                fragments
+                                    .sink_at_boundary()
+                                    .python_boundary(open.boundary(), open.consumed);
+                            }
+                            context = LexicalContext::String;
+                            line.code = true;
+                            index += open.consumed;
+                            if let Some(fstring) = python.as_deref_mut() {
+                                fstring.reset(open);
+                            } else {
+                                *python = Some(Box::new(python::FString::new(open)));
+                            }
+                            *state = State::Python;
+                            continue;
+                        }
+                        python::Probe::Other => {}
                     }
                 }
                 if LEAN {
@@ -1205,7 +1287,7 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                 {
                     #[cfg(test)]
                     if S::ENABLED && LEAN {
-                        sink.lean_header_boundary(
+                        fragments.sink_at_boundary().lean_header_boundary(
                             lean_declarations::HeaderBoundary::LineCommentStart,
                         );
                     }
@@ -1240,7 +1322,7 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                             && LEAN
                             && matches!(rest.get(block.open.len()), Some(b'-' | b'!'))
                         {
-                            sink.lean_header_boundary(
+                            fragments.sink_at_boundary().lean_header_boundary(
                                 lean_declarations::HeaderBoundary::DocComment,
                             );
                         }
@@ -1366,8 +1448,10 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                         break;
                     }
                     if rest.starts_with(&[byte, byte, byte]) {
-                        if S::ENABLED && syntax.language == Language::Python {
-                            sink.python_boundary(python::Boundary::QuoteStart, 3);
+                        if S::ENABLED && PYTHON {
+                            fragments
+                                .sink_at_boundary()
+                                .python_boundary(python::Boundary::QuoteStart, 3);
                         }
                         line.code = true;
                         line.whitespace_boundary = false;
@@ -1404,8 +1488,10 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
                             Language::Ruby | Language::Shell | Language::Sql
                         );
                     context = LexicalContext::String;
-                    if S::ENABLED && syntax.language == Language::Python {
-                        sink.python_boundary(python::Boundary::QuoteStart, 1);
+                    if S::ENABLED && PYTHON {
+                        fragments
+                            .sink_at_boundary()
+                            .python_boundary(python::Boundary::QuoteStart, 1);
                     }
                     *state = State::Quoted {
                         quote: byte,
@@ -1516,9 +1602,8 @@ fn scan_piece<const LEAN: bool, S: ClassifierSink>(
         }
     }
 
-    if S::ENABLED && index > fragment_start {
-        sink.fragment(context, &window[fragment_start..index]);
-    }
+    fragments.commit(index, context);
+    fragments.flush();
     PieceScan { consumed: index, rest_ignored }
 }
 
@@ -2029,7 +2114,7 @@ mod tests {
                     }
                     State::Heredoc { .. } => unreachable!("heredocs return before byte scanning"),
                     State::RubyBlock => unreachable!("Ruby blocks return before byte scanning"),
-                    State::Python(_) => unreachable!("the frozen oracle has no f-string modes"),
+                    State::Python => unreachable!("the frozen oracle has no f-string modes"),
                     State::Normal => {
                         let byte = line[index];
                         if byte.is_ascii_whitespace() {
@@ -3554,5 +3639,115 @@ it();
                 );
             }
         }
+    }
+
+    #[test]
+    fn python_fstring_state_reuses_persistent_allocation_across_literals() {
+        let mut machine =
+            CodeMachine::new("python", LINE_WINDOW_BYTES, RecordingSink::default()).expect("py");
+        machine.push(b"for item in range(3):\n    first = f\"{item:02d} {f'nested {item}'}\"\n");
+        let first_ptr = machine
+            .python
+            .as_deref()
+            .map(std::ptr::from_ref)
+            .expect("first f-string allocates persistent state");
+        assert!(matches!(machine.state, State::Normal));
+
+        machine.push(b"    second = rf\"raw {item} # not comment\"\n");
+        let second_ptr = machine
+            .python
+            .as_deref()
+            .map(std::ptr::from_ref)
+            .expect("second f-string reuses persistent state");
+        assert_eq!(first_ptr, second_ptr, "CodeMachine should reuse Box<python::FString>");
+
+        machine.push(b"    third = FR'''multi\n# inside\nline {item}'''\n");
+        machine.finish_unterminated();
+        let third_ptr = machine
+            .python
+            .as_deref()
+            .map(std::ptr::from_ref)
+            .expect("third f-string keeps same allocation");
+        assert_eq!(first_ptr, third_ptr);
+        assert_eq!(
+            (
+                machine.metrics.code_lines,
+                machine.metrics.comment_lines,
+                machine.metrics.code_blank_lines,
+            ),
+            (6, 0, 0)
+        );
+    }
+
+    #[test]
+    fn python_fstring_prefix_cheap_reject_matches_split_windows() {
+        let source = b"from mod import func\nreturn r\"# raw\"\na = f'x'\nb = rf\"y\"\nc = Fr'''z'''\nd = RF'w'\nfoo = bar\n";
+        let (baseline_lines, baseline_sink) =
+            recorded_by_line("python", LINE_WINDOW_BYTES, &[source]);
+        for window in [1, 2, 3] {
+            for split in 0..=source.len() {
+                let (lines, sink) =
+                    recorded_by_line("python", window, &[&source[..split], &source[split..]]);
+                assert_eq!(lines, baseline_lines, "window {window} split {split}");
+                assert_eq!(sink, baseline_sink, "window {window} split {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn scan_piece_coalesces_adjacent_fragments_with_identical_context() {
+        #[derive(Default)]
+        struct CountingSink {
+            calls: usize,
+            recording: RecordingSink,
+        }
+
+        impl ClassifierSink for CountingSink {
+            const ENABLED: bool = true;
+
+            fn fragment(&mut self, context: LexicalContext, bytes: &[u8]) {
+                self.calls += 1;
+                self.recording.fragment(context, bytes);
+            }
+
+            fn context_lost(&mut self) {
+                self.recording.context_lost();
+            }
+
+            fn python_boundary(&mut self, boundary: python::Boundary, width: usize) {
+                self.recording.python_boundary(boundary, width);
+            }
+
+            fn python_newline(&mut self, mode: python::NewlineMode) {
+                self.recording.python_newline(mode);
+            }
+        }
+
+        let source = b"let alpha = \"hello world\"; // trailing comment\n";
+        let mut machine =
+            CodeMachine::new("rust", LINE_WINDOW_BYTES, CountingSink::default()).expect("rust");
+        machine.push(source);
+        machine.finish_unterminated();
+        assert_eq!(machine.sink.recording.source, source);
+        // Contiguous runs in this single line:
+        // Code("let"), Ws(" "), Code("alpha"), Ws(" "), Code("="), Ws(" "),
+        // String("\"hello world\""), Code(";"), Ws(" "), Comment("// trailing comment"),
+        // LineEnding("\n") -> 11 calls rather than one per byte (47).
+        assert_eq!(machine.sink.calls, 11, "fragments should flush only on context transitions");
+        assert_eq!(machine.sink.recording.fragments.len(), 11);
+
+        let py_source = b"value = f\"hello {name}\" # done\n";
+        let mut py_machine =
+            CodeMachine::new("python", LINE_WINDOW_BYTES, CountingSink::default()).expect("py");
+        py_machine.push(py_source);
+        py_machine.finish_unterminated();
+        let (_, expected) = recorded_by_line("python", LINE_WINDOW_BYTES, &[py_source]);
+        assert_eq!(py_machine.sink.recording, expected);
+        assert!(
+            py_machine.sink.calls < py_source.len() / 2,
+            "python fragments should coalesce across runs (got {} calls for {} bytes)",
+            py_machine.sink.calls,
+            py_source.len()
+        );
     }
 }

@@ -19,8 +19,8 @@ use std::path::Path;
 
 use crate::classify::{ContentFamily, FileTypeId};
 use crate::content::{
-    AnalysisSet, ContentUnit, CoverageReason, FileAnalysis, LogicalWordStats, METRICS, MetricDef,
-    MetricRollup,
+    AnalysisSet, AnalyzerOutcome, ContentUnit, CoverageReason, FileAnalysis, LogicalWordStats,
+    METRICS, MetricDef, MetricRollup,
 };
 use crate::engine_contract::EntryKind;
 use crate::query::Bound;
@@ -29,6 +29,54 @@ use super::query_report::{MetricMeasure, measured_file_metric};
 
 /// One slot per registry metric, so a value's position is its metric's.
 const SLOTS: usize = METRICS.len();
+
+const fn owner_metric_mask(owner: AnalysisSet) -> u16 {
+    let mut mask = 0u16;
+    let mut slot = 0;
+    while slot < SLOTS {
+        if METRICS[slot].owner.contains(owner) && owner.contains(METRICS[slot].owner) {
+            mask |= 1u16 << slot;
+        }
+        slot += 1;
+    }
+    mask
+}
+
+const fn owner_sum_mask(owner: AnalysisSet) -> u16 {
+    let mut mask = 0u16;
+    let mut slot = 0;
+    while slot < SLOTS {
+        if METRICS[slot].owner.contains(owner)
+            && owner.contains(METRICS[slot].owner)
+            && matches!(METRICS[slot].rollup, MetricRollup::Sum)
+        {
+            mask |= 1u16 << slot;
+        }
+        slot += 1;
+    }
+    mask
+}
+
+const LINES_METRIC_MASK: u16 = owner_metric_mask(AnalysisSet::LINES_ONLY);
+const CODE_METRIC_MASK: u16 = owner_metric_mask(AnalysisSet::CODE_ONLY);
+const WORDS_METRIC_MASK: u16 = owner_metric_mask(AnalysisSet::WORDS_ONLY);
+const LINES_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::LINES_ONLY);
+const CODE_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::CODE_ONLY);
+const WORDS_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::WORDS_ONLY);
+
+const fn enabled_sum_mask(analysis: AnalysisSet) -> u16 {
+    let mut mask = 0u16;
+    if analysis.is_enabled() {
+        mask |= LINES_SUM_MASK;
+    }
+    if analysis.includes_code() {
+        mask |= CODE_SUM_MASK;
+    }
+    if analysis.includes_words() {
+        mask |= WORDS_SUM_MASK;
+    }
+    mask
+}
 
 const OUTCOMES: [CoverageReason; 8] = [
     CoverageReason::Analyzed,
@@ -168,15 +216,19 @@ impl Measure {
         self.files = self.files.saturating_add(1);
         self.bytes = self.bytes.saturating_add(file.bytes);
         self.allocated_bytes = self.allocated_bytes.saturating_add(file.allocated);
+        if !self.analysis.is_enabled() {
+            return;
+        }
         for unit in self.analysis.units() {
             let slot = unit_slot(unit);
             self.coverage[slot].add(file.outcomes[slot]);
         }
-        for (slot, value) in file.sums.iter().enumerate() {
-            if let Some(value) = value {
-                let total = self.values[slot].get_or_insert(0);
-                *total = total.saturating_add(*value);
-            }
+        let mut mask = file.sum_mask;
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let total = self.values[slot].get_or_insert(0);
+            *total = total.saturating_add(file.sums[slot]);
         }
     }
 
@@ -184,13 +236,20 @@ impl Measure {
         self.files = self.files.saturating_add(other.files);
         self.bytes = self.bytes.saturating_add(other.bytes);
         self.allocated_bytes = self.allocated_bytes.saturating_add(other.allocated_bytes);
-        for (coverage, part) in self.coverage.iter_mut().zip(&other.coverage) {
-            coverage.merge(part);
+        if !self.analysis.is_enabled() {
+            return;
         }
-        for (slot, value) in other.values.iter().enumerate() {
-            if let Some(value) = value {
+        for unit in self.analysis.units() {
+            let slot = unit_slot(unit);
+            self.coverage[slot].merge(&other.coverage[slot]);
+        }
+        let mut mask = enabled_sum_mask(self.analysis);
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if let Some(value) = other.values[slot] {
                 let total = self.values[slot].get_or_insert(0);
-                *total = total.saturating_add(*value);
+                *total = total.saturating_add(value);
             }
         }
     }
@@ -238,10 +297,13 @@ impl Estimate {
     }
 
     fn add(&mut self, file: &FileValues) {
-        for (slot, stats) in file.pooled.iter().enumerate() {
-            if let Some(stats) = stats {
-                self.stats[slot].get_or_insert_with(LogicalWordStats::default).add_assign(*stats);
-            }
+        let mut mask = file.pooled_mask;
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            self.stats[slot]
+                .get_or_insert_with(LogicalWordStats::default)
+                .add_assign(file.pooled[slot]);
         }
     }
 }
@@ -356,11 +418,6 @@ impl RowMeasuring {
             type_mix,
         })
     }
-
-    /// Whether a reached row needs a file's type, for its mix or words analysis.
-    fn needs_type(self, mixes_types: bool) -> bool {
-        mixes_types || self.analysis.includes_words()
-    }
 }
 
 /// One file's contribution, computed once and added into each of its displayed
@@ -368,8 +425,10 @@ impl RowMeasuring {
 struct FileValues {
     bytes: u64,
     allocated: u64,
-    sums: [Option<u64>; SLOTS],
-    pooled: [Option<LogicalWordStats>; SLOTS],
+    sum_mask: u16,
+    sums: [u64; SLOTS],
+    pooled_mask: u16,
+    pooled: [LogicalWordStats; SLOTS],
     outcomes: [Option<CoverageReason>; ContentUnit::ALL.len()],
 }
 
@@ -384,27 +443,53 @@ impl FileValues {
         let mut values = Self {
             bytes,
             allocated,
-            sums: [None; SLOTS],
-            pooled: [None; SLOTS],
+            sum_mask: 0,
+            sums: [0; SLOTS],
+            pooled_mask: 0,
+            pooled: [LogicalWordStats::default(); SLOTS],
             outcomes: [None; ContentUnit::ALL.len()],
         };
+        if !analysis.is_enabled() {
+            return values;
+        }
         let Some(record) = record else { return values };
+        let mut active_mask = 0u16;
         for unit in analysis.units() {
             values.outcomes[unit_slot(unit)] = match unit {
-                ContentUnit::Lines => Some(record.lines.coverage()),
-                ContentUnit::Code => record.code.map(|outcome| outcome.coverage()),
-                ContentUnit::Words => record.words.map(|outcome| outcome.coverage()),
+                ContentUnit::Lines => {
+                    if record.lines.value().is_some() {
+                        active_mask |= LINES_METRIC_MASK;
+                    }
+                    Some(record.lines.coverage())
+                }
+                ContentUnit::Code => {
+                    if record.code.and_then(AnalyzerOutcome::value).is_some() {
+                        active_mask |= CODE_METRIC_MASK;
+                    }
+                    record.code.as_ref().map(AnalyzerOutcome::coverage)
+                }
+                ContentUnit::Words => {
+                    if record.words.and_then(AnalyzerOutcome::value).is_some() {
+                        active_mask |= WORDS_METRIC_MASK;
+                    }
+                    record.words.as_ref().map(AnalyzerOutcome::coverage)
+                }
             };
         }
-        for (slot, metric) in METRICS.iter().enumerate() {
-            if !analysis.contains(metric.owner) {
-                continue;
-            }
+        while active_mask != 0 {
+            let slot = active_mask.trailing_zeros() as usize;
+            active_mask &= active_mask - 1;
             // The one per-file definition every metric sort reads, so a row's measure is
             // its `sort_value` under that sort.
-            match measured_file_metric(record, file_type, metric.name) {
-                Some(MetricMeasure::Additive(value)) => values.sums[slot] = Some(value),
-                Some(MetricMeasure::Normalized(stats)) => values.pooled[slot] = Some(stats),
+            match measured_file_metric(record, file_type, METRICS[slot].name) {
+                Some(MetricMeasure::Additive(value)) => {
+                    values.sums[slot] = value;
+                    values.sum_mask |= 1u16 << slot;
+                }
+                Some(MetricMeasure::Normalized(stats)) => {
+                    values.pooled[slot] = stats;
+                    values.pooled_mask |= 1u16 << slot;
+                }
                 None => {}
             }
         }
@@ -491,34 +576,44 @@ impl RowTallies {
 
     /// Add one counted regular file into every displayed row among its ancestors, itself
     /// included. `ignored` is the file's classification, `None` when unknown.
-    pub(super) fn add_file(
+    pub(super) fn add_file<'a>(
         &mut self,
         path: &Path,
         bytes: u64,
         allocated: u64,
         ignored: Option<bool>,
-        record: Option<&FileAnalysis>,
+        record: impl FnOnce() -> Option<&'a FileAnalysis>,
         classify: impl FnOnce() -> crate::classify::Classification,
     ) {
         let measuring = self.measuring;
+        let mut record_lookup = Some(record);
+        let mut resolved_record: Option<Option<&'a FileAnalysis>> = None;
         let mut classify = Some(classify);
         // Computed at the first displayed ancestor, so a file no row counts costs only the
-        // lookups that find none.
+        // lookups that find none -- neither `held.file()` nor `index.classify()` runs.
         let mut found: Option<FileValues> = None;
         let mut classification = None;
         let unignored = ignored == Some(false);
         for ancestor in path.ancestors() {
             let Some(tally) = self.slots.get_mut(bytes_of(ancestor)) else { continue };
-            // Words need the name-based type before values are computed. A later
-            // directory can request a mix without recomputing those values.
-            if measuring.needs_type(tally.types.is_some()) {
-                classification.get_or_insert_with(|| {
-                    classify.take().expect("a counted file is classified at most once")()
-                });
-            }
+            let record = *resolved_record.get_or_insert_with(|| {
+                record_lookup.take().expect("a counted file looks up its record at most once")()
+            });
             let values = found.get_or_insert_with(|| {
-                let file_type =
-                    classification.as_ref().map_or("", |found| found.file_type.as_str());
+                // Only `document_words` reads the name-based file type, and only when the
+                // file has measured word statistics.
+                let needs_word_type = measuring.analysis.includes_words()
+                    && record.and_then(|r| r.words).and_then(AnalyzerOutcome::value).is_some();
+                let file_type = if needs_word_type {
+                    classification
+                        .get_or_insert_with(|| {
+                            classify.take().expect("a counted file is classified at most once")()
+                        })
+                        .file_type
+                        .as_str()
+                } else {
+                    ""
+                };
                 FileValues::of(measuring.analysis, bytes, allocated, record, file_type)
             });
             tally.measures.add(values, unignored);
@@ -531,17 +626,23 @@ impl RowTallies {
             tally.unknown |= ignored.is_none();
             if let Some(types) = &mut tally.types {
                 // Document-word projection and metric sorting remain name-based. Only
-                // the mix follows the file row's retained detection and fallback.
-                let named = classification.as_ref().expect("a type mix classifies its files");
-                let (file_type, family) = record.map_or_else(
-                    || (&named.file_type, named.family),
-                    |record| (&record.detection.file_type, record.detection.family),
-                );
-                types
-                    .entry(file_type.clone())
-                    .or_insert_with(|| (family, Populations::empty(measuring.analysis)))
-                    .1
-                    .add(values, unignored);
+                // the mix follows the file row's retained detection and fallback, so a
+                // file with a retained content record never needs `index.classify` here.
+                let (file_type, family) = if let Some(record) = record {
+                    (&record.detection.file_type, record.detection.family)
+                } else {
+                    let named = classification.get_or_insert_with(|| {
+                        classify.take().expect("a counted file is classified at most once")()
+                    });
+                    (&named.file_type, named.family)
+                };
+                if let Some((_, populations)) = types.get_mut(file_type) {
+                    populations.add(values, unignored);
+                } else {
+                    let mut populations = Populations::empty(measuring.analysis);
+                    populations.add(values, unignored);
+                    types.insert(file_type.clone(), (family, populations));
+                }
             }
         }
     }
@@ -591,26 +692,30 @@ impl Share {
         (u128::from(a) * u128::from(d)).cmp(&(u128::from(c) * u128::from(b)))
     }
 
-    fn max(shares: impl Iterator<Item = Self>) -> Self {
-        shares.fold(Self { part: 0, whole: 1 }, |best, share| {
-            if share.cmp(best) == Ordering::Greater { share } else { best }
-        })
+    fn max_pair(left: Self, right: Self) -> Self {
+        if right.cmp(left) == Ordering::Greater { right } else { left }
     }
 }
 
 /// The ranking key of one type: its greatest file or byte share in any population, its
 /// greatest byte share, and its greatest file share, as File Rollup Format ranks bounded
 /// fallback children. Allocated bytes never rank.
-fn rank_key(part: &Populations, row: &RowMetrics, known: bool) -> (Share, Share, Share) {
-    let mut bytes = vec![Share { part: part.all.bytes, whole: row.all.bytes }];
-    let mut files = vec![Share { part: part.all.files, whole: row.all.files }];
+type RankKey = (Share, Share, Share);
+
+fn rank_key(part: &Populations, row: &RowMetrics, known: bool) -> RankKey {
+    let mut byte_share = Share { part: part.all.bytes, whole: row.all.bytes };
+    let mut file_share = Share { part: part.all.files, whole: row.all.files };
     if let (true, Some(unignored)) = (known, row.unignored) {
-        bytes.push(Share { part: part.unignored.bytes, whole: unignored.bytes });
-        files.push(Share { part: part.unignored.files, whole: unignored.files });
+        byte_share = Share::max_pair(
+            byte_share,
+            Share { part: part.unignored.bytes, whole: unignored.bytes },
+        );
+        file_share = Share::max_pair(
+            file_share,
+            Share { part: part.unignored.files, whole: unignored.files },
+        );
     }
-    let byte_share = Share::max(bytes.into_iter());
-    let file_share = Share::max(files.into_iter());
-    (Share::max([byte_share, file_share].into_iter()), byte_share, file_share)
+    (Share::max_pair(byte_share, file_share), byte_share, file_share)
 }
 
 fn type_mix(
@@ -619,22 +724,27 @@ fn type_mix(
     row: &RowMetrics,
     known: bool,
 ) -> TypeMix {
-    let mut ranked: Vec<(FileTypeId, ContentFamily, Populations)> =
-        types.into_iter().map(|(file_type, (family, part))| (file_type, family, part)).collect();
+    let mut ranked: Vec<(RankKey, FileTypeId, ContentFamily, Populations)> = types
+        .into_iter()
+        .map(|(file_type, (family, part))| {
+            let key = rank_key(&part, row, known);
+            (key, file_type, family, part)
+        })
+        .collect();
     ranked.sort_by(|left, right| {
-        let (left_key, right_key) = (rank_key(&left.2, row, known), rank_key(&right.2, row, known));
-        right_key
+        right
             .0
-            .cmp(left_key.0)
-            .then_with(|| right_key.1.cmp(left_key.1))
-            .then_with(|| right_key.2.cmp(left_key.2))
-            .then_with(|| left.0.cmp(&right.0))
+            .0
+            .cmp(left.0.0)
+            .then_with(|| right.0.1.cmp(left.0.1))
+            .then_with(|| right.0.2.cmp(left.0.2))
+            .then_with(|| left.1.cmp(&right.1))
     });
     let kept = bound.limit().unwrap_or(usize::MAX).min(ranked.len());
     let omitted = ranked.split_off(kept);
     let others = (!omitted.is_empty()).then(|| {
         let mut sum = Populations::empty(row.all.analysis);
-        for (_, _, part) in &omitted {
+        for (_, _, _, part) in &omitted {
             sum.merge(part);
         }
         TypeOthers {
@@ -645,7 +755,7 @@ fn type_mix(
     TypeMix {
         types: ranked
             .into_iter()
-            .map(|(file_type, family, part)| TypeShare {
+            .map(|(_, file_type, family, part)| TypeShare {
                 file_type,
                 family,
                 metrics: part.finish(known),
@@ -675,9 +785,14 @@ mod tests {
             let mut file_only = RowTallies::new(measuring, [(path, EntryKind::File)].into_iter());
             assert_eq!(file_only.is_empty(), !analysis.is_enabled());
             assert!(file_only.slots.values().all(|slot| slot.types.is_none()));
-            file_only.add_file(path, 12, 4096, Some(false), None, || {
-                panic!("file metrics without words need no type classification")
-            });
+            file_only.add_file(
+                path,
+                12,
+                4096,
+                Some(false),
+                || None,
+                || panic!("file metrics without words need no type classification"),
+            );
             let file = file_only.finish(path, true);
             assert_eq!(file.is_some(), analysis.is_enabled());
             if let Some(file) = file {
@@ -693,10 +808,17 @@ mod tests {
             );
             assert_eq!(mixed.slots.len(), if analysis.is_enabled() { 2 } else { 1 });
             let classified = Cell::new(0);
-            mixed.add_file(path, 12, 4096, Some(false), None, || {
-                classified.set(classified.get() + 1);
-                crate::classify::classify_path(path)
-            });
+            mixed.add_file(
+                path,
+                12,
+                4096,
+                Some(false),
+                || None,
+                || {
+                    classified.set(classified.get() + 1);
+                    crate::classify::classify_path(path)
+                },
+            );
             assert_eq!(classified.get(), 1, "one classification serves every displayed ancestor");
             let directory = mixed.finish(root, true).expect("directory mix");
             let mix = directory.type_mix.expect("type mix");
@@ -716,8 +838,14 @@ mod tests {
             [(root, EntryKind::Dir)].into_iter(),
         );
         let path = Path::new("unread.rs");
-        tallies
-            .add_file(path, 12, 4096, Some(false), None, || crate::classify::classify_path(path));
+        tallies.add_file(
+            path,
+            12,
+            4096,
+            Some(false),
+            || None,
+            || crate::classify::classify_path(path),
+        );
         let row = tallies.finish(root, true).expect("row");
         let metrics = row.metrics.expect("metrics");
         for unit in ContentUnit::ALL {
@@ -740,5 +868,70 @@ mod tests {
         assert_eq!(share(1, 3).cmp(share(1, 4)), Ordering::Greater);
         assert_eq!(share(0, 0).cmp(share(0, 5)), Ordering::Equal);
         assert_eq!(share(u64::MAX, u64::MAX).cmp(share(1, 2)), Ordering::Greater);
+    }
+
+    #[test]
+    fn undisplayed_files_skip_record_lookup_and_retained_records_skip_redundant_classify() {
+        use crate::Fingerprint;
+        use crate::content::{AnalyzerOutcome, BasicMetrics, CodeMetrics, FileAnalysis};
+
+        let displayed = Path::new("src");
+        let measuring =
+            RowMeasuring::for_request(AnalysisSet::CODE_ONLY, Some(Bound::All)).expect("measuring");
+        let mut tallies = RowTallies::new(measuring, [(displayed, EntryKind::Dir)].into_iter());
+
+        // A file outside `src` has no displayed ancestor: neither lookup nor classify runs.
+        tallies.add_file(
+            Path::new("other/ignored.rs"),
+            10,
+            4096,
+            Some(false),
+            || panic!("undisplayed file must not look up its content record"),
+            || panic!("undisplayed file must not run classify"),
+        );
+
+        // A file under `src` with a retained record under `CODE_ONLY` + `type_mix` needs
+        // no `index.classify`: `type_mix` reads `record.detection` directly.
+        let record = FileAnalysis {
+            fingerprint: Fingerprint::default(),
+            bytes: 42,
+            detection: crate::classify::classify_path(Path::new("src/lib.rs")).into(),
+            lines: AnalyzerOutcome::analyzed(BasicMetrics {
+                physical_lines: 4,
+                blank_lines: 1,
+                nonblank_lines: 3,
+                raw_words: 8,
+            }),
+            code: Some(AnalyzerOutcome::analyzed(CodeMetrics {
+                code_lines: 2,
+                comment_lines: 1,
+                code_blank_lines: 1,
+            })),
+            words: None,
+            error: None,
+        };
+        let lookups = Cell::new(0);
+        for file in ["src/a.rs", "src/b.rs"] {
+            tallies.add_file(
+                Path::new(file),
+                42,
+                4096,
+                Some(false),
+                || {
+                    lookups.set(lookups.get() + 1);
+                    Some(&record)
+                },
+                || panic!("retained non-words record must not call index.classify"),
+            );
+        }
+        assert_eq!(lookups.get(), 2);
+        let row = tallies.finish(displayed, true).expect("src row");
+        let metrics = row.metrics.expect("metrics");
+        assert_eq!(metrics.all.files, 2);
+        assert_eq!(metrics.all.metric("code_lines"), Some(4));
+        let mix = row.type_mix.expect("type mix");
+        assert_eq!(mix.types.len(), 1);
+        assert_eq!(mix.types[0].file_type.as_str(), "rust");
+        assert_eq!(mix.types[0].metrics.all.files, 2);
     }
 }

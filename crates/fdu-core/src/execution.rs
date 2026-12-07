@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use crate::query::{
     Delivery, NamedRoot, Report, ReportSource, Request, RootAliases, Roots, RootsRequest,
     SizeMetric, SortKey, SummaryPart, SummaryRow, TreeStatus, ViewSpec, read_indexes,
-    report_summary, summary_totals_fit,
+    read_indexes_with_row_measures, report_summary, summary_totals_fit,
 };
 use crate::{CachePolicy, EntryKind, Error, OpenPath, PendingSave, Progress, Result};
 
@@ -667,7 +667,7 @@ fn prepare_report_internal(
     // Started at once, as one root's write always has: the read and the caller's rendering
     // overlap it.
     let pending = save.map_or_else(PendingSave::none, |save| save.spawn(progress));
-    let report = read_states(vec![state], None, request, progress)?;
+    let report = read_states(vec![state], None, request, progress, true)?;
     Ok((report, pending, performance, diagnostics))
 }
 
@@ -879,6 +879,7 @@ fn read_states(
     validated: Option<&Roots>,
     request: &Request,
     progress: Option<&Progress>,
+    include_row_measures: bool,
 ) -> Result<Report> {
     if let Some(validated) = validated {
         validate_state_roots(&states, validated)?;
@@ -914,7 +915,13 @@ fn read_states(
         progress.enter(crate::ProgressPhase::Summarizing);
     }
     let borrowed: Vec<&crate::Index> = indexes.iter().map(AsRef::as_ref).collect();
-    let answer = read_indexes(&borrowed, roots, request, SystemTime::now());
+    let answer = read_indexes_with_row_measures(
+        &borrowed,
+        roots,
+        request,
+        SystemTime::now(),
+        include_row_measures,
+    );
     // The answer is complete and owns no part of any index, so freeing them is no longer
     // the caller's wait.
     drop(borrowed);
@@ -971,7 +978,70 @@ pub struct RootsPrepared {
 /// several roots, for a delivery naming one snapshot file or a watch, neither of which can
 /// hold several roots; then any error of any root's run, and an overlap a walk found.
 pub fn prepare_roots_report(request: &RootsRequest, delivery: &Delivery) -> Result<RootsPrepared> {
-    prepare_roots_internal(request, delivery, false, None).map(|(prepared, _)| prepared)
+    prepare_roots_internal(request, delivery, PrepareReportOptions::default())
+        .map(|(prepared, _)| prepared)
+}
+
+/// Execution options for [`prepare_roots_report_with_options`].
+///
+/// Defaults preserve full row measures, no progress handle, and no scan diagnostics.
+/// Callers that will render only a human format (`text`, `tree`, `paths`, or `long`)
+/// can disable `include_row_measures` to skip per-row measure accumulation those
+/// renderers never read.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct PrepareReportOptions<'a> {
+    /// Progress sink for interactive reporting.
+    pub progress: Option<&'a Progress>,
+    /// Retain per-root scan diagnostics for trace output.
+    pub collect_scan_diagnostics: bool,
+    /// Populate per-row measures (`metrics`, `estimates`, `type_mix`) on list and tree
+    /// rows. Machine formats (`json`, `jsonl`, `yaml`) and typed report inspection
+    /// require `true` (the default).
+    pub include_row_measures: bool,
+}
+
+impl Default for PrepareReportOptions<'_> {
+    fn default() -> Self {
+        Self { progress: None, collect_scan_diagnostics: false, include_row_measures: true }
+    }
+}
+
+impl<'a> PrepareReportOptions<'a> {
+    /// Report walk and summarization progress through `progress`.
+    #[must_use]
+    pub const fn with_progress(mut self, progress: Option<&'a Progress>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Control whether per-root scan diagnostics are retained.
+    #[must_use]
+    pub const fn with_scan_diagnostics(mut self, collect: bool) -> Self {
+        self.collect_scan_diagnostics = collect;
+        self
+    }
+
+    /// Control whether per-row measures (`metrics`, `estimates`, `type_mix`) are
+    /// accumulated on list and tree rows.
+    #[must_use]
+    pub const fn with_row_measures(mut self, include: bool) -> Self {
+        self.include_row_measures = include;
+        self
+    }
+}
+
+/// [`prepare_roots_report`], configured with [`PrepareReportOptions`].
+///
+/// # Errors
+///
+/// As [`prepare_roots_report`].
+pub fn prepare_roots_report_with_options(
+    request: &RootsRequest,
+    delivery: &Delivery,
+    options: PrepareReportOptions<'_>,
+) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
+    prepare_roots_internal(request, delivery, options)
 }
 
 /// [`prepare_roots_report`], reporting its progress through `progress`.
@@ -989,7 +1059,12 @@ pub fn prepare_roots_report_with_progress(
     delivery: &Delivery,
     progress: &Progress,
 ) -> Result<RootsPrepared> {
-    prepare_roots_internal(request, delivery, false, Some(progress)).map(|(prepared, _)| prepared)
+    prepare_roots_internal(
+        request,
+        delivery,
+        PrepareReportOptions::default().with_progress(Some(progress)),
+    )
+    .map(|(prepared, _)| prepared)
 }
 
 /// [`prepare_roots_report`], retaining each root's scan diagnostics, in the roots' order,
@@ -1002,23 +1077,32 @@ pub fn prepare_roots_report_with_scan_diagnostics(
     request: &RootsRequest,
     delivery: &Delivery,
 ) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
-    prepare_roots_internal(request, delivery, true, None)
+    prepare_roots_internal(
+        request,
+        delivery,
+        PrepareReportOptions::default().with_scan_diagnostics(true),
+    )
 }
 
 fn prepare_roots_internal(
     request: &RootsRequest,
     delivery: &Delivery,
-    collect_scan_diagnostics: bool,
-    progress: Option<&Progress>,
+    options: PrepareReportOptions<'_>,
 ) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
     let RootsRun { states, pending, performance, diagnostics } = run_roots(
         request,
         delivery,
         InventoryRequirement::Report,
-        collect_scan_diagnostics,
-        progress,
+        options.collect_scan_diagnostics,
+        options.progress,
     )?;
-    let report = read_states(states, Some(request.roots()), request.request(), progress)?;
+    let report = read_states(
+        states,
+        Some(request.roots()),
+        request.request(),
+        options.progress,
+        options.include_row_measures,
+    )?;
     Ok((RootsPrepared { report, pending, performance }, diagnostics))
 }
 
@@ -5349,7 +5433,7 @@ mod tests {
         let request = crate::test_support::read_of(&index, summary_query());
         let state = RootState::Full(std::sync::Arc::new(index));
         assert!(matches!(
-            read_states(vec![state], Some(&roots), &request, None),
+            read_states(vec![state], Some(&roots), &request, None, true),
             Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
                 if held == Path::new("/walked/elsewhere") && requested == Path::new("/validated/docs")
         ));

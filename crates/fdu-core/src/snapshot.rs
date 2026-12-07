@@ -1322,8 +1322,9 @@ fn keep_identical(path: &Path, bytes: &[u8]) -> bool {
 /// error -- missing file, short read, a file that grew under the comparison -- reads as
 /// "different", and the caller writes; the comparison can only ever save work.
 fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
-    let Ok(metadata) = file.metadata() else { return false };
+    let Ok(Some((mut file, metadata))) = open_regular_file_with_metadata(path) else {
+        return false;
+    };
     if metadata.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
         return false;
     }
@@ -1335,20 +1336,46 @@ fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
 /// the opened object. A path's metadata alone cannot protect the open: another process may
 /// replace a regular file with a symlink or FIFO between those operations.
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if is_symlink_error(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !metadata.file_type().is_file() {
-        return Ok(None);
+    Ok(open_regular_file_with_metadata(path)?.map(|(file, _)| file))
+}
+
+/// [`open_regular_file`], returning the opened descriptor's verified metadata as well so
+/// callers do not issue a second `lstat` or `fstat`.
+pub(crate) fn open_regular_file_with_metadata(
+    path: &Path,
+) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    #[cfg(not(unix))]
+    {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if is_symlink_error(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !metadata.file_type().is_file() {
+            return Ok(None);
+        }
     }
     let file = match regular_open_options().read(true).open(path) {
         Ok(file) => file,
-        Err(error) if is_symlink_error(&error) => return Ok(None),
+        Err(error) if is_symlink_error(&error) || error.kind() == io::ErrorKind::IsADirectory => {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            // On Unix `O_NONBLOCK | O_NOFOLLOW` avoids an upfront `lstat` on the happy
+            // path. Only if `open` fails (for instance on a mode-000 directory, FIFO, or
+            // Unix socket) inspect `symlink_metadata` so non-regular files still yield
+            // `Ok(None)` instead of an error.
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if !metadata.file_type().is_file() => return Ok(None),
+                Err(meta_error) if is_symlink_error(&meta_error) => return Ok(None),
+                _ => return Err(error),
+            }
+        }
         Err(error) => return Err(error),
     };
-    Ok(file.metadata()?.is_file().then_some(file))
+    let metadata = file.metadata()?;
+    Ok(metadata.is_file().then_some((file, metadata)))
 }
 
 fn regular_open_options() -> OpenOptions {

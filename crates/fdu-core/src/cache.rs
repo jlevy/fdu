@@ -879,19 +879,35 @@ pub fn clear_snapshot(path: &Path) -> Result<SnapshotClear> {
     clear_cache_among(path, None)
 }
 
+/// Whether `path` is a regular file holding an fdu metadata snapshot under a snapshot
+/// name, checked without reading any of its content sidecars.
+fn is_clearable_snapshot(path: &Path) -> Result<bool> {
+    let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
+        return Ok(false);
+    };
+    if !metadata.file_type().is_file() {
+        return Ok(false);
+    }
+    // Leftover staging/sidecar names are never snapshots even if they carry snapshot bytes.
+    if matches!(
+        path.file_name().map_or(NameShape::Other, name_shape),
+        NameShape::SnapshotTemporary | NameShape::SidecarTemporary | NameShape::Sidecar
+    ) {
+        return Ok(false);
+    }
+    Ok(matches!(snapshot::identify(path)?, Some(Identity::Current(_) | Identity::Stale(_))))
+}
+
 /// [`clear_snapshot`], given the names in `path`'s directory when the caller already
 /// listed it. Every sidecar is still identified again immediately before it is removed.
 fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<SnapshotClear> {
-    let paths = CachePaths::from_metadata(path);
-    let names = names_or_listed(names, paths.directory())?;
-    let Some(status) = status_among(path, Some(&names))? else {
-        return Ok(SnapshotClear::default());
-    };
-    if !status.is_fdu_snapshot() {
+    if !is_clearable_snapshot(path)? {
         // Refusing to delete what this code cannot identify is the whole safety property:
         // the cache directory may hold files fdu did not write.
         return Ok(SnapshotClear::default());
     }
+    let paths = CachePaths::from_metadata(path);
+    let names = names_or_listed(names, paths.directory())?;
     // `remove_file` unlinks a symbolic link rather than its target, so a link swapped in
     // after the check above can cost that link and never the file it points at.
     if !remove_present(path)? {
@@ -904,7 +920,7 @@ fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Resul
                 remove_present(&content_path)?;
             }
             // Not removed: a file this process may not read cannot be told to be fdu's.
-            Some(crate::content::SidecarPrologue::Denied { .. }) => left.push(content_path),
+            Some(crate::content::SidecarPrologue::Denied) => left.push(content_path),
             None => {}
         }
     }

@@ -293,7 +293,8 @@ fn encode_unit(
     }
     let footer = u64::try_from(CHECKSUM_BYTES + TRAILER.len()).expect("a small footer");
     let over_bytes = || Ok(Err(format!("set exceeds its limit of {} bytes", limits.bytes)));
-    let mut buffer = Vec::new();
+    let capacity = estimated_unit_bytes(index.root_path(), unit, records, limits);
+    let mut buffer = Vec::with_capacity(capacity);
     buffer.extend_from_slice(MAGIC);
     buffer.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     buffer.extend_from_slice(&identity.entries.engine.to_le_bytes());
@@ -314,6 +315,43 @@ fn encode_unit(
     buffer.extend_from_slice(&checksum.to_le_bytes());
     buffer.extend_from_slice(TRAILER);
     Ok(Ok(buffer))
+}
+
+/// Estimate the encoded byte length of one unit's sidecar so [`encode_unit`] avoids
+/// repeated buffer growth copies, bounded by `limits.bytes`.
+fn estimated_unit_bytes(
+    root: &Path,
+    unit: ContentUnit,
+    records: &[(&Path, &FileAnalysis)],
+    limits: SetLimits,
+) -> usize {
+    // Fixed header/identity/root/footer envelope (~256 bytes plus root path bytes).
+    let mut total: u64 = 256_u64.saturating_add(u64::try_from(root.as_os_str().len()).unwrap_or(0));
+    for (relative_path, record) in records {
+        // 4-byte path length + path bytes + 40-byte fingerprint.
+        let path_bytes = u64::try_from(relative_path.as_os_str().len()).unwrap_or(0);
+        let payload: u64 = match unit {
+            ContentUnit::Lines => {
+                // 8 bytes + 4 type len + type bytes + 4 metadata bytes + 1 outcome tag + 32 metrics
+                let type_bytes =
+                    u64::try_from(record.detection.file_type.as_str().len()).unwrap_or(0);
+                let metrics = if record.lines.value().is_some() { 32 } else { 0 };
+                17_u64.saturating_add(type_bytes).saturating_add(metrics)
+            }
+            ContentUnit::Code => {
+                1_u64 + if record.code.and_then(AnalyzerOutcome::value).is_some() { 24 } else { 0 }
+            }
+            ContentUnit::Words => {
+                1_u64 + if record.words.and_then(AnalyzerOutcome::value).is_some() { 64 } else { 0 }
+            }
+        };
+        total = total.saturating_add(44).saturating_add(path_bytes).saturating_add(payload);
+        if total >= limits.bytes {
+            total = limits.bytes;
+            break;
+        }
+    }
+    usize::try_from(total.min(limits.bytes)).unwrap_or(usize::MAX)
 }
 
 /// Restore the records of `wanted` from the sidecars of its units beside the snapshot at
@@ -350,7 +388,9 @@ pub fn load_content_cache(
     // One set at a time: each image is read, parsed, joined, and dropped before the next
     // is read, so a load holds the bytes of one set at most rather than of every set the
     // request names. What a set restored outlives its image in the slots, which own it.
+    let mut remaining_units = wanted.analysis.units().count();
     for unit in wanted.analysis.units() {
+        remaining_units -= 1;
         let read_started = crate::counters::enabled().then(Instant::now);
         let image = read_unit_image(&paths.analysis(unit))?;
         crate::counters::add_elapsed(read_started, |counts, elapsed| {
@@ -390,7 +430,7 @@ pub fn load_content_cache(
             loaded.candidates = visited;
             Join { slots, by_path, first: Vec::new() }
         });
-        if let Some(stale) = restore_unit(&mut stream, join, &mut timings) {
+        if let Some(stale) = restore_unit(&mut stream, join, remaining_units > 0, &mut timings) {
             loaded.restored = loaded.restored.with(unit);
             if stale > 0 {
                 loaded.stale = loaded.stale.saturating_add(stale);
@@ -406,19 +446,23 @@ pub fn load_content_cache(
         }
     }
     loaded.usable = loaded.restored == ContentUnits::of(wanted.analysis);
-    let Some(join) = join.filter(|_| !loaded.restored.is_empty()) else {
+    let Some(Join { slots, by_path, first }) = join.filter(|_| !loaded.restored.is_empty()) else {
         // Every set failed past its header: a miss, which leaves the tier as it was.
         if let Some(timings) = timings {
             timings.publish();
         }
         return Ok(ContentCacheLoad::default());
     };
+    // Release the path join map and position table before populating the index tier and
+    // rebuilding directory rollups so peak RSS does not hold both structures at once.
+    drop(by_path);
+    drop(first);
     index.prepare_content_analysis(AnalysisRequest {
         profile: wanted.analysis,
         ..AnalysisRequest::default()
     });
     timed(&mut timings, false, || {
-        for slot in join.slots {
+        for slot in slots {
             let Some((candidate, record)) = slot.into_record() else { continue };
             if !record.matches_profile(wanted.analysis) {
                 // Some units' sets describe the file and some do not: the read joins the
@@ -469,14 +513,13 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
         )
     };
-    let mut file = match crate::snapshot::open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if no_set(&error) => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
-    let length = file.metadata().map_err(|error| Error::io(path, error))?.len();
-    match read_unit_bytes(&mut file, length, MAX_CACHE_BYTES) {
+    match read_unit_bytes(&mut file, metadata.len(), MAX_CACHE_BYTES) {
         Ok(image) => Ok(image),
         Err(error) if no_set(&error) => Ok(None),
         Err(error) => Err(Error::io(path, error)),
@@ -536,12 +579,17 @@ fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<O
 fn restore_unit(
     stream: &mut UnitStream<'_, '_>,
     join: &mut Join,
+    record_positions: bool,
     timings: &mut Option<RestoreTimings>,
 ) -> Option<u64> {
     let unit = stream.admission.unit();
-    let recording = join.first.is_empty();
+    let count = usize::try_from(stream.remaining).ok()?;
+    let recording = record_positions && join.first.is_empty();
+    if recording {
+        join.first.reserve(count);
+    }
     let mut stale = 0_u64;
-    for position in 0..usize::try_from(stream.remaining).ok()? {
+    for position in 0..count {
         let (bytes, fingerprint, part) = timed(timings, true, || read_unit_record(stream))?;
         let named = join.first.get(position).copied().flatten().filter(|&at| {
             join.slots.get(at).is_some_and(|slot| encodes(bytes, &slot.candidate.relative_path))
@@ -689,7 +737,7 @@ impl Slot {
 pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
     Ok(match sidecar_prologue(path)? {
         Some(SidecarPrologue::Sidecar { bytes, .. }) => Some(bytes),
-        Some(SidecarPrologue::Denied { .. }) | None => None,
+        Some(SidecarPrologue::Denied) | None => None,
     })
 }
 
@@ -701,7 +749,7 @@ pub(crate) fn paired_sidecar_bytes(
 ) -> Result<Option<u64>> {
     Ok(match paired_sidecar(path, unit)? {
         Some(SidecarPrologue::Sidecar { bytes, .. }) => Some(bytes),
-        Some(SidecarPrologue::Denied { .. }) | None => None,
+        Some(SidecarPrologue::Denied) | None => None,
     })
 }
 
@@ -720,21 +768,24 @@ pub(crate) fn paired_sidecar_bytes(
 /// the other snapshot's, since a later build's unit is never an earlier format. The status,
 /// save, and clear of this snapshot leave either alone. A file that ends before its version
 /// is fdu's and serves no one, so it is claimed either way.
+fn unit_pairs_with_version(unit: Option<&crate::cache::SidecarUnit>, version: u32) -> bool {
+    use crate::cache::SidecarUnit;
+
+    match unit {
+        Some(SidecarUnit::Known(_)) => true,
+        Some(SidecarUnit::Unknown(_)) => version >= FIRST_UNIT_SET_FORMAT,
+        None => version < FIRST_UNIT_SET_FORMAT,
+    }
+}
+
 pub(crate) fn paired_sidecar(
     path: &Path,
     unit: Option<&crate::cache::SidecarUnit>,
 ) -> Result<Option<SidecarPrologue>> {
-    use crate::cache::SidecarUnit;
-
-    Ok(sidecar_prologue(path)?.filter(|prologue| match (unit, prologue) {
-        (_, SidecarPrologue::Denied { .. } | SidecarPrologue::Sidecar { version: None, .. })
-        | (Some(SidecarUnit::Known(_)), _) => true,
-        (
-            Some(SidecarUnit::Unknown(_)),
-            SidecarPrologue::Sidecar { version: Some(version), .. },
-        ) => *version >= FIRST_UNIT_SET_FORMAT,
-        (None, SidecarPrologue::Sidecar { version: Some(version), .. }) => {
-            *version < FIRST_UNIT_SET_FORMAT
+    Ok(sidecar_prologue(path)?.filter(|prologue| match prologue {
+        SidecarPrologue::Denied | SidecarPrologue::Sidecar { version: None, .. } => true,
+        SidecarPrologue::Sidecar { version: Some(version), .. } => {
+            unit_pairs_with_version(unit, *version)
         }
     }))
 }
@@ -744,40 +795,36 @@ pub(crate) enum SidecarPrologue {
     /// One of fdu's sidecars: its size, and its format version, `None` when the file ends
     /// before it.
     Sidecar { bytes: u64, version: Option<u32> },
-    /// A file of this size that this process may not read, so whose it is and what it holds
+    /// A regular file that this process may not read, so whose it is and what it holds
     /// cannot be told.
-    Denied { bytes: u64 },
+    Denied,
 }
 
 /// What the regular file at `path` is, or `None` when there is none or it is not fdu's
 /// sidecar.
 fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io(path, error)),
-    };
-    if !metadata.file_type().is_file() {
-        return Ok(None);
-    }
-    let mut file = match crate::snapshot::open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return Ok(Some(SidecarPrologue::Denied { bytes: metadata.len() }));
+            return Ok(Some(SidecarPrologue::Denied));
         }
         Err(error) => return Err(Error::io(path, error)),
     };
-    let mut prologue = Vec::new();
-    if !read_more(&mut file, &mut prologue, MAGIC.len()).map_err(|error| Error::io(path, error))?
-        || prologue != MAGIC
-    {
-        return Ok(None);
+    let mut magic = [0u8; MAGIC.len()];
+    match file.read_exact(&mut magic) {
+        Ok(()) if &magic == MAGIC => {}
+        Ok(()) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(Error::io(path, error)),
     }
-    let version = read_more(&mut file, &mut prologue, 4)
-        .map_err(|error| Error::io(path, error))?
-        .then(|| u32::from_le_bytes(prologue[MAGIC.len()..].try_into().expect("four bytes")));
+    let mut version_bytes = [0u8; 4];
+    let version = match file.read_exact(&mut version_bytes) {
+        Ok(()) => Some(u32::from_le_bytes(version_bytes)),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
+        Err(error) => return Err(Error::io(path, error)),
+    };
     Ok(Some(SidecarPrologue::Sidecar { bytes: metadata.len(), version }))
 }
 
@@ -805,53 +852,46 @@ pub(crate) fn identify_sidecar(
     let denied = |unit, bytes| {
         Ok(Some(ContentStatus { unit, bytes, state: ContentState::Stale(StaleReason::Unreadable) }))
     };
-    // A known unit's name pairs with any of fdu's sidecars, which the read below
-    // recognizes by its magic, so only the other names open the file twice: they pair by
-    // the format version, which the prologue reads.
-    if !matches!(unit, Some(SidecarUnit::Known(_))) {
-        match paired_sidecar(path, unit.as_ref())? {
-            None => return Ok(None),
-            Some(SidecarPrologue::Denied { bytes }) => return denied(unit, bytes),
-            Some(SidecarPrologue::Sidecar { .. }) => {}
-        }
-    }
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io(path, error)),
-    };
-    if !metadata.file_type().is_file() {
-        return Ok(None);
-    }
-    let mut file = match crate::snapshot::open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return denied(unit, metadata.len());
+            let bytes = match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_file() => metadata.len(),
+                Ok(_) => return Ok(None),
+                Err(meta_error) if meta_error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(meta_error) => return Err(Error::io(path, meta_error)),
+            };
+            return denied(unit, bytes);
         }
         Err(error) => return Err(Error::io(path, error)),
     };
-    let state = identify_sidecar_contents(&mut file).map_err(|error| Error::io(path, error))?;
+    let bytes = metadata.len();
+    let state = identify_sidecar_contents(&mut file, bytes, unit.as_ref())
+        .map_err(|error| Error::io(path, error))?;
     let state = state.map(|state| match (&unit, state) {
         (Some(SidecarUnit::Unknown(_)), ContentState::Current(_)) => {
             ContentState::Stale(StaleReason::Unreadable)
         }
         (_, state) => state,
     });
-    Ok(state.map(|state| ContentStatus { unit, bytes: metadata.len(), state }))
+    Ok(state.map(|state| ContentStatus { unit, bytes, state }))
 }
 
-/// Classify a sidecar from its header and trailer, or `None` when it lacks the sidecar
-/// magic. Only an I/O failure is an error; every malformed byte is an answer.
+/// Classify a sidecar from its header and trailer in a single open, or `None` when it
+/// lacks the sidecar magic or does not pair with `unit`. Only an I/O failure is an error;
+/// every malformed byte is an answer.
 fn identify_sidecar_contents(
     file: &mut fs::File,
+    bytes: u64,
+    unit: Option<&crate::cache::SidecarUnit>,
 ) -> io::Result<Option<crate::cache::ContentState>> {
     use crate::cache::{ContentInfo, ContentState, StaleReason};
 
     let stale = |reason| Ok(Some(ContentState::Stale(reason)));
-    let trailer_intact = sidecar_trailer_intact(file)?;
-    file.seek(SeekFrom::Start(0))?;
     let mut header = Vec::new();
     if !read_more(file, &mut header, MAGIC.len())? || header != MAGIC {
         return Ok(None);
@@ -860,6 +900,9 @@ fn identify_sidecar_contents(
         return stale(StaleReason::Unreadable);
     }
     let version = u32::from_le_bytes(header[MAGIC.len()..].try_into().expect("four bytes"));
+    if !unit_pairs_with_version(unit, version) {
+        return Ok(None);
+    }
     match version.cmp(&FORMAT_VERSION) {
         std::cmp::Ordering::Less => return stale(StaleReason::OlderFormat { version }),
         std::cmp::Ordering::Greater => return stale(StaleReason::NewerFormat { version }),
@@ -874,7 +917,7 @@ fn identify_sidecar_contents(
     }
     // Truncation removes the tail and leaves the header readable, so a header-only check
     // would call a half-written sidecar current.
-    if !trailer_intact || !read_sidecar_header(file, &mut header)? {
+    if !read_sidecar_header(file, &mut header)? || !sidecar_trailer_intact(file, bytes)? {
         return stale(StaleReason::Unreadable);
     }
     let parsed = (|| {
@@ -940,9 +983,9 @@ fn read_more(file: &mut fs::File, buffer: &mut Vec<u8>, count: usize) -> io::Res
 }
 
 /// Whether a file ends with the sidecar trailer, which is what a truncated write destroys.
-fn sidecar_trailer_intact(file: &mut fs::File) -> io::Result<bool> {
+fn sidecar_trailer_intact(file: &mut fs::File, bytes: u64) -> io::Result<bool> {
     let footer = u64::try_from(CHECKSUM_BYTES + TRAILER.len()).expect("a small footer");
-    if file.metadata()?.len() < footer {
+    if bytes < footer {
         return Ok(false);
     }
     file.seek(SeekFrom::End(-i64::try_from(TRAILER.len()).expect("a small trailer")))?;
@@ -2950,6 +2993,124 @@ mod tests {
                 content_cache_path(Path::new("0123456789abcdef.metadata.bin"), unit),
                 PathBuf::from(name)
             );
+        }
+    }
+
+    #[test]
+    fn encode_unit_presizes_buffer_within_limits_and_matches_exact_bytes() {
+        let tree = mixed_tree();
+        let mut index = scanned(tree.path());
+        super::super::analyze_index(&mut index, request_for(AnalysisSet::ALL));
+        let owned = records(&index);
+        let refs: Vec<(&Path, &FileAnalysis)> =
+            owned.iter().map(|(path, record)| (path.as_path(), record)).collect();
+        let identity = index.content_identity(AnalysisSet::ALL);
+
+        for unit in [LINES, CODE, WORDS] {
+            let estimate = estimated_unit_bytes(index.root_path(), unit, &refs, SetLimits::SHIPPED);
+            let encoded =
+                encode_unit(&index, &identity.unit(unit), unit, &refs, SetLimits::SHIPPED)
+                    .expect("encode")
+                    .expect("fits");
+            assert!(
+                estimate >= encoded.len(),
+                "{unit:?}: estimate {estimate} should cover encoded length {}",
+                encoded.len()
+            );
+
+            let tight = SetLimits { records: SetLimits::SHIPPED.records, bytes: 64 };
+            assert_eq!(estimated_unit_bytes(index.root_path(), unit, &refs, tight), 64);
+            assert!(
+                encode_unit(&index, &identity.unit(unit), unit, &refs, tight)
+                    .expect("encode")
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn restore_unit_skips_position_recording_when_no_later_unit_follows() {
+        let tree = mixed_tree();
+        let mut index = scanned(tree.path());
+        super::super::analyze_index(&mut index, request_for(AnalysisSet::LINES_ONLY));
+        let owned = records(&index);
+        let refs: Vec<(&Path, &FileAnalysis)> =
+            owned.iter().map(|(path, record)| (path.as_path(), record)).collect();
+        let wanted = index.content_identity(AnalysisSet::LINES_ONLY);
+        let image = encode_unit(&index, &wanted.unit(LINES), LINES, &refs, SetLimits::SHIPPED)
+            .expect("encode")
+            .expect("fits");
+
+        let fresh = scanned(tree.path());
+        let RestoreCandidates { slots, by_path, .. } =
+            fresh.restore_analysis_candidates(wanted.analysis, Slot::new);
+        let mut join = Join { slots, by_path, first: Vec::new() };
+        let mut stream =
+            parse_header(&image, fresh.root_path(), &wanted, LINES).expect("valid header");
+        let stale = restore_unit(&mut stream, &mut join, false, &mut None).expect("restored");
+        assert_eq!(stale, 0);
+        assert_eq!(join.first.capacity(), 0, "single-unit restore must not allocate join.first");
+
+        let RestoreCandidates { slots, by_path, .. } =
+            fresh.restore_analysis_candidates(wanted.analysis, Slot::new);
+        let mut multi_join = Join { slots, by_path, first: Vec::new() };
+        let mut stream =
+            parse_header(&image, fresh.root_path(), &wanted, LINES).expect("valid header");
+        let stale = restore_unit(&mut stream, &mut multi_join, true, &mut None).expect("restored");
+        assert_eq!(stale, 0);
+        assert_eq!(multi_join.first.len(), refs.len());
+    }
+
+    #[test]
+    fn single_pass_identify_sidecar_enforces_unit_version_pairing_and_truncation() {
+        use crate::cache::{ContentState, SidecarUnit, StaleReason};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let foreign = dir.path().join("foreign.analysis.bin");
+        fs::write(&foreign, b"not-an-fdu-sidecar").expect("foreign");
+        assert!(identify_sidecar(&foreign, None).expect("foreign legacy").is_none());
+        assert!(
+            identify_sidecar(&foreign, Some(SidecarUnit::Known(LINES)))
+                .expect("foreign known")
+                .is_none()
+        );
+
+        // Version 9 (unit-set format) must pair with Unknown/Known, NOT legacy None.
+        let mut v9 = Vec::new();
+        v9.extend_from_slice(MAGIC);
+        v9.extend_from_slice(&FIRST_UNIT_SET_FORMAT.to_le_bytes());
+        let v9_path = dir.path().join("v9.analysis.bin");
+        fs::write(&v9_path, &v9).expect("v9");
+        assert!(identify_sidecar(&v9_path, None).expect("v9 legacy").is_none());
+        let unknown = identify_sidecar(&v9_path, Some(SidecarUnit::Unknown("future".into())))
+            .expect("v9 unknown")
+            .expect("paired");
+        assert_eq!(unknown.state, ContentState::Stale(StaleReason::Unreadable));
+
+        // Version 8 (legacy format) must pair with legacy None and Known, NOT Unknown.
+        let mut v8 = Vec::new();
+        v8.extend_from_slice(MAGIC);
+        v8.extend_from_slice(&(FIRST_UNIT_SET_FORMAT - 1).to_le_bytes());
+        let v8_path = dir.path().join("v8.analysis.bin");
+        fs::write(&v8_path, &v8).expect("v8");
+        assert!(
+            identify_sidecar(&v8_path, Some(SidecarUnit::Unknown("future".into())))
+                .expect("v8 unknown")
+                .is_none()
+        );
+        let legacy = identify_sidecar(&v8_path, None).expect("v8 legacy").expect("paired");
+        assert_eq!(
+            legacy.state,
+            ContentState::Stale(StaleReason::OlderFormat { version: FIRST_UNIT_SET_FORMAT - 1 })
+        );
+
+        // Truncated right after MAGIC (no version bytes) still claims the sidecar as unreadable.
+        let short_path = dir.path().join("short.analysis.bin");
+        fs::write(&short_path, MAGIC).expect("short");
+        for unit in [None, Some(SidecarUnit::Known(LINES)), Some(SidecarUnit::Unknown("x".into()))]
+        {
+            let status = identify_sidecar(&short_path, unit).expect("short").expect("claimed");
+            assert_eq!(status.state, ContentState::Stale(StaleReason::Unreadable));
         }
     }
 }

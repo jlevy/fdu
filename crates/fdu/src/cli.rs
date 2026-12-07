@@ -32,8 +32,7 @@ use fdu_core::report_format;
 use fdu_core::report_format::human_count;
 use fdu_core::{CachePolicy, CacheScope, CacheState, Progress, default_cache_path_in};
 use fdu_core::{
-    PerformanceSummary, RootsPrepared, prepare_roots_report, prepare_roots_report_with_progress,
-    prepare_roots_report_with_scan_diagnostics,
+    PerformanceSummary, PrepareReportOptions, RootsPrepared, prepare_roots_report_with_options,
 };
 
 use crate::progress_line::{
@@ -1133,8 +1132,16 @@ impl Cli {
         // The measurement door comes first because it is a measurement: a ticker thread
         // polling beside the walk would be part of what it measures. A run that does not
         // draw takes the plain door and pays nothing for the indicator, not even a handle.
+        // Human formats (`text`, `tree`, `paths`, `long`) never render per-row measures, so
+        // skip `RowMeasuring`, `every_entry`, and `count_members` when rendering only them.
+        let options = PrepareReportOptions::default().with_row_measures(format.is_machine());
         let (prepared, scan_diagnostics) = if collect_scan_diagnostics {
-            prepare_roots_report_with_scan_diagnostics(&request, &delivery).map_err(walk_error)?
+            prepare_roots_report_with_options(
+                &request,
+                &delivery,
+                options.with_scan_diagnostics(true),
+            )
+            .map_err(walk_error)?
         } else if progress_plan.draw {
             // The one place the line is stopped on this route: right after the engine
             // returns, with a report or with an error, and before a byte reaches either
@@ -1144,11 +1151,15 @@ impl Cli {
             let progress = Progress::new();
             let mut ticker =
                 Ticker::start(progress_plan, progress.clone(), report_started, progress_io);
-            let prepared = prepare_roots_report_with_progress(&request, &delivery, &progress);
+            let prepared = prepare_roots_report_with_options(
+                &request,
+                &delivery,
+                options.with_progress(Some(&progress)),
+            );
             ticker.stop();
-            (prepared.map_err(walk_error)?, Vec::new())
+            prepared.map_err(walk_error)?
         } else {
-            (prepare_roots_report(&request, &delivery).map_err(walk_error)?, Vec::new())
+            prepare_roots_report_with_options(&request, &delivery, options).map_err(walk_error)?
         };
         let RootsPrepared { report, pending: pending_saves, performance } = prepared;
         // One line per root that walked, in the roots' order.
