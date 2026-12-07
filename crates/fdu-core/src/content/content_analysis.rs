@@ -67,6 +67,7 @@ static PEAK_RETAINED: std::sync::Mutex<std::collections::BTreeMap<std::path::Pat
 
 /// Operational counters from one content-analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct AnalysisReport {
     /// Regular files considered by the requested profile.
     pub candidates: u64,
@@ -88,6 +89,7 @@ pub struct AnalysisReport {
 
 /// Operational and semantic outcomes for one requested analyzer unit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct AnalyzerCoverage {
     /// Files for which the unit produced metrics.
     pub analyzed: u64,
@@ -688,6 +690,9 @@ fn analyze_file<const CAPTURE: bool, Output>(
     file: &mut impl AnalysisFile,
     capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
 ) -> (FileAnalysis, u64) {
+    if CAPTURE {
+        *capture.staged = None;
+    }
     let (before, regular) = match file.observation::<CAPTURE>() {
         Ok(observation) => observation,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
