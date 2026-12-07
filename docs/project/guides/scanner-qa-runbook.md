@@ -1556,6 +1556,16 @@ boundaries, and refusal of empty generic arrows.
 
 An empty declaration must not make an unrelated invalid construct admissible.
 
+The numeric string controls exercise ordinary strings, quoted property keys, directives,
+imports and exports, type literals, and strings inside JSX and template expressions.
+Under the pinned compiler profile, a standalone zero escape remains valid.
+An escaped backslash also preserves the following written digits.
+Other numeric escape spellings refuse the entire source.
+Keep raw JSX attributes, template quasis, regex bodies and comments as separate
+controls, along with the unchanged strict SWC route.
+The 1,950-case context replay includes 435 repaired false admissions and leaves the 622
+registered TypeScript originals and separate 409-source strict comparison unchanged.
+
 The same comparison exercises generator methods whose written key is `constructor`.
 Check the native member kind, raw key bytes and lexical owner together with complete
 entity extraction through the method body.

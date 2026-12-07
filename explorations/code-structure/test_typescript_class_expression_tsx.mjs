@@ -190,6 +190,87 @@ test("quoted constructor generator admission preserves TypeScript escape refusal
   }
 });
 
+
+function assertCompilerStringCase(source, filename, expected) {
+  const { reference, native } = project(source, filename);
+  assert.equal(compareCompilerProjections(reference, native), expected, source);
+  const entities = spawnSync(candidate, ["--swc-compiler-profile-entities", "--stdin", filename],
+    { input: source, encoding: "utf8", timeout: 5_000 });
+  assert.ok(!entities.error && !entities.signal, String(entities.error ?? entities.signal));
+  const entityReference = projectEntities(ts, filename, Buffer.from(source));
+  if (expected === "source_refused") {
+    assert.equal(entityReference.status, "native_rejected", source);
+    assert.equal(entities.status, 2, source);
+    assert.equal(entities.stdout, "");
+    assert.ok(entities.stderr.trim());
+  } else {
+    assert.equal(entityReference.status, "accepted", source);
+    assert.equal(entities.status, 0, entities.stderr);
+    assert.equal(entities.stderr, "");
+    assert.deepEqual(JSON.parse(entities.stdout).entities, entityReference.entities, source);
+  }
+}
+
+test("numeric string escapes follow the compiler through ordinary and typed AST roles", () => {
+  const slash = String.fromCharCode(92);
+  const refused = ["141", "1", "08", "8", "9"].map((digits) => slash + digits);
+  const admitted = [slash + "0", slash + slash + "141", slash + "x61", slash + "u0061", slash + "a"];
+  const forms = [
+    (key) => "const value=" + key + ";",
+    (key) => key + ";",
+    (key) => "function f(value=" + key + "){}",
+    (key) => "const o={" + key + ":1};",
+    (key) => "const C=class{" + key + "(){} };",
+    (key) => "const C=class{*"+ key + "(){} };",
+    (key) => "const C=class{[" + key + "](){} field=" + key + ";};",
+    (key) => "import value from " + key + ";",
+    (key) => "import {" + key + " as value} from 'pkg';",
+    (key) => "export {value} from " + key + ";",
+    (key) => "export {value as " + key + "};",
+    (key) => "const value=import(" + key + ");",
+    (key) => "import value=require(" + key + ");",
+    (key) => "type A=" + key + ";",
+    (key) => "type A=import(" + key + ");",
+    (key) => "interface I{" + key + "():void}",
+    (key) => "enum E{" + key + "=1}",
+    (key) => "declare module " + key + "{}",
+    (key) => "import value from 'pkg' with {type:" + key + "};",
+  ];
+  for (const [spellings, expected] of [[refused, "source_refused"], [admitted, "exact"]]) {
+    for (const spelling of spellings) for (const form of forms) for (const extension of ["ts", "tsx"]) {
+      assertCompilerStringCase("\ufeff// café 🦀\r\n" + form('"p' + spelling + 'q"'),
+        "literal." + extension, expected);
+    }
+    for (const spelling of spellings) for (const extension of ["mts", "cts", "d.ts", "d.mts", "d.cts"]) {
+      assertCompilerStringCase('type A="p' + spelling + 'q"; declare function after():void;',
+        "literal." + extension, expected);
+    }
+  }
+});
+
+test("numeric escape guards preserve JSX text, template and regex contexts", () => {
+  const slash = String.fromCharCode(92), tick = String.fromCharCode(96);
+  for (const spelling of ["141", "1", "08", "8", "9"].map((digits) => slash + digits)) {
+    const admitted = [
+      'const el=<x value="p' + spelling + 'q">p' + spelling + 'q</x>;',
+      "const value=tag" + tick + "p" + spelling + "q" + tick + ";",
+      "const value=tag" + tick + "p${value}" + spelling + "q" + tick + ";",
+      "const r=/p" + spelling + "q/u;",
+      "/* p" + spelling + "q */ const value=1;",
+      "// p" + spelling + "q\nconst value=1;",
+    ];
+    const refused = [
+      'const el=<x value={"p' + spelling + 'q"}/>;',
+      'const el=<x value={<y value={"p' + spelling + 'q"}/>}/>;',
+      "const value=" + tick + "p" + spelling + "q" + tick + ";",
+      "const value=tag" + tick + '${"p' + spelling + 'q"}' + tick + ";",
+    ];
+    for (const source of admitted) assertCompilerStringCase(source, "literal.tsx", "exact");
+    for (const source of refused) assertCompilerStringCase(source, "literal.tsx", "source_refused");
+  }
+});
+
+
 test("empty non-JSX type arguments preserve complete compiler-profile class records", () => {
   const prefix = "\ufeff// café 🦀\r\n";
   const tails = [

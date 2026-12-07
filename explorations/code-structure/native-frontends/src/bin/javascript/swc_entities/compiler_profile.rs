@@ -8,9 +8,9 @@
 use std::{collections::HashMap, io, path::Path};
 
 use swc_next_ecma_ast::{
-    Ast, Diagnostic, ExprData, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey,
-    PropertyKeyData, Severity, Span, TsTypeParameterDeclaration, VariableDeclaration, VariableKind,
-    Visit,
+    Ast, Diagnostic, ExprData, GetSpan, JsxAttributeValue, JsxAttributeValueData,
+    MethodDefinitionKind, NodeKindData, PropertyKey, PropertyKeyData, Severity, Span,
+    TsTypeParameterDeclaration, VariableDeclaration, VariableKind, Visit, VisitWith,
 };
 
 #[path = "contextual_computed_keys.rs"]
@@ -125,19 +125,26 @@ pub(super) fn generator_constructor_span(
             ast.expr_data(expression),
             ExprData::StringLiteral(literal)
                 if ast.get_wtf8(literal.value(ast)) == "constructor"
-                    && !contains_numeric_string_escape(spelling)
+                    && !contains_invalid_numeric_string_escape(spelling)
         ),
     };
     (constructor_key && !spelling.is_empty()).then_some(span)
 }
 
-// The decoded literal can hide a legacy octal escape rejected by TypeScript.
-// The pinned compiler profile requires a valid written spelling of the decoded key.
-fn contains_numeric_string_escape(spelling: &str) -> bool {
-    let mut bytes = spelling.bytes();
+// Inspect original escape units: decoded values lose legacy octal spelling.
+// TypeScript accepts only a standalone zero among numeric string escapes.
+fn contains_invalid_numeric_string_escape(spelling: &str) -> bool {
+    if !spelling.contains('\\') {
+        return false;
+    }
+    let mut bytes = spelling.bytes().peekable();
     while let Some(byte) = bytes.next() {
-        if byte == b'\\' && bytes.next().is_some_and(|escaped| escaped.is_ascii_digit()) {
-            return true;
+        if byte == b'\\' {
+            match bytes.next() {
+                Some(b'1'..=b'9') => return true,
+                Some(b'0') if bytes.peek().is_some_and(u8::is_ascii_digit) => return true,
+                _ => {}
+            }
         }
     }
     false
@@ -149,6 +156,7 @@ struct Witnesses<'ast, 'source> {
     escaped_constructor: Option<Span>,
     invalid_jsx_text: Option<Span>,
     ambiguous_tsx_arrow: Option<Span>,
+    invalid_string_literal: Option<Span>,
 }
 
 impl Witnesses<'_, '_> {
@@ -324,9 +332,26 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
         self.ast
     }
 
+    fn visit_jsx_attribute_value(&mut self, value: JsxAttributeValue) {
+        // Quoted JSX attributes are raw text. Expression containers and nested
+        // JSX still visit their ordinary string literals through the same AST.
+        if !matches!(
+            self.ast.jsx_attribute_value_data(value),
+            JsxAttributeValueData::StringLiteral(_)
+        ) {
+            value.visit_children_with(self);
+        }
+    }
+
     fn enter_node(&mut self, node: NodeKindData) {
         let ast = self.ast;
         match node {
+            NodeKindData::StringLiteral(literal) if self.invalid_string_literal.is_none() => {
+                let span = literal.span(ast);
+                if self.spelling(span).is_none_or(contains_invalid_numeric_string_escape) {
+                    self.invalid_string_literal = Some(span);
+                }
+            }
             NodeKindData::VariableDeclaration(declaration) => {
                 self.visit_declaration(
                     declaration,
@@ -420,6 +445,7 @@ fn admit_witnessed(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> 
         escaped_constructor: None,
         invalid_jsx_text: None,
         ambiguous_tsx_arrow: None,
+        invalid_string_literal: None,
     };
     witnesses.visit_program(ast.root_program());
     for diagnostic in diagnostics {
@@ -451,6 +477,12 @@ fn admit_witnessed(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> 
             format!("ambiguous TSX generic arrow at {span:?}"),
         ));
     }
+    if let Some(span) = witnesses.invalid_string_literal {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid compiler-profile string literal at {span:?}"),
+        ));
+    }
     Ok(())
 }
 
@@ -459,6 +491,56 @@ mod tests {
     use std::path::Path;
 
     use super::super::{project, project_compiler_profile};
+
+    #[test]
+    fn numeric_string_escape_units_preserve_zero_and_escaped_backslashes() {
+        for spelling in [r"'\1'", r"'\141'", r"'\00'", r"'\08'", r"'\09'", r"'\8'", r"'\9'"] {
+            assert!(super::contains_invalid_numeric_string_escape(spelling), "{spelling}");
+        }
+        for spelling in [
+            "'plain'",
+            r"'\0'",
+            r"'\0a'",
+            r"'\\08'",
+            r"'\x61'",
+            r"'\u0061'",
+            r"'\a'",
+            "'\\\n08'",
+            "'\\\r\n08'",
+            "'\\\u{2028}08'",
+        ] {
+            assert!(!super::contains_invalid_numeric_string_escape(spelling), "{spelling}");
+        }
+    }
+
+    #[test]
+    fn numeric_string_admission_keeps_raw_and_jsx_contexts_separate() {
+        for source in [
+            r#"const value="p\141q";"#,
+            r#""p\8q";"#,
+            r#"type A=import("p\09q");"#,
+            r#"declare module "p\1q" {}"#,
+            r#"const el=<x value={<y value={"p\141q"}/>}/>;"#,
+            r#"const value=tag`${"p\141q"}`;"#,
+        ] {
+            assert!(project(source, Path::new("a.tsx")).is_ok(), "{source}");
+            assert!(project_compiler_profile(source, Path::new("a.tsx")).is_err(), "{source}");
+        }
+        for source in [
+            r#"const value="p\0q";"#,
+            r#"const value="p\\141q";"#,
+            r#"const el=<x value="p\141q">p\8q</x>;"#,
+            r#"const value=tag`p\141q`;"#,
+            r#"const value=/p\141q/u;"#,
+            r#"/* "\141" */ const value=1;"#,
+        ] {
+            assert_eq!(
+                project_compiler_profile(source, Path::new("a.tsx")).unwrap(),
+                project(source, Path::new("a.tsx")).unwrap(),
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn tsx_arrow_commas_must_be_outside_comments() {

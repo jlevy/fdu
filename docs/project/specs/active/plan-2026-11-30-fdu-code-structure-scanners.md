@@ -2236,7 +2236,15 @@ bodies (`fdu-abeq`) remain open.
 The constructor accessors and non-generator async constructor controls remain under
 `fdu-miyi`. The private key spelled `#constructor` has its own syntactic qualification
 (`fdu-ptwa`). Numeric escapes in other keys and strings remain a separate lexer
-qualification (`fdu-nt9k`).
+qualification (`fdu-nt9k`). The compiler-profile candidate detects them over original
+ordinary string spans in the retained parser tree.
+The decoded value can hide a legacy escape, so the check uses the bytes authored in the
+file.
+JSX attribute text, template quasis, and regular expression bodies follow their own
+grammar. The 1,950-case replay resolves all 435 numeric-escape false admissions while
+preserving the strict raw result for every source.
+This change qualifies those roles and leaves the independent admission gaps tracked
+above.
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
