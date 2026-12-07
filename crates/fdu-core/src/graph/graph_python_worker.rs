@@ -261,6 +261,9 @@ impl PythonSourceProvider for PythonCompilerDeclarationWorker {
             .declaration
             .prepare_request(source.bytes, limits.source_bytes)
             .map_err(provider_refusal)?;
+        if self.declaration.process.is_none() && self.declaration.attempts >= MAX_START_ATTEMPTS {
+            return Err(provider_refusal(Failure::LaunchLimit));
+        }
         self.compiler.admit(source.as_bytes(), started, DEADLINE)?;
         self.declaration
             .project_prepared(source, request, limits.declarations, started)

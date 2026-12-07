@@ -122,6 +122,7 @@ fn compiler_transport_rejects_oversized_header_before_reading_payload() {
 #[cfg(unix)]
 mod lifecycle {
     use super::*;
+    use crate::graph::PythonSourceProvider as _;
     use std::fmt::Write as _;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -156,6 +157,110 @@ mod lifecycle {
         let mut result = wire(hello().to_string().as_bytes());
         result.extend_from_slice(reply);
         result
+    }
+
+    fn source(bytes: &[u8]) -> crate::graph::PythonSource<'_> {
+        crate::graph::PythonSource {
+            snapshot: crate::graph::CaptureToken::new().expect("fixture capture token"),
+            root_key: "r0",
+            path: Path::new("source.py"),
+            entry: crate::EntryId::ROOT,
+            revision: 0,
+            fingerprint: crate::Fingerprint::default(),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn composite_exhaustion_preserves_preflights_without_starting_the_compiler() {
+        use crate::graph::graph_python_worker::{
+            MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
+        };
+        let limits = crate::graph::PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        for attempts in [MAX_START_ATTEMPTS, MAX_START_ATTEMPTS + 1] {
+            let (_dir, compiler) = fixture(&[], false);
+            let mut worker = PythonCompilerDeclarationWorker {
+                declaration: PythonDeclarationWorker::new(&compiler.runtime)
+                    .expect("fixture worker"),
+                compiler,
+            };
+            worker.declaration.attempts = attempts;
+            assert_eq!(
+                worker.declarations(source(&[0xff]), limits),
+                Err(PythonProviderRefusal::Unsupported),
+            );
+            assert_eq!(
+                worker.declarations(source(&[0; 65]), limits),
+                Err(PythonProviderRefusal::Failed),
+            );
+            for _ in 0..3 {
+                assert_eq!(
+                    worker.declarations(source(b""), limits),
+                    Err(PythonProviderRefusal::Failed),
+                );
+                assert_eq!(
+                    worker.compiler.attempts, 0,
+                    "terminal failure must not launch a compiler"
+                );
+                assert_eq!(worker.compiler.next_id, Some(1));
+                assert!(worker.compiler.process.is_none());
+                assert_eq!(worker.declaration.starts(), 0);
+                assert_eq!(worker.declaration.next_id, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn composite_last_worker_stays_usable_then_exhaustion_stops_compiler_dispatch() {
+        use crate::graph::graph_python_worker::{
+            MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
+        };
+
+        let mut compiler_output = with_hello(&[]);
+        for id in 1..=3 {
+            compiler_output.extend(wire(accepted(id).to_string().as_bytes()));
+        }
+        let (_compiler_dir, compiler) = fixture(&compiler_output, true);
+        let mut declarations = wire(
+            serde_json::json!({
+                "protocol": "fdu.python-declarations-worker/1",
+                "producer": "ruff-python-parser-0.0.23/py312/declarations",
+                "version": 1,
+                "options_fingerprint": 0,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        for id in 1..=2 {
+            declarations.extend(wire(
+                serde_json::json!({
+                    "id": id, "status": "complete", "payload": [],
+                })
+                .to_string()
+                .as_bytes(),
+            ));
+        }
+        let (_declaration_dir, declaration_fixture) = fixture(&declarations, true);
+        let mut worker = PythonCompilerDeclarationWorker {
+            declaration: PythonDeclarationWorker::new(&declaration_fixture.runtime)
+                .expect("explicit declaration fixture"),
+            compiler,
+        };
+        worker.declaration.attempts = MAX_START_ATTEMPTS - 1;
+        let limits = crate::graph::PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        for _ in 0..2 {
+            assert_eq!(worker.declarations(source(b""), limits), Ok(vec![]));
+            assert_eq!(worker.declaration.attempts, MAX_START_ATTEMPTS);
+            assert_eq!(worker.declaration.starts(), 1);
+            assert!(worker.declaration.process.is_some());
+        }
+        assert_eq!(worker.compiler.attempts, 1);
+        assert_eq!(worker.compiler.next_id, Some(3));
+        drop(worker.declaration.process.take());
+        assert_eq!(worker.declarations(source(b""), limits), Err(PythonProviderRefusal::Failed),);
+        assert_eq!(worker.compiler.next_id, Some(3), "terminal failure must not dispatch source");
+        assert!(worker.compiler.process.is_some());
+        assert_eq!(worker.declaration.next_id, 3);
     }
 
     #[test]
