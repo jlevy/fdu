@@ -23,7 +23,9 @@ pub(crate) const SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(15);
 const MAX_START_ATTEMPTS: usize = 3;
 const MODE: &str = "--declaration-worker-v1";
+const TYPED_ENCODING_OPTION: &str = "--typed-encoding";
 const PROTOCOL: &str = "fdu.python-declarations-worker/1";
+const TYPED_ENCODING_PROTOCOL: &str = "fdu.python-declarations-worker/1-typed-encoding";
 const PRODUCER: PythonProducer = PythonProducer::new(
     AnalyzerId("ruff-python-parser-0.0.23/py312/declarations"),
     AnalyzerVersion(1),
@@ -59,6 +61,7 @@ const COMPILED_PRODUCER: PythonProducer = PythonProducer::new(
 /// up to a transport ceiling of 32,768 declarations. A refusal carries no prefix.
 pub struct PythonDeclarationWorker {
     executable: PathBuf,
+    typed_encoding: bool,
     process: Option<WorkerProcess>,
     next_id: u32,
     attempts: usize,
@@ -81,6 +84,7 @@ enum Failure {
     ReplyFrameLimit,
     MalformedReply,
     SourceRefused,
+    UnsupportedEncoding,
     ReplyTooLarge,
     DeclarationLimit,
 }
@@ -89,6 +93,10 @@ impl PythonDeclarationWorker {
     /// Select a trusted executable by absolute path, resolving its canonical file path.
     /// This checks the path without starting the executable.
     pub fn new(executable: &Path) -> io::Result<Self> {
+        Self::with_mode(executable, false)
+    }
+
+    fn with_mode(executable: &Path, typed_encoding: bool) -> io::Result<Self> {
         if !executable.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -101,6 +109,7 @@ impl PythonDeclarationWorker {
         }
         Ok(Self {
             executable,
+            typed_encoding,
             process: None,
             next_id: 1,
             attempts: 0,
@@ -121,19 +130,22 @@ impl PythonDeclarationWorker {
         }
         remaining(started)?;
         self.attempts += 1;
-        let process = WorkerProcess::spawn(
-            Command::new(&self.executable).arg(MODE).env_clear(),
-            true,
-            RESPONSE_BYTES,
-        )
-        .map_err(|_| Failure::Launch)?;
+        let mut command = Command::new(&self.executable);
+        command.arg(MODE).env_clear();
+        if self.typed_encoding {
+            command.arg(TYPED_ENCODING_OPTION);
+        }
+        let process = WorkerProcess::spawn(&mut command, true, RESPONSE_BYTES)
+            .map_err(|_| Failure::Launch)?;
         #[cfg(test)]
         {
             self.starts += 1;
         }
         let hello = process.receive(remaining(started)?);
         match hello {
-            Ok(bytes) if check_hello(&bytes).is_ok() => self.process = Some(process),
+            Ok(bytes) if check_hello(&bytes, self.typed_encoding).is_ok() => {
+                self.process = Some(process)
+            }
             Ok(_) => {
                 self.incompatible = true;
                 return Err(Failure::InvalidSelection);
@@ -189,7 +201,8 @@ impl PythonDeclarationWorker {
         let response = remaining(started)
             .and_then(|wait| process.exchange(request, wait).map_err(|err| exchange_failure(&err)))
             .and_then(|frame| {
-                let parsed = decode_declarations(&frame, id, source, declaration_limit);
+                let parsed =
+                    decode_declarations(&frame, id, source, declaration_limit, self.typed_encoding);
                 remaining(started)?;
                 parsed
             });
@@ -226,6 +239,7 @@ impl PythonSourceProvider for PythonDeclarationWorker {
 /// installation with its standard library. The engine launches the children lazily and
 /// gives both workers the same verified source bytes. The compiler compiles those bytes
 /// without executing the source. A compiler refusal withholds the entire file's facts.
+/// The declaration executable must support the typed encoding refusal mode.
 ///
 /// Both child exchanges share a per-file wait budget. Each direct child has its own
 /// bounded frame sizes and restart budget. Process creation and cleanup are operating
@@ -240,7 +254,7 @@ impl PythonCompilerDeclarationWorker {
     /// Resolve both explicitly trusted executable paths without starting either child.
     pub fn new(declaration_executable: &Path, cpython_executable: &Path) -> io::Result<Self> {
         Ok(Self {
-            declaration: PythonDeclarationWorker::new(declaration_executable)?,
+            declaration: PythonDeclarationWorker::with_mode(declaration_executable, true)?,
             compiler: CompilerWorker::new(cpython_executable)?,
         })
     }
@@ -274,6 +288,8 @@ impl PythonSourceProvider for PythonCompilerDeclarationWorker {
 fn provider_refusal(failure: Failure) -> PythonProviderRefusal {
     match failure {
         Failure::Encoding => PythonProviderRefusal::Unsupported,
+        Failure::UnsupportedEncoding => PythonProviderRefusal::UnsupportedEncoding,
+        Failure::DeclarationLimit => PythonProviderRefusal::DeclarationLimit,
         _ => PythonProviderRefusal::Failed,
     }
 }
@@ -313,9 +329,10 @@ struct Hello<'frame> {
     options_fingerprint: u64,
 }
 
-fn check_hello(frame: &[u8]) -> io::Result<()> {
+fn check_hello(frame: &[u8], typed_encoding: bool) -> io::Result<()> {
     let hello: Hello<'_> = serde_json::from_slice(frame).map_err(invalid)?;
-    if hello.protocol != PROTOCOL
+    let expected = if typed_encoding { TYPED_ENCODING_PROTOCOL } else { PROTOCOL };
+    if hello.protocol != expected
         || hello.producer != PRODUCER.analyzer.0
         || hello.version != PRODUCER.version.0
         || hello.options_fingerprint != PRODUCER.options.0
@@ -330,14 +347,16 @@ fn decode_declarations(
     request_id: u32,
     source: &str,
     maximum: usize,
+    typed_encoding: bool,
 ) -> Result<Vec<PythonDeclaration>, Failure> {
-    match decode_declaration_reply(frame, request_id, source, maximum)
+    match decode_declaration_reply(frame, request_id, source, maximum, typed_encoding)
         .map_err(|error| exchange_failure(&error))?
     {
         DeclarationReply::Complete(rows) => Ok(rows),
         DeclarationReply::DeclarationLimit => Err(Failure::DeclarationLimit),
         DeclarationReply::Refused(refusal) => match refusal.code {
             RefusalCode::SourceRefused => Err(Failure::SourceRefused),
+            RefusalCode::UnsupportedEncoding => Err(Failure::UnsupportedEncoding),
             RefusalCode::ResponseTooLarge => Err(Failure::ReplyTooLarge),
         },
     }
@@ -378,6 +397,25 @@ mod tests {
     use crate::graph::PythonDeclarationKind;
     use graph_python_worker_wire::{HELLO_BYTES, REQUEST_BYTES, RESPONSE_BYTES, read_frame};
     use serde_json::{Value, json};
+
+    fn decode_declarations(
+        frame: &[u8],
+        request_id: u32,
+        source: &str,
+        maximum: usize,
+    ) -> Result<Vec<PythonDeclaration>, Failure> {
+        super::decode_declarations(frame, request_id, source, maximum, false)
+    }
+
+    #[test]
+    fn unsupported_encoding_requires_the_selected_mode() {
+        let reply = br#"{"id":1,"status":"error","error":{"code":"unsupported_encoding","message":"refused"}}"#;
+        assert_eq!(
+            super::decode_declarations(reply, 1, SOURCE, 1, true),
+            Err(Failure::UnsupportedEncoding),
+        );
+        assert_eq!(decode_declarations(reply, 1, SOURCE, 1), Err(Failure::MalformedReply));
+    }
 
     const SOURCE: &str = "def f(): pass";
     const COMPLETE: &[u8] =
@@ -533,7 +571,12 @@ mod tests {
             "version": PRODUCER.version.0,
             "options_fingerprint": PRODUCER.options.0,
         });
-        check_hello(expected.to_string().as_bytes()).expect("selected identity");
+        check_hello(expected.to_string().as_bytes(), false).expect("selected identity");
+        assert!(check_hello(expected.to_string().as_bytes(), true).is_err());
+        let mut typed = expected.clone();
+        typed["protocol"] = json!(TYPED_ENCODING_PROTOCOL);
+        assert!(check_hello(typed.to_string().as_bytes(), true).is_ok());
+        assert!(check_hello(typed.to_string().as_bytes(), false).is_err());
         for (key, value) in [
             ("protocol", json!("fdu.python-declarations-worker/2")),
             ("producer", json!("another executable")),
@@ -543,11 +586,11 @@ mod tests {
         ] {
             let mut hello = expected.clone();
             hello[key] = value;
-            assert!(check_hello(hello.to_string().as_bytes()).is_err(), "{key}");
+            assert!(check_hello(hello.to_string().as_bytes(), false).is_err(), "{key}");
         }
         let duplicate = format!(r#"{{"protocol":"{PROTOCOL}",{}"#, &expected.to_string()[1..]);
-        assert!(check_hello(duplicate.as_bytes()).is_err());
-        assert!(check_hello(b"{}").is_err());
+        assert!(check_hello(duplicate.as_bytes(), false).is_err());
+        assert!(check_hello(b"{}", false).is_err());
     }
 
     #[test]

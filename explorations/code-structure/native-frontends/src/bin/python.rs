@@ -594,6 +594,10 @@ fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
 
 fn parse_projection_source(source: &str, projection: Projection) -> Result<Parsed<Mod>, String> {
     validate_encoding(source)?;
+    parse_after_encoding_check(source, projection)
+}
+
+fn parse_after_encoding_check(source: &str, projection: Projection) -> Result<Parsed<Mod>, String> {
     if source.as_bytes().contains(&0) {
         return Err("Python source cannot contain a null byte".into());
     }
@@ -685,11 +689,25 @@ fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> 
     project(source, &parse_projection_source(source, projection)?, projection)
 }
 
-fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
+fn serve_declarations(
+    input: impl Read,
+    output: impl Write,
+    typed_encoding: bool,
+) -> io::Result<()> {
     worker_protocol::serve(input, output, |request, response| {
-        // As with the stdio probe, the supplied bytes establish source identity.
-        // The protocol's source name is never used to reopen the file.
-        match collect(&request.source, Projection::Declarations) {
+        // The supplied bytes establish source identity. The filename is never reopened.
+        let source = &request.source;
+        if let Err(error) = validate_encoding(source) {
+            return if typed_encoding {
+                response.refuse_encoding(error)
+            } else {
+                response.refuse(error)
+            };
+        }
+        let projection = Projection::Declarations;
+        match parse_after_encoding_check(source, projection)
+            .and_then(|parsed| project(source, &parsed, projection))
+        {
             Ok(records) => response.complete(&records),
             Err(error) => response.refuse(&error),
         }
@@ -703,13 +721,26 @@ const DECLARATION_WORKER_HELLO: &[u8] = concat!(
 )
 .as_bytes();
 
-fn serve_declarations_v1(input: impl Read, mut output: impl Write) -> io::Result<()> {
+const TYPED_ENCODING_OPTION: &str = "--typed-encoding";
+const TYPED_ENCODING_HELLO: &[u8] = concat!(
+    r#"{"protocol":"fdu.python-declarations-worker/1-typed-encoding","#,
+    r#""producer":"ruff-python-parser-0.0.23/py312/declarations","#,
+    r#""version":1,"options_fingerprint":0}"#,
+)
+.as_bytes();
+
+fn serve_declarations_v1(
+    input: impl Read,
+    mut output: impl Write,
+    typed_encoding: bool,
+) -> io::Result<()> {
     // The caller can verify the selected parser before sending source bytes.
-    let length = u32::try_from(DECLARATION_WORKER_HELLO.len()).map_err(io::Error::other)?;
+    let hello = if typed_encoding { TYPED_ENCODING_HELLO } else { DECLARATION_WORKER_HELLO };
+    let length = u32::try_from(hello.len()).map_err(io::Error::other)?;
     output.write_all(&length.to_be_bytes())?;
-    output.write_all(DECLARATION_WORKER_HELLO)?;
+    output.write_all(hello)?;
     output.flush()?;
-    serve_declarations(input, output)
+    serve_declarations(input, output, typed_encoding)
 }
 
 #[derive(Serialize)]
@@ -894,9 +925,12 @@ fn main() -> ExitCode {
             || arg == "--import-graph-worker"
             || arg == "--import-dependency-worker"
     }) {
-        if args.next().is_some() {
+        let option = args.next();
+        let typed_encoding = mode == "--declaration-worker-v1"
+            && option.as_ref().is_some_and(|arg| arg == TYPED_ENCODING_OPTION);
+        if (option.is_some() && !typed_encoding) || args.next().is_some() {
             if mode == "--declaration-worker-v1" {
-                eprintln!("usage: python-probe --declaration-worker-v1");
+                eprintln!("usage: python-probe --declaration-worker-v1 [--typed-encoding]");
             } else {
                 eprintln!(
                     "usage: python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
@@ -906,7 +940,7 @@ fn main() -> ExitCode {
         }
         let outcome = match mode.to_str() {
             Some("--declaration-worker-v1") => {
-                serve_declarations_v1(io::stdin().lock(), io::stdout().lock())
+                serve_declarations_v1(io::stdin().lock(), io::stdout().lock(), typed_encoding)
             }
             Some("--class-graph-worker") => {
                 serve_class_graph(io::stdin().lock(), io::stdout().lock())
@@ -916,7 +950,7 @@ fn main() -> ExitCode {
                 io::stdout().lock(),
                 mode == "--import-dependency-worker",
             ),
-            _ => serve_declarations(io::stdin().lock(), io::stdout().lock()),
+            _ => serve_declarations(io::stdin().lock(), io::stdout().lock(), false),
         };
         return match outcome {
             Ok(()) => ExitCode::SUCCESS,
@@ -1052,7 +1086,7 @@ mod tests {
         }
 
         let mut output = Vec::new();
-        serve_declarations(input.as_slice(), &mut output).unwrap();
+        serve_declarations(input.as_slice(), &mut output, false).unwrap();
         let mut output = output.as_slice();
         for id in 1..=4 {
             let mut header = [0; 4];
@@ -1094,9 +1128,9 @@ mod tests {
         ]
         .concat();
         let mut legacy = Vec::new();
-        serve_declarations(request.as_slice(), &mut legacy).unwrap();
+        serve_declarations(request.as_slice(), &mut legacy, false).unwrap();
         let mut versioned = Vec::new();
-        serve_declarations_v1(request.as_slice(), &mut versioned).unwrap();
+        serve_declarations_v1(request.as_slice(), &mut versioned, false).unwrap();
 
         let hello_end = 4 + u32::from_be_bytes(versioned[..4].try_into().unwrap()) as usize;
         let (hello, replies) = versioned.split_at(hello_end);
@@ -1114,9 +1148,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_selected_worker_mode_identifies_an_unsupported_source_encoding() {
+        let request = framed_request(1, "#coding:latin1\r\n\r\n\r\n\r\n");
+        for (typed, code) in [(false, "source_refused"), (true, "unsupported_encoding")] {
+            let mut output = Vec::new();
+            serve_declarations_v1(request.as_slice(), &mut output, typed).unwrap();
+            let expected = if typed { TYPED_ENCODING_HELLO } else { DECLARATION_WORKER_HELLO };
+            let hello_end = 4 + expected.len();
+            assert_eq!(single_response(&output[..hello_end]), expected);
+            let reply: serde_json::Value =
+                serde_json::from_slice(single_response(&output[hello_end..])).unwrap();
+            assert_eq!(reply["id"], 1);
+            assert_eq!(reply["status"], "error");
+            assert_eq!(reply["error"]["code"], code);
+            assert!(reply.get("payload").is_none());
+        }
+    }
+
+    #[test]
     fn versioned_declaration_worker_keeps_hello_separate_from_protocol_failure() {
         let mut output = Vec::new();
-        let error = serve_declarations_v1([0, 0, 0, 0].as_slice(), &mut output).unwrap_err();
+        let error = serve_declarations_v1([0, 0, 0, 0].as_slice(), &mut output, false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(single_response(&output), DECLARATION_WORKER_HELLO);
     }
@@ -1167,7 +1219,7 @@ mod tests {
     fn worker_modes_keep_distinct_existing_wire_shapes() {
         let request = framed_request(3, "# no declarations or imports\n");
         let mut output = Vec::new();
-        serve_declarations(request.as_slice(), &mut output).unwrap();
+        serve_declarations(request.as_slice(), &mut output, false).unwrap();
         assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":[]}"#);
 
         output.clear();

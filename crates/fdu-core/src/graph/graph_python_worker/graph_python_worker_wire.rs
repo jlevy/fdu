@@ -218,6 +218,7 @@ pub(crate) struct Refusal {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RefusalCode {
     SourceRefused,
+    UnsupportedEncoding,
     ResponseTooLarge,
 }
 
@@ -228,7 +229,11 @@ pub(crate) enum ReplyPayload<'frame> {
 }
 
 #[cfg(test)]
-pub(crate) fn reply_payload(frame: &[u8], request_id: u32) -> io::Result<ReplyPayload<'_>> {
+pub(crate) fn reply_payload(
+    frame: &[u8],
+    request_id: u32,
+    typed_encoding: bool,
+) -> io::Result<ReplyPayload<'_>> {
     if frame.len() > RESPONSE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -242,6 +247,9 @@ pub(crate) fn reply_payload(frame: &[u8], request_id: u32) -> io::Result<ReplyPa
     match (reply.status, reply.payload, reply.error) {
         (ReplyStatus::Complete, Some(payload), None) => Ok(ReplyPayload::Complete(payload)),
         (ReplyStatus::Error, None, Some(error)) if error.message.len() <= MAX_ERROR_BYTES => {
+            if !typed_encoding && matches!(error.code, RefusalCode::UnsupportedEncoding) {
+                return Err(invalid("encoding refusal requires the typed worker mode"));
+            }
             Ok(ReplyPayload::Refused(error))
         }
         _ => Err(invalid("unexpected probe reply envelope")),
@@ -417,6 +425,7 @@ pub(super) fn decode_declaration_reply(
     request_id: u32,
     source: &str,
     limit: usize,
+    typed_encoding: bool,
 ) -> io::Result<DeclarationReply> {
     if frame.len() > RESPONSE_BYTES {
         return Err(io::Error::new(
@@ -440,6 +449,9 @@ pub(super) fn decode_declaration_reply(
             Ok(DeclarationReply::DeclarationLimit)
         }
         (ReplyStatus::Error, None, Some(error)) if error.message.len() <= MAX_ERROR_BYTES => {
+            if !typed_encoding && matches!(error.code, RefusalCode::UnsupportedEncoding) {
+                return Err(invalid("encoding refusal requires the selected worker mode"));
+            }
             Ok(DeclarationReply::Refused(error))
         }
         _ => Err(invalid("unexpected probe reply envelope")),

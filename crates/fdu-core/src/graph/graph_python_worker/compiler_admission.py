@@ -60,7 +60,7 @@ def write_frame(output: BinaryIO, value: dict, maximum: int) -> None:
 def read_exact(source: BinaryIO, count: int) -> bytes:
     if count == 0:
         return b""
-    part = source.read(count)
+    part = source.read(min(count, _READ_CHUNK_BYTES))
     if len(part) == count:
         return part
     if not part:
@@ -87,7 +87,7 @@ def read_exact(source: BinaryIO, count: int) -> bytes:
                 data.extend(view[:got])
         return bytes(data)
     while len(data) < count:
-        chunk = source.read(count - len(data))
+        chunk = source.read(min(count - len(data), _READ_CHUNK_BYTES))
         if not chunk:
             raise EOFError("truncated request frame")
         data.extend(chunk)

@@ -323,15 +323,23 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
     root.mkdir()
     good = "\ufeff# coding: UTF-8\r\ndef \u212a(): pass\r\nraise RuntimeError('never run')\r\n".encode()
     refused = b"def withheld(): pass\nreturn\n"
+    latin1 = b"#coding:latin1\r\n\r\n\r\n\r\n"
     (root / "good.py").write_bytes(good)
     (root / "refused.py").write_bytes(refused)
+    (root / "encoding.py").write_bytes(latin1)
     capture = fdu.prepare_graph(root, cache=fdu.CachePolicy.OFF)
     baseline = capture.report()
     ordinary_path = tmp_path / "ordinary.json"
     ordinary = capture.write_python(ordinary_path, worker=worker, limits=_LIMITS, format="json")
-    assert (ordinary.prepared, ordinary.refused, ordinary.declarations) == (2, 0, 2)
+    assert (ordinary.prepared, ordinary.refused, ordinary.declarations) == (2, 1, 2)
     assert ordinary.producer == "ruff-python-parser-0.0.23/py312/declarations"
-    assert _document(ordinary_path)["summary"]["complete"] is True
+    ordinary_graph = _document(ordinary_path)
+    assert ordinary_graph["summary"]["complete"] is False
+    [ordinary_encoded] = [
+        node for node in ordinary_graph["nodes"] if node.get("path") == "encoding.py"
+    ]
+    [ordinary_coverage] = ordinary_encoded["coverage"]
+    assert ordinary_coverage["reason"] == "failed"
 
     document = tmp_path / "compiled.json"
     summary = capture.write_python(
@@ -345,8 +353,8 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
         "ruff-python-parser-0.0.23/py312/declarations+cpython-3.12.13/compile"
     )
     assert (summary.producer_version, summary.options_fingerprint) == (1, 0)
-    assert (summary.files, summary.prepared, summary.refused, summary.declarations) == (2, 1, 1, 1)
-    assert summary.bytes_read == len(good) + len(refused)
+    assert (summary.files, summary.prepared, summary.refused, summary.declarations) == (3, 1, 2, 1)
+    assert summary.bytes_read == len(good) + len(refused) + len(latin1)
     assert summary.snapshot == capture.snapshot
     graph = _document(document)
     [producer] = graph["inventory"]["producers"]
@@ -368,6 +376,14 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
         "unsupported",
     )
     assert not any(node.get("file") == blocked_file["key"] for node in nodes)
+    [encoded_file] = [node for node in nodes if node.get("path") == "encoding.py"]
+    [encoded_coverage] = encoded_file["coverage"]
+    assert (encoded_coverage["outcome"], encoded_coverage["stage"], encoded_coverage["reason"]) == (
+        "unsupported",
+        "source",
+        "unsupported_encoding",
+    )
+    assert not any(node.get("file") == encoded_file["key"] for node in nodes)
     records = [
         cast(dict[str, Any], json.loads(line)) for line in streamed.read_bytes().splitlines()
     ]
@@ -385,7 +401,7 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
         unavailable_path, worker=worker, compiler=worker, limits=_LIMITS, format="json"
     )
     assert unavailable.producer == summary.producer
-    assert (unavailable.prepared, unavailable.refused, unavailable.declarations) == (0, 2, 0)
+    assert (unavailable.prepared, unavailable.refused, unavailable.declarations) == (0, 3, 0)
     unavailable_graph = _document(unavailable_path)
     assert unavailable_graph["summary"]["complete"] is False
     assert [
@@ -393,4 +409,4 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
         for node in unavailable_graph["nodes"]
         if node["kind"] == "file"
         for coverage in node["coverage"]
-    ] == [("unreliable", "provider", "failed")] * 2
+    ] == [("unreliable", "provider", "failed")] * 3

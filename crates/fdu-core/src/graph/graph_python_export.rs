@@ -335,6 +335,12 @@ fn outcome(status: &PythonFileStatus) -> Outcome {
                 PythonGraphRefusal::Provider(PythonProviderRefusal::Unsupported) => {
                     ("unsupported", "provider", "unsupported", 1)
                 }
+                PythonGraphRefusal::Provider(PythonProviderRefusal::UnsupportedEncoding) => {
+                    ("unsupported", "source", CoverageReason::UnsupportedEncoding.as_str(), 1)
+                }
+                PythonGraphRefusal::Provider(PythonProviderRefusal::DeclarationLimit) => {
+                    ("capped", "admission", "declarations", 2)
+                }
                 PythonGraphRefusal::Provider(PythonProviderRefusal::Failed) => {
                     ("unreliable", "provider", "failed", 3)
                 }

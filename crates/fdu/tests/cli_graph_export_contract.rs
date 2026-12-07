@@ -1,6 +1,8 @@
 //! Native CLI grammar, retained file projection and explicit Python admission.
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -183,7 +185,7 @@ fn full_retained_file_counts_and_sizes_agree_with_the_ordinary_file_rollup() {
 #[cfg(unix)]
 #[test]
 fn graph_arguments_and_keys_preserve_native_path_spelling() {
-    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let fixture = tempfile::tempdir().expect("fixture");
     let root = fixture.path().join("extract\\café");
     fs::create_dir(&root).expect("root");
@@ -195,6 +197,16 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
     assert!(missing.stderr.starts_with(b"fdu:"));
     let name = "back\\slash-café.txt";
     fs::write(root.join(name), b"native").expect("native spelling");
+    let stored_name = fs::read_dir(&root)
+        .expect("root listing")
+        .next()
+        .expect("native filename")
+        .expect("native directory entry")
+        .file_name();
+    let mut name_hex = String::new();
+    for byte in stored_name.as_bytes() {
+        write!(name_hex, "{byte:02x}").expect("write filename bytes to a string");
+    }
     let raw_name = OsString::from_vec(b"raw-\xff.txt".to_vec());
     let raw_created = match fs::write(root.join(&raw_name), b"raw") {
         Ok(()) => true,
@@ -204,7 +216,7 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
     let output = run(fixture.path(), &[OsStr::new("--extract=graph"), root.as_os_str()]);
     assert!(output.status.success(), "{output:?}");
     let body = text(&output);
-    assert!(body.contains("f:r0:u:6261636b5c736c6173682d636166c3a92e747874"));
+    assert!(body.contains(&format!("f:r0:u:{name_hex}")));
     if raw_created {
         assert!(body.contains("f:r0:b:7261772dff2e747874"));
         assert!(body.contains("unix-bytes"));
@@ -335,17 +347,20 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
     fs::write(fixture.path().join("good.py"), b"def kept(): pass\n").expect("accepted source");
     fs::write(fixture.path().join("refused.py"), b"def withheld(): pass\nreturn\n")
         .expect("compiler-refused source");
+    fs::write(fixture.path().join("encoding.py"), b"#coding:latin1\r\n\r\n\r\n\r\n")
+        .expect("compiler-accepted source with an excluded encoding");
     for format in ["--format=json", "--format=jsonl"] {
         let mut args = python_args(Path::new(&worker));
         args[2] = "--graph-source-bytes=4096".into();
         args.push(format.into());
         let original =
             run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
-        assert!(original.status.success(), "{original:?}");
+        assert_eq!(original.status.code(), Some(2), "{original:?}");
         let body = text(&original);
         assert!(body.contains("\"id\": \"ruff-python-parser-0.0.23/py312/declarations\""));
         assert!(body.contains("\"name\": \"withheld\""));
-        assert!(body.contains("\"complete\": true"));
+        assert!(body.contains("\"reason\": \"failed\""));
+        assert!(!body.contains("\"reason\": \"unsupported_encoding\""));
         args.extend([OsString::from("--graph-python-compiler"), compiler.clone()]);
         let result = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
         assert_eq!(result.status.code(), Some(2), "{result:?}");
@@ -357,6 +372,8 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
         assert!(body.contains("\"name\": \"kept\""));
         assert!(!body.contains("\"name\": \"withheld\""));
         assert!(body.contains("\"reason\": \"unsupported\""));
+        assert!(body.contains("\"reason\": \"unsupported_encoding\""));
+        assert!(!body.contains("\"reason\": \"failed\""));
         assert!(body.contains("\"complete\": false"));
         args.push("--allow-partial".into());
         assert!(
@@ -364,5 +381,23 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
                 .status
                 .success()
         );
+        args[3] = "--graph-declarations=0".into();
+        let compiled =
+            run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert!(compiled.status.success(), "{compiled:?}");
+        let body = text(&compiled);
+        assert!(body.contains("\"reason\": \"declarations\""));
+        assert!(body.contains("\"capped_files\": 1"));
+        assert!(!body.contains("\"name\": \"kept\""));
+
+        args.truncate(args.len() - 3);
+        args.push("--allow-partial".into());
+        let ordinary =
+            run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert!(ordinary.status.success(), "{ordinary:?}");
+        let body = text(&ordinary);
+        assert!(body.contains("\"reason\": \"declarations\""));
+        assert!(body.contains("\"capped_files\": 2"));
+        assert!(!body.contains("\"name\": \"kept\""));
     }
 }

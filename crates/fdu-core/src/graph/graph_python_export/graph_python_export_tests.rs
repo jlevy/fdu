@@ -417,6 +417,15 @@ fn refused_files_emit_no_entities_and_preserve_typed_reason_and_partial_counts()
             2,
         ),
         (
+            Err(PythonProviderRefusal::UnsupportedEncoding),
+            LIMITS,
+            "unsupported",
+            "source",
+            "unsupported_encoding",
+            "unsupported_files",
+            2,
+        ),
+        (
             Err(PythonProviderRefusal::Failed),
             LIMITS,
             "unreliable",

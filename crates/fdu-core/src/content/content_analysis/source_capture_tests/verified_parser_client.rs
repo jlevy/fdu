@@ -134,7 +134,9 @@ impl Worker {
         }
         reply?.map_err(|refusal| {
             let kind = match refusal.code {
-                RefusalCode::SourceRefused => io::ErrorKind::InvalidData,
+                RefusalCode::SourceRefused | RefusalCode::UnsupportedEncoding => {
+                    io::ErrorKind::InvalidData
+                }
                 RefusalCode::ResponseTooLarge => io::ErrorKind::FileTooLarge,
             };
             io::Error::new(kind, refusal.message)
@@ -151,7 +153,7 @@ fn decode_reply<P: Projection>(
     id: u32,
     source: &str,
 ) -> io::Result<Result<P, Refusal>> {
-    match reply_payload(frame, id)? {
+    match reply_payload(frame, id, false)? {
         ReplyPayload::Complete(payload) => {
             let payload: P = serde_json::from_str(payload.get()).map_err(invalid)?;
             payload.validate(source)?;
@@ -671,6 +673,7 @@ fn typed_replies_refuse_mismatched_ids_envelopes_and_facts() {
     let source = "def f(): pass\n";
     for frame in [
         r#"{"id":2,"status":"complete","payload":[]}"#,
+        r#"{"id":1,"status":"error","error":{"code":"unsupported_encoding","message":"unexpected mode"}}"#,
         r#"{"id":1,"id":1,"status":"complete","payload":[]}"#,
         r#"{"id":1,"status":"error","error":{"code":"source_refused","message":"bad"},"payload":[]}"#,
         r#"{"id":1,"status":"error","error":{"code":"source_refused","message":"bad"},"payload":null}"#,

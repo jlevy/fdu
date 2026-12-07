@@ -241,6 +241,11 @@ Use `fdu.prepare_graph(...)` to keep an immutable inventory.
 Read that capture’s ordinary file report with `report()` and write metadata or Python
 declarations to a new path with `write_metadata` or `write_python`. The latter requires
 an absolute path to the trusted declaration worker and all five `PythonAdmissionLimits`.
+The compiler-backed provider requires a declaration worker with typed encoding refusals.
+If CPython admits an original whose encoding is outside the declaration projection, the
+entire file receives `unsupported_encoding`. A declaration count beyond the caller’s
+limit receives `capped` coverage, with no declarations published for that file.
+
 To select the same compiler-backed provider, pass the executable path as the optional
 `compiler` keyword to `write_python`. Exercise a refused source and an unavailable
 compiler when qualifying this path.

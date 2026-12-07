@@ -425,9 +425,16 @@ class CompilerWorkerTest(unittest.TestCase):
         self.assertEqual(frames(output.getvalue())[1]["sourceBytes"], len(payload))
         self.assertGreaterEqual(readinto_stream.readinto_calls, 3)
 
+        long_source = b"#" + (b" " * (128 * 1024)) + b"\n"
+        output = io.BytesIO()
+        module.serve(io.BufferedReader(io.BytesIO(request(long_source))), output)
+        self.assertEqual(frames(output.getvalue())[1]["status"], "accepted")
+        self.assertEqual(frames(output.getvalue())[1]["sourceBytes"], len(long_source))
+
         # Premature EOF on a large declared length must not eagerly allocate 2 MiB.
         for stream_factory in (
             lambda: io.BytesIO(b"short"),
+            lambda: io.BufferedReader(io.BytesIO(b"short")),
             lambda: ReadIntoFragments(b"abcdef"),
         ):
             stream = stream_factory()

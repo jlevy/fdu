@@ -63,6 +63,10 @@ pub trait PythonSourceProvider {
 pub enum PythonProviderRefusal {
     /// This provider does not support the source's Python dialect or syntax.
     Unsupported,
+    /// This provider recognizes an encoding outside its source projection.
+    UnsupportedEncoding,
+    /// A declaration count exceeded the admission bound.
+    DeclarationLimit,
     /// The provider could not complete its bounded operation.
     Failed,
 }
@@ -274,7 +278,12 @@ impl PreparedCapture {
                                     },
                                     limits,
                                 )
-                                .map_err(PythonGraphRefusal::Provider)?;
+                                .map_err(|reason| match reason {
+                                    PythonProviderRefusal::DeclarationLimit => {
+                                        PythonGraphRefusal::Admission(PythonRefusal::Declarations)
+                                    }
+                                    reason => PythonGraphRefusal::Provider(reason),
+                                })?;
                             if provider.identity() != identity {
                                 return Err(PythonGraphRefusal::Admission(PythonRefusal::Identity));
                             }
@@ -551,7 +560,9 @@ mod tests {
         let valid = b"\xef\xbb\xbfdef visible(): pass\r\n";
         let refused = b"def must_not_publish(): pass\nreturn\n";
         let zero = b"# No declarations.\n";
+        let latin1 = b"#coding:latin1\r\n\r\n\r\n\r\n";
         for (path, bytes) in [
+            ("a-encoding.py", latin1.as_slice()),
             ("a-refused.py", refused.as_slice()),
             ("b-valid.py", valid.as_slice()),
             ("c-zero.py", zero.as_slice()),
@@ -579,9 +590,15 @@ mod tests {
                 report.inapplicable,
                 report.declarations
             ),
-            (5, 2, 2, 1, 1),
+            (6, 2, 3, 1, 1),
         );
         assert_eq!(report.producer, identity);
+        assert!(matches!(
+            statuses.get(Path::new("a-encoding.py")),
+            Some(PythonFileStatus::Refused(PythonGraphRefusal::Provider(
+                PythonProviderRefusal::UnsupportedEncoding
+            )))
+        ));
         assert!(matches!(
             statuses.get(Path::new("a-refused.py")),
             Some(PythonFileStatus::Refused(PythonGraphRefusal::Provider(
@@ -653,7 +670,7 @@ mod tests {
             let (status, report) = capture
                 .write_python_graph_with_status(provider, LIMITS, encoding, &mut output)
                 .expect("write the full graph with typed file outcomes");
-            assert_eq!((report.prepared, report.refused, report.declarations), (2, 2, 1));
+            assert_eq!((report.prepared, report.refused, report.declarations), (2, 3, 1));
             assert!(!status.units_complete);
             output
         };
@@ -678,6 +695,14 @@ mod tests {
             .map(|record| record["node"].clone())
             .collect();
         assert_eq!(nodes, &streamed_nodes);
+        let encoded_file = nodes
+            .iter()
+            .find(|node| node["path"] == "a-encoding.py")
+            .expect("retain the original encoded file in the graph inventory");
+        let encoding_coverage = &encoded_file["coverage"][0];
+        assert_eq!(encoding_coverage["outcome"], "unsupported");
+        assert_eq!(encoding_coverage["stage"], "source");
+        assert_eq!(encoding_coverage["reason"], "unsupported_encoding");
         let entities: Vec<_> = nodes.iter().filter(|node| node["kind"] == "entity").collect();
         let [visible] = entities.as_slice() else {
             panic!("only the compiler-admitted function supplies an entity");

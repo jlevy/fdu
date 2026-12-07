@@ -1019,6 +1019,38 @@ jobs:
           UV_PROJECT_ENVIRONMENT="$environment" uv sync --project explorations/benchmarks \
             --frozen --only-group dev --python "$PYTHON312"
           uv pip install --python "$environment/bin/python" --no-index --no-deps "${wheels[0]}"
+          (
+            cd "$work"
+            "$environment/bin/python" -I -B - "$FDU_NATIVE_RELEASE_DIR/python-probe" "$PYTHON312" <<'PYTHON'
+          import json
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import fdu
+
+          with tempfile.TemporaryDirectory() as name:
+              directory = Path(name)
+              source = directory / "source"
+              source.mkdir()
+              (source / "good.py").write_bytes(b"def visible(): pass\n")
+              (source / "encoding.py").write_bytes(b"#coding:latin1\r\n\r\n\r\n\r\n")
+              capture = fdu.prepare_graph(source, cache=fdu.CachePolicy.OFF)
+              target = directory / "graph.json"
+              result = capture.write_python(
+                  target, worker=sys.argv[1], compiler=sys.argv[2], format="json",
+                  limits=fdu.PythonAdmissionLimits(
+                      source_bytes=4096, declarations=16, retained_bytes=16384,
+                      retained_files=8, retained_declarations=32,
+                  ),
+              )
+              assert (result.prepared, result.refused, result.declarations) == (1, 1, 1)
+              nodes = json.loads(target.read_bytes())["nodes"]
+              [file] = [node for node in nodes if node.get("path") == "encoding.py"]
+              [coverage] = file["coverage"]
+              assert coverage["reason"] == "unsupported_encoding"
+          PYTHON
+          )
           status=0
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
