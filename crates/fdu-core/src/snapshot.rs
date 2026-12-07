@@ -164,26 +164,26 @@ const MAX_SNAPSHOT_BYTES: u64 = 64 * GIBIBYTE;
 /// Process-local discriminator for exclusive sibling temporary files.
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
-/// Per-process entropy mixed into temporary file names.
+/// Draw fresh OS-seeded entropy for each temporary file creation attempt.
 ///
 /// Correctness never depended on this: `O_EXCL` is what guarantees one creator wins,
-/// and the counter above is what keeps two threads of this process from even trying the
-/// same name. Randomness closes two gaps the counter cannot.
+/// and [`NEXT_TEMP_FILE`] is what keeps two threads of this process from even trying the
+/// same name. Per-attempt randomness closes two gaps the counter cannot.
 ///
 /// A killed writer leaves its temporary behind and nothing reaps it. With a
 /// pid-and-counter name, a later process that recycles that pid restarts its counter at
 /// zero and collides with the corpse on every run — correct, because it retries, but it
 /// accumulates litter and in the pathological case walks the whole retry budget. And
-/// the names are otherwise entirely predictable, which matters because
-/// [`MAX_TEMP_CREATE_ATTEMPTS`] exists specifically to survive a hostile directory: an
-/// attacker who can guess the names can pre-create the whole budget and deny every save.
+/// reusing one process-wide entropy value would let an observer who sees a single staging
+/// name in a shared directory pre-create the next [`MAX_TEMP_CREATE_ATTEMPTS`] sequential
+/// names and deny later saves from this process.
 ///
 /// Seeded from `RandomState`, whose keys the standard library takes from the operating
 /// system, so this needs no dependency and no clock.
-static TEMP_FILE_ENTROPY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+fn temp_file_entropy() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new().build_hasher().finish()
-});
+}
 
 /// Stale files can survive a killed writer. Try enough unique sequence values to step
 /// over them without turning an attacker-controlled directory into an unbounded loop.
@@ -658,8 +658,8 @@ pub(crate) enum Identity {
 /// release is recognised as stale rather than mistaken for a foreign file. That is what
 /// lets the cache lifecycle reclaim the snapshots an upgrade leaves behind.
 ///
-/// Opening follows a symbolic link at `path`, so a caller that must not follow one checks
-/// the path's own metadata first.
+/// Opening refuses a symbolic link at `path` (via own metadata and, on Unix, `O_NOFOLLOW`),
+/// returning `Ok(None)` rather than following it out of the cache directory.
 pub(crate) fn identify(path: &Path) -> Result<Option<Identity>> {
     let file = match open_regular_file(path) {
         Ok(Some(file)) => file,
@@ -1221,12 +1221,41 @@ fn replace_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `path` names a file explicitly rather than a directory-syntax path.
+///
+/// `Path::file_name` and `std::path::absolute` strip trailing separators and trailing `.`
+/// components, which would turn `nonexistent/.` into a regular file at `nonexistent` or let
+/// `dangling_symlink/` slip past pre-staging refusal. Check the raw trailing segment before
+/// any normalization.
+fn has_explicit_file_name(path: &Path) -> bool {
+    if path.file_name().is_none() {
+        return false;
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let tail = match bytes.iter().rposition(|&byte| is_raw_path_separator(byte)) {
+        Some(index) => &bytes[index + 1..],
+        None => bytes,
+    };
+    !matches!(tail, b"" | b"." | b"..")
+}
+
+fn is_raw_path_separator(byte: u8) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(byte, b'/' | b'\\')
+    }
+    #[cfg(not(windows))]
+    {
+        byte == b'/'
+    }
+}
+
 /// Stream into a private sibling and publish under a previously unused name.
 pub(crate) fn write_new_file_atomically<T>(
     path: &Path,
     write_contents: impl FnOnce(&mut dyn Write) -> io::Result<T>,
 ) -> io::Result<T> {
-    if path.file_name().is_none() {
+    if !has_explicit_file_name(path) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
     }
     let absolute = std::path::absolute(path)?;
@@ -1302,29 +1331,48 @@ fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
     reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
 }
 
-/// Open a cache image without waiting for a FIFO writer, then check the opened object.
-/// A path's metadata alone cannot protect the open: another process may replace a
-/// regular file with a FIFO between those operations.
+/// Open a cache image without following a symlink or waiting for a FIFO writer, then check
+/// the opened object. A path's metadata alone cannot protect the open: another process may
+/// replace a regular file with a symlink or FIFO between those operations.
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
-    if !fs::metadata(path)?.is_file() {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if is_symlink_error(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() {
         return Ok(None);
     }
-    let file = nonblocking_options().read(true).open(path)?;
+    let file = match regular_open_options().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if is_symlink_error(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     Ok(file.metadata()?.is_file().then_some(file))
 }
 
-fn nonblocking_options() -> OpenOptions {
+fn regular_open_options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         let mut options = OpenOptions::new();
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
         options
     }
     #[cfg(not(unix))]
     {
         OpenOptions::new()
     }
+}
+
+#[cfg(unix)]
+fn is_symlink_error(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(not(unix))]
+fn is_symlink_error(_error: &io::Error) -> bool {
+    false
 }
 
 /// Whether the next bytes `file` yields are exactly `bytes`.
@@ -1349,20 +1397,26 @@ fn reads_as(file: &mut fs::File, bytes: &[u8]) -> bool {
     true
 }
 
-/// Move `path`'s modification time to `when` without touching its contents.
+/// Move `path`'s modification time to `when` without touching its contents or following a
+/// symbolic link.
 fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache image is not a regular file",
-        ));
+    let not_regular =
+        || io::Error::new(io::ErrorKind::InvalidInput, "cache image is not a regular file");
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if is_symlink_error(&error) => return Err(not_regular()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(not_regular());
     }
-    let file = nonblocking_options().write(true).open(path)?;
+    let file = match regular_open_options().write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if is_symlink_error(&error) => return Err(not_regular()),
+        Err(error) => return Err(error),
+    };
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache image is not a regular file",
-        ));
+        return Err(not_regular());
     }
     file.set_modified(when)
 }
@@ -1418,22 +1472,31 @@ fn parent_dir(path: &Path) -> &Path {
     }
 }
 
-/// The temporary name this process uses for `path` at `sequence`.
+/// The temporary name this process uses for `path` at `entropy` and `sequence`.
 ///
 /// Split out so a test can plant a collision at a name the writer will actually try.
-/// Guessing the shape does not work — the entropy is per process — and getting that
+/// Guessing the shape does not work — the entropy is freshly drawn — and getting that
 /// wrong is how the first version of the stale-temporary test came to exercise nothing.
-fn temp_name(path: &Path, sequence: u64) -> OsString {
+fn temp_name(path: &Path, entropy: u64, sequence: u64) -> OsString {
     let mut name = OsString::from(".");
     name.push(path.file_name().unwrap_or_else(|| OsStr::new("snapshot")));
-    name.push(format!(".tmp.{}.{:016x}.{}", std::process::id(), *TEMP_FILE_ENTROPY, sequence));
+    name.push(format!(".tmp.{}.{:016x}.{}", std::process::id(), entropy, sequence));
     name
 }
 
 fn create_temp_file(path: &Path, parent: &Path) -> Result<(PathBuf, fs::File)> {
+    create_temp_file_with(path, parent, temp_file_entropy)
+}
+
+fn create_temp_file_with(
+    path: &Path,
+    parent: &Path,
+    mut next_entropy: impl FnMut() -> u64,
+) -> Result<(PathBuf, fs::File)> {
     for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
         let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(temp_name(path, sequence));
+        let entropy = next_entropy();
+        let tmp = parent.join(temp_name(path, entropy, sequence));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1485,14 +1548,27 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().expect("output directory");
-        for prefix in ["0-fdu-graph", "1-fdu-graph"] {
+        let sample_entropy = 0x0123_4567_89ab_cdef_u64;
+        for (prefix, opposite_prefix) in
+            [("0-fdu-graph", ".1-fdu-graph.tmp."), ("1-fdu-graph", ".0-fdu-graph.tmp.")]
+        {
             for uppercase in [false, true] {
                 let sequence = NEXT_TEMP_FILE.load(Ordering::Relaxed);
-                let name =
-                    temp_name(Path::new(prefix), sequence).into_string().expect("ASCII name");
+                let name = temp_name(Path::new(prefix), sample_entropy, sequence)
+                    .into_string()
+                    .expect("ASCII name");
                 let target =
                     dir.path().join(if uppercase { name.to_ascii_uppercase() } else { name });
                 write_new_file_atomically(&target, |sink| {
+                    let staged = fs::read_dir(dir.path())?.next().expect("staged graph")?;
+                    assert!(
+                        staged
+                            .file_name()
+                            .as_encoded_bytes()
+                            .starts_with(opposite_prefix.as_bytes()),
+                        "staging must use the bounded distinct prefix: {:?}",
+                        staged.file_name()
+                    );
                     assert!(!target.exists(), "staging must preserve destination invisibility");
                     sink.write_all(b"complete graph")
                 })
@@ -1502,6 +1578,61 @@ mod tests {
                 assert_eq!(fs::read_dir(dir.path()).expect("no staging leftovers").count(), 0);
             }
         }
+    }
+
+    #[test]
+    fn streaming_publication_rejects_directory_syntax_paths_before_writing() {
+        let dir = tempfile::tempdir().expect("output directory");
+        let existing_dir = dir.path().join("dir");
+        fs::create_dir(&existing_dir).expect("existing directory");
+
+        let mut rejected = vec![
+            PathBuf::new(),
+            PathBuf::from("."),
+            PathBuf::from(".."),
+            dir.path().join("nonexistent").join("."),
+            dir.path().join("nonexistent").join(".."),
+            PathBuf::from(format!("{}/nonexistent/", dir.path().display())),
+            PathBuf::from(format!("{}/dir/", dir.path().display())),
+            existing_dir.join("."),
+            existing_dir.join(".."),
+        ];
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling_symlink");
+            std::os::unix::fs::symlink(dir.path().join("missing_target"), &dangling)
+                .expect("dangling symlink");
+            rejected.push(PathBuf::from(format!("{}/", dangling.display())));
+            rejected.push(dangling.join("."));
+        }
+        #[cfg(windows)]
+        {
+            rejected.push(PathBuf::from(format!("{}\\nonexistent\\.", dir.path().display())));
+            rejected.push(PathBuf::from(format!("{}\\nonexistent\\", dir.path().display())));
+            rejected.push(PathBuf::from(format!("{}\\dir\\", dir.path().display())));
+        }
+
+        for path in &rejected {
+            let mut invoked = false;
+            let error = write_new_file_atomically(path, |_| -> io::Result<()> {
+                invoked = true;
+                Ok(())
+            })
+            .expect_err("directory-syntax path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {path:?}");
+            assert!(!invoked, "writer must not run for rejected path: {path:?}");
+        }
+
+        assert!(
+            fs::symlink_metadata(dir.path().join("nonexistent")).is_err(),
+            "nonexistent/. must not create a regular file at nonexistent"
+        );
+        let expected_entries = if cfg!(unix) { 2 } else { 1 };
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("list directory").count(),
+            expected_entries,
+            "refused paths must leave no staging files behind"
+        );
     }
 
     #[test]
@@ -2771,23 +2902,34 @@ mod tests {
         // to go. `O_EXCL` plus the retry loop is what makes that safe: the collision is
         // detected and stepped over, never shared.
         //
-        // The corpse is planted at names this process will really try, via `temp_name`.
-        // An earlier version of this test guessed the shape and planted
-        // `.snap.fdu.tmp.{pid}.0`, which the entropy in the name means the writer can
-        // never generate — so it collided with nothing and proved nothing, while
-        // reading as though it had.
+        // The corpse is planted at names this writer will really try, via `temp_name` and a
+        // fixed test entropy source passed to `create_temp_file_with`. An earlier version
+        // guessed the shape and planted `.snap.fdu.tmp.{pid}.0`, which collided with nothing
+        // and proved nothing while reading as though it had.
+        const CORPSE_ENTROPY: u64 = 0x1234_5678_9abc_def0;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("snap.fdu");
 
         // Block a window of upcoming sequence values. A window rather than one name
         // because the counter is process-global and other tests draw from it too;
-        // whichever value this write lands on, it starts inside the blocked range.
+        // whichever value this attempt lands on, it starts inside the blocked range.
         let first = NEXT_TEMP_FILE.load(Ordering::Relaxed);
-        let planted: Vec<OsString> =
-            (first..first + 32).map(|sequence| temp_name(&path, sequence)).collect();
+        let planted: Vec<OsString> = (first..first + 32)
+            .map(|sequence| temp_name(&path, CORPSE_ENTROPY, sequence))
+            .collect();
         for name in &planted {
             fs::write(dir.path().join(name), b"corpse").expect("plant a stale temporary");
         }
+
+        let mut attempts = 0usize;
+        let (created, file) = create_temp_file_with(&path, dir.path(), || {
+            attempts += 1;
+            CORPSE_ENTROPY
+        })
+        .expect("step over colliding stale temporaries");
+        assert!(attempts > 1, "expected at least one collision retry, got {attempts}");
+        drop(file);
+        fs::remove_file(&created).expect("remove created temporary");
 
         write_atomically(&path, b"payload").expect("write past the stale temporaries");
         assert_eq!(fs::read(&path).expect("read back"), b"payload");
@@ -2873,7 +3015,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             // Exercise the open itself too: a preceding regular-file stat could have
             // raced this FIFO into place, bypassing the helper's preliminary check.
-            let opened = nonblocking_options().read(true).open(&target).expect("open raced FIFO");
+            let opened = regular_open_options().read(true).open(&target).expect("open raced FIFO");
             assert!(!opened.metadata().expect("opened metadata").is_file());
             drop(opened);
             // Zero bytes also must not look identical to a FIFO whose stat reports zero.
@@ -2904,6 +3046,113 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_symlink_target_is_refused_by_regular_open_touch_and_writeback() {
+        let outside = tempfile::tempdir().expect("outside");
+        let cache = tempfile::tempdir().expect("cache");
+        let external = outside.path().join("external.bin");
+        let payload = b"external-payload";
+        fs::write(&external, payload).expect("write external target");
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&external)
+            .expect("open external")
+            .set_modified(old_time)
+            .expect("set external mtime");
+        let original_mtime =
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime");
+
+        let link = cache.path().join("snap.fdu");
+        std::os::unix::fs::symlink(&external, &link).expect("symlink to external");
+        let dangling = cache.path().join("dangling.fdu");
+        std::os::unix::fs::symlink(outside.path().join("missing.bin"), &dangling)
+            .expect("dangling symlink");
+        let loop_a = cache.path().join("loop_a.fdu");
+        let loop_b = cache.path().join("loop_b.fdu");
+        std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+        std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+
+        // Exercise O_NOFOLLOW directly on the open options: even if a symlink is swapped
+        // in after symlink_metadata, the kernel refuses the open.
+        let read_err =
+            regular_open_options().read(true).open(&link).expect_err("O_NOFOLLOW blocks read");
+        assert!(is_symlink_error(&read_err), "unexpected read error: {read_err:?}");
+        let write_err =
+            regular_open_options().write(true).open(&link).expect_err("O_NOFOLLOW blocks write");
+        assert!(is_symlink_error(&write_err), "unexpected write error: {write_err:?}");
+
+        assert!(open_regular_file(&link).expect("open symlink").is_none());
+        assert!(open_regular_file(&dangling).expect("open dangling").is_none());
+        assert!(open_regular_file(&loop_a).expect("open symlink loop").is_none());
+        assert!(identify(&link).expect("identify symlink").is_none());
+        assert!(load(&link).expect("load symlink").is_none());
+        assert!(!same_bytes_on_disk(&link, payload));
+
+        for non_regular in [&link, &dangling, &loop_a] {
+            let error = touch(non_regular, std::time::SystemTime::now())
+                .expect_err("touch must refuse symlinks");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {non_regular:?}");
+        }
+        assert_eq!(
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime"),
+            original_mtime,
+            "touch on a symlink must never mutate its target's mtime"
+        );
+
+        // Identical bytes at the link target must NOT keep the symlink or touch external;
+        // write_atomically must replace the symlink with an independent regular file.
+        write_atomically(&link, payload).expect("replace symlink with regular file");
+        assert!(
+            fs::symlink_metadata(&link).expect("link metadata").file_type().is_file(),
+            "symlink must be replaced by a regular file"
+        );
+        assert_eq!(fs::read(&link).expect("read replaced"), payload);
+        assert_eq!(
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime"),
+            original_mtime,
+            "write_atomically over a symlink must not touch external target"
+        );
+        // Touching the now-regular file succeeds and advances its mtime.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&link)
+            .expect("open regular")
+            .set_modified(old_time)
+            .expect("backdate regular");
+        touch(&link, std::time::SystemTime::now()).expect("touch regular file");
+        assert!(
+            fs::metadata(&link).expect("regular metadata").modified().expect("mtime") > old_time
+        );
+
+        // Also verify save() (keep_equivalent_image path) replaces a symlink to a real
+        // snapshot instead of touching the external snapshot.
+        let index = sample_index();
+        let external_snap = outside.path().join("real.snap");
+        save(&index, &external_snap).expect("save external snapshot");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&external_snap)
+            .expect("open external snap")
+            .set_modified(old_time)
+            .expect("backdate external snap");
+        let snap_original_mtime =
+            fs::metadata(&external_snap).expect("snap metadata").modified().expect("mtime");
+        let snap_link = cache.path().join("linked.snap");
+        std::os::unix::fs::symlink(&external_snap, &snap_link).expect("symlink to snapshot");
+        save(&index, &snap_link).expect("save over symlink");
+        assert!(
+            fs::symlink_metadata(&snap_link).expect("snap link metadata").file_type().is_file(),
+            "save must replace the symlink with a regular file"
+        );
+        assert_eq!(
+            fs::metadata(&external_snap).expect("snap metadata").modified().expect("mtime"),
+            snap_original_mtime,
+            "save over a symlink must not touch external snapshot"
+        );
+    }
+
+    #[cfg(unix)]
     fn assert_same_file(first: &fs::Metadata, second: &fs::Metadata) {
         use std::os::unix::fs::MetadataExt;
         assert_eq!(first.ino(), second.ino(), "the snapshot was replaced, not left in place");
@@ -2931,16 +3180,65 @@ mod tests {
     }
 
     #[test]
-    fn a_temporary_name_is_unique_per_sequence_and_carries_process_entropy() {
+    fn a_temporary_name_is_unique_per_sequence_and_carries_entropy() {
         // The two components that make a corpse unreachable by a future process, and a
         // writer unable to collide with itself.
         let path = Path::new("/cache/snap.fdu");
-        assert_ne!(temp_name(path, 0), temp_name(path, 1), "the counter separates files");
-        let name = temp_name(path, 0).to_string_lossy().into_owned();
+        let entropy = 0x0123_4567_89ab_cdef_u64;
+        assert_ne!(
+            temp_name(path, entropy, 0),
+            temp_name(path, entropy, 1),
+            "the counter separates files"
+        );
+        assert_ne!(
+            temp_name(path, 1, 0),
+            temp_name(path, 2, 0),
+            "distinct entropy values separate names at the same sequence"
+        );
+        let name = temp_name(path, entropy, 0).to_string_lossy().into_owned();
         assert!(name.starts_with(".snap.fdu.tmp."), "reaper prefix must match: {name}");
         assert!(
-            name.contains(&format!("{:016x}", *TEMP_FILE_ENTROPY)),
+            name.contains(&format!("{entropy:016x}")),
             "entropy must be in the name, or a recycled pid regenerates a corpse: {name}"
+        );
+    }
+
+    #[test]
+    fn create_temp_file_draws_fresh_entropy_per_call() {
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("snap.fdu");
+        let expected_prefix = format!(".snap.fdu.tmp.{}.", std::process::id());
+        let mut entropies = BTreeSet::new();
+        let mut sequences = Vec::new();
+        let mut created = Vec::new();
+        for _ in 0..8 {
+            let (tmp, file) = create_temp_file(&target, dir.path()).expect("create temp file");
+            drop(file);
+            let file_name = tmp.file_name().expect("file name").to_string_lossy().into_owned();
+            let rest = file_name
+                .strip_prefix(&expected_prefix)
+                .unwrap_or_else(|| panic!("missing prefix {expected_prefix:?} in {file_name:?}"));
+            let (entropy_hex, seq_str) =
+                rest.split_once('.').unwrap_or_else(|| panic!("expected entropy.seq in {rest:?}"));
+            assert_eq!(entropy_hex.len(), 16, "expected 16 hex digits: {entropy_hex:?}");
+            let entropy = u64::from_str_radix(entropy_hex, 16).expect("hex entropy");
+            let sequence: u64 = seq_str.parse().expect("numeric sequence");
+            entropies.insert(entropy);
+            sequences.push(sequence);
+            created.push(tmp);
+        }
+        for tmp in created {
+            fs::remove_file(tmp).expect("cleanup temp file");
+        }
+        assert!(
+            entropies.len() > 1,
+            "create_temp_file must draw fresh entropy per call, got {entropies:?}"
+        );
+        assert!(
+            sequences.windows(2).all(|pair| pair[0] < pair[1]),
+            "sequence numbers must strictly advance: {sequences:?}"
         );
     }
 

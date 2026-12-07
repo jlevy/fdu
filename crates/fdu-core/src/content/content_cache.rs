@@ -483,13 +483,46 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Read from the checked handle, bounding growth after the length observation as well.
+/// Fixed leading bytes shared by every unit sidecar this build can read: magic, format
+/// version, engine fingerprint, and platform path encoding.
+const UNIT_PROLOGUE_BYTES: usize = MAGIC.len() + 4 + 8 + 1;
+
+fn is_expected_unit_prologue(prologue: &[u8; UNIT_PROLOGUE_BYTES]) -> bool {
+    let version_start = MAGIC.len();
+    let engine_start = version_start + 4;
+    let encoding_at = engine_start + 8;
+    &prologue[..version_start] == MAGIC
+        && u32::from_le_bytes(prologue[version_start..engine_start].try_into().expect("four bytes"))
+            == FORMAT_VERSION
+        && u64::from_le_bytes(prologue[engine_start..encoding_at].try_into().expect("eight bytes"))
+            == crate::snapshot::engine_fingerprint()
+        && prologue[encoding_at] == crate::snapshot::path_encoding()
+}
+
+/// Read from the checked handle, validating the fixed prologue before allocating the full
+/// buffer and bounding growth after the length observation as well.
 fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    if length > limit {
+    let prologue_len = u64::try_from(UNIT_PROLOGUE_BYTES).expect("prologue fits u64");
+    if length > limit || limit < prologue_len {
         return Ok(None);
     }
-    let mut image = Vec::with_capacity(usize::try_from(length).unwrap_or(0).saturating_add(1));
-    file.take(limit + 1).read_to_end(&mut image)?;
+    let mut prologue = [0u8; UNIT_PROLOGUE_BYTES];
+    match file.read_exact(&mut prologue) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    if !is_expected_unit_prologue(&prologue) {
+        return Ok(None);
+    }
+    let capacity = usize::try_from(length.min(MAX_CACHE_BYTES))
+        .unwrap_or(0)
+        .max(UNIT_PROLOGUE_BYTES)
+        .saturating_add(1);
+    let mut image = Vec::with_capacity(capacity);
+    image.extend_from_slice(&prologue);
+    let remaining_limit = limit.saturating_sub(prologue_len);
+    file.take(remaining_limit.saturating_add(1)).read_to_end(&mut image)?;
     Ok((u64::try_from(image.len()).unwrap_or(u64::MAX) <= limit).then_some(image))
 }
 
@@ -2633,23 +2666,193 @@ mod tests {
         assert!(occupied.is_file(), "the FIFO was replaced by the unit set");
     }
 
+    /// Reading a symlink or symlink loop at one unit's name misses only that unit without
+    /// following the link, and writeback replaces the symlink without touching its target.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_a_sets_name_is_a_miss_and_replaced_without_touching_target() {
+        let (root, cache_dir, index) = containment_fixture(AnalysisSet::ALL);
+        let cache = cache_dir.path().join("content.cache");
+        save_content_cache(&index, &cache).expect("save");
+        let outside = tempfile::tempdir().expect("outside");
+        let external = outside.path().join("external.code.analysis.bin");
+        let occupied = sidecar(&cache, CODE);
+        let original_bytes = fs::read(&occupied).expect("read original code sidecar");
+        fs::write(&external, &original_bytes).expect("write external copy");
+        let old_time = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&external)
+            .expect("open external")
+            .set_modified(old_time)
+            .expect("backdate external");
+        let external_mtime =
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime");
+
+        fs::remove_file(&occupied).expect("remove code set");
+        std::os::unix::fs::symlink(&external, &occupied).expect("symlink to external");
+
+        let all = request_for(AnalysisSet::ALL);
+        let mut restored = scanned(root.path());
+        let wanted = restored.content_identity(all.profile);
+        let loaded = load_content_cache(&mut restored, &wanted, &cache)
+            .expect("a symlink at a set's name is a unit miss, not an error");
+        assert_eq!(loaded.restored, ContentUnits::NONE.with(LINES).with(WORDS), "{loaded:?}");
+        assert!(!loaded.usable, "{loaded:?}");
+
+        // A symlink loop at a unit's sidecar path is also a clean unit miss.
+        let loop_other = cache_dir.path().join("loop.other");
+        fs::remove_file(&occupied).expect("remove symlink");
+        std::os::unix::fs::symlink(&loop_other, &occupied).expect("loop link 1");
+        std::os::unix::fs::symlink(&occupied, &loop_other).expect("loop link 2");
+        let mut looped = scanned(root.path());
+        let loop_loaded = load_content_cache(&mut looped, &wanted, &cache)
+            .expect("a symlink loop at a set's name is a unit miss, not an error");
+        assert_eq!(loop_loaded.restored, ContentUnits::NONE.with(LINES).with(WORDS));
+
+        // Restore the symlink to external and verify writeback replaces the symlink
+        // atomically without mutating the external file.
+        fs::remove_file(&occupied).expect("remove loop link 1");
+        fs::remove_file(&loop_other).expect("remove loop link 2");
+        std::os::unix::fs::symlink(&external, &occupied).expect("symlink to external again");
+        super::super::analyze_index(&mut restored, all);
+        assert_eq!(records(&restored), cold(root.path(), all.profile));
+        save_content_units(&restored, &cache, loaded.rewrite(all.profile))
+            .expect("replace symlink");
+        assert!(
+            fs::symlink_metadata(&occupied).expect("replaced metadata").file_type().is_file(),
+            "writeback must replace the symlink with a regular file"
+        );
+        assert_eq!(
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime"),
+            external_mtime,
+            "writeback over a symlink must not touch the external file"
+        );
+        assert_eq!(fs::read(&external).expect("external bytes"), original_bytes);
+    }
+
+    fn valid_unit_prologue() -> [u8; UNIT_PROLOGUE_BYTES] {
+        let mut prologue = [0u8; UNIT_PROLOGUE_BYTES];
+        let version_start = MAGIC.len();
+        let engine_start = version_start + 4;
+        let encoding_at = engine_start + 8;
+        prologue[..version_start].copy_from_slice(MAGIC);
+        prologue[version_start..engine_start].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+        prologue[engine_start..encoding_at]
+            .copy_from_slice(&crate::snapshot::engine_fingerprint().to_le_bytes());
+        prologue[encoding_at] = crate::snapshot::path_encoding();
+        prologue
+    }
+
     #[test]
     fn a_sidecar_that_grows_after_stat_is_read_only_to_the_limit_and_refused() {
         let cache = tempfile::tempdir().expect("cache");
         let path = cache.path().join("growing.analysis.bin");
+        let prologue = valid_unit_prologue();
+        let limit = u64::try_from(UNIT_PROLOGUE_BYTES + 8).expect("small limit");
         fs::write(&path, b"seed").expect("seed");
         let mut file = fs::File::open(&path).expect("open");
         let length = file.metadata().expect("observed metadata").len();
-        fs::write(&path, [b'x'; 32]).expect("grow the opened file after stat");
+        let mut grown = prologue.to_vec();
+        grown.extend_from_slice(&[b'x'; 32]);
+        fs::write(&path, &grown).expect("grow the opened file after stat");
 
-        assert!(read_unit_bytes(&mut file, length, 8).expect("bounded read").is_none());
-        assert_eq!(file.stream_position().expect("position"), 9, "one byte beyond the limit");
+        assert!(read_unit_bytes(&mut file, length, limit).expect("bounded read").is_none());
+        assert_eq!(file.stream_position().expect("position"), limit + 1, "one byte beyond limit");
         file.rewind().expect("rewind");
-        assert!(read_unit_bytes(&mut file, 32, 8).expect("oversized stat").is_none());
+        assert!(read_unit_bytes(&mut file, limit + 16, limit).expect("oversized stat").is_none());
         assert_eq!(file.stream_position().expect("position"), 0, "no read when already oversized");
 
-        fs::write(&path, b"boundary").expect("exactly eight bytes");
-        assert_eq!(read_unit_bytes(&mut file, 8, 8).expect("at limit"), Some(b"boundary".to_vec()));
+        let mut at_limit = prologue.to_vec();
+        at_limit.extend_from_slice(b"boundary");
+        fs::write(&path, &at_limit).expect("exact limit bytes");
+        assert_eq!(read_unit_bytes(&mut file, limit, limit).expect("at limit"), Some(at_limit));
+    }
+
+    #[test]
+    fn read_unit_bytes_rejects_invalid_prologue_and_short_files_without_reading_payload() {
+        let cache = tempfile::tempdir().expect("cache");
+        let prologue_len = u64::try_from(UNIT_PROLOGUE_BYTES).expect("prologue fits u64");
+
+        // Short and empty files return None cleanly.
+        for short_len in [0usize, 1, MAGIC.len() - 1, MAGIC.len(), UNIT_PROLOGUE_BYTES - 1] {
+            let path = cache.path().join(format!("short-{short_len}.analysis.bin"));
+            let prologue = valid_unit_prologue();
+            fs::write(&path, &prologue[..short_len]).expect("write short");
+            let mut file = fs::File::open(&path).expect("open short");
+            let length = file.metadata().expect("metadata").len();
+            assert!(
+                read_unit_bytes(&mut file, length, MAX_CACHE_BYTES).expect("short read").is_none(),
+                "short file of {short_len} bytes must be a miss"
+            );
+        }
+
+        // Large bogus files with bad magic, version, engine fingerprint, or path encoding
+        // fail after reading only the fixed prologue, without allocating or reading 512 MiB.
+        let mut bad_magic = valid_unit_prologue();
+        bad_magic[0] ^= 0xff;
+        let mut bad_version = valid_unit_prologue();
+        bad_version[MAGIC.len()..MAGIC.len() + 4]
+            .copy_from_slice(&(FORMAT_VERSION - 1).to_le_bytes());
+        let mut bad_engine = valid_unit_prologue();
+        bad_engine[MAGIC.len() + 4] ^= 0xff;
+        let mut bad_encoding = valid_unit_prologue();
+        bad_encoding[UNIT_PROLOGUE_BYTES - 1] =
+            bad_encoding[UNIT_PROLOGUE_BYTES - 1].wrapping_add(1);
+
+        let padding = vec![0u8; 64 * 1024];
+        for (label, header) in [
+            ("bad-magic", bad_magic),
+            ("bad-version", bad_version),
+            ("bad-engine", bad_engine),
+            ("bad-encoding", bad_encoding),
+        ] {
+            let path = cache.path().join(format!("{label}.analysis.bin"));
+            {
+                let mut file = fs::File::create(&path).expect("create bogus file");
+                std::io::Write::write_all(&mut file, &header).expect("write bogus header");
+                std::io::Write::write_all(&mut file, &padding).expect("write bogus payload");
+            }
+            let mut file = fs::File::open(&path).expect("open bogus file");
+            let actual_length = file.metadata().expect("metadata").len();
+            assert!(
+                read_unit_bytes(&mut file, actual_length, MAX_CACHE_BYTES)
+                    .expect("read bogus")
+                    .is_none(),
+                "{label} must be rejected"
+            );
+            assert_eq!(
+                file.stream_position().expect("position"),
+                prologue_len,
+                "{label} must stop after validating the fixed prologue"
+            );
+            file.rewind().expect("rewind");
+            // Even if stat reported MAX_CACHE_BYTES (512 MiB), validation must reject
+            // before allocating or reading beyond the fixed prologue.
+            assert!(
+                read_unit_bytes(&mut file, MAX_CACHE_BYTES, MAX_CACHE_BYTES)
+                    .expect("read claimed 512 MiB bogus")
+                    .is_none(),
+                "{label} with claimed MAX_CACHE_BYTES must be rejected"
+            );
+            assert_eq!(
+                file.stream_position().expect("position"),
+                prologue_len,
+                "{label} must stop after validating the fixed prologue even for large stat length"
+            );
+        }
+
+        // `u64::MAX` limit must not overflow when computing the read bound.
+        let valid_path = cache.path().join("valid-u64-max.analysis.bin");
+        let mut small_valid = valid_unit_prologue().to_vec();
+        small_valid.extend_from_slice(b"tail");
+        fs::write(&valid_path, &small_valid).expect("write valid");
+        let mut file = fs::File::open(&valid_path).expect("open valid");
+        let length = file.metadata().expect("metadata").len();
+        assert_eq!(
+            read_unit_bytes(&mut file, length, u64::MAX).expect("u64::MAX limit"),
+            Some(small_valid)
+        );
     }
 
     /// Two files, one of each family, that a test then edits between scan and read.

@@ -98,6 +98,42 @@ fn path_writers_share_the_capture_and_refuse_to_overwrite_an_input() {
     assert_eq!(provider.calls, [] as [PathBuf; 0]);
     assert_eq!(fs::read(&input).expect("input preserved"), SOURCE);
 
+    let sub = dir.path().join("subdir");
+    fs::create_dir(&sub).expect("fixture subdir");
+    #[cfg_attr(not(any(unix, windows)), allow(unused_mut))]
+    let mut directory_syntax = vec![
+        dir.path().join("nonexistent").join("."),
+        dir.path().join("nonexistent").join(".."),
+        PathBuf::from(format!("{}/nonexistent/", dir.path().display())),
+        PathBuf::from(format!("{}/subdir/", dir.path().display())),
+    ];
+    #[cfg(unix)]
+    {
+        let dangling = dir.path().join("dangling_link");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("dangling link");
+        directory_syntax.push(PathBuf::from(format!("{}/", dangling.display())));
+    }
+    #[cfg(windows)]
+    {
+        directory_syntax.push(PathBuf::from(format!("{}\\nonexistent\\.", dir.path().display())));
+        directory_syntax.push(PathBuf::from(format!("{}\\nonexistent\\", dir.path().display())));
+        directory_syntax.push(PathBuf::from(format!("{}\\subdir\\", dir.path().display())));
+    }
+    for invalid in &directory_syntax {
+        let error = capture
+            .create_python_graph_file(&mut provider, LIMITS, GraphEncoding::Document, invalid)
+            .expect_err("directory-syntax destination must be refused before provider calls");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {invalid:?}");
+    }
+    assert_eq!(provider.calls, [] as [PathBuf; 0]);
+    assert!(
+        fs::symlink_metadata(dir.path().join("nonexistent")).is_err(),
+        "nonexistent/. must not create a file"
+    );
+    fs::remove_dir(&sub).expect("cleanup fixture subdir");
+    #[cfg(unix)]
+    fs::remove_file(dir.path().join("dangling_link")).expect("cleanup dangling link");
+
     let metadata = dir.path().join("metadata.json");
     capture
         .create_metadata_graph_file(GraphEncoding::Document, &metadata)
