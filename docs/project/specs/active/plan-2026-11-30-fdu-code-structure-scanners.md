@@ -2244,7 +2244,17 @@ JSX attribute text, template quasis, and regular expression bodies follow their 
 grammar. The 1,950-case replay resolves all 435 numeric-escape false admissions while
 preserving the strict raw result for every source.
 This change qualifies those roles and leaves the independent admission gaps tracked
-above.
+above. The isolated TypeScript syntactic profile accepts empty and comment-only JSX
+attribute expressions.
+TypeScript reports diagnostic 17000 in the semantic pass, so a full compiler check has a
+different contract. The candidate admits the original tree only when the exact SWC
+diagnostic falls within the braces of an empty JSX attribute value.
+The AST role keeps JSX children and unrelated syntax errors outside that rule.
+The 314-source qualification matrix verifies original AST records and byte spans across
+both native compiler projections (`fdu-e184`). Independent review reproduced two
+inherited gaps. U+200B in JSX containers also fails as ordinary token trivia
+(`fdu-oyrg`). Empty `const` and `var` declarations get semantic diagnostic 1123 and form
+a separate syntactic admission case (`fdu-foxk`).
 [Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
@@ -2378,7 +2388,7 @@ directly so a shared input or normalization error cannot hide a discrepancy.
 | Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
 | Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
 | JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
-| TypeScript and TSX | Class roles, lexer trivia, ambient bodies, remaining constructor and private-name syntax, and the full declared entity and edge census | `fdu-cmer`, `fdu-jftg`, `fdu-oyrg`, `fdu-abeq`, `fdu-miyi`, `fdu-ptwa`, `fdu-nt9k` |
+| TypeScript and TSX | Class roles, lexer trivia, ambient bodies, remaining constructor and private-name syntax, and the full declared entity and edge census | `fdu-cmer`, `fdu-jftg`, `fdu-oyrg`, `fdu-abeq`, `fdu-miyi`, `fdu-ptwa`, `fdu-nt9k`, `fdu-e184`, `fdu-foxk` |
 | Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
 | Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
 | Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |

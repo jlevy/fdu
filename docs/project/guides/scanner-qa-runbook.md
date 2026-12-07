@@ -1566,6 +1566,17 @@ controls, along with the unchanged strict SWC route.
 The 1,950-case context replay includes 435 repaired false admissions and leaves the 622
 registered TypeScript originals and separate 409-source strict comparison unchanged.
 
+The held-out empty JSX attribute qualification ran both native compiler projections on
+314 sources. Expect 254 typed admissions, including 162 repaired refusals, 44 matching
+typed syntax refusals, and 16 ordinary JavaScript controls that retain their
+unsupported-profile result.
+Compare full ordered entity and member records, including written byte positions, and
+require identical raw SWC and Oxc observations across the matrix.
+Keep empty child expressions, nonempty attributes, comment-only attributes, and
+unrelated syntax errors in the controls.
+TypeScript 5.9.3 emits diagnostic 17000 during semantic checking.
+The isolated syntax query used for these controls admits the empty attributes.
+
 The same comparison exercises generator methods whose written key is `constructor`.
 Check the native member kind, raw key bytes and lexical owner together with complete
 entity extraction through the method body.

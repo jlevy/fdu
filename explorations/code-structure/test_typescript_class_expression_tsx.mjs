@@ -271,6 +271,72 @@ test("numeric escape guards preserve JSX text, template and regex contexts", () 
 });
 
 
+test("empty JSX attribute expressions retain exact typed records and original byte positions", () => {
+  const trivia = ["", " \t", "\r\n", "/* comment */", "/* }> 🦀 \\08 */",
+    "// comment\n", "// comment\u2028", "\u00a0\ufeff\u2003\u2029"];
+  const carriers = [
+    (inside) => "const C=class{field=<X value={" + inside + "} child={class{leaf(){}}}/>;m(){}};",
+    (inside) => 'function outer(){return <X a={' + inside + '} raw="\\08" ns:flag={' + inside +
+      '}>{class{leaf(){}}}</X>}',
+    (inside) => "const C=class{field=<X child=<Y a={" + inside + "}/>/>;};",
+    (inside) => "const C=class{field=<><X a={" + inside + "}/>{class{leaf(){}}}</>;};",
+    (inside) => "const C=class{field=<X>{" + inside + "}{class{leaf(){}}}</X>;};",
+  ];
+  for (const prefix of ["", "// café 🦀\r\n", "\ufeff// café 🦀\r"]) {
+    for (const inside of trivia) for (const carrier of carriers) {
+      const source = prefix + carrier(inside);
+      assertCompilerStringCase(source, "empty.tsx", "exact");
+      const { reference, native } = project(source);
+      assert.deepEqual(native.expressions, reference.expressions);
+      assert.ok(native.expressions.length > 0, source);
+      const raw = Buffer.from(source);
+      for (const expression of native.expressions) {
+        assert.ok(raw.subarray(...expression.span).toString().startsWith("class"));
+        for (const member of expression.members) {
+          assert.equal(raw.subarray(member.start, member.end).toString(), member.name);
+          assert.equal(member.owner, expression.span[0]);
+        }
+      }
+    }
+  }
+});
+
+test("empty JSX attribute witnesses leave complete alternatives and unrelated refusals distinct", () => {
+  const admitted = [
+    "<X value/>", '<X value="\\08"/>', "<X value={value}/>", "<X value={{}}/>",
+    "<X value={a,b}/>", "<X value={/\\08/}/>", "<X value={tag`\\08`}/>",
+    "<X value={class{leaf(){}}}/>", "<X value={<Y a={}/>}/>",
+    "<X a={} value={class{leaf(){}}}/>",
+    "<X a={/* comment */} value={class{leaf(){}}}/>",
+  ];
+  const refused = [
+    "<X a={;}/>", "<X a={...value}/>", "<X a={value +}/>", "<X a={(/* comment */)}/>",
+    "<X a={/* unterminated }/>", "<X a={/* comment */>",
+    '<X a={} value={"\\08"}/>', '<X a={} value={<Y value={"\\08"}/>}/>',
+    "<X a={} value={`\\08`}/>", "<X a={}>}</X>", "<X a={}>></X>",
+    "<X a={}/>; const =",
+  ];
+  for (const [cases, expected] of [[admitted, "exact"], [refused, "source_refused"]]) {
+    for (const jsx of cases) {
+      assertCompilerStringCase("const C=class{m(){return " + jsx + "}};", "empty.tsx", expected);
+    }
+  }
+  for (const extension of ["ts", "mts", "cts", "d.ts", "d.mts", "d.cts"]) {
+    assertCompilerStringCase("const C=class{field=<X a={}/>};", "empty." + extension, "source_refused");
+  }
+  for (const extension of ["js", "jsx"]) for (const inside of ["", "/* comment */"]) {
+    const source = "const C=class{field=<X a={" + inside + "}/>};";
+    for (const mode of ["--swc-entities", "--swc-compiler-profile-entities", "--typescript-class-expression-members"]) {
+      const run = spawnSync(candidate, [mode, "--stdin", "empty." + extension],
+        { input: source, encoding: "utf8", timeout: 5_000 });
+      assert.ok(!run.error && !run.signal, String(run.error ?? run.signal));
+      assert.equal(run.status, 2);
+      assert.equal(run.stdout, "");
+      assert.ok(run.stderr.trim());
+    }
+  }
+});
+
 test("empty non-JSX type arguments preserve complete compiler-profile class records", () => {
   const prefix = "\ufeff// café 🦀\r\n";
   const tails = [
