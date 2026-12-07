@@ -123,9 +123,8 @@ fn compiler_transport_rejects_oversized_header_before_reading_payload() {
 mod lifecycle {
     use super::*;
     use crate::graph::PythonSourceProvider as _;
+    use crate::graph::graph_python_worker::{lock_fixture_lifecycle, write_executable_fixture};
     use std::fmt::Write as _;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     fn wire(payload: &[u8]) -> Vec<u8> {
         let mut bytes =
@@ -142,13 +141,8 @@ mod lifecycle {
             write!(escaped, "\\{byte:03o}").expect("write fixture octal escape");
         }
         let ending = if wait { "while :; do :; done" } else { "exit 0" };
-        crate::snapshot::write_atomically(
-            &executable,
-            format!("#!/bin/sh\nprintf '{escaped}'\n{ending}\n").as_bytes(),
-        )
-        .expect("fixture endpoint");
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
-            .expect("fixture executable");
+        let script = format!("#!/bin/sh\nprintf '{escaped}'\n{ending}\n");
+        write_executable_fixture(&executable, &script);
         let worker = CompilerWorker::new(&executable).expect("explicit fixture path");
         (dir, worker)
     }
@@ -176,6 +170,7 @@ mod lifecycle {
         use crate::graph::graph_python_worker::{
             MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
         };
+        let _guard = lock_fixture_lifecycle();
         let limits = crate::graph::PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
         for attempts in [MAX_START_ATTEMPTS, MAX_START_ATTEMPTS + 1] {
             let (_dir, compiler) = fixture(&[], false);
@@ -215,6 +210,7 @@ mod lifecycle {
         use crate::graph::graph_python_worker::{
             MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
         };
+        let _guard = lock_fixture_lifecycle();
 
         let mut compiler_output = with_hello(&[]);
         for id in 1..=3 {
@@ -265,6 +261,7 @@ mod lifecycle {
 
     #[test]
     fn compiler_incompatible_hello_does_not_retry_or_consume_ids() {
+        let _guard = lock_fixture_lifecycle();
         for output in [wire(b"{}"), 513_u32.to_be_bytes().to_vec()] {
             let (_dir, mut worker) = fixture(&output, true);
             for _ in 0..4 {
@@ -279,6 +276,7 @@ mod lifecycle {
 
     #[test]
     fn compiler_crash_timeout_and_incoherent_reply_retire_with_bounded_restarts() {
+        let _guard = lock_fixture_lifecycle();
         let cases = [
             (Vec::new(), false, io::ErrorKind::UnexpectedEof, false),
             (Vec::new(), true, io::ErrorKind::TimedOut, false),
@@ -327,6 +325,7 @@ mod lifecycle {
 
     #[test]
     fn compiler_unavailability_and_transport_failure_allow_a_fresh_request() {
+        let _guard = lock_fixture_lifecycle();
         let mut unavailable = accepted(1);
         unavailable["status"] = "unavailable".into();
         unavailable["error"] = json!({"code": "compiler_unavailable"});
@@ -361,6 +360,7 @@ mod lifecycle {
 
     #[test]
     fn compiler_local_limits_and_exhausted_ids_never_start_a_child() {
+        let _guard = lock_fixture_lifecycle();
         let (_dir, mut worker) = fixture(&[], true);
         assert_eq!(
             worker

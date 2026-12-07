@@ -342,6 +342,35 @@ fn decode_declarations(
     }
 }
 
+#[cfg(all(test, unix))]
+fn write_executable_fixture(executable: &Path, script: &str) {
+    use std::process::Stdio;
+
+    // Write and mark the fixture executable in a short-lived child process so
+    // the parent test binary never holds a writable file descriptor on the
+    // script's inode. Otherwise, a concurrent `Command::spawn` on another test
+    // thread can fork while the writable descriptor is open and cause Linux
+    // `execve` to fail with `ETXTBSY` even when written via rename.
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"umask 077 && printf '%s' "$2" > "$1" && chmod 700 "$1""#)
+        .arg("fdu-test-fixture")
+        .arg(executable)
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()
+        .expect("spawn fixture writer");
+    assert!(status.success(), "fixture writer exited with {status}");
+}
+
+#[cfg(all(test, unix))]
+fn lock_fixture_lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    static LIFECYCLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LIFECYCLE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,14 +512,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fixture_worker(script: &[u8]) -> (tempfile::TempDir, PythonDeclarationWorker) {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
+    fn fixture_worker(script: &str) -> (tempfile::TempDir, PythonDeclarationWorker) {
         let directory = tempfile::tempdir().expect("test worker directory");
         let executable = directory.path().join("worker");
-        fs::write(&executable, script).expect("test worker");
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable");
+        write_executable_fixture(&executable, script);
         let provider = PythonDeclarationWorker::new(&executable).expect("absolute worker");
         (directory, provider)
     }
@@ -498,7 +523,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn incompatible_worker_is_poisoned_without_launching_for_following_files() {
-        let (_dir, mut worker) = fixture_worker(b"#!/bin/sh\nprintf '\\000\\000\\000\\002{}'\n");
+        let _guard = lock_fixture_lifecycle();
+        let (_dir, mut worker) = fixture_worker("#!/bin/sh\nprintf '\\000\\000\\000\\002{}'\n");
         let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
         assert_eq!(worker.starts(), 0);
         assert_eq!(worker.project(&[0; 65], limits), Err(Failure::RawSourceLimit));
@@ -513,7 +539,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn timed_out_hello_unblocks_the_direct_child_transport_on_drop() {
-        let (_dir, worker) = fixture_worker(b"#!/bin/sh\nwhile :; do :; done\n");
+        let _guard = lock_fixture_lifecycle();
+        let (_dir, worker) = fixture_worker("#!/bin/sh\nwhile :; do :; done\n");
         let process = WorkerProcess::spawn(
             Command::new(worker.executable).arg(MODE).env_clear(),
             true,
@@ -533,7 +560,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn transient_transport_failure_restarts_only_within_launch_budget() {
-        let (_dir, mut worker) = fixture_worker(b"#!/bin/sh\nexit 1\n");
+        let _guard = lock_fixture_lifecycle();
+        let (_dir, mut worker) = fixture_worker("#!/bin/sh\nexit 1\n");
         let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
         for _ in 0..MAX_START_ATTEMPTS {
             assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::Exchange));
