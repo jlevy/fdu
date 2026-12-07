@@ -156,7 +156,7 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
             return False
         return stat.S_ISREG(visible.st_mode) and os.path.samestat(staged, visible)
 
-    def is_staged_file(leaf: str, *, max_links: int) -> bool:
+    def is_staged_file(leaf: str, *, max_links: int, empty_only: bool = False) -> bool:
         if staged is None:
             return False
         try:
@@ -168,6 +168,7 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
             and os.path.samestat(staged, visible)
             and (stat.S_IMODE(visible.st_mode) & 0o077) == 0
             and 1 <= visible.st_nlink <= max_links
+            and (not empty_only or visible.st_size == 0)
         )
 
     try:
@@ -175,7 +176,10 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
         handle = os.fdopen(descriptor, "wb")
     except BaseException:
         try:
-            if is_staged_inode(temporary):
+            # Before yield the staged file is empty and mode 0600; requiring those
+            # invariants avoids unlinking a replacement that recycled the freed inode
+            # on filesystems like ext4 when fdopen closed descriptor before failing.
+            if is_staged_file(temporary, max_links=1, empty_only=True):
                 _discard(temporary, directory_fd=directory_fd)
         finally:
             try:

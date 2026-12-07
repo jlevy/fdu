@@ -441,6 +441,33 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertTrue(planted.exists())
             self.assertEqual(planted.read_bytes(), b"foreign-setup")
 
+        with self.subTest("fdopen_failure_preserves_atomically_replaced_temporary"):
+            subdir = self.directory / "fdopen_atomic_replaced"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            planted = None
+
+            def atomic_replace_then_fail(fd: int, *_args: object, **_kwargs: object) -> object:
+                nonlocal planted
+                (temporary_name,) = leftovers(subdir)
+                planted = subdir / temporary_name
+                replacement = subdir / "replacement.bin"
+                replacement.write_bytes(b"atomic-foreign")
+                replacement.replace(planted)
+                os.close(fd)
+                raise RuntimeError("fdopen failed after atomic swap")
+
+            with (
+                mock.patch.object(atomic_write.os, "fdopen", side_effect=atomic_replace_then_fail),
+                self.assertRaisesRegex(RuntimeError, "fdopen failed after atomic swap"),
+                open_private_atomic_at(directory_fd, "setup-atomic-swapped.bin"),
+            ):
+                pass
+            assert planted is not None
+            self.assertTrue(planted.exists())
+            self.assertEqual(planted.read_bytes(), b"atomic-foreign")
+
 
 if __name__ == "__main__":
     unittest.main()
