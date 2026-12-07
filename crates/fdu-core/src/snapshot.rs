@@ -1367,7 +1367,14 @@ fn regular_open_options() -> OpenOptions {
 
 #[cfg(unix)]
 fn is_symlink_error(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ELOOP)
+    match error.raw_os_error() {
+        Some(libc::ELOOP) => true,
+        #[cfg(target_os = "freebsd")]
+        Some(libc::EMLINK) => true,
+        #[cfg(target_os = "netbsd")]
+        Some(libc::EFTYPE) => true,
+        _ => false,
+    }
 }
 
 #[cfg(not(unix))]
@@ -3072,6 +3079,7 @@ mod tests {
         let loop_b = cache.path().join("loop_b.fdu");
         std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
         std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+        let intermediate_loop = loop_a.join("child.fdu");
 
         // Exercise O_NOFOLLOW directly on the open options: even if a symlink is swapped
         // in after symlink_metadata, the kernel refuses the open.
@@ -3085,11 +3093,12 @@ mod tests {
         assert!(open_regular_file(&link).expect("open symlink").is_none());
         assert!(open_regular_file(&dangling).expect("open dangling").is_none());
         assert!(open_regular_file(&loop_a).expect("open symlink loop").is_none());
+        assert!(open_regular_file(&intermediate_loop).expect("open intermediate loop").is_none());
         assert!(identify(&link).expect("identify symlink").is_none());
         assert!(load(&link).expect("load symlink").is_none());
         assert!(!same_bytes_on_disk(&link, payload));
 
-        for non_regular in [&link, &dangling, &loop_a] {
+        for non_regular in [&link, &dangling, &loop_a, &intermediate_loop] {
             let error = touch(non_regular, std::time::SystemTime::now())
                 .expect_err("touch must refuse symlinks");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {non_regular:?}");

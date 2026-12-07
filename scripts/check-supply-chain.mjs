@@ -232,14 +232,14 @@ export function parseCargoLock(text) {
   }
   const packages = [];
   for (const block of packageBlocks(text)) {
-    const sourceLine = block.match(/^source = (.+)$/m)?.[1];
+    const sourceLine = block.match(/^\s*source\s*=\s*(.+)$/m)?.[1];
     if (sourceLine === undefined) {
       // Local workspace or path-only package without an external source.
       continue;
     }
     const name = requiredString(quotedField(block, "name"), "Cargo package name");
     const version = requiredString(quotedField(block, "version"), `Cargo package ${name} version`);
-    const source = quotedField(block, "source");
+    const source = block.match(/^\s*source\s*=\s*"([^"]+)"/m)?.[1];
     if (source !== CRATES_IO_SOURCE) {
       fail(`Cargo package ${name}@${version} uses an unexpected source: ${source ?? sourceLine.trim()}`);
     }
@@ -748,6 +748,76 @@ function validateJobTimeouts(workflowPath, jobs, workflowPaths) {
   }
 }
 
+const NPM_CI_COMMANDS = new Set([
+  "ci",
+  "clean-install",
+  "ic",
+  "cit",
+  "install-clean",
+  "clean-install-test",
+]);
+
+function checkNpmCiSegment(workflowPath, segment) {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] !== "npm") {
+      continue;
+    }
+    // Scan past global flags (such as `--prefix dir` or `-C dir`) to locate the subcommand.
+    let subcommandIndex = -1;
+    for (let j = i + 1; j < tokens.length; j += 1) {
+      const token = tokens[j];
+      if (token === "--") {
+        break;
+      }
+      if (token.startsWith("-")) {
+        if (!token.includes("=") && (token === "--prefix" || token === "-C" || token === "--userconfig" || token === "--cache" || token === "--workspace" || token === "-w")) {
+          j += 1;
+        }
+        continue;
+      }
+      subcommandIndex = j;
+      break;
+    }
+    if (subcommandIndex === -1 || !NPM_CI_COMMANDS.has(tokens[subcommandIndex])) {
+      continue;
+    }
+    const args = tokens.slice(i + 1);
+    const disablesScripts = args.some((arg) => arg === "--ignore-scripts" || arg === "--ignore-scripts=true");
+    const reEnablesScripts = args.some((arg) => arg === "--no-ignore-scripts" || arg === "--ignore-scripts=false");
+    if (!disablesScripts || reEnablesScripts) {
+      fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
+    }
+  }
+}
+
+function foldYamlBlockScalar(body) {
+  // YAML 1.2 folded scalar: fold single newlines between contiguous same-indent lines
+  // into a space, while preserving blank lines (and more-indented lines) as newlines so
+  // separate shell commands across blank lines never merge into one logical command.
+  const out = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) {
+      out.push(paragraph.join(" "));
+      paragraph = [];
+    }
+  };
+  for (const line of body) {
+    if (line === "") {
+      flush();
+      out.push("");
+    } else if (/^[ \t]/.test(line)) {
+      flush();
+      out.push(line);
+    } else {
+      paragraph.push(line);
+    }
+  }
+  flush();
+  return out.join("\n");
+}
+
 /**
  * Require every `npm ci` invocation in a workflow — single-line `run:`, multi-line
  * `run: |` / `run: >` block scalars, or any non-comment fallback line — to disable
@@ -757,13 +827,25 @@ function validateNpmCiSteps(workflowPath, text) {
   const lines = text.split("\n");
   const checked = new Set();
   const checkCommand = (command) => {
-    const logical = command.replace(/\\\r?\n/g, " ");
-    for (const rawLine of logical.split("\n")) {
+    // Strip shell `#` comments per physical line BEFORE joining `\` continuations so a
+    // comment ending in `\` never swallows the command on the following line.
+    const logicalLines = [];
+    let current = "";
+    for (const rawLine of command.split(/\r?\n/)) {
       const withoutComment = rawLine.replace(/(^|\s)#.*$/, "");
-      for (const segment of withoutComment.split(/&&|\|\||[;|&]/)) {
-        if (/\bnpm\s+ci\b/.test(segment) && !/(?:^|\s)--ignore-scripts(?:\s|$)/.test(segment)) {
-          fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
-        }
+      if (withoutComment.endsWith("\\")) {
+        current += `${withoutComment.slice(0, -1)} `;
+      } else {
+        logicalLines.push(`${current}${withoutComment}`);
+        current = "";
+      }
+    }
+    if (current !== "") {
+      logicalLines.push(current);
+    }
+    for (const logicalLine of logicalLines) {
+      for (const segment of logicalLine.split(/&&|\|\||[;|&]/)) {
+        checkNpmCiSegment(workflowPath, segment);
       }
     }
   };
@@ -776,7 +858,7 @@ function validateNpmCiSteps(workflowPath, text) {
     checked.add(index);
     const [, indent, , rest] = match;
     const trimmed = rest.trim();
-    const blockHeader = /^([|>])[-+]?\d*(?:\s+#.*)?$/.exec(trimmed);
+    const blockHeader = /^([|>])(?:[-+]?\d*|\d*[-+]?)(?:\s+#.*)?$/.exec(trimmed);
     if (!blockHeader) {
       const scalar = oneLineScalar(rest);
       checkCommand(typeof scalar === "string" ? scalar : trimmed);
@@ -805,7 +887,7 @@ function validateNpmCiSteps(workflowPath, text) {
       body.push(line.slice(contentIndent));
       checked.add(next);
     }
-    checkCommand(folded ? body.join(" ") : body.join("\n"));
+    checkCommand(folded ? foldYamlBlockScalar(body) : body.join("\n"));
   }
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -815,10 +897,7 @@ function validateNpmCiSteps(workflowPath, text) {
     if (/^\s*(?:- +)?name:/.test(lines[index])) {
       continue;
     }
-    const withoutComment = lines[index].replace(/(^|\s)#.*$/, "");
-    if (/\bnpm\s+ci\b/.test(withoutComment) && !/(?:^|\s)--ignore-scripts(?:\s|$)/.test(withoutComment)) {
-      fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
-    }
+    checkCommand(lines[index]);
   }
 }
 
