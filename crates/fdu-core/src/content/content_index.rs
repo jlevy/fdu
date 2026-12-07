@@ -259,10 +259,10 @@ fn needs_normalization(bytes: &[u8]) -> bool {
     let mut rest = bytes;
     while let Some(pos) = rest.iter().position(|&b| b == sep) {
         let after = &rest[pos + 1..];
-        if let Some(&next) = after.first() {
-            if next == sep || (next == b'.' && (after.len() == 1 || after[1] == sep)) {
-                return true;
-            }
+        if after.first().is_some_and(|&next| {
+            next == sep || (next == b'.' && (after.len() == 1 || after[1] == sep))
+        }) {
+            return true;
         }
         rest = after;
     }
