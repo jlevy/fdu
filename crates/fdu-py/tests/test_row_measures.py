@@ -258,8 +258,9 @@ def test_frozen_measure_map_equality_immutability_copy_and_pickle_protocols() ->
     assert reordered in seen
 
     # Equality against dict, MappingProxyType, and unhashable-value dicts (without raising).
-    assert first == {"a": 1, "b": 2}
-    assert {"a": 1, "b": 2} == first
+    expected_dict = {"a": 1, "b": 2}
+    assert first == expected_dict
+    assert expected_dict == first
     assert first != {"a": 1}
     proxy = MappingProxyType({"a": 1, "b": 2})
     assert first == proxy
