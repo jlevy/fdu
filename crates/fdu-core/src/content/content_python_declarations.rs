@@ -655,7 +655,7 @@ impl PythonDeclarations {
         let prefix: &[u8] = if exact.len() < stack_buf.len() {
             stack_buf[..exact.len()].copy_from_slice(exact);
             stack_buf[exact.len()] = sep;
-            &stack_buf[..exact.len() + 1]
+            &stack_buf[..=exact.len()]
         } else {
             let mut owned = Vec::with_capacity(exact.len() + 1);
             owned.extend_from_slice(exact);
