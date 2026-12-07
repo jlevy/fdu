@@ -114,6 +114,11 @@ class ParserWorker:
             process.wait()
             return process.returncode
         finally:
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.kill()
+                with contextlib.suppress(OSError):
+                    process.wait()
             if process.stdin is not None:
                 with contextlib.suppress(OSError):
                     process.stdin.close()

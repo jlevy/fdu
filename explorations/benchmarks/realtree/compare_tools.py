@@ -581,6 +581,8 @@ def _run_arguments(
         if arguments.observations_dir is not None:
             _require_external_output(arguments.root, arguments.observations_dir)
             _require_disjoint_directories(arguments.output_dir, arguments.observations_dir)
+            if arguments.baseline_output is not None:
+                _require_disjoint_baseline_file(arguments.baseline_output, arguments.observations_dir)
         anchor = _parse_tool(arguments.anchor)
         competitors = [_parse_tool(item) for item in arguments.tool]
         tools = [anchor, *competitors]
@@ -2226,6 +2228,21 @@ def _require_disjoint_directories(output_dir: Path, observations_dir: Path) -> N
         raise ComparisonError(
             "--observations-dir and --output-dir must be separate, non-overlapping "
             "directories so private captures cannot mix with shareable results"
+        )
+
+
+def _require_disjoint_baseline_file(baseline_output: Path, observations_dir: Path) -> None:
+    """Keep shareable --baseline-output files outside private --observations-dir storage."""
+    resolved_baseline = baseline_output.resolve(strict=False)
+    resolved_observations = observations_dir.resolve(strict=False)
+    if (
+        resolved_baseline == resolved_observations
+        or resolved_observations in resolved_baseline.parents
+        or resolved_baseline in resolved_observations.parents
+    ):
+        raise ComparisonError(
+            "--baseline-output and --observations-dir must not overlap so shareable "
+            "baselines cannot be written into private capture storage"
         )
 
 
