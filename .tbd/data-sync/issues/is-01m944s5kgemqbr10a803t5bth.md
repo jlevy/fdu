@@ -3,9 +3,9 @@ type: is
 id: is-01m944s5kgemqbr10a803t5bth
 title: Expose deliberate compiler-backed Python graph selection across CLI and Python
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10
 labels: []
@@ -15,9 +15,14 @@ dependencies:
 parent_id: is-01m92wz91v7g6vq2kkxfbe5gfp
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-05T22:21:48.526Z
-updated_at: 2026-12-06T19:46:01.603Z
+updated_at: 2026-12-07T05:05:56.170Z
 started_at: 2026-12-05T22:37:39.289Z
+closed_at: 2026-12-07T05:05:56.170Z
+close_reason: "Integrated and verified on Stack #458 in PR #477 (97a0a7e51): 23/23 hosted CI green, 8/8 real-worker CLI + 7/7 wheel + 8/8 cross-surface replay passed, Round-1 Reviews A/B/C resolved and Round-2 Review D approved."
+resolution: null
+duplicate_of: null
 ---
 Expose deliberate CLI and Python selection of the same core Python provider with a trusted absolute CPython executable argument. Package and verify the fixed embedded compiler endpoint in Rust crates, Python sdist and wheel from an unrelated CWD. Check missing or mismatched runtime, supported OS/runtime pairs, existing ordinary report operations without a compiler, and no fallback. No new wire version is needed for explicit producer identity or supported outcome values.
 
