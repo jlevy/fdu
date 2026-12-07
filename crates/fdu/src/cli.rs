@@ -979,7 +979,10 @@ impl Cli {
     ) -> anyhow::Result<RunOutcome> {
         let stderr_is_terminal = terminal.stderr_is_terminal;
         if self.extract.is_some() {
-            return self.run_graph_extraction(out, diagnostic);
+            let diagnostic_color =
+                ColorContext::from_environment(self.color, false, false, stderr_is_terminal)
+                    .enabled();
+            return self.run_graph_extraction(out, diagnostic, diagnostic_color);
         }
         if self.docs {
             let color =
@@ -2343,16 +2346,11 @@ fn run_with_io(
             Ok(outcome)
         })
     });
-    // A complete bulk stream requires every write and flush to succeed. Ordinary
-    // report pipelines keep their conventional successful closed-reader exit.
-    let result = if cli.extract.is_some() {
-        result.map_err(cli_graph_extraction::stream_error)
-    } else {
-        result
-    };
     let diagnostic_color =
         ColorContext::from_environment(cli.color, false, false, stderr_is_terminal).enabled();
-    finish(result, diagnostic, diagnostic_color)
+    // A complete bulk stream requires every write and flush to succeed. Ordinary
+    // report pipelines keep their conventional successful closed-reader exit.
+    finish(result, diagnostic, diagnostic_color, cli.extract.is_some())
 }
 
 fn write_styled(
@@ -2418,11 +2416,16 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-fn finish(result: anyhow::Result<RunOutcome>, diagnostic: &mut dyn Write, color: bool) -> u8 {
+fn finish(
+    result: anyhow::Result<RunOutcome>,
+    diagnostic: &mut dyn Write,
+    color: bool,
+    fail_on_broken_pipe: bool,
+) -> u8 {
     match result {
         Ok(RunOutcome::Complete) => 0,
         Ok(RunOutcome::Partial) => 2,
-        Err(error) if is_broken_pipe(&error) && !cli_graph_extraction::is_stream_error(&error) => 0,
+        Err(error) if !fail_on_broken_pipe && is_broken_pipe(&error) => 0,
         Err(error) if is_usage_error(&error) => {
             let _ = writeln!(diagnostic, "{} {error}", paint("fdu:", STYLE_ERROR, color));
             2
@@ -3172,7 +3175,7 @@ mod tests {
             assert!(is_usage_error(&error), "{axis:?} must exit like the bad argument it is");
 
             let mut diagnostic = Vec::new();
-            assert_eq!(finish(Err(error), &mut diagnostic, false), 2);
+            assert_eq!(finish(Err(error), &mut diagnostic, false, false), 2);
             assert_eq!(
                 String::from_utf8(diagnostic).expect("diagnostics are UTF-8"),
                 format!("fdu: unsupported scan configuration: {printed}\n")
@@ -4450,7 +4453,11 @@ mod tests {
         // And nothing in its chain is a broken pipe, which `finish` would turn into a
         // silent exit 0 even with the headline intact.
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Err(error), &mut diagnostic, false), 1, "exit 1, not the broken-pipe 0");
+        assert_eq!(
+            finish(Err(error), &mut diagnostic, false, false),
+            1,
+            "exit 1, not the broken-pipe 0"
+        );
         assert!(
             String::from_utf8(diagnostic)
                 .expect("utf-8")
@@ -4515,14 +4522,20 @@ mod tests {
     #[test]
     fn run_outcomes_and_broken_pipes_have_stable_exit_codes() {
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Ok(RunOutcome::Complete), &mut diagnostic, false), 0);
-        assert_eq!(finish(Ok(RunOutcome::Partial), &mut diagnostic, false), 2);
+        assert_eq!(finish(Ok(RunOutcome::Complete), &mut diagnostic, false, false), 0);
+        assert_eq!(finish(Ok(RunOutcome::Partial), &mut diagnostic, false, false), 2);
 
         let broken_pipe =
             anyhow::Error::new(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"))
                 .context("render output");
-        assert_eq!(finish(Err(broken_pipe), &mut diagnostic, false), 0);
+        assert_eq!(finish(Err(broken_pipe), &mut diagnostic, false, false), 0);
         assert_eq!(String::from_utf8_lossy(&diagnostic), "");
+
+        let stream_broken_pipe =
+            anyhow::Error::new(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"));
+        assert_eq!(finish(Err(stream_broken_pipe), &mut diagnostic, false, true), 1);
+        assert_eq!(String::from_utf8_lossy(&diagnostic), "fdu: reader closed\n");
+        diagnostic.clear();
 
         let args = [OsString::from("fdu"), OsString::from("--help")];
         assert_eq!(
@@ -4565,7 +4578,7 @@ mod tests {
         assert!(!warning_codes.iter().any(|code| code == "1"), "warning is not bold: {warning:?}");
 
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Err(anyhow::anyhow!("failed")), &mut diagnostic, true), 1);
+        assert_eq!(finish(Err(anyhow::anyhow!("failed")), &mut diagnostic, true, false), 1);
         let fatal = String::from_utf8(diagnostic).expect("UTF-8 diagnostic");
         let error_codes = sgr(&fatal);
         assert!(error_codes.iter().any(|code| code == "31"), "red error: {fatal:?}");
@@ -4625,15 +4638,25 @@ mod tests {
             ProgressIo::inert(),
         );
         let help = String::from_utf8(out).expect("help is UTF-8");
-        let lines: Vec<&str> = help.lines().collect();
-        let color = lines
-            .iter()
-            .position(|line| line.trim_start().starts_with("--color <WHEN>"))
-            .expect("--color is in the help");
-        assert!(
-            lines[color + 1].trim_start().starts_with("--progress <WHEN>"),
-            "--progress follows --color:\n{help}"
-        );
+        let assert_progress_follows_color = |rendered: &str| {
+            let lines: Vec<&str> = rendered.lines().collect();
+            let color = lines
+                .iter()
+                .position(|line| line.trim_start().starts_with("--color <WHEN>"))
+                .expect("--color is in the help");
+            // Read across clap's wrapping, which is the terminal's business, not the text's.
+            let next_option = lines[color + 1..]
+                .iter()
+                .find(|line| line.trim_start().starts_with("--"))
+                .expect("an option follows --color");
+            assert!(
+                next_option.trim_start().starts_with("--progress <WHEN>"),
+                "--progress follows --color:\n{rendered}"
+            );
+        };
+        assert_progress_follows_color(&help);
+        let wrapped = Cli::command().term_width(80).render_help().to_string();
+        assert_progress_follows_color(&wrapped);
         let output = help.split("OUTPUT\n").nth(1).expect("an OUTPUT section");
         let output = output.split("\n\n").next().expect("the section ends at a blank line");
         assert!(output.contains("--progress <WHEN>"), "{output}");

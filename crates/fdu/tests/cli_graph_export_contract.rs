@@ -210,3 +210,52 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
         assert!(body.contains("unix-bytes"));
     }
 }
+
+#[test]
+fn stale_ok_emits_stderr_warning_accepts_case_insensitive_formats_and_elides_duplicate_io_cause() {
+    const STALE_WARNING: &str = "warn: stale answer: served from the snapshot without filesystem \
+                                 verification; drop --stale-ok for a fresh answer\n";
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("tree");
+    let cache = fixture.path().join("cache");
+    fs::create_dir(&root).expect("root");
+    fs::write(root.join("file.txt"), b"payload").expect("file");
+
+    let seed = Command::new(env!("CARGO_BIN_EXE_fdu"))
+        .current_dir(fixture.path())
+        .args(["--extract=graph", "--cache=on", "--cache-dir"])
+        .arg(&cache)
+        .arg(&root)
+        .output()
+        .expect("seed graph cache");
+    assert!(seed.status.success(), "{seed:?}");
+    assert!(seed.stderr.is_empty(), "cold scan is not stale: {:?}", seed.stderr);
+
+    for (format, quiet, expect_document) in
+        [("--format=JSON", false, true), ("--format=JSONL", true, false)]
+    {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fdu"));
+        command
+            .current_dir(fixture.path())
+            .args(["--extract=graph", format, "--stale-ok", "--cache-dir"])
+            .arg(&cache);
+        if quiet {
+            command.arg("--quiet");
+        }
+        let output = command.arg(&root).output().expect("stale graph");
+        assert!(output.status.success(), "{output:?}");
+        let body = text(&output);
+        assert!(body.contains("fdu.graph/1"));
+        assert_eq!(body.contains("\"nodes\": ["), expect_document);
+        assert_eq!(body.contains("\"record\""), !expect_document);
+        assert_eq!(body.lines().count() == 1, expect_document);
+        assert_eq!(String::from_utf8(output.stderr).expect("UTF-8 stderr"), STALE_WARNING);
+    }
+
+    let missing = run(fixture.path(), &[OsStr::new("--extract=graph"), OsStr::new("missing-root")]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_eq!(missing.stdout, [] as [u8; 0]);
+    let stderr = String::from_utf8(missing.stderr).expect("UTF-8 stderr");
+    assert!(stderr.starts_with("fdu: "), "{stderr}");
+    assert!(!stderr.contains("caused by:"), "duplicate I/O cause:\n{stderr}");
+}
