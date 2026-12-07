@@ -145,17 +145,45 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
     else:
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name)
     descriptor, temporary = _create_temporary(name, directory_fd=directory_fd, permissions=0o600)
+    staged: os.stat_result | None = None
+
+    def is_staged_inode(leaf: str) -> bool:
+        if staged is None:
+            return False
+        try:
+            visible = os.stat(leaf, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(visible.st_mode) and os.path.samestat(staged, visible)
+
+    def is_staged_file(leaf: str, *, max_links: int) -> bool:
+        if staged is None:
+            return False
+        try:
+            visible = os.stat(leaf, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return (
+            stat.S_ISREG(visible.st_mode)
+            and os.path.samestat(staged, visible)
+            and (stat.S_IMODE(visible.st_mode) & 0o077) == 0
+            and 1 <= visible.st_nlink <= max_links
+        )
+
     try:
         staged = os.fstat(descriptor)
         handle = os.fdopen(descriptor, "wb")
     except BaseException:
-        os.close(descriptor)
-        _discard(temporary, directory_fd=directory_fd)
+        try:
+            if is_staged_inode(temporary):
+                _discard(temporary, directory_fd=directory_fd)
+        finally:
+            try:
+                os.close(descriptor)
+            except OSError as close_error:
+                if close_error.errno != errno.EBADF:
+                    raise
         raise
-
-    def is_staged_file(leaf: str) -> bool:
-        visible = os.stat(leaf, dir_fd=directory_fd, follow_symlinks=False)
-        return stat.S_ISREG(visible.st_mode) and os.path.samestat(staged, visible)
 
     # Keep the inode alive through both checks. A non-following link alone can
     # publish a different inode if the staging name changes before publication.
@@ -164,7 +192,7 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
             yield handle
             handle.flush()
             os.fsync(handle.fileno())
-            if not is_staged_file(temporary):
+            if not is_staged_file(temporary, max_links=1):
                 raise OSError(errno.EIO, "private staging file changed", temporary)
             os.link(
                 temporary,
@@ -173,13 +201,12 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
                 dst_dir_fd=directory_fd,
                 follow_symlinks=False,
             )
-            if not is_staged_file(name):
+            if not is_staged_file(name, max_links=2):
                 raise OSError(errno.EIO, "private publication changed", name)
         finally:
             # Do not unlink a replacement or a winning writer's final name.
-            with contextlib.suppress(FileNotFoundError):
-                if is_staged_file(temporary):
-                    _discard(temporary, directory_fd=directory_fd)
+            if is_staged_inode(temporary):
+                _discard(temporary, directory_fd=directory_fd)
 
 
 def _publish_exclusive(temporary: str, target: str) -> None:

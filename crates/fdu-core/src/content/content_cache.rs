@@ -34,7 +34,7 @@ use super::{
     WordMetrics,
 };
 
-const MAGIC: &[u8; 8] = b"FDUCTNT\0";
+pub(crate) const MAGIC: &[u8; 8] = b"FDUCTNT\0";
 const TRAILER: &[u8; 8] = b"FDUCTEND";
 /// On-disk format version. Bump on any layout change or any change to what a record means;
 /// a sidecar of another version is a clean miss.
@@ -747,19 +747,6 @@ impl Slot {
     }
 }
 
-/// The size of the content sidecar at `path`, when fdu wrote the file there.
-///
-/// Decided by the magic alone, deliberately not by the integrity check: a truncated or
-/// older-format sidecar is still fdu's, and it goes when its snapshot goes. Only a regular
-/// file is opened, so a symbolic link is never followed out of the cache directory. A file
-/// this process may not read cannot be told to be fdu's, so it is not.
-pub(crate) fn content_sidecar_bytes(path: &Path) -> Result<Option<u64>> {
-    Ok(match sidecar_prologue(path)? {
-        Some(SidecarPrologue::Sidecar { bytes, .. }) => Some(bytes),
-        Some(SidecarPrologue::Denied) | None => None,
-    })
-}
-
 /// The size of the content sidecar at `path` when a snapshot pairs with it under the name
 /// of `unit`'s set ([`paired_sidecar`]).
 pub(crate) fn paired_sidecar_bytes(
@@ -819,23 +806,52 @@ pub(crate) enum SidecarPrologue {
     Denied,
 }
 
-/// What the regular file at `path` is, or `None` when there is none or it is not fdu's
+/// What a verified regular file's leading bytes say about whether it is an fdu content
 /// sidecar.
-fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidecarMatch {
+    /// Begins with the content-sidecar magic; `version` is `None` when the file ends
+    /// before its version field.
+    Sidecar { version: Option<u32> },
+    /// Does not begin with the content-sidecar magic.
+    Foreign,
+    /// A regular file this process may not read, so its magic cannot be verified.
+    Denied,
+}
+
+/// Observe the file at `path` in one non-following open, preserving whether nothing was
+/// there, a non-regular entry was refused, or a verified regular file was classified
+/// alongside that exact handle's byte length.
+pub(crate) fn sidecar_prologue_observed(
+    path: &Path,
+) -> Result<crate::snapshot::ObservedFile<SidecarMatch>> {
+    use crate::snapshot::ObservedFile;
+
     let (mut file, metadata) = match crate::snapshot::open_regular_file(path) {
         Ok(Some(opened)) => opened,
-        Ok(None) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(None) => return Ok(ObservedFile::NonRegular),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ObservedFile::Absent),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            return Ok(Some(SidecarPrologue::Denied));
+            return match crate::snapshot::observed_regular_bytes(path)
+                .map_err(|meta_error| Error::io(path, meta_error))?
+            {
+                ObservedFile::Regular { bytes, .. } => {
+                    Ok(ObservedFile::Regular { bytes, value: SidecarMatch::Denied })
+                }
+                ObservedFile::Absent => Ok(ObservedFile::Absent),
+                ObservedFile::NonRegular => Ok(ObservedFile::NonRegular),
+            };
         }
         Err(error) => return Err(Error::io(path, error)),
     };
+    let bytes = metadata.len();
     let mut magic = [0u8; MAGIC.len()];
     match file.read_exact(&mut magic) {
         Ok(()) if &magic == MAGIC => {}
-        Ok(()) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Ok(()) => return Ok(ObservedFile::Regular { bytes, value: SidecarMatch::Foreign }),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            return Ok(ObservedFile::Regular { bytes, value: SidecarMatch::Foreign });
+        }
         Err(error) => return Err(Error::io(path, error)),
     }
     let mut version_bytes = [0u8; 4];
@@ -844,7 +860,23 @@ fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
         Err(error) => return Err(Error::io(path, error)),
     };
-    Ok(Some(SidecarPrologue::Sidecar { bytes: metadata.len(), version }))
+    Ok(ObservedFile::Regular { bytes, value: SidecarMatch::Sidecar { version } })
+}
+
+/// What the regular file at `path` is, or `None` when there is none or it is not fdu's
+/// sidecar.
+fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
+    use crate::snapshot::ObservedFile;
+
+    Ok(match sidecar_prologue_observed(path)? {
+        ObservedFile::Regular { bytes, value: SidecarMatch::Sidecar { version } } => {
+            Some(SidecarPrologue::Sidecar { bytes, version })
+        }
+        ObservedFile::Regular { value: SidecarMatch::Denied, .. } => Some(SidecarPrologue::Denied),
+        ObservedFile::Regular { value: SidecarMatch::Foreign, .. }
+        | ObservedFile::Absent
+        | ObservedFile::NonRegular => None,
+    })
 }
 
 /// Identify the content sidecar at `path`, which holds `unit`'s set or, for `None`, every
@@ -876,13 +908,12 @@ pub(crate) fn identify_sidecar(
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let bytes = match fs::symlink_metadata(path) {
-                Ok(metadata) if crate::snapshot::is_cache_file(&metadata) => metadata.len(),
-                Ok(_) => return Ok(None),
-                Err(meta_error) if meta_error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(None);
-                }
-                Err(meta_error) => return Err(Error::io(path, meta_error)),
+            let bytes = match crate::snapshot::observed_regular_bytes(path)
+                .map_err(|meta_error| Error::io(path, meta_error))?
+            {
+                crate::snapshot::ObservedFile::Regular { bytes, .. } => bytes,
+                crate::snapshot::ObservedFile::Absent
+                | crate::snapshot::ObservedFile::NonRegular => return Ok(None),
             };
             return denied(unit, bytes);
         }
@@ -3197,5 +3228,81 @@ mod tests {
             0,
             "restore_unit must not allocate join.first for impossible record counts"
         );
+    }
+
+    #[test]
+    fn sidecar_prologue_observed_distinguishes_absent_nonregular_and_handle_bytes() {
+        use crate::snapshot::ObservedFile;
+
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(matches!(
+            sidecar_prologue_observed(&dir.path().join("missing.analysis.bin")).expect("absent"),
+            ObservedFile::Absent
+        ));
+
+        let nested_dir = dir.path().join("dir.analysis.bin");
+        fs::create_dir(&nested_dir).expect("mkdir");
+        assert!(matches!(
+            sidecar_prologue_observed(&nested_dir).expect("dir"),
+            ObservedFile::NonRegular
+        ));
+
+        let foreign = dir.path().join("foreign.analysis.bin");
+        fs::write(&foreign, b"not-a-sidecar").expect("write foreign");
+        assert!(matches!(
+            sidecar_prologue_observed(&foreign).expect("foreign"),
+            ObservedFile::Regular { bytes: 13, value: SidecarMatch::Foreign }
+        ));
+
+        let sidecar = dir.path().join("valid.analysis.bin");
+        let mut payload = MAGIC.to_vec();
+        payload.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        payload.extend_from_slice(b"body");
+        fs::write(&sidecar, &payload).expect("write sidecar");
+        assert!(matches!(
+            sidecar_prologue_observed(&sidecar).expect("sidecar"),
+            ObservedFile::Regular {
+                bytes,
+                value: SidecarMatch::Sidecar { version: Some(FORMAT_VERSION) },
+            } if bytes == u64::try_from(payload.len()).expect("len fits u64")
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let link = dir.path().join("link.analysis.bin");
+            std::os::unix::fs::symlink(&sidecar, &link).expect("symlink");
+            let dangling = dir.path().join("dangling.analysis.bin");
+            std::os::unix::fs::symlink(dir.path().join("nope"), &dangling).expect("dangling");
+            let fifo = dir.path().join("fifo.analysis.bin");
+            assert!(
+                std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success()
+            );
+            for non_regular in [&link, &dangling, &fifo] {
+                assert!(
+                    matches!(
+                        sidecar_prologue_observed(non_regular).expect("non-regular"),
+                        ObservedFile::NonRegular
+                    ),
+                    "expected NonRegular for {}",
+                    non_regular.display()
+                );
+            }
+
+            if crate::test_support::require_permission_bits() {
+                let denied = dir.path().join("denied.analysis.bin");
+                fs::write(&denied, &payload).expect("write denied");
+                fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+                let observed = sidecar_prologue_observed(&denied);
+                fs::set_permissions(&denied, fs::Permissions::from_mode(0o600))
+                    .expect("restore perm");
+                assert!(matches!(
+                    observed.expect("denied"),
+                    ObservedFile::Regular { bytes, value: SidecarMatch::Denied }
+                        if bytes == u64::try_from(payload.len()).expect("len fits u64")
+                ));
+            }
+        }
     }
 }
