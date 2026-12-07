@@ -17,6 +17,7 @@ mod retained_python_module_cycles;
 mod retained_python_modules;
 #[cfg(any(unix, windows))]
 mod retained_python_prerequisites;
+#[cfg(test)]
 mod retained_python_tests;
 mod verified_parser_client;
 mod verified_source_replay;
