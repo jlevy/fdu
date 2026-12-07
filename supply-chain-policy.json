@@ -3,15 +3,15 @@
   "minimumAgeDays": 14,
   "exceptions": [
     {
-      "id": "pulldown-cmark-0.13.6-rustsec-2026-0433",
+      "id": "serde-json-1.0.157-rustsec-2026-0650",
       "ecosystem": "cargo",
-      "name": "pulldown-cmark",
-      "version": "0.13.6",
-      "reason": "RUSTSEC-2026-0414 and RUSTSEC-2026-0433 (wikilink parsing) fail cargo deny on 0.13.4; 0.13.6, published 2026-10-30, is the first release that fixes both. fdu never enables ENABLE_WIKILINKS, so it is not exposed, but the audit gates every PR. Agent source review before approval: the downloaded crate matches the crates.io checksum 3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b; it was published by Martin1887, a crate owner, as 0.13.4 was; its src/ and build.rs are byte-identical to upstream tag v0.13.6 (014b61d38d235f382935bb676bab872b7680afa2); from 0.13.4 it changes only src/firstpass.rs and src/parse.rs (wikilink, nested-list, link-offset, and UTF-8 boundary hardening), test generation in build.rs behind the gen-tests feature, and tests, with no new dependency, no new unsafe code, and no file, network, process, or environment access.",
-      "approvedBy": "Repository maintainer, in the 2026-11-08 session for PR #208, on the condition of the agent supply-chain review recorded in reason",
-      "approvedAt": "2026-11-08T20:37:37Z",
-      "expiresAt": "2026-11-14T00:00:00Z",
-      "followUp": "0.13.6 clears the 14-day cool-off on 2026-11-13T08:50Z; remove this entry then and confirm 0.13.6 was not yanked (fdu-yy3g)."
+      "name": "serde_json",
+      "version": "1.0.157",
+      "reason": "RUSTSEC-2026-0649 (RawValue Map validation) and RUSTSEC-2026-0650 (nested RawValue recursion-limit bypass) fail cargo deny on 1.0.151 in both the workspace and explorations/code-structure/native-frontends; fdu enables the raw_value feature, and 1.0.157 (published 2026-12-07T03:08:15Z) is the first release that fixes both. Agent source review before approval: the downloaded crate matches the crates.io checksum debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc; it was published by dtolnay, the crate owner, as 1.0.151 was, and is not yanked; its src/ tree and build.rs are byte-identical to upstream tag v1.0.157 (fb0e0849a5f39efdf2847519d762fd130ec9f290); from 1.0.151 it fixes both RawValue advisories, updates the versioned __private157 macro helper in build.rs, adds optional foldhash only behind the unused preserve_order feature (zero new locked crates), introduces no new unsafe code, adds no file, network, process, or environment access, and keeps MSRV 1.71.",
+      "approvedBy": "Repository maintainer, in the 2026-12-07 session, on the condition of the agent supply-chain review recorded in reason",
+      "approvedAt": "2026-12-07T19:56:00Z",
+      "expiresAt": "2026-12-22T00:00:00Z",
+      "followUp": "1.0.157 clears the 14-day cool-off on 2026-12-21T03:08Z; remove this entry then and confirm 1.0.157 was not yanked (fdu-ivzi)."
     }
   ],
   "firstParty": [

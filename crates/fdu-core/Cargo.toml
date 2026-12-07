@@ -55,7 +55,7 @@ thiserror = "2.0"
 # The caller-selected Python declaration worker uses typed frames. Keep the parser
 # in its separate process and reuse the transport dependencies already in Cargo.lock.
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.151", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 
 # Explicit graph captures mint a fresh opaque identity using system entropy.
 getrandom = "0.4.3"
