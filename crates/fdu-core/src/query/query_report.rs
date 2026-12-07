@@ -5083,7 +5083,6 @@ fn root_trees(
     let limit = query.limit_for(ViewSpec::Tree);
     let requested_measuring = RowMeasuring::for_request(content, query.selection.type_mix);
     let measuring = requested_measuring.filter(|_| include_row_measures);
-    let metric_sorted = matches!(query.selection.sort, Some(SortKey::Metric(_)));
     let mut rows: Vec<(TreeNode, usize)> = reads
         .iter()
         .map(|read| {
@@ -5133,7 +5132,7 @@ fn root_trees(
         let members = if remaining == Some(0) {
             None
         } else {
-            let members = (metric_sorted || measuring.is_some()).then(|| read.members());
+            let members = tree_members(read, query, measuring);
             let metric_values = tree_metric_values(read.index, query, content, members.as_deref());
             let recency =
                 read.recency().expect("a tree view reads recency from its pass or its walk");
@@ -11796,6 +11795,130 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn root_trees_budget_crosses_roots_and_drops_incomplete_discarded_totals() {
+        use EntryKind::{Dir, File};
+
+        // (a) Three complete roots whose shared row budget keeps root 0 in full, caps
+        // root 1 mid-tree, and discards root 2 with `remaining == 0`.
+        let alpha = rooted("/alpha", &[("a1", File, 2_000, 10), ("a2", File, 1_000, 20)]);
+        let beta = rooted(
+            "/beta",
+            &[("b1", File, 1_000, 10), ("b2", File, 600, 20), ("b3", File, 400, 30)],
+        );
+        let gamma = rooted(
+            "/gamma",
+            &[("sub", Dir, 0, 5), ("sub/c1", File, 300, 10), ("c2", File, 200, 20)],
+        );
+        let roots = labelled(&[("alpha", "/alpha"), ("beta", "/beta"), ("gamma", "/gamma")]);
+        let selection = Selection {
+            size: SizeMetric::Apparent,
+            min_share: Some(ShareThreshold::parse("0%").expect("share")),
+            limit: Some(Bound::Limit(6)),
+            ..Selection::default()
+        };
+        let report =
+            run_roots(&[&alpha, &beta, &gamma], &roots, &query(&[ViewSpec::Tree], selection));
+        assert!(report.status.complete);
+
+        let (forest, top) = root_trees_of(&report);
+        let total = forest.total.expect("total row");
+        assert!(total.complete);
+        assert_eq!((total.files, total.dirs, total.bytes), (7, 1, 5_500));
+
+        // 1 total row + 3 rows in `alpha` (full) + 2 rows in `beta` (root + b1) = 6.
+        assert_eq!(
+            forest.trees.iter().map(|t| (t.root, t.tree.name.as_str())).collect::<Vec<_>>(),
+            [(0, "alpha"), (1, "beta")]
+        );
+        assert_eq!(nodes(&forest.trees[0].tree).len(), 3);
+        assert_eq!(nodes(&forest.trees[1].tree).len(), 2);
+        assert_eq!(
+            1 + forest.trees.iter().map(|t| nodes(&t.tree).len()).sum::<usize>(),
+            6,
+            "total plus kept tree rows match the exact row budget"
+        );
+
+        let alpha_tree = &forest.trees[0].tree;
+        assert_eq!(
+            alpha_tree.children.iter().map(|child| child.name.as_str()).collect::<Vec<_>>(),
+            ["a1", "a2"]
+        );
+        assert!(!alpha_tree.truncated);
+        assert_eq!(alpha_tree.omissions, []);
+
+        let beta_tree = &forest.trees[1].tree;
+        assert_eq!(
+            beta_tree.children.iter().map(|child| child.name.as_str()).collect::<Vec<_>>(),
+            ["b1"]
+        );
+        assert!(beta_tree.truncated);
+        assert_eq!(beta_tree.omissions.len(), 1);
+        assert_eq!(beta_tree.omissions[0].reason, TreeOmissionReason::Rows);
+        assert_eq!(beta_tree.omissions[0].entries, 2);
+        assert_eq!(beta_tree.omissions[0].files, Some(2));
+        assert_eq!(beta_tree.omissions[0].bytes, Some(1_000));
+        assert_eq!(
+            beta_tree.omissions[0].allocated,
+            Some(attrs(600, 20).allocated + attrs(400, 30).allocated)
+        );
+
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].reason, TreeOmissionReason::Rows);
+        assert_eq!(top[0].entries, 1);
+        assert_eq!(top[0].files, Some(2));
+        assert_eq!(top[0].bytes, Some(500));
+        assert_eq!(top[0].allocated, Some(attrs(300, 10).allocated + attrs(200, 20).allocated));
+
+        // (b) An incomplete discarded root beside a complete discarded root drops `top`
+        // omission totals to `None` while keeping `entries` exact, in either discard order.
+        let denied = |root: &str, path: &str| {
+            crate::Error::io(
+                Path::new(root).join(path),
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "failed listing"),
+            )
+        };
+        let kept = rooted("/kept", &[("big", File, 5_000, 10)]);
+        for (complete_size, partial_size) in [(2_000, 500), (500, 2_000)] {
+            let complete_cut = rooted("/complete", &[("ok", File, complete_size, 10)]);
+            let mut partial_cut =
+                rooted("/partial", &[("ok", File, partial_size, 10), ("denied", Dir, 0, 5)]);
+            partial_cut.set_initial_scan_freshness(&[denied("/partial", "denied")]);
+            assert_eq!(
+                partial_cut.state().coverage,
+                crate::Coverage::Partial(crate::CoverageReason::Inaccessible)
+            );
+
+            let partial_roots =
+                labelled(&[("kept", "/kept"), ("complete", "/complete"), ("partial", "/partial")]);
+            let capped = Selection {
+                size: SizeMetric::Apparent,
+                min_share: Some(ShareThreshold::parse("0%").expect("share")),
+                limit: Some(Bound::Limit(2)),
+                ..Selection::default()
+            };
+            let report = run_roots(
+                &[&kept, &complete_cut, &partial_cut],
+                &partial_roots,
+                &query(&[ViewSpec::Tree], capped),
+            );
+            assert!(!report.status.complete);
+            let (forest, top) = root_trees_of(&report);
+            assert!(!forest.total.expect("total row").complete);
+            assert_eq!(
+                forest.trees.iter().map(|t| t.tree.name.as_str()).collect::<Vec<_>>(),
+                ["kept"]
+            );
+            assert_eq!(top.len(), 1);
+            assert_eq!(top[0].reason, TreeOmissionReason::Rows);
+            assert_eq!(top[0].entries, 2);
+            assert_eq!(top[0].files, None);
+            assert_eq!(top[0].bytes, None);
+            assert_eq!(top[0].allocated, None);
+            assert_eq!(top[0].ignored, None);
         }
     }
 }

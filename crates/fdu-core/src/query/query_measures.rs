@@ -673,7 +673,7 @@ impl RowTallies {
             }),
             type_mix,
         };
-        let any = row.metrics.is_some() || row.type_mix.is_some();
+        let any = row.metrics.is_some() || row.estimates.is_some() || row.type_mix.is_some();
         any.then(|| Box::new(row))
     }
 }

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, Never, cast, overload
 
 from . import _native
 
@@ -860,8 +860,18 @@ class _FrozenMeasureMap[Value](Mapping[str, Value]):
     __slots__ = ("_data",)
     _data: Mapping[str, Value]
 
-    def __init__(self, values: Mapping[str, Value] | None = None) -> None:
-        object.__setattr__(self, "_data", MappingProxyType({} if values is None else dict(values)))
+    @overload
+    def __new__(cls, values: None = None) -> _FrozenMeasureMap[Never]: ...
+
+    @overload
+    def __new__(cls, values: Mapping[str, Value]) -> _FrozenMeasureMap[Value]: ...
+
+    def __new__(cls, values: Mapping[str, Value] | None = None) -> _FrozenMeasureMap[Any]:
+        instance = super().__new__(cls)
+        object.__setattr__(
+            instance, "_data", MappingProxyType({} if values is None else dict(values))
+        )
+        return instance
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("measure maps are read-only")
@@ -900,6 +910,10 @@ class MeasureCoverage:
     missing_records: int
     outcomes: Mapping[str, int]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcomes, _FrozenMeasureMap):
+            object.__setattr__(self, "outcomes", _FrozenMeasureMap(self.outcomes))
+
 
 @dataclass(frozen=True, slots=True)
 class Measure:
@@ -917,6 +931,12 @@ class Measure:
     values: Mapping[str, int | None] = field(default_factory=_FrozenMeasureMap)
     #: Coverage by enabled unit; pooled estimates describe this same measured subset.
     coverage: Mapping[str, MeasureCoverage] = field(default_factory=_FrozenMeasureMap)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.values, _FrozenMeasureMap):
+            object.__setattr__(self, "values", _FrozenMeasureMap(self.values))
+        if not isinstance(self.coverage, _FrozenMeasureMap):
+            object.__setattr__(self, "coverage", _FrozenMeasureMap(self.coverage))
 
 
 @dataclass(frozen=True, slots=True)
@@ -939,6 +959,10 @@ class Estimate:
     for the full population."""
 
     values: Mapping[str, int | None] = field(default_factory=_FrozenMeasureMap)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.values, _FrozenMeasureMap):
+            object.__setattr__(self, "values", _FrozenMeasureMap(self.values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2245,7 +2269,9 @@ def _measure_coverage(value: object) -> Mapping[str, MeasureCoverage]:
             str(unit): MeasureCoverage(
                 measured_files=int(coverage["measured_files"]),
                 missing_records=int(coverage["missing_records"]),
-                outcomes=_FrozenMeasureMap(_int_map(coverage["outcomes"])),
+                outcomes=_FrozenMeasureMap(
+                    {str(key): int(count) for key, count in coverage["outcomes"].items()}
+                ),
             )
             for unit, coverage in raw.items()
         }
