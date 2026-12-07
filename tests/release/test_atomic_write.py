@@ -16,6 +16,7 @@ from scripts import atomic_write
 from scripts.atomic_write import (
     complete_lines,
     open_atomic,
+    open_private_atomic_at,
     write_bytes_atomic,
     write_text_atomic,
 )
@@ -212,6 +213,44 @@ class AtomicWriteTests(unittest.TestCase):
         for mode in ("a", "r+", "w+"):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 open_atomic(self.directory / "log.txt", mode).__enter__()
+        self.assertEqual(leftovers(self.directory), [])
+
+    @unittest.skipUnless(
+        {os.open, os.link, os.stat, os.unlink} <= os.supports_dir_fd
+        and {os.link, os.stat} <= os.supports_follow_symlinks
+        and hasattr(os, "O_DIRECTORY"),
+        "private anchored publication needs dir_fd and link follow_symlinks=False",
+    )
+    def test_open_private_atomic_at_passes_follow_symlinks_false(self) -> None:
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory_fd)
+
+        real_link = os.link
+        with mock.patch.object(atomic_write.os, "link", wraps=real_link) as patched_link:
+            with open_private_atomic_at(directory_fd, "secret.bin") as output:
+                output.write(b"private")
+            self.assertEqual(patched_link.call_count, 1)
+            self.assertIs(patched_link.call_args.kwargs.get("follow_symlinks"), False)
+        published = self.directory / "secret.bin"
+        self.assertEqual(published.read_bytes(), b"private")
+        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+
+        target = self.directory / "target.txt"
+        target.write_bytes(b"target-body")
+        swapped = self.directory / "swapped.bin"
+        try:
+            with open_private_atomic_at(directory_fd, "swapped.bin") as output:
+                output.write(b"temp-body")
+                (temporary_name,) = leftovers(self.directory)
+                temporary_path = self.directory / temporary_name
+                temporary_path.unlink()
+                temporary_path.symlink_to(target.name)
+        except OSError as error:
+            self.assertIn(error.errno, {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM})
+            self.assertFalse(swapped.exists() or swapped.is_symlink())
+        else:
+            self.assertTrue(swapped.is_symlink())
+        self.assertEqual(target.stat().st_nlink, 1)
         self.assertEqual(leftovers(self.directory), [])
 
 

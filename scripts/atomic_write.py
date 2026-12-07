@@ -151,7 +151,13 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
             yield handle
             handle.flush()
             os.fsync(handle.fileno())
-        os.link(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.link(
+            temporary,
+            name,
+            src_dir_fd=directory_fd,
+            dst_dir_fd=directory_fd,
+            follow_symlinks=False,
+        )
     finally:
         _discard(temporary, directory_fd=directory_fd)
 
