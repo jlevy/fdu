@@ -361,7 +361,7 @@ jobs:
         path: ".github/workflows/ci.yml",
         text: valid.replace(
           "      - run: npm ci --ignore-scripts",
-          "      - name: Install folded\n        run: >\n          npm ci\n          --ignore-scripts\n          --prefix references -- --no-ignore-scripts",
+          "      - name: Install folded\n        run: >\n          npm ci\n          --ignore-scripts\n          --prefix references",
         ),
       },
     ]),
@@ -412,6 +412,186 @@ jobs:
       label,
     );
   }
+});
+
+// Minimal pull-request workflow carrying a single `run:` command in the test job.
+const npmCommandWorkflow = (command) => {
+  const revision = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  return `name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+      - run: node --test scripts/check-supply-chain.test.mjs
+      - run: node scripts/check-supply-chain.mjs
+        env:
+          GITHUB_TOKEN: \${{ github.token }}
+  test:
+    needs: supply-chain
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@${revision}
+        with:
+          persist-credentials: false
+      - name: Run npm command
+        run: |
+          ${command}
+`;
+};
+
+const checkNpmCommand = (command) => () =>
+  validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: npmCommandWorkflow(command) }]);
+
+test("npm ci policy accepts reviewed CI invocations and legitimate option boundaries", () => {
+  for (const [label, command] of Object.entries({
+    "plain npm ci --ignore-scripts": "npm ci --ignore-scripts",
+    "npm ci with --no-audit and quoted --prefix (references)":
+      'npm ci --ignore-scripts --no-audit --prefix "$tools/references"',
+    "npm ci with --no-audit and quoted --prefix (aligned)":
+      'npm ci --ignore-scripts --no-audit --prefix "$aligned"',
+    "npm ci with explicit --ignore-scripts=true": "npm ci --ignore-scripts=true",
+    "npm ci with reviewed CI boolean and zero-arg flags":
+      "npm ci --ignore-scripts --no-fund --audit=false --fund=false --prefer-offline --offline --silent --quiet --verbose",
+    "npm ci with --no-ignore-scripts positional after -- terminator":
+      "npm ci --ignore-scripts -- --no-ignore-scripts",
+    "npm ci with --no-ignore-scripts safely bound as --prefix value":
+      "npm ci --ignore-scripts --prefix --no-ignore-scripts",
+    "npm ci with inline --prefix=--no-ignore-scripts":
+      "npm ci --ignore-scripts --prefix=--no-ignore-scripts",
+    "non-ci npm run build": "npm run build",
+    "non-ci npm run ci": "npm run ci",
+    "non-ci npm audit --omit=dev": "npm audit --omit=dev",
+    "non-ci npm audit --omit=dev --audit-level=moderate":
+      "npm audit --omit=dev --audit-level=moderate",
+    "non-ci npm audit with --prefix":
+      'npm audit --audit-level=moderate --prefix "$tools/references"',
+  })) {
+    assert.doesNotThrow(checkNpmCommand(command), label);
+  }
+});
+
+test("npm ci policy rejects terminator bypasses", () => {
+  for (const command of [
+    "npm -- ci",
+    "npm --- ci",
+    "npm -C -- ci",
+    "npm --prefix -- ci",
+    "npm --prefix=-- ci",
+    "npm ci -- --ignore-scripts",
+    "npm ci --- --ignore-scripts",
+    "npm ci --prefix -- --ignore-scripts",
+    "npm ci --prefix --- --ignore-scripts",
+    "npm ci --prefix=-- --ignore-scripts",
+    "npm ci --no-audit=-- --ignore-scripts",
+  ]) {
+    assert.throws(
+      checkNpmCommand(command),
+      /npm ci must explicitly disable lifecycle scripts/,
+      command,
+    );
+  }
+});
+
+test("npm ci policy fails closed on value-swallowing and pre-subcommand unrecognized flags", () => {
+  for (const command of [
+    "npm ci --prefix --ignore-scripts",
+    "npm ci --loglevel --ignore-scripts",
+    "npm ci --loglevel --ignore-scripts=true",
+    "npm ci --omit --ignore-scripts",
+    "npm ci --script-shell --ignore-scripts",
+    "npm ci -L --ignore-scripts",
+    "npm ci -sC --ignore-scripts",
+    "npm --loglevel warn ci",
+    "npm --registry https://registry.npmjs.org ci",
+    "npm --omit dev ci",
+    "npm -L project ci",
+    "npm -sC /tmp ci",
+    "npm --loglevel --prefix ci",
+    "npm ci --ignore-scripts --loglevel --prefix --no-ignore-scripts",
+    "npm --no-audit=ci",
+    "npm ci --ignore-scripts --no-audit=--no-ignore-scripts",
+    "npm ci --no-audit=--prefix --ignore-scripts",
+    "npm --no-audit=--prefix /tmp ci",
+  ]) {
+    assert.throws(
+      checkNpmCommand(command),
+      /npm ci must explicitly disable lifecycle scripts/,
+      command,
+    );
+  }
+});
+
+test("npm ci policy rejects nopt boolean and negation bypasses", () => {
+  for (const command of [
+    "npm ci --ignore-scripts false",
+    "npm ci --ignore-scripts --ignore-scripts false",
+    "npm --ignore-scripts false ci",
+    "npm ci --ignore-scripts --no-ignore-scripts",
+    "npm ci --ignore-scripts --no-ignore-scripts=true",
+    "npm ci --ignore-scripts --no-ignore-script",
+    "npm ci --ignore-scripts --no-ignore-s",
+    "npm ci --ignore-scripts --no-ig",
+    "npm ci --ignore-scripts --ignore-s=false",
+    "npm ci --ignore-scripts --ignore-script=false",
+    "npm ci --ignore-scripts --NO-ignore-scripts",
+    "npm ci --ignore-scripts -no-ignore-scripts",
+    "npm ci --ignore-scripts ---no-ignore-scripts",
+    "npm ci --ignore-scripts --no-no-no-ignore-scripts",
+  ]) {
+    assert.throws(
+      checkNpmCommand(command),
+      /npm ci must explicitly disable lifecycle scripts/,
+      command,
+    );
+  }
+});
+
+test("npm ci policy rejects aliases, camelCase/prefix spellings, quoting, paths, and subshells", () => {
+  for (const command of [
+    "npm install-ci-test",
+    "npm sit",
+    "npm si",
+    "npm isntall-clean",
+    "npm cleanInstall",
+    "npm installCiTest",
+    "npm install-cl",
+    "npm install-ci",
+    "npm clean-install-t",
+    'npm "ci"',
+    'npm --prefix "a b" ci',
+    "(npm ci)",
+    "$(npm ci)",
+    'echo "$(npm ci)"',
+    "/usr/bin/npm ci",
+    'npm ci --ignore-scripts "--no-ignore-scripts"',
+    'npm "ci',
+    'npm ci --ignore-scripts --prefix "unclosed',
+  ]) {
+    assert.throws(
+      checkNpmCommand(command),
+      /npm ci must explicitly disable lifecycle scripts/,
+      command,
+    );
+  }
+  // Single-line YAML double-quoted `run:` with escapes fails closed rather than letting
+  // outer YAML quotes fuse `npm` and `ci` into a single shell word.
+  const escapedSingleLine = npmCommandWorkflow("npm ci --ignore-scripts").replace(
+    "      - name: Run npm command\n        run: |\n          npm ci --ignore-scripts",
+    '      - run: "npm \\"ci\\""',
+  );
+  assert.throws(
+    () => validateWorkflowSecurity([{ path: ".github/workflows/ci.yml", text: escapedSingleLine }]),
+    /npm ci must explicitly disable lifecycle scripts/,
+  );
 });
 
 // A pull-request workflow whose test job runs `step` before its build.

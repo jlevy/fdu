@@ -748,46 +748,492 @@ function validateJobTimeouts(workflowPath, jobs, workflowPaths) {
   }
 }
 
-const NPM_CI_COMMANDS = new Set([
+const NPM_CI_EXACT_COMMANDS = new Set([
   "ci",
   "clean-install",
   "ic",
   "cit",
   "install-clean",
+  "isntall-clean",
   "clean-install-test",
+  "install-ci-test",
+  "sit",
+  "si",
 ]);
 
-const NPM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--userconfig", "--cache", "--workspace", "-w"]);
+/**
+ * Whether `token` resolves to npm's `ci` or `install-ci-test` command, including
+ * camelCase spellings (`cleanInstall`, `installCiTest`) and unambiguous abbreviations
+ * (`clean-install*`, `install-cl*`, `install-ci*`, `isntall-*`).
+ */
+function isNpmCiCommand(token) {
+  if (!token || token.startsWith("-")) {
+    return false;
+  }
+  const normalized = token.replace(/([A-Z])/g, (letter) => `-${letter.toLowerCase()}`);
+  if (NPM_CI_EXACT_COMMANDS.has(normalized)) {
+    return true;
+  }
+  return (
+    ("clean-install-test".startsWith(normalized) && normalized.startsWith("clean-install")) ||
+    ("install-clean".startsWith(normalized) && normalized.startsWith("install-cl")) ||
+    ("install-ci-test".startsWith(normalized) && normalized.startsWith("install-ci")) ||
+    ("isntall-clean".startsWith(normalized) && normalized.startsWith("isntall-"))
+  );
+}
 
-function checkNpmCiSegment(workflowPath, segment) {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i] !== "npm") {
+/** In nopt, two or more dashes (`--`, `---`, ...) terminate option parsing. */
+const NPM_TERMINATOR = /^-{2,}$/;
+
+/** Explicitly reviewed npm options that consume one separate argument (or inline `=value`). */
+const NPM_VALUE_OPTIONS = new Set([
+  "--prefix",
+  "-C",
+  "--userconfig",
+  "--cache",
+  "--workspace",
+  "-w",
+]);
+
+/** Explicitly reviewed pure-Boolean npm flags safe for CI (consume only `true`/`false`). */
+const NPM_BOOLEAN_OPTIONS = new Set([
+  "--no-audit",
+  "--audit",
+  "--no-fund",
+  "--fund",
+  "--prefer-offline",
+  "--no-prefer-offline",
+  "--offline",
+  "--no-offline",
+  "--prefer-online",
+  "--no-prefer-online",
+  "--no-progress",
+  "--progress",
+  "--include-workspace-root",
+  "--no-include-workspace-root",
+]);
+
+/** Explicitly reviewed zero-argument loglevel shorthands (never consume a following token). */
+const NPM_ZERO_ARG_FLAGS = new Set(["--silent", "--quiet", "--verbose"]);
+
+const RAW_NPM_TOKEN_PATTERN = /(?:^|[\s/\\("'`;|&])npm(?:\.cmd)?(?:$|[\s"'`;|&)])/;
+
+function isNpmExecutable(token) {
+  return (
+    token === "npm" ||
+    token.endsWith("/npm") ||
+    token.endsWith("\\npm") ||
+    token === "npm.cmd" ||
+    token.endsWith("/npm.cmd") ||
+    token.endsWith("\\npm.cmd")
+  );
+}
+
+/**
+ * Whether `flagPart` (the portion before any `=`) maps to npm's `ignore-scripts`
+ * option under nopt's dash stripping, case-insensitive repeated `no-` prefix stripping,
+ * and unambiguous abbreviation (`ig`..`ignore-scripts`, the only npm option starting
+ * with `ig`).
+ */
+function isIgnoreScriptsFamily(flagPart) {
+  if (!flagPart.startsWith("-") || flagPart === "-" || NPM_TERMINATOR.test(flagPart)) {
+    return false;
+  }
+  let name = flagPart.replace(/^-+/, "").toLowerCase();
+  while (name.startsWith("no-")) {
+    name = name.slice(3);
+  }
+  return name.length >= 2 && "ignore-scripts".startsWith(name);
+}
+
+function stripShellComment(rawLine) {
+  let quote = null;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      }
+    } else if (quote === '"') {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === '"') {
+        quote = null;
+      }
+    } else if (ch === "\\") {
+      i += 1;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /[\s;|&(]/.test(rawLine[i - 1]))) {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
+/**
+ * Split one logical shell line into command segments and shell-unescaped tokens.
+ *
+ * Handles single quotes, double quotes, backslash escapes, command separators
+ * (`&&`, `||`, `;`, `|`, `&`), subshell grouping `( ... )`, and command substitutions
+ * `$( ... )` / backticks so quoted values with whitespace stay intact while nested or
+ * grouped `npm` commands become their own inspected segments.
+ */
+function tokenizeShellSegments(line) {
+  const segments = [];
+  const stack = [];
+  let tokens = [];
+  let current = "";
+  let inToken = false;
+  let quote = null;
+  let unclosedQuote = false;
+  let segmentStart = 0;
+
+  const pushToken = () => {
+    if (inToken) {
+      tokens.push(current);
+      current = "";
+      inToken = false;
+    }
+  };
+
+  const pushSegment = (endIndex) => {
+    pushToken();
+    if (tokens.length > 0 || unclosedQuote) {
+      segments.push({
+        tokens,
+        unclosedQuote,
+        raw: line.slice(segmentStart, endIndex),
+      });
+      tokens = [];
+      unclosedQuote = false;
+    }
+    segmentStart = endIndex;
+  };
+
+  const pushFrame = (kind, startIndex) => {
+    stack.push({ kind, tokens, current, inToken, quote, unclosedQuote, segmentStart });
+    tokens = [];
+    current = "";
+    inToken = false;
+    quote = null;
+    unclosedQuote = false;
+    segmentStart = startIndex;
+  };
+
+  const popFrame = (endIndex, placeholder) => {
+    pushSegment(endIndex);
+    const parent = stack.pop();
+    tokens = parent.tokens;
+    current = parent.current;
+    inToken = parent.inToken;
+    quote = parent.quote;
+    unclosedQuote = parent.unclosedQuote;
+    segmentStart = parent.segmentStart;
+    if (placeholder !== undefined) {
+      current += placeholder;
+      inToken = true;
+    }
+  };
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
       continue;
     }
+
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === "\\" && i + 1 < line.length) {
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else if (ch === "$" && next === "(") {
+        pushFrame("subst", i + 2);
+        i += 1;
+      } else if (ch === "`") {
+        if (stack.at(-1)?.kind === "backtick") {
+          popFrame(i, "`...`");
+        } else {
+          pushFrame("backtick", i + 1);
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\") {
+      inToken = true;
+      if (i + 1 < line.length) {
+        current += next;
+        i += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "$" && next === "(") {
+      pushFrame("subst", i + 2);
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      if (stack.at(-1)?.kind === "backtick") {
+        popFrame(i, "`...`");
+      } else {
+        pushFrame("backtick", i + 1);
+      }
+      continue;
+    }
+    if (ch === "(") {
+      if (stack.length > 0) {
+        pushFrame("paren", i + 1);
+      } else {
+        pushSegment(i);
+        segmentStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === ")") {
+      const top = stack.at(-1);
+      if (top?.kind === "subst") {
+        popFrame(i, "$(...)");
+      } else if (top?.kind === "paren") {
+        popFrame(i, undefined);
+      } else {
+        pushSegment(i);
+        segmentStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === "&" && next === "&") {
+      pushSegment(i);
+      i += 1;
+      segmentStart = i + 1;
+      continue;
+    }
+    if (ch === "|" && next === "|") {
+      pushSegment(i);
+      i += 1;
+      segmentStart = i + 1;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "&") {
+      pushSegment(i);
+      segmentStart = i + 1;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      pushToken();
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+
+  if (quote !== null) {
+    unclosedQuote = true;
+  }
+  pushSegment(line.length);
+  while (stack.length > 0) {
+    const parent = stack.pop();
+    tokens = parent.tokens;
+    current = parent.current;
+    inToken = parent.inToken;
+    quote = parent.quote;
+    unclosedQuote = true;
+    segmentStart = parent.segmentStart;
+    pushSegment(line.length);
+  }
+  return segments;
+}
+
+function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
+  if (unclosedQuote && (tokens.some(isNpmExecutable) || RAW_NPM_TOKEN_PATTERN.test(raw))) {
+    fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts (unclosed quote in npm command)`);
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!isNpmExecutable(tokens[i])) {
+      continue;
+    }
+
+    const args = tokens.slice(i + 1);
     let subcommand;
+    let isCiInvocation = false;
+    let ambiguousBeforeSubcommand = false;
+    let maybeConsumed = false;
     let disablesScripts = false;
-    let reEnablesScripts = false;
-    for (let j = i + 1; j < tokens.length; j += 1) {
-      const token = tokens[j];
-      // Values after the terminator are positional arguments. A value consumed
-      // by an option is also not a separate switch.
-      if (token === "--") {
+    let unsafeScriptsState = false;
+
+    const recordTerminator = (afterIndex) => {
+      if (subcommand === undefined && afterIndex < args.length) {
+        const afterToken = args[afterIndex];
+        if (isNpmCiCommand(afterToken)) {
+          isCiInvocation = true;
+        }
+        if (!ambiguousBeforeSubcommand) {
+          subcommand = afterToken;
+        }
+      }
+    };
+
+    for (let j = 0; j < args.length; j += 1) {
+      const token = args[j];
+
+      // In nopt, `/^-{2,}$/` terminates option parsing without terminating positional
+      // argument parsing; the next token becomes the subcommand if none was set yet.
+      if (NPM_TERMINATOR.test(token)) {
+        recordTerminator(j + 1);
         break;
       }
-      if (NPM_VALUE_OPTIONS.has(token)) {
-        if (tokens[j + 1] === "--") {
+
+      if (!token.startsWith("-") || token === "-") {
+        maybeConsumed = false;
+        if (subcommand === undefined) {
+          if (isNpmCiCommand(token)) {
+            isCiInvocation = true;
+          }
+          if (!ambiguousBeforeSubcommand) {
+            subcommand = token;
+          }
+        }
+        continue;
+      }
+
+      const eqIndex = token.indexOf("=");
+      const hasEq = eqIndex !== -1;
+      const flagPart = hasEq ? token.slice(0, eqIndex) : token;
+      const eqValue = hasEq ? token.slice(eqIndex + 1) : undefined;
+
+      // In nopt, `--opt=val` is spliced as `["--opt", "val"]`, so `--opt=--` terminates
+      // option parsing right there.
+      if (hasEq && NPM_TERMINATOR.test(eqValue)) {
+        recordTerminator(j + 1);
+        break;
+      }
+
+      if (isIgnoreScriptsFamily(flagPart)) {
+        const swallowedByUnknown = maybeConsumed;
+        maybeConsumed = false;
+        if (!hasEq && token === "--ignore-scripts") {
+          if (args[j + 1] === "false") {
+            unsafeScriptsState = true;
+            if (!swallowedByUnknown) {
+              j += 1;
+            }
+          } else {
+            if (!swallowedByUnknown) {
+              disablesScripts = true;
+            }
+            if (!swallowedByUnknown && args[j + 1] === "true") {
+              j += 1;
+            }
+          }
+        } else if (token === "--ignore-scripts=true") {
+          if (!swallowedByUnknown) {
+            disablesScripts = true;
+          }
+        } else {
+          // Any other spelling in the ignore-scripts family (negated, abbreviated,
+          // single/triple dash, mixed case, or non-true value) fails closed.
+          unsafeScriptsState = true;
+          if (!hasEq && !swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
+            j += 1;
+          } else if (hasEq && eqValue !== "true" && eqValue !== "false") {
+            if (subcommand === undefined && isNpmCiCommand(eqValue)) {
+              isCiInvocation = true;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (NPM_VALUE_OPTIONS.has(flagPart)) {
+        if (hasEq) {
+          maybeConsumed = false;
+          continue;
+        }
+        if (maybeConsumed) {
+          // A preceding unrecognized flag may have swallowed this option instead of
+          // letting it consume `args[j + 1]`, or it may be active and consume it.
+          // Stay fail-closed on both possibilities without skipping `args[j + 1]`.
+          if (subcommand === undefined) {
+            ambiguousBeforeSubcommand = true;
+          }
+          continue;
+        }
+        if (j + 1 < args.length && NPM_TERMINATOR.test(args[j + 1])) {
+          recordTerminator(j + 2);
           break;
         }
         j += 1;
-      } else if (token.startsWith("-")) {
-        disablesScripts ||= token === "--ignore-scripts" || token === "--ignore-scripts=true";
-        reEnablesScripts ||= token === "--no-ignore-scripts" || token === "--ignore-scripts=false";
-      } else {
-        subcommand ??= token;
+        continue;
+      }
+
+      if (!hasEq && NPM_BOOLEAN_OPTIONS.has(flagPart)) {
+        const swallowedByUnknown = maybeConsumed;
+        maybeConsumed = false;
+        if (!swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
+          j += 1;
+        }
+        continue;
+      }
+
+      if (!hasEq && NPM_ZERO_ARG_FLAGS.has(flagPart)) {
+        maybeConsumed = false;
+        continue;
+      }
+
+      if (hasEq) {
+        // Because nopt splices `--flag=val` into `["--flag", "val"]`, a boolean or
+        // shorthand flag does not consume a non-boolean `val`, leaving `val` to be
+        // parsed as a flag or positional subcommand.
+        maybeConsumed = false;
+        if (eqValue !== "true" && eqValue !== "false") {
+          const eqFlagPart = eqValue.includes("=") ? eqValue.slice(0, eqValue.indexOf("=")) : eqValue;
+          if (isIgnoreScriptsFamily(eqFlagPart)) {
+            unsafeScriptsState = true;
+          } else if (eqValue.startsWith("-") && eqValue !== "-") {
+            // Splicing could introduce a value-taking flag (e.g. `--no-audit=--prefix
+            // --ignore-scripts`), so fail closed on the next token.
+            maybeConsumed = true;
+            if (subcommand === undefined) {
+              ambiguousBeforeSubcommand = true;
+            }
+          } else if (subcommand === undefined && isNpmCiCommand(eqValue)) {
+            isCiInvocation = true;
+          }
+        }
+        continue;
+      }
+
+      // Unrecognized flag without `=`: we do not know whether npm treats it as
+      // value-taking or boolean, so fail closed in both directions.
+      maybeConsumed = true;
+      if (subcommand === undefined) {
+        ambiguousBeforeSubcommand = true;
       }
     }
-    if (NPM_CI_COMMANDS.has(subcommand) && (!disablesScripts || reEnablesScripts)) {
+
+    if (isCiInvocation && (!disablesScripts || unsafeScriptsState)) {
       fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
     }
   }
@@ -834,8 +1280,8 @@ function validateNpmCiSteps(workflowPath, text) {
     const logicalLines = [];
     let current = "";
     for (const rawLine of command.split(/\r?\n/)) {
-      const withoutComment = rawLine.replace(/(^|\s)#.*$/, "");
-      if (withoutComment.endsWith("\\")) {
+      const withoutComment = stripShellComment(rawLine);
+      if (/(?:^|[^\\])(?:\\\\)*\\$/.test(withoutComment)) {
         current += `${withoutComment.slice(0, -1)} `;
       } else {
         logicalLines.push(`${current}${withoutComment}`);
@@ -846,7 +1292,7 @@ function validateNpmCiSteps(workflowPath, text) {
       logicalLines.push(current);
     }
     for (const logicalLine of logicalLines) {
-      for (const segment of logicalLine.split(/&&|\|\||[;|&]/)) {
+      for (const segment of tokenizeShellSegments(logicalLine)) {
         checkNpmCiSegment(workflowPath, segment);
       }
     }
@@ -863,6 +1309,12 @@ function validateNpmCiSteps(workflowPath, text) {
     const blockHeader = /^([|>])(?:[-+]?\d*|\d*[-+]?)(?:\s+#.*)?$/.exec(trimmed);
     if (!blockHeader) {
       const scalar = oneLineScalar(rest);
+      if (scalar === undefined && /^["']/.test(trimmed) && /npm/i.test(trimmed)) {
+        fail(
+          `${workflowPath}: npm ci must explicitly disable lifecycle scripts ` +
+            "(avoid YAML escapes in single-line run:)",
+        );
+      }
       checkCommand(typeof scalar === "string" ? scalar : trimmed);
       continue;
     }
