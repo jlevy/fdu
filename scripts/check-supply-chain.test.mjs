@@ -379,6 +379,26 @@ jobs:
       "      - name: Chained\n        run: |\n          npm ci --prefix a && npm ci --ignore-scripts --prefix b",
     "commented-out --ignore-scripts":
       "      - name: Commented flag\n        run: |\n          npm ci # --ignore-scripts",
+    "comment ending with backslash before npm ci":
+      "      - name: Backslash comment\n        run: |\n          # harmless comment \\\n          npm ci --prefix references",
+    "folded run: > blank line separating npm ci from later --ignore-scripts":
+      "      - name: Folded blank line\n        run: >\n          npm ci\n\n          echo --ignore-scripts",
+    "indentation-before-chomping |2- header with chained npm ci":
+      "      - name: Indent chomp\n        run: |2-\n          npm ci --prefix a && echo --ignore-scripts",
+    "indentation-before-chomping >2- header":
+      "      - name: Folded indent chomp\n        run: >2-\n          npm ci\n          --prefix references",
+    "global flag before ci subcommand":
+      "      - name: Global flag\n        run: npm --prefix references ci",
+    "npm clean-install alias":
+      "      - name: Alias clean-install\n        run: npm clean-install",
+    "npm ic alias":
+      "      - name: Alias ic\n        run: npm ic",
+    "npm cit alias":
+      "      - name: Alias cit\n        run: npm cit",
+    "--no-ignore-scripts override":
+      "      - name: Override false\n        run: npm ci --ignore-scripts --no-ignore-scripts",
+    "--ignore-scripts=false override":
+      "      - name: Explicit false\n        run: npm ci --ignore-scripts=false",
   })) {
     assert.throws(
       () =>
@@ -963,6 +983,18 @@ checksum = "${checksum}"
 name = "evil"
 version = "0.1.0"
 source = "${source}"
+`;
+    assert.throws(() => parseCargoLock(bad), /evil@0\.1\.0 uses an unexpected source/, label);
+  }
+  for (const [label, sourceLine] of Object.entries({
+    "no spaces around =": 'source="git+https://github.com/example/evil.git"',
+    "leading whitespace": '  source = "git+https://github.com/example/evil.git"',
+  })) {
+    const bad = `${valid}
+[[package]]
+name = "evil"
+version = "0.1.0"
+${sourceLine}
 `;
     assert.throws(() => parseCargoLock(bad), /evil@0\.1\.0 uses an unexpected source/, label);
   }
