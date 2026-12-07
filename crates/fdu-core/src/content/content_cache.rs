@@ -877,7 +877,7 @@ pub(crate) fn identify_sidecar(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let bytes = match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.file_type().is_file() => metadata.len(),
+                Ok(metadata) if crate::snapshot::is_cache_file(&metadata) => metadata.len(),
                 Ok(_) => return Ok(None),
                 Err(meta_error) if meta_error.kind() == io::ErrorKind::NotFound => {
                     return Ok(None);

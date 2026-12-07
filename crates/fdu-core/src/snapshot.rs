@@ -367,7 +367,7 @@ fn publish(path: &Path, mut payload: Vec<u8>) -> Result<()> {
 /// absent, and keeping it would keep every later run cold.
 fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
     const FOOTER_BYTES: usize = CHECKSUM_BYTES + TRAILER.len();
-    let Ok(Some((mut file, metadata))) = open_regular_file(path) else {
+    let Ok(Some((mut file, metadata))) = open_for_comparison(path) else {
         return false;
     };
     let image_len = payload.len().checked_add(FOOTER_BYTES).and_then(|len| u64::try_from(len).ok());
@@ -406,7 +406,7 @@ fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
         && !matches!(metadata.modified(), Ok(modified) if modified >= pass_started)
     {
         // Best effort, as for any kept image: a stale mtime understates freshness.
-        let _ = touch(path, pass_started);
+        let _ = file.set_modified(pass_started);
     }
     true
 }
@@ -1337,33 +1337,24 @@ impl Drop for UnpublishedFile {
 /// and moving the mtime says so without writing the payload. Best effort: a stale mtime
 /// understates that, which fails safe.
 fn keep_identical(path: &Path, bytes: &[u8]) -> bool {
-    if !same_bytes_on_disk(path, bytes) {
-        return false;
-    }
-    let _ = touch(path, std::time::SystemTime::now());
-    true
-}
-
-/// Whether `path` already holds exactly `bytes`.
-///
-/// Streamed in 1 MiB pieces rather than read whole, so deciding not to write a 14 MB
-/// snapshot does not cost a second 14 MB allocation beside the one being compared. Any
-/// error -- missing file, short read, a file that grew under the comparison -- reads as
-/// "different", and the caller writes; the comparison can only ever save work.
-fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(Some((mut file, metadata))) = open_regular_file(path) else {
+    let Ok(Some((mut file, metadata))) = open_for_comparison(path) else {
         return false;
     };
     if metadata.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
         return false;
     }
-    // A file that holds every byte and then more is not the same file.
-    reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
+    // Compare in chunks. A file that starts with every byte and has a longer
+    // payload is a different image.
+    if !reads_as(&mut file, bytes) || !matches!(file.read(&mut [0u8; 1]), Ok(0)) {
+        return false;
+    }
+    let _ = file.set_modified(std::time::SystemTime::now());
+    true
 }
 
 /// Only plain files can hold cache data. Some Windows reparse points report a regular
 /// file type, so check their attributes both before and after opening the leaf.
-fn is_cache_file(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_cache_file(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;
@@ -1384,16 +1375,25 @@ fn cache_file_at(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Read an existing image, with permission to set the mtime when available.
+fn open_for_comparison(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    open_cache_file(path, true).or_else(|_| open_regular_file(path))
+}
+
 /// Open a regular cache image without following a symlink or blocking on a FIFO writer.
 ///
 /// Reject known special files before opening them, since even opening a device can
 /// have side effects. The name can change after inspection, so also restrict the open
 /// and verify the resulting handle before using it.
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    open_cache_file(path, false)
+}
+
+fn open_cache_file(path: &Path, writable: bool) -> io::Result<Option<(fs::File, fs::Metadata)>> {
     if !cache_file_at(path)? {
         return Ok(None);
     }
-    let file = match regular_open_options().read(true).open(path) {
+    let file = match regular_open_options().read(true).write(writable).open(path) {
         Ok(file) => file,
         Err(error) if is_symlink_error(&error) || error.kind() == io::ErrorKind::IsADirectory => {
             return Ok(None);
@@ -1472,6 +1472,7 @@ fn reads_as(file: &mut fs::File, bytes: &[u8]) -> bool {
 
 /// Move `path`'s modification time to `when` without touching its contents or following a
 /// symbolic link.
+#[cfg(test)]
 fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
     let not_regular =
         || io::Error::new(io::ErrorKind::InvalidInput, "cache image is not a regular file");

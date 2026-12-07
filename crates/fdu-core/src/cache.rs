@@ -680,7 +680,7 @@ fn status_among(path: &Path, names: Option<&DirectoryNames>) -> Result<Option<Ca
     let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
         return Ok(None);
     };
-    if !metadata.file_type().is_file() {
+    if !snapshot::is_cache_file(&metadata) {
         return Ok(Some(unrecognized(path, reportable_bytes(&metadata))));
     }
     // A staging file holds a complete image the moment before its rename, so identifying
@@ -736,7 +736,7 @@ fn status_among(path: &Path, names: Option<&DirectoryNames>) -> Result<Option<Ca
 /// read, which would turn a question into an error.
 fn is_snapshot_image(path: &Path) -> Result<bool> {
     let Some(metadata) = present(fs::symlink_metadata(path), path)? else { return Ok(false) };
-    if !metadata.file_type().is_file() {
+    if !snapshot::is_cache_file(&metadata) {
         return Ok(false);
     }
     Ok(matches!(snapshot::identify(path)?, Some(Identity::Current(_) | Identity::Stale(_))))
@@ -796,7 +796,7 @@ fn leftover_or_unrecognized(
 /// file's size and summed into the unrecognized total, so a non-regular entry reports no
 /// bytes.
 fn reportable_bytes(metadata: &fs::Metadata) -> u64 {
-    if metadata.file_type().is_file() { metadata.len() } else { 0 }
+    if snapshot::is_cache_file(metadata) { metadata.len() } else { 0 }
 }
 
 /// Keep a filesystem answer, reading "not found" as nothing there rather than an error.
@@ -892,7 +892,7 @@ fn is_clearable_snapshot(path: &Path) -> Result<bool> {
     let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
         return Ok(false);
     };
-    if !metadata.file_type().is_file() {
+    if !snapshot::is_cache_file(&metadata) {
         return Ok(false);
     }
     // Leftover staging/sidecar names are never snapshots even if they carry snapshot bytes.

@@ -131,7 +131,11 @@ def open_atomic(
 
 @contextlib.contextmanager
 def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
-    """Publish a new private file in an open directory, using an exclusive hard link."""
+    """Publish a new private file in an open directory, using an exclusive hard link.
+
+    If the name changes during publication, refuse the result and leave it for the
+    caller to inspect. The final name can belong to a concurrent writer.
+    """
     if name in ("", ".", "..") or name != os.path.basename(name):
         raise ValueError("private publication needs a single leaf name")
     try:
