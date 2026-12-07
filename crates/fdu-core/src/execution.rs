@@ -5697,4 +5697,28 @@ mod tests {
             ReportSource::ColdScan
         );
     }
+
+    #[test]
+    fn prepared_capture_drop_finishes_unjoined_pending_save_before_releasing_indexes() {
+        let root = tempfile::tempdir().expect("root");
+        fs::write(root.path().join("file.txt"), b"hello").expect("write file");
+        let cache = tempfile::tempdir().expect("cache");
+        let snapshot_path = cache.path().join("capture.fdu");
+        let roots = Roots::resolve(&[root.path()]).expect("resolve root");
+        let (request, delivery) = roots_split(
+            &roots,
+            &config(CachePolicy::On, Some(snapshot_path.clone())),
+            &summary_query(),
+        );
+        let delivery = Delivery { cache_path: Some(snapshot_path.clone()), ..delivery };
+        {
+            let capture = prepare_capture(&request, &delivery).expect("prepare capture");
+            assert_eq!(capture.indexes().len(), 1);
+            // Drop `capture` without calling `take_pending_save()`: `Drop` joins the
+            // background save before offloading index release.
+        }
+        assert!(snapshot_path.exists(), "dropping PreparedCapture must finish its snapshot write");
+        let loaded = crate::snapshot::load(&snapshot_path).expect("load saved snapshot");
+        assert!(loaded.is_some(), "saved snapshot must be complete and readable");
+    }
 }
