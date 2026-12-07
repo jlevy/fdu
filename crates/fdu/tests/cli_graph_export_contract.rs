@@ -392,10 +392,9 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
                 .success()
         );
         args[3] = "--graph-declarations=0".into();
-        let compiled =
-            run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
-        assert!(compiled.status.success(), "{compiled:?}");
-        let body = text(&compiled);
+        let capped = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert!(capped.status.success(), "{capped:?}");
+        let body = text(&capped);
         assert!(body.contains("\"reason\": \"declarations\""));
         assert!(body.contains("\"capped_files\": 1"));
         assert!(!body.contains("\"name\": \"kept\""));
