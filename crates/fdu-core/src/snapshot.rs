@@ -3078,10 +3078,10 @@ mod tests {
 
         // And a file that holds the payload as a prefix is not the payload.
         fs::write(&path, b"payload-b-and-more").expect("lengthen");
-        assert!(!same_bytes_on_disk(&path, b"payload-b"));
-        assert!(!same_bytes_on_disk(&path, b"payload-b-and-mor"));
-        assert!(same_bytes_on_disk(&path, b"payload-b-and-more"));
-        assert!(!same_bytes_on_disk(&dir.path().join("absent"), b""));
+        assert!(!keep_identical(&path, b"payload-b"));
+        assert!(!keep_identical(&path, b"payload-b-and-mor"));
+        assert!(keep_identical(&path, b"payload-b-and-more"));
+        assert!(!keep_identical(&dir.path().join("absent"), b""));
     }
 
     /// A nonregular cache name is a miss, and writeback must replace it without waiting
@@ -3107,7 +3107,7 @@ mod tests {
             assert!(!opened.metadata().expect("opened metadata").is_file());
             drop(opened);
             // Zero bytes also must not look identical to a FIFO whose stat reports zero.
-            assert!(!same_bytes_on_disk(&target, b""));
+            assert!(!keep_identical(&target, b""));
             assert!(open_regular_file(&target).expect("open FIFO").is_none());
             assert!(identify(&target).expect("identify FIFO").is_none());
             assert!(touch(&target, std::time::SystemTime::now()).is_err());
@@ -3177,7 +3177,7 @@ mod tests {
         assert!(open_regular_file(&intermediate_loop).expect("open intermediate loop").is_none());
         assert!(identify(&link).expect("identify symlink").is_none());
         assert!(load(&link).expect("load symlink").is_none());
-        assert!(!same_bytes_on_disk(&link, payload));
+        assert!(!keep_identical(&link, payload));
 
         for non_regular in [&link, &dangling, &loop_a, &intermediate_loop] {
             let error = touch(non_regular, std::time::SystemTime::now())
