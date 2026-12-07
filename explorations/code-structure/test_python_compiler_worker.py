@@ -462,6 +462,31 @@ class CompilerWorkerTest(unittest.TestCase):
             module.write_frame(output, {"unexpected": "x" * 512}, 512)
         self.assertEqual(output.getvalue(), b"")
 
+    def test_non_readinto_stream_bounds_read_sizes_through_premature_eof(self):
+        module = endpoint()
+
+        class BoundedReadOnlyStream:
+            def __init__(self, wire):
+                self.stream = io.BytesIO(wire)
+                self.read_sizes = []
+
+            def read(self, size):
+                self.read_sizes.append(size)
+                return self.stream.read(min(size, 3))
+
+        stream = BoundedReadOnlyStream(b"abcdefghi")
+        self.assertIsNone(getattr(stream, "readinto", None))
+        tracemalloc.start()
+        try:
+            with self.assertRaises(EOFError):
+                module.read_exact(stream, 2 * 1024 * 1024)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(len(stream.read_sizes), 4)
+        self.assertTrue(all(0 < size <= module._READ_CHUNK_BYTES for size in stream.read_sizes))
+        self.assertLess(peak, 256 * 1024)
+
     def test_raw_request_preserves_encoding_cookies_and_invalid_utf8(self):
         originals = (
             (b"# coding: latin-1\nname = '\xe9'\n", "accepted"),
