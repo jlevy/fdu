@@ -30,6 +30,20 @@ impl JsonSink<String> {
     pub(crate) fn line() -> Self {
         Self { out: String::new(), stack: Vec::new(), pretty: false }
     }
+
+    pub(crate) fn clear(&mut self) {
+        self.out.clear();
+        self.stack.clear();
+    }
+
+    pub(crate) fn push_raw(&mut self, text: &str) {
+        self.out.push_str(text);
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        debug_assert!(self.stack.is_empty(), "all JSON collections must close");
+        self.out.as_bytes()
+    }
 }
 
 impl<'a> JsonSink<IoFmt<'a>> {

@@ -543,7 +543,7 @@ struct GatedSink {
 impl Write for GatedSink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes.extend_from_slice(bytes);
-        if bytes == b"\n"
+        if bytes.contains(&b'\n')
             && let Some(reached) = self.reached.take()
         {
             reached.send(()).map_err(io::Error::other)?;

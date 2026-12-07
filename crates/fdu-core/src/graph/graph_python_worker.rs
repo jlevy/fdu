@@ -15,8 +15,8 @@ use super::{PythonSource, PythonSourceProvider};
 use crate::content::{AnalyzerId, AnalyzerVersion, OptionsFingerprint};
 use graph_python_worker_compiler::CompilerWorker;
 use graph_python_worker_wire::{
-    RESPONSE_BYTES, RefusalCode, ReplyPayload, Request, WorkerProcess, declaration_rows, invalid,
-    remaining_time, reply_payload, request_frame,
+    DeclarationReply, RESPONSE_BYTES, RefusalCode, Request, WorkerProcess,
+    decode_declaration_reply, invalid, remaining_time, request_frame,
 };
 
 pub(crate) const SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -331,11 +331,12 @@ fn decode_declarations(
     source: &str,
     maximum: usize,
 ) -> Result<Vec<PythonDeclaration>, Failure> {
-    match reply_payload(frame, request_id).map_err(|error| exchange_failure(&error))? {
-        ReplyPayload::Complete(body) => declaration_rows(body, source, maximum)
-            .map_err(|_| Failure::MalformedReply)?
-            .ok_or(Failure::DeclarationLimit),
-        ReplyPayload::Refused(refusal) => match refusal.code {
+    match decode_declaration_reply(frame, request_id, source, maximum)
+        .map_err(|error| exchange_failure(&error))?
+    {
+        DeclarationReply::Complete(rows) => Ok(rows),
+        DeclarationReply::DeclarationLimit => Err(Failure::DeclarationLimit),
+        DeclarationReply::Refused(refusal) => match refusal.code {
             RefusalCode::SourceRefused => Err(Failure::SourceRefused),
             RefusalCode::ResponseTooLarge => Err(Failure::ReplyTooLarge),
         },
@@ -405,6 +406,11 @@ mod tests {
             Err(Failure::EncodedRequestLimit)
         );
         assert_eq!(declaration_request(8, &[0xff], SOURCE_BYTES), Err(Failure::Encoding));
+
+        let sized = "x".repeat(4096);
+        let (_, preallocated) =
+            declaration_request(9, sized.as_bytes(), SOURCE_BYTES).expect("sized request");
+        assert!(preallocated.capacity() >= sized.len() + 128);
     }
 
     #[test]
@@ -446,7 +452,7 @@ mod tests {
     fn declarations_and_refusals_preserve_limits_without_an_accepted_prefix() {
         let declaration =
             PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 13, 4, 5, 8);
-        assert_eq!(decode_declarations(COMPLETE, 1, SOURCE, 1), Ok(vec![declaration]));
+        assert_eq!(decode_declarations(COMPLETE, 1, SOURCE, 1), Ok(vec![declaration.clone()]));
         assert_eq!(decode_declarations(COMPLETE, 1, SOURCE, 0), Err(Failure::DeclarationLimit));
         assert_eq!(
             decode_declarations(br#"{"id":1,"status":"complete","payload":[]}"#, 1, SOURCE, 0),
@@ -468,6 +474,28 @@ mod tests {
             let frame = json!({"id":1,"status":"error","error":{"code":code,"message":"refused"}});
             assert_eq!(decode_declarations(frame.to_string().as_bytes(), 1, SOURCE, 1), Err(error));
         }
+        // Single-pass decoder accepts out-of-order envelope keys and escaped Unicode names,
+        // while still rejecting trailing bytes after the JSON object.
+        let reordered =
+            br#"{"payload":[["function","f",null,0,13,4,5,8]],"status":"complete","id":1}"#;
+        assert_eq!(decode_declarations(reordered, 1, SOURCE, 1), Ok(vec![declaration]));
+        let trailing = br#"{"id":1,"status":"complete","payload":[]} trailing"#;
+        assert_eq!(decode_declarations(trailing, 1, SOURCE, 1), Err(Failure::MalformedReply));
+        let unicode_source = "def café(): pass";
+        let escaped =
+            br#"{"id":1,"status":"complete","payload":[["function","caf\u00e9",null,0,17,4,9,12]]}"#;
+        assert_eq!(
+            decode_declarations(escaped, 1, unicode_source, 1),
+            Ok(vec![PythonDeclaration::new(
+                PythonDeclarationKind::Function,
+                None,
+                0,
+                17,
+                4,
+                9,
+                12
+            )]),
+        );
     }
 
     #[test]

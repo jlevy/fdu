@@ -377,5 +377,21 @@ mod lifecycle {
         assert!(worker.compile(b"", Duration::from_secs(1)).is_err());
         assert_eq!(worker.attempts, 0);
         assert!(worker.process.is_none());
+
+        worker.next_id = Some(1);
+        worker.incompatible = true;
+        assert_eq!(
+            worker
+                .compile(&vec![0; SOURCE_BYTES + 1], Duration::from_secs(1))
+                .expect_err("source limit precedes terminal unavailability")
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(
+            worker.compile(b"", Duration::from_secs(1)).expect_err("terminal state").kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(worker.attempts, 0);
+        assert_eq!(worker.next_id, Some(1));
     }
 }

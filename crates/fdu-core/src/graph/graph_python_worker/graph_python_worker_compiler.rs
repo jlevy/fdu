@@ -193,7 +193,7 @@ impl CompilerWorker {
     }
 
     fn launch(&mut self, started: Instant, timeout: Duration) -> io::Result<()> {
-        if self.incompatible || self.attempts == STARTS {
+        if self.incompatible || self.attempts >= STARTS {
             return Err(invalid("compiler worker runtime is unavailable"));
         }
         remaining_time(started, timeout)?;
@@ -243,6 +243,16 @@ impl CompilerWorker {
         timeout: Duration,
     ) -> io::Result<Observation> {
         let id = self.next_id.ok_or_else(|| invalid("compiler request IDs exhausted"))?;
+        if source.len() > SOURCE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "compiler source exceeds limit",
+            ));
+        }
+        if self.process.is_none() && (self.incompatible || self.attempts >= STARTS) {
+            return Err(invalid("compiler worker runtime is unavailable"));
+        }
+        remaining_time(started, timeout)?;
         let wire = frame(id, source)?;
         if self.process.is_none() {
             self.launch(started, timeout)?;

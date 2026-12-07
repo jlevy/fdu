@@ -1,12 +1,12 @@
 //! Metadata graph export over a borrowed immutable capture.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::graph_python_export::PythonProjection;
 use super::graph_writer::{GraphWriter, Record};
-use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry};
+use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry, push_path_key};
 use crate::content::AnalysisSet;
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::query::{Basis, Query, ReportProvenance, Request, TreeStatus};
@@ -85,9 +85,10 @@ fn write_capture(
         write_header(capture, &inventory, &mut writer, generated_at, None)?;
     writer.begin_nodes()?;
     let mut nodes = 0_u64;
+    let mut keys = EntryKeyCache::default();
     inventory.visit(|entry| {
         writer.record(Record::Node, |sink| {
-            emit_entry(sink, &entry);
+            emit_entry(sink, &entry, &mut keys);
         })?;
         nodes += 1;
         Ok::<_, io::Error>(())
@@ -183,14 +184,53 @@ pub(super) fn write_header(
     Ok((inventory_complete, controls_complete))
 }
 
-pub(super) fn emit_entry(sink: &mut impl Sink, entry: &InventoryEntry<'_>) {
-    emit_str_field(sink, "key", &entry.key());
+#[derive(Default)]
+pub(super) struct EntryKeyCache {
+    root: String,
+    parent_path: PathBuf,
+    parent_key: String,
+    has_parent: bool,
+    key_buf: String,
+}
+
+impl EntryKeyCache {
+    pub(super) fn entry_key(&mut self, entry: &InventoryEntry<'_>) -> &str {
+        self.key_buf.clear();
+        push_path_key(&mut self.key_buf, &entry.root.key, entry.kind, entry.path);
+        &self.key_buf
+    }
+
+    pub(super) fn current_key(&self) -> &str {
+        &self.key_buf
+    }
+
+    pub(super) fn parent_key(&mut self, entry: &InventoryEntry<'_>) -> Option<&str> {
+        let parent = entry.path.parent()?;
+        if !self.has_parent || self.root != entry.root.key || self.parent_path.as_path() != parent {
+            self.root.clear();
+            self.root.push_str(&entry.root.key);
+            self.parent_path.clear();
+            self.parent_path.push(parent);
+            self.parent_key.clear();
+            push_path_key(&mut self.parent_key, &entry.root.key, EntryKind::Dir, parent);
+            self.has_parent = true;
+        }
+        Some(&self.parent_key)
+    }
+}
+
+pub(super) fn emit_entry(
+    sink: &mut impl Sink,
+    entry: &InventoryEntry<'_>,
+    keys: &mut EntryKeyCache,
+) {
+    emit_str_field(sink, "key", keys.entry_key(entry));
     emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
     emit_str_field(sink, "root", &entry.root.key);
     emit_path_fields(sink, entry.path);
-    let parent = entry.parent_key();
+    let parent = keys.parent_key(entry);
     sink.event(Event::Key("parent"));
-    sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
+    sink.event(Event::Scalar(parent.map_or(Scalar::Null, Scalar::Str)));
     sink.event(Event::Key("attrs"));
     sink.event(Event::BeginMap(Shape::Inline));
     emit_u64_field(sink, "size", entry.attrs.size);
@@ -748,5 +788,45 @@ mod tests {
         assert_eq!(sink.writes_after_failure, 0);
         assert_eq!(sink.flushes, 0);
         assert!(!String::from_utf8_lossy(&sink.bytes).contains("\"record\":\"summary\""));
+    }
+
+    #[test]
+    fn graph_writer_batches_each_record_into_a_single_write_call() {
+        struct CountingSink {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+
+        impl Write for CountingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("fixture");
+        fs::create_dir(temp.path().join("dir")).expect("dir");
+        for name in ["a.txt", "b.txt", "dir/c.txt", "dir/d.txt"] {
+            fs::write(temp.path().join(name), b"held").expect("source");
+        }
+        let capture = capture(temp.path());
+        // 1 root dir + 1 subdir + 4 files = 6 nodes; plus 1 header + 1 summary = 8 records.
+        let mut lines = CountingSink { bytes: Vec::new(), writes: 0 };
+        write_capture(&capture, GraphEncoding::JsonLines, &mut lines, UNIX_EPOCH)
+            .expect("write jsonl");
+        assert_eq!(lines.writes, 8, "one write call per JSON Lines record");
+        assert_eq!(lines.bytes, write(&capture, GraphEncoding::JsonLines));
+
+        // Document: 8 records + begin_nodes + begin_edges + finish("}\n") = 11 write calls.
+        let mut doc = CountingSink { bytes: Vec::new(), writes: 0 };
+        write_capture(&capture, GraphEncoding::Document, &mut doc, UNIX_EPOCH)
+            .expect("write document");
+        assert_eq!(doc.writes, 11, "one write call per Document record plus three framing markers");
+        assert_eq!(doc.bytes, write(&capture, GraphEncoding::Document));
     }
 }

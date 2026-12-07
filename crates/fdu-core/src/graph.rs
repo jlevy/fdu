@@ -24,7 +24,7 @@ pub use graph_writer::{GraphEncoding, GraphWriteStatus};
 
 use std::path::{Path, PathBuf};
 
-use crate::path_identity::{hex_bytes, native_root_identity, raw_os_identity};
+use crate::path_identity::{native_root_identity, push_hex_bytes};
 use crate::query::NamedRoot;
 use crate::{Attrs, EntryId, EntryKind, Index, PreparedCapture};
 
@@ -174,12 +174,61 @@ impl<'capture> GraphInventory<'capture> {
     }
 }
 
-pub(crate) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
-    let (encoding, hex) = raw_os_identity(path.as_os_str())
-        .unwrap_or_else(|| ("utf8", hex_bytes(path.to_str().expect("UTF-8 path").bytes())));
-    key_from_identity(root, kind, encoding, &hex)
+pub(crate) fn push_path_key(out: &mut String, root: &str, kind: EntryKind, path: &Path) {
+    let kind_tag = match kind {
+        EntryKind::Dir => 'd',
+        EntryKind::File => 'f',
+        _ => panic!("graph inventory key requires a file or directory"),
+    };
+    if let Some(text) = path.to_str() {
+        out.reserve(root.len() + 5 + text.len().saturating_mul(2));
+        out.push(kind_tag);
+        out.push(':');
+        out.push_str(root);
+        out.push_str(":u:");
+        push_hex_bytes(out, text.bytes());
+        return;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let bytes = path.as_os_str().as_bytes();
+        out.reserve(root.len() + 5 + bytes.len().saturating_mul(2));
+        out.push(kind_tag);
+        out.push(':');
+        out.push_str(root);
+        out.push_str(":b:");
+        push_hex_bytes(out, bytes.iter().copied());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        out.reserve(root.len() + 5 + path.as_os_str().len().saturating_mul(2));
+        out.push(kind_tag);
+        out.push(':');
+        out.push_str(root);
+        out.push_str(":w:");
+        push_hex_bytes(out, path.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (out, root, kind_tag);
+        let _ = path.to_str().expect("UTF-8 path");
+    }
 }
 
+pub(crate) fn path_key(root: &str, kind: EntryKind, path: &Path) -> String {
+    let mut out = String::new();
+    push_path_key(&mut out, root, kind, path);
+    out
+}
+
+#[cfg(test)]
 pub(crate) fn key_from_identity(root: &str, kind: EntryKind, encoding: &str, hex: &str) -> String {
     let kind = match kind {
         EntryKind::Dir => "d",
@@ -203,6 +252,7 @@ mod tests {
 
     use super::*;
     use crate::content::AnalysisSet;
+    use crate::path_identity::hex_bytes;
     use crate::query::{
         Basis, Bound, Delivery, Query, Request, Roots, RootsRequest, Scope, Section, Selection,
         ViewSpec,

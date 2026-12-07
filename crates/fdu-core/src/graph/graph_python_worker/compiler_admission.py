@@ -57,22 +57,39 @@ def write_frame(output: BinaryIO, value: dict, maximum: int) -> None:
 
 
 def read_exact(source: BinaryIO, count: int) -> bytes:
-    data = bytearray()
-    while len(data) < count:
-        part = source.read(count - len(data))
-        if not part:
-            raise EOFError("truncated request frame")
-        data.extend(part)
+    if count == 0:
+        return b""
+    part = source.read(count)
+    if len(part) == count:
+        return part
+    if not part:
+        raise EOFError("truncated request frame")
+    data = bytearray(count)
+    filled = len(part)
+    readinto = getattr(source, "readinto", None)
+    with memoryview(data) as view:
+        view[:filled] = part
+        while filled < count:
+            if readinto is not None:
+                got = readinto(view[filled:])
+                if not got:
+                    raise EOFError("truncated request frame")
+                filled += got
+            else:
+                chunk = source.read(count - filled)
+                if not chunk:
+                    raise EOFError("truncated request frame")
+                end = filled + len(chunk)
+                view[filled:end] = chunk
+                filled = end
     return bytes(data)
 
 
-def admission(raw: bytes) -> dict:
+def _compile_admission(raw: bytes) -> dict:
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            # A decoded string changes BOM/cookie behavior. Compile the exact bytes,
-            # then discard the code object without executing or serializing it.
-            compile(raw, "source.py", "exec", flags=0, dont_inherit=True, optimize=0)
+        # A decoded string changes BOM/cookie behavior. Compile the exact bytes,
+        # then discard the code object without executing or serializing it.
+        compile(raw, "source.py", "exec", flags=0, dont_inherit=True, optimize=0)
     except SyntaxError:
         return {"status": "refused", "error": {"code": "source_refused"}}
     except Exception:
@@ -80,6 +97,14 @@ def admission(raw: bytes) -> dict:
         # Even SyntaxError.msg may contain source identifiers; publish no raw text.
         return {"status": "unavailable", "error": {"code": "compiler_unavailable"}}
     return {"status": "accepted"}
+
+
+def admission(raw: bytes, *, suppress_warnings: bool = True) -> dict:
+    if suppress_warnings:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return _compile_admission(raw)
+    return _compile_admission(raw)
 
 
 def serve(source: BinaryIO, output: BinaryIO) -> None:
@@ -108,29 +133,33 @@ def serve(source: BinaryIO, output: BinaryIO) -> None:
         HELLO_BYTES,
     )
     previous_id = 0
-    while first := source.read(1):
-        length = struct.unpack(">I", first + read_exact(source, 3))[0]
-        if not 4 <= length <= REQUEST_BYTES:
-            raise ValueError("request frame exceeds limit")
-        ident = struct.unpack(">I", read_exact(source, 4))[0]
-        if ident <= previous_id:
-            raise ValueError("invalid request ID")
-        raw = read_exact(source, length - 4)
-        previous_id = ident
-        result = admission(raw)
-        write_frame(
-            output,
-            {
-                "id": ident,
-                "profile": PROFILE,
-                "sourceBytes": len(raw),
-                "sourceSha256": hashlib.sha256(raw).hexdigest(),
-                **result,
-            },
-            RESPONSE_BYTES,
-        )
-        if result["status"] == "unavailable":
-            raise RuntimeError("compiler unavailable; discard this worker")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        while header := source.read(4):
+            if len(header) < 4:
+                header += read_exact(source, 4 - len(header))
+            length = struct.unpack(">I", header)[0]
+            if not 4 <= length <= REQUEST_BYTES:
+                raise ValueError("request frame exceeds limit")
+            ident = struct.unpack(">I", read_exact(source, 4))[0]
+            if ident <= previous_id:
+                raise ValueError("invalid request ID")
+            raw = read_exact(source, length - 4)
+            previous_id = ident
+            result = admission(raw, suppress_warnings=False)
+            write_frame(
+                output,
+                {
+                    "id": ident,
+                    "profile": PROFILE,
+                    "sourceBytes": len(raw),
+                    "sourceSha256": hashlib.sha256(raw).hexdigest(),
+                    **result,
+                },
+                RESPONSE_BYTES,
+            )
+            if result["status"] == "unavailable":
+                raise RuntimeError("compiler unavailable; discard this worker")
 
 
 def main() -> int:

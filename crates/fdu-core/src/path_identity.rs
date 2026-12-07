@@ -1,7 +1,8 @@
 //! Native path identity shared by report rendering and graph inventory.
 
-use std::fmt::Write as _;
 use std::path::Path;
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Lossless identity for a path that does not render as UTF-8.
 ///
@@ -33,12 +34,21 @@ pub(crate) fn raw_os_identity(value: &std::ffi::OsStr) -> Option<(&'static str, 
     }
 }
 
+/// Append lowercase hex digits for `bytes` into `out`.
+pub(crate) fn push_hex_bytes(out: &mut String, bytes: impl IntoIterator<Item = u8>) {
+    let iter = bytes.into_iter();
+    out.reserve(iter.size_hint().0.saturating_mul(2));
+    for byte in iter {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+}
+
 /// Hex-encode bytes for the raw identity field.
 pub(crate) fn hex_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
-    let mut out = String::new();
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
+    let iter = bytes.into_iter();
+    let mut out = String::with_capacity(iter.size_hint().0.saturating_mul(2));
+    push_hex_bytes(&mut out, iter);
     out
 }
 

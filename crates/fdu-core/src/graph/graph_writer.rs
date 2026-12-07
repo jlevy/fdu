@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use crate::emit::{Event, IoFmt, JsonSink, Shape, Sink};
+use crate::emit::{Event, JsonSink, Shape, Sink};
 use crate::report_format::emit_str_field;
 
 pub(crate) const GRAPH_SCHEMA: &str = "fdu.graph/1";
@@ -62,58 +62,62 @@ impl Record {
     }
 }
 
-// Each payload finishes its own JsonSink. Propagate its write error before the
-// traversal starts another payload in either envelope.
+// Format each complete record into a reusable per-record buffer and flush it
+// with one write_all call. Propagate the first write error before traversal
+// starts another payload in either envelope.
 pub(crate) struct GraphWriter<'a> {
     out: &'a mut dyn Write,
     encoding: GraphEncoding,
     array_has_item: bool,
+    sink: JsonSink<String>,
 }
 
 impl<'a> GraphWriter<'a> {
     pub(crate) fn new(out: &'a mut dyn Write, encoding: GraphEncoding) -> Self {
-        Self { out, encoding, array_has_item: false }
+        Self { out, encoding, array_has_item: false, sink: JsonSink::line() }
     }
 
     pub(crate) fn record(
         &mut self,
         record: Record,
-        emit: impl FnOnce(&mut JsonSink<IoFmt<'_>>),
+        emit: impl FnOnce(&mut JsonSink<String>),
     ) -> io::Result<()> {
         let (kind, field) = record.fields();
         let lines = matches!(self.encoding, GraphEncoding::JsonLines);
+        self.sink.clear();
         if !lines {
             match record {
                 Record::Header => {
-                    write!(self.out, "{{\"schema\": \"{GRAPH_SCHEMA}\", \"inventory\": ")?;
+                    self.sink.push_raw("{\"schema\": \"");
+                    self.sink.push_raw(GRAPH_SCHEMA);
+                    self.sink.push_raw("\", \"inventory\": ");
                 }
                 Record::Node | Record::Edge => {
                     if self.array_has_item {
-                        self.out.write_all(b", ")?;
+                        self.sink.push_raw(", ");
                     }
-                    self.array_has_item = true;
                 }
-                Record::Summary => self.out.write_all(b"], \"summary\": ")?,
+                Record::Summary => self.sink.push_raw("], \"summary\": "),
             }
         }
-        let mut sink = JsonSink::line_to(self.out);
         if lines {
-            sink.event(Event::BeginMap(Shape::Inline));
-            emit_str_field(&mut sink, "record", kind);
+            self.sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(&mut self.sink, "record", kind);
             if matches!(record, Record::Header) {
-                emit_str_field(&mut sink, "schema", GRAPH_SCHEMA);
+                emit_str_field(&mut self.sink, "schema", GRAPH_SCHEMA);
             }
-            sink.event(Event::Key(field));
+            self.sink.event(Event::Key(field));
         }
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit(&mut sink);
-        sink.event(Event::EndMap);
+        self.sink.event(Event::BeginMap(Shape::Inline));
+        emit(&mut self.sink);
+        self.sink.event(Event::EndMap);
         if lines {
-            sink.event(Event::EndMap);
+            self.sink.event(Event::EndMap);
+            self.sink.push_raw("\n");
         }
-        sink.finish().finish()?;
-        if lines {
-            self.out.write_all(b"\n")?;
+        self.out.write_all(self.sink.as_bytes())?;
+        if !lines && matches!(record, Record::Node | Record::Edge) {
+            self.array_has_item = true;
         }
         Ok(())
     }
