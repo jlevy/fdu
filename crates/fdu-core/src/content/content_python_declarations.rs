@@ -615,40 +615,63 @@ impl PythonDeclarations {
             return Err(PythonRefusal::Identity);
         }
         let key = observation.path.clone();
-        let mut next_usage = self.usage;
-        if let Some(existing) = self.files.get(&key) {
-            next_usage.subtract(existing);
+        match self.files.entry(key) {
+            std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                let mut next_usage = self.usage;
+                next_usage.subtract(occupied.get());
+                next_usage.admit(self.prepared.limits, &observation)?;
+                self.usage = next_usage;
+                occupied.insert(observation);
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                let mut next_usage = self.usage;
+                next_usage.admit(self.prepared.limits, &observation)?;
+                self.usage = next_usage;
+                vacant.insert(observation);
+            }
         }
-        next_usage.admit(self.prepared.limits, &observation)?;
-        self.usage = next_usage;
-        self.files.insert(key, observation);
         Ok(())
     }
 
-    pub(super) fn invalidate(&mut self, path: &Path) {
+    /// Invalidate `exact` (a normalized relative path in [`PathKey`] byte spelling) and any
+    /// retained entries beneath it.
+    pub(super) fn invalidate_normalized_bytes(&mut self, exact: &[u8]) {
         if self.files.is_empty() {
             return;
         }
-        let path = normalized(path);
-        if path.as_os_str().is_empty() {
+        let sep = std::path::MAIN_SEPARATOR as u8;
+        debug_assert!(
+            !exact.starts_with(&[sep]),
+            "PythonDeclarations keys are root-relative paths"
+        );
+        if exact.is_empty() {
             self.files.clear();
             self.usage = PythonUsage::default();
             return;
         }
-        let exact = path_bytes(&path);
         self.remove_file_bytes(exact);
-        let mut prefix = Vec::with_capacity(exact.len() + 1);
-        prefix.extend_from_slice(exact);
-        prefix.push(std::path::MAIN_SEPARATOR as u8);
-        let removed_keys: Vec<SharedPathKey> = self
+        let mut stack_buf = [0u8; 256];
+        let heap_buf;
+        let prefix: &[u8] = if exact.len() < stack_buf.len() {
+            stack_buf[..exact.len()].copy_from_slice(exact);
+            stack_buf[exact.len()] = sep;
+            &stack_buf[..exact.len() + 1]
+        } else {
+            let mut owned = Vec::with_capacity(exact.len() + 1);
+            owned.extend_from_slice(exact);
+            owned.push(sep);
+            heap_buf = owned;
+            &heap_buf
+        };
+        let mut children = self
             .files
-            .range::<[u8], _>((
-                std::ops::Bound::Included(prefix.as_slice()),
-                std::ops::Bound::Unbounded,
-            ))
-            .take_while(|(key, _)| key.bytes().starts_with(&prefix))
-            .map(|(key, _)| key.clone())
-            .collect();
+            .range::<[u8], _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+            .take_while(|(key, _)| key.bytes().starts_with(prefix))
+            .peekable();
+        if children.peek().is_none() {
+            return;
+        }
+        let removed_keys: Vec<SharedPathKey> = children.map(|(key, _)| key.clone()).collect();
         for key in removed_keys {
             self.remove_file_bytes(key.bytes());
         }
