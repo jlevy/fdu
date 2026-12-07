@@ -854,6 +854,12 @@ function stripShellComment(rawLine) {
       if (ch === "'") {
         quote = null;
       }
+    } else if (quote === "$'") {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === "'") {
+        quote = null;
+      }
     } else if (quote === '"') {
       if (ch === "\\") {
         i += 1;
@@ -862,6 +868,9 @@ function stripShellComment(rawLine) {
       }
     } else if (ch === "\\") {
       i += 1;
+    } else if (ch === "$" && (rawLine[i + 1] === "'" || rawLine[i + 1] === '"')) {
+      quote = rawLine[i + 1] === "'" ? "$'" : '"';
+      i += 1;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
     } else if (ch === "#" && (i === 0 || /[\s;|&(]/.test(rawLine[i - 1]))) {
@@ -869,6 +878,60 @@ function stripShellComment(rawLine) {
     }
   }
   return rawLine;
+}
+
+/**
+ * Decode one bash ANSI-C `$'...'` backslash escape starting at the character after `\`.
+ * Returns `{ text, advance }` where `advance` is the number of characters consumed
+ * beyond the backslash itself.
+ */
+function decodeAnsiCEscape(line, escIndex) {
+  const esc = line[escIndex];
+  const simple = {
+    a: "\x07",
+    b: "\b",
+    e: "\x1b",
+    E: "\x1b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+    v: "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+  };
+  if (Object.hasOwn(simple, esc)) {
+    return { text: simple[esc], advance: 1 };
+  }
+  if (esc === "x") {
+    const hex = /^[0-9a-fA-F]{1,2}/.exec(line.slice(escIndex + 1));
+    if (hex) {
+      return { text: String.fromCharCode(Number.parseInt(hex[0], 16)), advance: 1 + hex[0].length };
+    }
+  }
+  if (esc === "u" || esc === "U") {
+    const pattern = esc === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/;
+    const hex = pattern.exec(line.slice(escIndex + 1));
+    if (hex) {
+      const code = Number.parseInt(hex[0], 16);
+      if (code <= 0x10ffff) {
+        return { text: String.fromCodePoint(code), advance: 1 + hex[0].length };
+      }
+    }
+  }
+  if (esc >= "0" && esc <= "7") {
+    const oct = /^[0-7]{1,3}/.exec(line.slice(escIndex));
+    if (oct) {
+      return { text: String.fromCharCode(Number.parseInt(oct[0], 8) & 0xff), advance: oct[0].length };
+    }
+  }
+  if (esc === "c" && escIndex + 1 < line.length) {
+    const ctrl = line[escIndex + 1];
+    return { text: String.fromCharCode(ctrl.toUpperCase().charCodeAt(0) ^ 0x40), advance: 2 };
+  }
+  return { text: `\\${esc}`, advance: 1 };
 }
 
 /**
@@ -949,6 +1012,19 @@ function tokenizeShellSegments(line) {
       continue;
     }
 
+    if (quote === "$'") {
+      if (ch === "'") {
+        quote = null;
+      } else if (ch === "\\" && i + 1 < line.length) {
+        const decoded = decodeAnsiCEscape(line, i + 1);
+        current += decoded.text;
+        i += decoded.advance;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
     if (quote === '"') {
       if (ch === '"') {
         quote = null;
@@ -974,6 +1050,12 @@ function tokenizeShellSegments(line) {
       continue;
     }
 
+    if (ch === "$" && (next === "'" || next === '"')) {
+      quote = next === "'" ? "$'" : '"';
+      inToken = true;
+      i += 1;
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       quote = ch;
       inToken = true;
@@ -1123,13 +1205,6 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
       const flagPart = hasEq ? token.slice(0, eqIndex) : token;
       const eqValue = hasEq ? token.slice(eqIndex + 1) : undefined;
 
-      // In nopt, `--opt=val` is spliced as `["--opt", "val"]`, so `--opt=--` terminates
-      // option parsing right there.
-      if (hasEq && NPM_TERMINATOR.test(eqValue)) {
-        recordTerminator(j + 1);
-        break;
-      }
-
       if (isIgnoreScriptsFamily(flagPart)) {
         const swallowedByUnknown = maybeConsumed;
         maybeConsumed = false;
@@ -1153,14 +1228,14 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           }
         } else {
           // Any other spelling in the ignore-scripts family (negated, abbreviated,
-          // single/triple dash, mixed case, or non-true value) fails closed.
+          // single/triple dash, mixed case, or non-true value) fails closed. Mirror
+          // nopt by re-queuing a non-boolean `=value` so nested `=`-splicing or
+          // `--no-ignore-scripts=--` is processed in order.
           unsafeScriptsState = true;
           if (!hasEq && !swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
             j += 1;
           } else if (hasEq && eqValue !== "true" && eqValue !== "false") {
-            if (subcommand === undefined && isNpmCiCommand(eqValue)) {
-              isCiInvocation = true;
-            }
+            args.splice(j + 1, 0, eqValue);
           }
         }
         continue;
@@ -1169,6 +1244,12 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
       if (NPM_VALUE_OPTIONS.has(flagPart)) {
         if (hasEq) {
           maybeConsumed = false;
+          // In nopt, `--opt=--` splices into `["--opt", "--"]` and `--` terminates
+          // option parsing without being consumed as `--opt`'s value.
+          if (NPM_TERMINATOR.test(eqValue)) {
+            recordTerminator(j + 1);
+            break;
+          }
           continue;
         }
         if (maybeConsumed) {
@@ -1188,7 +1269,24 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
         continue;
       }
 
-      if (!hasEq && NPM_BOOLEAN_OPTIONS.has(flagPart)) {
+      if (NPM_ZERO_ARG_FLAGS.has(flagPart)) {
+        maybeConsumed = false;
+        // Shorthands like `--silent`/`--quiet`/`--verbose` expand to `["--loglevel", ...]`
+        // and never consume a spliced `=value`, even `"true"` or `"false"`.
+        if (hasEq) {
+          args.splice(j + 1, 0, eqValue);
+        }
+        continue;
+      }
+
+      if (NPM_BOOLEAN_OPTIONS.has(flagPart)) {
+        if (hasEq) {
+          maybeConsumed = false;
+          if (eqValue !== "true" && eqValue !== "false") {
+            args.splice(j + 1, 0, eqValue);
+          }
+          continue;
+        }
         const swallowedByUnknown = maybeConsumed;
         maybeConsumed = false;
         if (!swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
@@ -1197,30 +1295,21 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
         continue;
       }
 
-      if (!hasEq && NPM_ZERO_ARG_FLAGS.has(flagPart)) {
-        maybeConsumed = false;
-        continue;
-      }
-
       if (hasEq) {
-        // Because nopt splices `--flag=val` into `["--flag", "val"]`, a boolean or
-        // shorthand flag does not consume a non-boolean `val`, leaving `val` to be
-        // parsed as a flag or positional subcommand.
-        maybeConsumed = false;
-        if (eqValue !== "true" && eqValue !== "false") {
-          const eqFlagPart = eqValue.includes("=") ? eqValue.slice(0, eqValue.indexOf("=")) : eqValue;
-          if (isIgnoreScriptsFamily(eqFlagPart)) {
-            unsafeScriptsState = true;
-          } else if (eqValue.startsWith("-") && eqValue !== "-") {
-            // Splicing could introduce a value-taking flag (e.g. `--no-audit=--prefix
-            // --ignore-scripts`), so fail closed on the next token.
-            maybeConsumed = true;
-            if (subcommand === undefined) {
-              ambiguousBeforeSubcommand = true;
-            }
-          } else if (subcommand === undefined && isNpmCiCommand(eqValue)) {
-            isCiInvocation = true;
-          }
+        // Unrecognized flag with `=`: nopt splices `--flag=val` into `["--flag", "val"]`.
+        // Re-queue any non-boolean `val` under `maybeConsumed = true` so we fail closed
+        // whether npm treats `--flag` as value-taking (swallowing `--ignore-scripts`) or
+        // boolean/shorthand (leaving `val` to be parsed recursively as a flag, terminator,
+        // or subcommand). Because `eqValue.length < token.length`, splicing always
+        // terminates.
+        if (subcommand === undefined) {
+          ambiguousBeforeSubcommand = true;
+        }
+        if (eqValue === "true" || eqValue === "false") {
+          maybeConsumed = false;
+        } else {
+          maybeConsumed = true;
+          args.splice(j + 1, 0, eqValue);
         }
         continue;
       }
@@ -1282,7 +1371,7 @@ function validateNpmCiSteps(workflowPath, text) {
     for (const rawLine of command.split(/\r?\n/)) {
       const withoutComment = stripShellComment(rawLine);
       if (/(?:^|[^\\])(?:\\\\)*\\$/.test(withoutComment)) {
-        current += `${withoutComment.slice(0, -1)} `;
+        current += withoutComment.slice(0, -1);
       } else {
         logicalLines.push(`${current}${withoutComment}`);
         current = "";

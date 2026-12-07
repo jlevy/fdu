@@ -492,6 +492,8 @@ test("npm ci policy rejects terminator bypasses", () => {
     "npm ci --prefix --- --ignore-scripts",
     "npm ci --prefix=-- --ignore-scripts",
     "npm ci --no-audit=-- --ignore-scripts",
+    "npm ci --ignore-scripts --no-ignore-scripts=--",
+    "npm ci --no-audit=--no-audit=-- --no-audit --ignore-scripts",
   ]) {
     assert.throws(
       checkNpmCommand(command),
@@ -521,6 +523,12 @@ test("npm ci policy fails closed on value-swallowing and pre-subcommand unrecogn
     "npm ci --ignore-scripts --no-audit=--no-ignore-scripts",
     "npm ci --no-audit=--prefix --ignore-scripts",
     "npm --no-audit=--prefix /tmp ci",
+    "npm --no-audit=--no-audit=ci",
+    "npm --no-ignore-scripts=--no-audit=ci",
+    "npm --silent=--no-audit=ci",
+    "npm ci --ignore-scripts --no-audit=--no-audit=--no-ignore-scripts",
+    "npm ci --cafile=--ignore-scripts",
+    "npm ci --ignore-scripts --cafile=--no-ignore-scripts",
   ]) {
     assert.throws(
       checkNpmCommand(command),
@@ -575,6 +583,17 @@ test("npm ci policy rejects aliases, camelCase/prefix spellings, quoting, paths,
     'npm ci --ignore-scripts "--no-ignore-scripts"',
     'npm "ci',
     'npm ci --ignore-scripts --prefix "unclosed',
+    "npm $'ci'",
+    "npm $'c\\x69'",
+    "npm $'\\143\\151'",
+    'npm $"ci"',
+    "npm ci --ignore-scripts $'--no-ignore-scripts'",
+    "npm ci --ignore-scripts $'--no-\\x69gnore-scripts'",
+    'npm ci --ignore-scripts $"--no-ignore-scripts"',
+    "npm $'ci",
+    "npm c\\\n          i",
+    "n\\\n          pm ci",
+    "npm ci --ignore-scripts --no-i\\\n          gnore-scripts",
   ]) {
     assert.throws(
       checkNpmCommand(command),
