@@ -235,22 +235,47 @@ class AtomicWriteTests(unittest.TestCase):
         self.assertEqual(published.read_bytes(), b"private")
         self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
 
-        target = self.directory / "target.txt"
-        target.write_bytes(b"target-body")
-        swapped = self.directory / "swapped.bin"
-        try:
-            with open_private_atomic_at(directory_fd, "swapped.bin") as output:
-                output.write(b"temp-body")
-                (temporary_name,) = leftovers(self.directory)
-                temporary_path = self.directory / temporary_name
-                temporary_path.unlink()
-                temporary_path.symlink_to(target.name)
-        except OSError as error:
-            self.assertIn(error.errno, {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM})
-            self.assertFalse(swapped.exists() or swapped.is_symlink())
-        else:
-            self.assertTrue(swapped.is_symlink())
-        self.assertEqual(target.stat().st_nlink, 1)
+        # Publication stays exclusive when another writer wins the final name.
+        with (
+            self.assertRaises(FileExistsError),
+            open_private_atomic_at(directory_fd, "winner.bin") as output,
+        ):
+            output.write(b"second")
+            with open_private_atomic_at(directory_fd, "winner.bin") as winner:
+                winner.write(b"first")
+        self.assertEqual((self.directory / "winner.bin").read_bytes(), b"first")
+        self.assertEqual(leftovers(self.directory), [])
+
+    @unittest.skipUnless(
+        {os.open, os.link, os.stat, os.unlink} <= os.supports_dir_fd
+        and {os.link, os.stat} <= os.supports_follow_symlinks
+        and hasattr(os, "O_DIRECTORY"),
+        "private anchored publication needs dir_fd and link follow_symlinks=False",
+    )
+    def test_private_writer_requires_matching_staging_and_publication_identity(self) -> None:
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory_fd)
+        for name, comparisons in (
+            ("before.bin", [False, True]),
+            ("after.bin", [True, False, True]),
+        ):
+            with (
+                self.subTest(name=name),
+                mock.patch.object(os.path, "samestat", side_effect=comparisons),
+                self.assertRaisesRegex(OSError, "changed"),
+                open_private_atomic_at(directory_fd, name) as output,
+            ):
+                output.write(b"private")
+            self.assertEqual(leftovers(self.directory), [])
+        self.assertFalse((self.directory / "before.bin").exists())
+
+        with (
+            mock.patch.object(stat, "S_ISREG", side_effect=[False, True]),
+            self.assertRaisesRegex(OSError, "staging file changed"),
+            open_private_atomic_at(directory_fd, "nonregular.bin") as output,
+        ):
+            output.write(b"private")
+        self.assertFalse((self.directory / "nonregular.bin").exists())
         self.assertEqual(leftovers(self.directory), [])
 
 

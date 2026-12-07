@@ -228,14 +228,17 @@ fn save_units_within(
         .collect::<Vec<_>>();
     let paths = crate::cache::CachePaths::from_metadata(snapshot_path);
     let mut first_failure = None;
+    let mut saved_any = false;
     let mut over_bound = Vec::new();
     let mut lines_over_bound = false;
     for unit in units {
         match encode_unit(index, &identity.unit(unit), unit, &records, limits) {
             Ok(Ok(image)) => {
-                if let Err(error) = crate::snapshot::write_atomically(&paths.analysis(unit), &image)
-                {
-                    first_failure.get_or_insert(error);
+                match crate::snapshot::write_atomically(&paths.analysis(unit), &image) {
+                    Ok(()) => saved_any = true,
+                    Err(error) => {
+                        first_failure.get_or_insert(error);
+                    }
                 }
             }
             Ok(Err(bound)) => {
@@ -251,7 +254,7 @@ fn save_units_within(
     // write of this format, and only when fdu's magic and an earlier format's version say
     // the file is that one rather than another snapshot's set under the same name.
     let legacy = paths.legacy_analysis();
-    if first_failure.is_none() && paired_sidecar_bytes(&legacy, None)?.is_some() {
+    if saved_any && first_failure.is_none() && paired_sidecar_bytes(&legacy, None)?.is_some() {
         match fs::remove_file(&legacy) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -517,7 +520,7 @@ fn read_unit_image(path: &Path) -> Result<Option<Vec<u8>>> {
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
         )
     };
-    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+    let (mut file, metadata) = match crate::snapshot::open_regular_file(path) {
         Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if no_set(&error) => return Ok(None),
@@ -573,6 +576,15 @@ fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<O
     Ok((u64::try_from(image.len()).unwrap_or(u64::MAX) <= limit).then_some(image))
 }
 
+/// Every record needs at least a path length, a fingerprint and an outcome tag.
+const MIN_UNIT_RECORD_BYTES: usize = 4 + 40 + 1;
+
+/// Both status and restore can reject impossible counts without decoding any records.
+fn record_count_fits(count: u64, payload_bytes: usize) -> bool {
+    count <= MAX_RECORDS
+        && usize::try_from(count).is_ok_and(|n| n <= payload_bytes / MIN_UNIT_RECORD_BYTES)
+}
+
 /// Decode every record of one unit's set into the slots of the files it describes, and
 /// return how many records described no live file, or `None` when the set fails to
 /// decode anywhere.
@@ -580,11 +592,6 @@ fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<O
 /// A record whose path no candidate holds, whose fingerprint is not the file's, whose
 /// outcome is an operational failure, or that repeats a path is stale: it describes no
 /// file of this tree as it is. A record whose path leaves the root fails the set.
-/// Minimum encoded byte size of any unit record: 4-byte path length prefix, 40-byte
-/// fingerprint, and at least 1 byte of outcome payload (`Code`/`Words` excluded/binary
-/// tag; `Lines` is strictly larger at >= 62 bytes).
-const MIN_UNIT_RECORD_BYTES: usize = 4 + 40 + 1;
-
 fn restore_unit(
     stream: &mut UnitStream<'_, '_>,
     join: &mut Join,
@@ -593,8 +600,7 @@ fn restore_unit(
 ) -> Option<u64> {
     let unit = stream.admission.unit();
     let count = usize::try_from(stream.remaining).ok()?;
-    let max_possible = stream.reader.len() / MIN_UNIT_RECORD_BYTES;
-    if count > max_possible {
+    if !record_count_fits(stream.remaining, stream.reader.len()) {
         return None;
     }
     let recording = record_positions && join.first.is_empty();
@@ -816,7 +822,7 @@ pub(crate) enum SidecarPrologue {
 /// What the regular file at `path` is, or `None` when there is none or it is not fdu's
 /// sidecar.
 fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
-    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+    let (mut file, metadata) = match crate::snapshot::open_regular_file(path) {
         Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -854,10 +860,8 @@ fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
 /// build does not know is stale whatever its header says, since this build never reads its
 /// set, and so is a file under the name that this process may not read, whose header
 /// nothing can read: status reports what is there rather than failing on it. Only the
-/// bounded header and the trailer are read, never the records; Unix opens with
-/// `O_NONBLOCK | O_NOFOLLOW` and checks `fstat` (`file.metadata()`) to reject non-regular
-/// files, while non-Unix checks `symlink_metadata` first, so symbolic links are never
-/// followed out of the cache directory and FIFOs never block.
+/// bounded header and trailer are read. The shared cache opener checks the leaf
+/// before opening and verifies the same handle used for the size and contents.
 pub(crate) fn identify_sidecar(
     path: &Path,
     unit: Option<crate::cache::SidecarUnit>,
@@ -867,7 +871,7 @@ pub(crate) fn identify_sidecar(
     let denied = |unit, bytes| {
         Ok(Some(ContentStatus { unit, bytes, state: ContentState::Stale(StaleReason::Unreadable) }))
     };
-    let (mut file, metadata) = match crate::snapshot::open_regular_file_with_metadata(path) {
+    let (mut file, metadata) = match crate::snapshot::open_regular_file(path) {
         Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -932,7 +936,10 @@ fn identify_sidecar_contents(
     }
     // Truncation removes the tail and leaves the header readable, so a header-only check
     // would call a half-written sidecar current.
-    if !read_sidecar_header(file, &mut header)? || !sidecar_trailer_intact(file, bytes)? {
+    if bytes > MAX_CACHE_BYTES
+        || !read_sidecar_header(file, &mut header)?
+        || !sidecar_trailer_intact(file, bytes)?
+    {
         return stale(StaleReason::Unreadable);
     }
     let parsed = (|| {
@@ -943,7 +950,12 @@ fn identify_sidecar_contents(
         let identity = read_identity(&mut reader, engine)?;
         reader.os_string()?;
         let records = reader.u64()?;
-        (records <= MAX_RECORDS && reader.is_empty()).then_some(ContentInfo { identity, records })
+        let payload_bytes = usize::try_from(bytes)
+            .ok()?
+            .checked_sub(header.len())?
+            .checked_sub(CHECKSUM_BYTES + TRAILER.len())?;
+        (reader.is_empty() && record_count_fits(records, payload_bytes))
+            .then_some(ContentInfo { identity, records })
     })();
     Ok(Some(parsed.map_or(ContentState::Stale(StaleReason::Unreadable), ContentState::Current)))
 }
@@ -1106,8 +1118,7 @@ fn parse_header<'a, 'identity>(
         return None;
     }
     let count = reader.u64()?;
-    let max_possible = u64::try_from(reader.len() / MIN_UNIT_RECORD_BYTES).unwrap_or(u64::MAX);
-    if count > MAX_RECORDS || count > max_possible {
+    if !record_count_fits(count, reader.len()) {
         return None;
     }
     Some(UnitStream { reader, remaining: count, admission })
@@ -2298,6 +2309,11 @@ mod tests {
             })
         );
 
+        let no_records = SetLimits { records: 0, ..SetLimits::SHIPPED };
+        let units = ContentUnits::of(AnalysisSet::NONE.with_code());
+        save_units_within(&index, &snapshot, units, no_records).expect_err("all sets over bound");
+        assert_eq!(fs::read(&legacy).expect("legacy survives an unsuccessful save"), image);
+
         save_content_cache(&index, &snapshot).expect("save");
         assert!(!legacy.exists(), "the first save of this format removes it");
         for unit in [LINES, CODE] {
@@ -3156,6 +3172,16 @@ mod tests {
         assert!(
             parse_header(&crafted, index.root_path(), &wanted, LINES).is_none(),
             "parse_header must reject record counts impossible for the remaining payload bytes"
+        );
+
+        let path = tree.path().join("invalid-count.analysis.bin");
+        fs::write(&path, &crafted).expect("write count fixture");
+        let status = identify_sidecar(&path, Some(crate::cache::SidecarUnit::Known(LINES)))
+            .expect("status")
+            .expect("recognized sidecar");
+        assert_eq!(
+            status.state,
+            crate::cache::ContentState::Stale(crate::cache::StaleReason::Unreadable)
         );
 
         // Even if `restore_unit` is handed a stream whose remaining count exceeds the

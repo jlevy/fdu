@@ -367,8 +367,9 @@ fn publish(path: &Path, mut payload: Vec<u8>) -> Result<()> {
 /// absent, and keeping it would keep every later run cold.
 fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
     const FOOTER_BYTES: usize = CHECKSUM_BYTES + TRAILER.len();
-    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
-    let Ok(metadata) = file.metadata() else { return false };
+    let Ok(Some((mut file, metadata))) = open_regular_file(path) else {
+        return false;
+    };
     let image_len = payload.len().checked_add(FOOTER_BYTES).and_then(|len| u64::try_from(len).ok());
     if image_len != Some(metadata.len()) {
         return false;
@@ -479,13 +480,13 @@ fn load_with_types_and_size_limit(
     types: std::sync::Arc<crate::classify::TypeRegistry>,
     wanted: Option<SnapshotIdentity>,
 ) -> Result<LoadOutcome> {
-    let mut file = match open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match open_regular_file(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(LoadOutcome::Absent),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadOutcome::Absent),
         Err(e) => return Err(Error::io(path, e)),
     };
-    let file_len = file.metadata().map_err(|e| Error::io(path, e))?.len();
+    let file_len = metadata.len();
     let footer_bytes = CHECKSUM_BYTES
         .checked_add(TRAILER.len())
         .and_then(|bytes| u64::try_from(bytes).ok())
@@ -661,15 +662,15 @@ pub(crate) enum Identity {
 /// Opening refuses a symbolic link at `path` (via own metadata and, on Unix, `O_NOFOLLOW`),
 /// returning `Ok(None)` rather than following it out of the cache directory.
 pub(crate) fn identify(path: &Path) -> Result<Option<Identity>> {
-    let file = match open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match open_regular_file(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
-    let trailer_intact = has_intact_trailer(&file).map_err(|error| Error::io(path, error))?;
-    // The trailer check left the cursor at the end; the header lives at the start.
-    let mut file = file;
+    let trailer_intact =
+        has_intact_trailer(&file, metadata.len()).map_err(|error| Error::io(path, error))?;
+    // The trailer check left the cursor at the end. The header lives at the start.
     file.seek(SeekFrom::Start(0)).map_err(|error| Error::io(path, error))?;
     identify_prologue(&mut BufReader::new(file), trailer_intact)
         .map(Some)
@@ -731,9 +732,8 @@ fn invalid_as_none<T>(result: ParseResult<T>) -> io::Result<Option<T>> {
 ///
 /// Cheap enough for a status listing — one seek and eight bytes — and it is exactly what
 /// a truncated write destroys.
-fn has_intact_trailer(file: &fs::File) -> io::Result<bool> {
+fn has_intact_trailer(file: &fs::File, file_len: u64) -> io::Result<bool> {
     let footer_bytes = CHECKSUM_BYTES + TRAILER.len();
-    let file_len = file.metadata()?.len();
     if file_len < u64::try_from(footer_bytes).unwrap_or(u64::MAX) {
         return Ok(false);
     }
@@ -1008,6 +1008,10 @@ fn read_controls(
     }
     let mut controls = crate::control::ControlTable::with_limits(limits);
     for (path, source) in sources {
+        // An upsert with different bytes would silently replace the first source.
+        if controls.contains(&path) {
+            return Err(ParseError::Invalid);
+        }
         let admission = controls.upsert(&path, source).map_err(|_| ParseError::Invalid)?;
         if admission != (crate::control::ControlAdmission::Retained { changed: true }) {
             return Err(ParseError::Invalid);
@@ -1347,7 +1351,7 @@ fn keep_identical(path: &Path, bytes: &[u8]) -> bool {
 /// error -- missing file, short read, a file that grew under the comparison -- reads as
 /// "different", and the caller writes; the comparison can only ever save work.
 fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(Some((mut file, metadata))) = open_regular_file_with_metadata(path) else {
+    let Ok(Some((mut file, metadata))) = open_regular_file(path) else {
         return false;
     };
     if metadata.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
@@ -1357,72 +1361,74 @@ fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
     reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
 }
 
-/// Open a regular cache image without following a symlink or blocking on a FIFO writer.
-///
-/// On Unix, opens directly with `O_NONBLOCK | O_NOFOLLOW` and checks `fstat`
-/// (`file.metadata()`) to reject directories, FIFOs, and other non-regular files, falling
-/// back to `symlink_metadata` only when `open` itself fails with a non-`NotFound` error.
-/// On non-Unix platforms, checks `symlink_metadata` before opening and confirms the
-/// opened handle is a regular file.
-pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
-    Ok(open_regular_file_with_metadata(path)?.map(|(file, _)| file))
+/// Only plain files can hold cache data. Some Windows reparse points report a regular
+/// file type, so check their attributes both before and after opening the leaf.
+fn is_cache_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
 }
 
-/// [`open_regular_file`], returning the opened descriptor's verified metadata as well so
-/// callers do not issue a second `lstat` or `fstat`.
-pub(crate) fn open_regular_file_with_metadata(
-    path: &Path,
-) -> io::Result<Option<(fs::File, fs::Metadata)>> {
-    #[cfg(not(unix))]
-    {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if is_symlink_error(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !metadata.file_type().is_file() {
-            return Ok(None);
-        }
+/// Get the metadata of an eligible leaf without following its final component.
+fn cache_file_at(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(is_cache_file(&metadata)),
+        Err(error) if is_symlink_error(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Open a regular cache image without following a symlink or blocking on a FIFO writer.
+///
+/// Reject known special files before opening them, since even opening a device can
+/// have side effects. The name can change after inspection, so also restrict the open
+/// and verify the resulting handle before using it.
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    if !cache_file_at(path)? {
+        return Ok(None);
     }
     let file = match regular_open_options().read(true).open(path) {
         Ok(file) => file,
         Err(error) if is_symlink_error(&error) || error.kind() == io::ErrorKind::IsADirectory => {
             return Ok(None);
         }
-        #[cfg(unix)]
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            // On Unix `O_NONBLOCK | O_NOFOLLOW` avoids an upfront `lstat` on the happy
-            // path. Only if `open` fails (for instance on a mode-000 directory, FIFO, or
-            // Unix socket) inspect `symlink_metadata` so non-regular files still yield
-            // `Ok(None)` instead of an error, and a concurrent deletion still reports
-            // `NotFound`.
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if !metadata.file_type().is_file() => return Ok(None),
-                Err(meta_error) if is_symlink_error(&meta_error) => return Ok(None),
-                Err(meta_error) if meta_error.kind() == io::ErrorKind::NotFound => {
-                    return Err(meta_error);
-                }
+            // A replacement may be a socket or an unreadable directory. Preserve
+            // NotFound when another process removed the name during this check.
+            match cache_file_at(path) {
+                Ok(false) => return Ok(None),
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => return Err(missing),
                 _ => return Err(error),
             }
         }
         Err(error) => return Err(error),
     };
     let metadata = file.metadata()?;
-    Ok(metadata.is_file().then_some((file, metadata)))
+    Ok(is_cache_file(&metadata).then_some((file, metadata)))
 }
 
 fn regular_open_options() -> OpenOptions {
+    let options = OpenOptions::new();
+    #[cfg(any(unix, windows))]
+    let mut options = options;
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        let mut options = OpenOptions::new();
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        options
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        OpenOptions::new()
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
+    options
 }
 
 #[cfg(unix)]
@@ -1469,12 +1475,7 @@ fn reads_as(file: &mut fs::File, bytes: &[u8]) -> bool {
 fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
     let not_regular =
         || io::Error::new(io::ErrorKind::InvalidInput, "cache image is not a regular file");
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if is_symlink_error(&error) => return Err(not_regular()),
-        Err(error) => return Err(error),
-    };
-    if !metadata.file_type().is_file() {
+    if !cache_file_at(path)? {
         return Err(not_regular());
     }
     let file = match regular_open_options().write(true).open(path) {
@@ -1482,7 +1483,7 @@ fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
         Err(error) if is_symlink_error(&error) => return Err(not_regular()),
         Err(error) => return Err(error),
     };
-    if !file.metadata()?.is_file() {
+    if !is_cache_file(&file.metadata()?) {
         return Err(not_regular());
     }
     file.set_modified(when)
@@ -2535,6 +2536,25 @@ mod tests {
             restored.partition_total().expect("observed"),
             original.partition_total().expect("observed")
         );
+    }
+
+    #[test]
+    fn repeated_control_sources_are_invalid_even_when_the_bytes_differ() {
+        let tier =
+            ControlTierIdentity::Observed { limits: crate::control::ControlLimits::default() };
+        for second in [b"*.log\n", b"*.tmp\n"] {
+            let mut section = 2_u32.to_le_bytes().to_vec();
+            for source in [b"*.log\n", second] {
+                put_os_str(&mut section, OsStr::new(".gitignore")).expect("path");
+                section.extend_from_slice(&6_u32.to_le_bytes());
+                section.extend_from_slice(source);
+            }
+            section.extend_from_slice(&0_u32.to_le_bytes());
+            assert!(matches!(
+                read_controls(&mut section.as_slice(), tier),
+                Err(ParseError::Invalid)
+            ));
+        }
     }
 
     /// The refusal records are parsed as strictly as the rest: an unknown reason, and a
@@ -3810,23 +3830,20 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // A mode-000 directory fails `open` with EACCES for non-root (and succeeds then
-        // fails `fstat().is_file()` for root); both must yield `Ok(None)`.
+        // A directory is refused before opening, independent of access permissions.
         let locked_dir = dir.path().join("locked_dir");
         fs::create_dir(&locked_dir).expect("mkdir");
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
-        let dir_result = open_regular_file_with_metadata(&locked_dir);
+        let dir_result = open_regular_file(&locked_dir);
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).expect("restore perm");
         assert!(dir_result.expect("mode-000 dir must not error").is_none());
 
-        // A Unix domain socket fails `open` with EOPNOTSUPP/ENXIO on Unix; the fallback
-        // inspects `symlink_metadata` and yields `Ok(None)`.
+        // The socket must be rejected at the same preflight.
         let socket_path = dir.path().join("sock.fdu");
         let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        assert!(!cache_file_at(&socket_path).expect("preflight"));
         assert!(
-            open_regular_file_with_metadata(&socket_path)
-                .expect("unix socket must yield Ok(None)")
-                .is_none()
+            open_regular_file(&socket_path).expect("unix socket must yield Ok(None)").is_none()
         );
         assert!(identify(&socket_path).expect("identify unix socket").is_none());
     }

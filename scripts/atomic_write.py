@@ -142,24 +142,40 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name)
     descriptor, temporary = _create_temporary(name, directory_fd=directory_fd, permissions=0o600)
     try:
+        staged = os.fstat(descriptor)
+        handle = os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        _discard(temporary, directory_fd=directory_fd)
+        raise
+
+    def is_staged_file(leaf: str) -> bool:
+        visible = os.stat(leaf, dir_fd=directory_fd, follow_symlinks=False)
+        return stat.S_ISREG(visible.st_mode) and os.path.samestat(staged, visible)
+
+    # Keep the inode alive through both checks. A non-following link alone can
+    # publish a different inode if the staging name changes before publication.
+    with handle:
         try:
-            handle = os.fdopen(descriptor, "wb")
-        except BaseException:
-            os.close(descriptor)
-            raise
-        with handle:
             yield handle
             handle.flush()
             os.fsync(handle.fileno())
-        os.link(
-            temporary,
-            name,
-            src_dir_fd=directory_fd,
-            dst_dir_fd=directory_fd,
-            follow_symlinks=False,
-        )
-    finally:
-        _discard(temporary, directory_fd=directory_fd)
+            if not is_staged_file(temporary):
+                raise OSError(errno.EIO, "private staging file changed", temporary)
+            os.link(
+                temporary,
+                name,
+                src_dir_fd=directory_fd,
+                dst_dir_fd=directory_fd,
+                follow_symlinks=False,
+            )
+            if not is_staged_file(name):
+                raise OSError(errno.EIO, "private publication changed", name)
+        finally:
+            # Do not unlink a replacement or a winning writer's final name.
+            with contextlib.suppress(FileNotFoundError):
+                if is_staged_file(temporary):
+                    _discard(temporary, directory_fd=directory_fd)
 
 
 def _publish_exclusive(temporary: str, target: str) -> None:

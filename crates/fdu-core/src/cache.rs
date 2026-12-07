@@ -18,7 +18,7 @@
 //! clear from racing a live writer or discarding a sidecar a snapshot still wants.
 //! Anything else is reported as unrecognized and never deleted.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -132,8 +132,20 @@ impl CachePaths {
     ///
     /// A later build's unit is found by listing the directory, since this build cannot name
     /// it; `names` is that listing when the caller already holds it.
-    fn sidecars(&self, names: Option<&[std::ffi::OsString]>) -> Result<Vec<SidecarPath>> {
-        let names = names_or_listed(names, self.directory())?;
+    fn sidecars(&self, names: Option<&DirectoryNames>) -> Result<Vec<SidecarPath>> {
+        let listed;
+        let names = if let Some(names) = names {
+            names.with_prefix(self.analysis_prefix.file_name().unwrap_or_default())
+        } else {
+            // A standalone lookup scans its one listing once. Directly named units
+            // still work when the directory can be entered but cannot be listed.
+            let directory = self.directory();
+            listed = match fs::read_dir(directory) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
+                listing => entry_names(present(listing, directory)?, directory)?,
+            };
+            &listed
+        };
         let mut unknown = names
             .iter()
             .filter_map(|name| self.unknown_label(name))
@@ -185,28 +197,23 @@ fn is_unit_label(label: &[u8]) -> bool {
         && label.iter().all(u8::is_ascii_lowercase)
 }
 
-/// `names`, or the names beside a snapshot in `directory` when the caller listed none.
-///
-/// A directory that can be entered but not listed names none: the listing only finds the
-/// units this build does not know, so status then reports the snapshot and every unit it
-/// knows, and a clear removes those, as both did before later units were looked for.
-fn names_or_listed<'a>(
-    names: Option<&'a [std::ffi::OsString]>,
-    directory: &Path,
-) -> Result<std::borrow::Cow<'a, [std::ffi::OsString]>> {
-    let Some(names) = names else {
-        let listed = match fs::read_dir(directory) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
-            listing => entry_names(present(listing, directory)?, directory)?,
-        };
-        return Ok(std::borrow::Cow::Owned(listed));
-    };
-    Ok(std::borrow::Cow::Borrowed(names))
-}
+/// A shared cache listing, sorted once by the same bytes that identify a sidecar.
+/// Each conventional snapshot searches only the range with its own 16-digit prefix.
+struct DirectoryNames(Vec<OsString>);
 
-/// The names in `directory`, or none when it is absent.
-fn directory_names(directory: &Path) -> Result<Vec<std::ffi::OsString>> {
-    entry_names(present(fs::read_dir(directory), directory)?, directory)
+impl DirectoryNames {
+    fn new(mut names: Vec<OsString>) -> Self {
+        names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        Self(names)
+    }
+
+    fn with_prefix(&self, prefix: &OsStr) -> &[OsString] {
+        let prefix = prefix.as_encoded_bytes();
+        let start = self.0.partition_point(|name| name.as_encoded_bytes() < prefix);
+        let tail = &self.0[start..];
+        let count = tail.partition_point(|name| name.as_encoded_bytes().starts_with(prefix));
+        &tail[..count]
+    }
 }
 
 /// The names a listing of `directory` yields, or none without one.
@@ -669,7 +676,7 @@ fn status_at(path: &Path) -> Result<Option<CacheStatus>> {
 
 /// [`status_at`], given the names in `path`'s directory when the caller already listed it,
 /// which is where a snapshot's sidecars for units this build does not know are found.
-fn status_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<Option<CacheStatus>> {
+fn status_among(path: &Path, names: Option<&DirectoryNames>) -> Result<Option<CacheStatus>> {
     let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
         return Ok(None);
     };
@@ -823,7 +830,7 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
     let entries = entries
         .map(|entry| entry.map_err(|error| Error::io(cache_dir, error)))
         .collect::<Result<Vec<_>>>()?;
-    let names = entries.iter().map(fs::DirEntry::file_name).collect::<Vec<_>>();
+    let names = DirectoryNames::new(entries.iter().map(fs::DirEntry::file_name).collect());
     let mut found = Vec::new();
     for entry in entries {
         let path = entry.path();
@@ -900,21 +907,26 @@ fn is_clearable_snapshot(path: &Path) -> Result<bool> {
 
 /// [`clear_snapshot`], given the names in `path`'s directory when the caller already
 /// listed it. Every sidecar is still identified again immediately before it is removed.
-fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<SnapshotClear> {
+fn clear_cache_among(path: &Path, names: Option<&DirectoryNames>) -> Result<SnapshotClear> {
     if !is_clearable_snapshot(path)? {
         // Refusing to delete what this code cannot identify is the whole safety property:
         // the cache directory may hold files fdu did not write.
         return Ok(SnapshotClear::default());
     }
     let paths = CachePaths::from_metadata(path);
-    let names = names_or_listed(names, paths.directory())?;
+    let sidecars = paths.sidecars(names)?;
+    // A standalone clear just walked the directory. A replacement during that
+    // listing must pass the same identification as a snapshot in a bulk clear.
+    if names.is_none() && !is_clearable_snapshot(path)? {
+        return Ok(SnapshotClear::default());
+    }
     // `remove_file` unlinks a symbolic link rather than its target, so a link swapped in
     // after the check above can cost that link and never the file it points at.
     if !remove_present(path)? {
         return Ok(SnapshotClear::default());
     }
     let mut left = Vec::new();
-    for (content_path, unit) in paths.sidecars(Some(&names))? {
+    for (content_path, unit) in sidecars {
         match crate::content::paired_sidecar(&content_path, unit.as_ref())? {
             Some(crate::content::SidecarPrologue::Sidecar { .. }) => {
                 remove_present(&content_path)?;
@@ -942,7 +954,8 @@ fn remove_present(path: &Path) -> Result<bool> {
 /// against the directory this call leaves rather than the one it found.
 pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
     let listed = list_caches(cache_dir)?;
-    let names = directory_names(cache_dir)?;
+    let names =
+        DirectoryNames::new(entry_names(present(fs::read_dir(cache_dir), cache_dir)?, cache_dir)?);
     let mut summary = ClearSummary::default();
     for status in &listed {
         if status.is_fdu_snapshot() && clear_cache_among(&status.path, Some(&names))?.removed {
@@ -1552,6 +1565,16 @@ mod tests {
             let name = name.file_name().expect("a file name");
             assert_eq!(name_shape(name), NameShape::Sidecar, "{unit:?}: {name:?}");
         }
+    }
+
+    #[test]
+    fn shared_listing_limits_each_lookup_to_the_matching_prefix() {
+        let names = DirectoryNames::new(
+            ["ac", "ab.z", "aa", "ab", "ab.a", "b"].into_iter().map(OsString::from).collect(),
+        );
+        assert_eq!(names.with_prefix(OsStr::new("ab")), ["ab", "ab.a", "ab.z"].map(OsString::from));
+        assert!(names.with_prefix(OsStr::new("ad")).is_empty());
+        assert!(names.with_prefix(OsStr::new("z")).is_empty());
     }
 
     /// A sidecar a later build wrote for a unit this one does not know is still fdu's, and
