@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -374,9 +375,20 @@ class CompilerWorkerTest(unittest.TestCase):
         compiler.assert_called_once_with(
             raw, "source.py", "exec", flags=0, dont_inherit=True, optimize=0
         )
-        result = invoke(request(b"value = '\\q'\n"), flags=("-I", "-B", "-S", "-Werror"))
+        warning_sources = (
+            b"value = '\\q'\n",
+            b"other = '\\z'\n",
+            b"flag = 1 is 1\n",
+        )
+        result = invoke(
+            b"".join(request(src, ident) for ident, src in enumerate(warning_sources, 1)),
+            flags=("-I", "-B", "-S", "-Werror"),
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(frames(result.stdout)[1]["status"], "accepted")
+        self.assertEqual(
+            [row["status"] for row in frames(result.stdout)[1:]],
+            ["accepted", "accepted", "accepted"],
+        )
         self.assertEqual(result.stderr, b"")
 
     def test_short_reads_and_oversize_prefix_are_checked_before_compilation(self):
@@ -389,9 +401,46 @@ class CompilerWorkerTest(unittest.TestCase):
             def read(self, size):
                 return self.stream.read(min(size, 3))
 
+        class ReadIntoFragments(Fragments):
+            def __init__(self, wire):
+                super().__init__(wire)
+                self.readinto_calls = 0
+
+            def readinto(self, buf):
+                self.readinto_calls += 1
+                chunk = self.stream.read(min(len(buf), 3))
+                buf[: len(chunk)] = chunk
+                return len(chunk)
+
+        payload = b"value = 123456\n"
         output = io.BytesIO()
-        module.serve(Fragments(request(b"pass\n")), output)
+        module.serve(Fragments(request(payload)), output)
         self.assertEqual(frames(output.getvalue())[1]["status"], "accepted")
+        self.assertEqual(frames(output.getvalue())[1]["sourceBytes"], len(payload))
+
+        readinto_stream = ReadIntoFragments(request(payload))
+        output = io.BytesIO()
+        module.serve(readinto_stream, output)
+        self.assertEqual(frames(output.getvalue())[1]["status"], "accepted")
+        self.assertEqual(frames(output.getvalue())[1]["sourceBytes"], len(payload))
+        self.assertGreaterEqual(readinto_stream.readinto_calls, 3)
+
+        # Premature EOF on a large declared length must not eagerly allocate 2 MiB.
+        for stream_factory in (
+            lambda: io.BytesIO(b"short"),
+            lambda: ReadIntoFragments(b"abcdef"),
+        ):
+            stream = stream_factory()
+            tracemalloc.start()
+            try:
+                with self.assertRaises(EOFError):
+                    module.read_exact(stream, 2 * 1024 * 1024)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 256 * 1024)
+            if isinstance(stream, ReadIntoFragments):
+                self.assertGreaterEqual(stream.readinto_calls, 1)
         for wire in (struct.pack(">I", 2 * 1024 * 1024 + 5), request(b"pass\n")[:-1]):
             output = io.BytesIO()
             with (

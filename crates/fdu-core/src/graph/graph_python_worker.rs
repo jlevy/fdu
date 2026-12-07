@@ -411,6 +411,22 @@ mod tests {
         let (_, preallocated) =
             declaration_request(9, sized.as_bytes(), SOURCE_BYTES).expect("sized request");
         assert!(preallocated.capacity() >= sized.len() + 128);
+
+        let multiline =
+            "def helper(name: str = \"default\") -> str:\n    return \"ok\\n\"\n".repeat(120);
+        let (_, framed) =
+            declaration_request(10, multiline.as_bytes(), SOURCE_BYTES).expect("multiline request");
+        let expected_initial = multiline
+            .len()
+            .saturating_add(multiline.len() / 8)
+            .saturating_add("source.py".len())
+            .saturating_add(128);
+        assert!(framed.len() > multiline.len() + 128, "escapes exceed fixed 128-byte envelope");
+        assert_eq!(
+            framed.capacity(),
+            expected_initial,
+            "multi-line quoted Python source should frame in a single allocation"
+        );
     }
 
     #[test]
@@ -466,6 +482,17 @@ mod tests {
                 1,
             ),
             Err(Failure::DeclarationLimit),
+        );
+        // An over-limit reply whose admitted prefix has a mismatched name must fail closed
+        // as MalformedReply (retiring the worker) rather than DeclarationLimit.
+        assert_eq!(
+            decode_declarations(
+                br#"{"id":1,"status":"complete","payload":[["function","g",null,0,13,4,5,8],["function","h",null,14,27,18,19,22]]}"#,
+                1,
+                SOURCE,
+                1,
+            ),
+            Err(Failure::MalformedReply),
         );
         for (code, error) in [
             ("source_refused", Failure::SourceRefused),

@@ -32,6 +32,7 @@ REQUEST_BYTES = SOURCE_BYTES + 4
 RESPONSE_BYTES = 512
 HELLO_BYTES = 512
 INT_MAX_STR_DIGITS = 4300
+_READ_CHUNK_BYTES = 64 * 1024
 
 
 def runtime_matches() -> bool:
@@ -64,24 +65,32 @@ def read_exact(source: BinaryIO, count: int) -> bytes:
         return part
     if not part:
         raise EOFError("truncated request frame")
-    data = bytearray(count)
-    filled = len(part)
+    # On BufferedReader, a short read normally precedes immediate EOF on a
+    # truncated frame. Probe before allocating a multi-chunk assembly buffer.
+    remaining = count - len(part)
+    second = source.read(min(remaining, _READ_CHUNK_BYTES))
+    if not second:
+        raise EOFError("truncated request frame")
+    if len(second) == remaining:
+        return part + second
+    data = bytearray(part)
+    data.extend(second)
     readinto = getattr(source, "readinto", None)
-    with memoryview(data) as view:
-        view[:filled] = part
-        while filled < count:
-            if readinto is not None:
-                got = readinto(view[filled:])
+    if readinto is not None:
+        scratch = bytearray(min(count - len(data), _READ_CHUNK_BYTES))
+        with memoryview(scratch) as view:
+            while len(data) < count:
+                need = count - len(data)
+                got = readinto(view[:need] if need < len(scratch) else view)
                 if not got:
                     raise EOFError("truncated request frame")
-                filled += got
-            else:
-                chunk = source.read(count - filled)
-                if not chunk:
-                    raise EOFError("truncated request frame")
-                end = filled + len(chunk)
-                view[filled:end] = chunk
-                filled = end
+                data.extend(view[:got])
+        return bytes(data)
+    while len(data) < count:
+        chunk = source.read(count - len(data))
+        if not chunk:
+            raise EOFError("truncated request frame")
+        data.extend(chunk)
     return bytes(data)
 
 

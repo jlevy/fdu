@@ -62,7 +62,10 @@ impl Record {
     }
 }
 
-// Format each complete record into a reusable per-record buffer and flush it
+const MAX_RETAINED_RECORD_CAPACITY: usize = 64 * 1024;
+const SHRINK_RECORD_CAPACITY: usize = 4 * 1024;
+
+// Format each complete record into a reusable per-record buffer and write it
 // with one write_all call. Propagate the first write error before traversal
 // starts another payload in either envelope.
 pub(crate) struct GraphWriter<'a> {
@@ -115,7 +118,10 @@ impl<'a> GraphWriter<'a> {
             self.sink.event(Event::EndMap);
             self.sink.push_raw("\n");
         }
-        self.out.write_all(self.sink.as_bytes())?;
+        let write_result = self.out.write_all(self.sink.as_bytes());
+        self.sink.clear();
+        self.sink.shrink_if_over(MAX_RETAINED_RECORD_CAPACITY, SHRINK_RECORD_CAPACITY);
+        write_result?;
         if !lines && matches!(record, Record::Node | Record::Edge) {
             self.array_has_item = true;
         }
@@ -142,5 +148,27 @@ impl<'a> GraphWriter<'a> {
             self.out.write_all(b"}\n")?;
         }
         self.out.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_writer_shrinks_retained_buffer_after_outlier_record() {
+        let mut out = Vec::new();
+        let mut writer = GraphWriter::new(&mut out, GraphEncoding::JsonLines);
+        let large = "x".repeat(MAX_RETAINED_RECORD_CAPACITY + 1024);
+        writer
+            .record(Record::Node, |sink| emit_str_field(sink, "payload", &large))
+            .expect("write outlier record");
+        assert!(
+            writer.sink.capacity() <= MAX_RETAINED_RECORD_CAPACITY,
+            "retained capacity {} should shrink after outlier record",
+            writer.sink.capacity()
+        );
+        writer.finish().expect("finish");
+        assert!(out.len() > large.len());
     }
 }

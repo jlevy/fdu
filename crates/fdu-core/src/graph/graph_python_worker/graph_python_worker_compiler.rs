@@ -253,10 +253,10 @@ impl CompilerWorker {
             return Err(invalid("compiler worker runtime is unavailable"));
         }
         remaining_time(started, timeout)?;
-        let wire = frame(id, source)?;
         if self.process.is_none() {
             self.launch(started, timeout)?;
         }
+        let wire = frame(id, source)?;
         let process = self.process.as_ref().expect("compiler worker launched");
         self.next_id = id.checked_add(1);
         let result = remaining_time(started, timeout)

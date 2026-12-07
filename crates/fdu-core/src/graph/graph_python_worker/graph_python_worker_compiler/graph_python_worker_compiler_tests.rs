@@ -394,4 +394,37 @@ mod lifecycle {
         assert_eq!(worker.attempts, 0);
         assert_eq!(worker.next_id, Some(1));
     }
+
+    #[test]
+    fn compiler_expired_deadline_preserves_live_process_and_next_id() {
+        let _guard = lock_fixture_lifecycle();
+        let (_dir, mut worker) =
+            fixture(&with_hello(&wire(accepted(1).to_string().as_bytes())), true);
+        worker.launch(Instant::now(), Duration::from_secs(2)).expect("launch live child");
+        assert!(worker.process.is_some());
+        assert_eq!(worker.attempts, 1);
+        assert_eq!(worker.next_id, Some(1));
+
+        assert_eq!(
+            worker
+                .compile(b"", Duration::ZERO)
+                .expect_err("already-expired deadline times out before exchange")
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(worker.process.is_some(), "expired preflight must not drop healthy child");
+        assert_eq!(worker.next_id, Some(1), "expired preflight must not burn next_id");
+        assert_eq!(worker.attempts, 1);
+
+        assert_eq!(
+            worker
+                .compile(b"", Duration::from_secs(2))
+                .expect("live child still serves ID 1")
+                .status,
+            Status::Accepted
+        );
+        assert_eq!(worker.attempts, 1);
+        assert_eq!(worker.next_id, Some(2));
+        assert!(worker.process.is_some());
+    }
 }

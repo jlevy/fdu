@@ -48,7 +48,8 @@ impl WorkerProcess {
             process.child.stdin.take().ok_or_else(|| io::Error::other("missing stdin"))?;
         let output =
             process.child.stdout.take().ok_or_else(|| io::Error::other("missing stdout"))?;
-        let mut output = io::BufReader::with_capacity(64 * 1024, output);
+        let reader_capacity = reply_bytes.saturating_add(4).clamp(4096, 64 * 1024);
+        let mut output = io::BufReader::with_capacity(reader_capacity, output);
         process.transport =
             Some(thread::Builder::new().name("fdu-parser-io".into()).spawn(move || {
                 if hello && replies.send(read_frame(&mut output, HELLO_BYTES)).is_err() {
@@ -144,6 +145,7 @@ pub(crate) fn request_frame(request: &Request<'_>) -> io::Result<Vec<u8>> {
     let initial = request
         .source
         .len()
+        .saturating_add(request.source.len() / 8)
         .saturating_add(request.source_name.len())
         .saturating_add(128)
         .min(limit);
