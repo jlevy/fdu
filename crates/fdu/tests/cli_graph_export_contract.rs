@@ -281,10 +281,48 @@ fn compiler_selection_requires_python_unit_and_absolute_existing_path() {
     );
     assert_eq!(output.stdout, [] as [u8; 0]);
     args.pop();
-    args.push(fixture.path().join("no-such-compiler").into_os_string());
+    let missing_compiler = fixture.path().join("no-such-compiler");
+    args.push(missing_compiler.clone().into_os_string());
     let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
+    let missing_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        missing_stderr.contains("no-such-compiler"),
+        "stderr must name the missing compiler path: {missing_stderr}"
+    );
+
+    // Reject a directory passed as --graph-python-compiler.
+    args.pop();
+    args.push(fixture.path().as_os_str().to_owned());
+    let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).trim().is_empty(),
+        "directory compiler refusal must emit an error on stderr"
+    );
+
+    // Under --graph-source-bytes=0, a non-executable compiler file is accepted for selection
+    // and never launched when every Python source is capped before admission.
+    let compiler_stub = fixture.path().join("selected-compiler");
+    fs::write(&compiler_stub, b"not launched").expect("compiler selection");
+    fs::write(fixture.path().join("capped.py"), b"def capped(): pass\n").expect("capped source");
+    args.pop();
+    args.push(compiler_stub.into_os_string());
+    args.push("--allow-partial".into());
+    let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert!(output.status.success(), "{output:?}");
+    let body = text(&output);
+    assert!(
+        body.contains(
+            "\"id\": \"ruff-python-parser-0.0.23/py312/declarations+cpython-3.12.13/compile\""
+        ),
+        "{body}"
+    );
+    assert!(body.contains("\"outcome\": \"capped\""), "{body}");
+    assert!(body.contains("\"reason\": \"source_bytes\""), "{body}");
+    assert!(body.contains("\"complete\": false"), "{body}");
 }
 
 #[test]

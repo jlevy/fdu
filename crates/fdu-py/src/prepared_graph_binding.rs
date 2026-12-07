@@ -11,7 +11,7 @@ use fdu_core::query::{
     AxisNames, Delivery, Request, RequestSpec, RootsRequest, parse_cache_policy,
 };
 use fdu_core::{PreparedCapture, prepare_capture};
-use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -88,9 +88,12 @@ impl PyPreparedGraph {
         let report = py.detach(move || {
             let mut provider: Box<dyn PythonSourceProvider> =
                 if let Some(compiler) = compiler {
-                    // This constructor checks two paths; its error does not identify which one.
+                    // Validate the worker path first so failures identify which path failed.
+                    let _ = PythonDeclarationWorker::new(&worker).map_err(|source| {
+                        to_py_err(fdu_core::Error::Io { path: worker.clone(), source })
+                    })?;
                     Box::new(PythonCompilerDeclarationWorker::new(&worker, &compiler).map_err(
-                        |source| PyOSError::new_err((source.raw_os_error(), source.to_string())),
+                        |source| to_py_err(fdu_core::Error::Io { path: compiler, source }),
                     )?)
                 } else {
                     Box::new(PythonDeclarationWorker::new(&worker).map_err(|source| {

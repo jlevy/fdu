@@ -154,12 +154,20 @@ impl Cli {
         // Select the trusted worker without launching it, before capturing roots.
         let mut provider = projection
             .as_ref()
-            .map(|(path, _)| -> std::io::Result<Box<dyn PythonSourceProvider>> {
+            .map(|(path, _)| -> fdu_core::Result<Box<dyn PythonSourceProvider>> {
                 match self.graph_python_compiler.as_deref() {
                     Some(compiler) => {
-                        Ok(Box::new(PythonCompilerDeclarationWorker::new(path, compiler)?))
+                        let _ = PythonDeclarationWorker::new(path)
+                            .map_err(|source| fdu_core::Error::Io { path: path.clone(), source })?;
+                        Ok(Box::new(PythonCompilerDeclarationWorker::new(path, compiler).map_err(
+                            |source| fdu_core::Error::Io { path: compiler.to_path_buf(), source },
+                        )?))
                     }
-                    None => Ok(Box::new(PythonDeclarationWorker::new(path)?)),
+                    None => {
+                        Ok(Box::new(PythonDeclarationWorker::new(path).map_err(|source| {
+                            fdu_core::Error::Io { path: path.clone(), source }
+                        })?))
+                    }
                 }
             })
             .transpose()?;

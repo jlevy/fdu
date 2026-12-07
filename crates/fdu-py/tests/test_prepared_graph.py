@@ -297,11 +297,15 @@ def test_compiler_selection_requires_absolute_existing_paths_before_publication(
     with pytest.raises(fdu.InvalidArgumentError, match=r"compiler.*absolute"):
         capture.write_python(target, worker=worker, compiler="python3", limits=_LIMITS)
     absent = tmp_path / "no-such-executable"
-    for selected_worker, compiler in [(worker, absent), (absent, worker), (worker, root)]:
+    for selected_worker, compiler, failing_path in [
+        (worker, absent, absent),
+        (absent, worker, absent),
+        (worker, root, root),
+    ]:
         with pytest.raises(fdu.FilesystemError) as unavailable:
             capture.write_python(target, worker=selected_worker, compiler=compiler, limits=_LIMITS)
         assert unavailable.value.strerror
-        assert unavailable.value.filename is None
+        assert unavailable.value.filename == str(failing_path)
         assert not target.exists()
 
 

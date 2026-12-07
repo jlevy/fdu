@@ -69,6 +69,7 @@ graph_limits = fdu.PythonAdmissionLimits(
 declaration_totals: fdu.PythonPreparationReport = prepared.write_python(
     Path("python-graph.json"),
     worker=Path("python-probe").absolute(),
+    compiler=Path("python3").absolute(),
     limits=graph_limits,
     format="json",
 )

@@ -29,7 +29,9 @@ rollups.
    [Shared identity contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#shared-capture-and-file-identity)
 2. **Select the facts to export.** A metadata export visits the retained directories and
    regular files. Python declarations add a verified source read for each eligible file
-   and pass the original bytes to an explicitly selected, trusted Ruff worker.
+   and pass the original bytes to an explicitly selected, trusted Ruff worker
+   (optionally paired with an explicit `--graph-python-compiler` / `compiler=` CPython
+   admission executable).
    The engine owns file eligibility, source verification, record validation, and
    admission limits. This keeps discovery and accounting shared across surfaces.
    Traversal uses one child iterator per directory level and one mutable path.
@@ -85,7 +87,9 @@ jq -c 'select(.record == "node") | .node | {kind, path, key, parent}' graph.json
 These are projected fields from the node records.
 The full stream carries the inventory and coverage summary.
 To add Python declarations, pass `--graph-unit=python-declarations` with the absolute
-worker path and all five admission limits.
+worker path and all five admission limits; add `--graph-python-compiler=<PATH>` (or
+`compiler=` in `PreparedGraph.write_python`) to require CPython compile-only admission
+before declaration extraction.
 [CLI commands](scanner-qa-runbook.md#command-line-graph-export)
 
 ## Evidence and Remaining Work
