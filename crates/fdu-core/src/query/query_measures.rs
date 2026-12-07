@@ -66,7 +66,8 @@ const WORDS_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::WORDS_ONLY);
 
 const _: () = assert!(
     SLOTS <= 16
-        && (LINES_METRIC_MASK | CODE_METRIC_MASK | WORDS_METRIC_MASK) == ((1u16 << SLOTS) - 1)
+        && ((LINES_METRIC_MASK | CODE_METRIC_MASK | WORDS_METRIC_MASK) as u32)
+            == ((1u32 << SLOTS) - 1)
 );
 
 const fn enabled_sum_mask(analysis: AnalysisSet) -> u16 {
@@ -384,10 +385,9 @@ pub struct TypeOthers {
 
 /// Everything a row measures beyond its own fields, as the request asked.
 ///
-/// One box per row ([`FileRow::measures`](crate::query::FileRow::measures)), so the rows
-/// of a report that asks for none of it, every row of an unfiltered listing among them,
-/// are no larger for it. Non-exhaustive, so a later measure, such as an entity tally, is
-/// an additive change: code outside the engine reads it; only the engine builds one.
+/// The row allocates this block when it computes measures. Pooled estimates and type
+/// mixes allocate their own storage only when requested. Code outside the engine reads
+/// these values through the row accessors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RowMeasures {
@@ -396,10 +396,10 @@ pub struct RowMeasures {
     pub metrics: Option<RowMetrics>,
     /// The row's pooled estimates per population, when the request enabled words
     /// analysis.
-    pub estimates: Option<RowEstimates>,
+    pub estimates: Option<Box<RowEstimates>>,
     /// A directory row's files by type, when the request asked for a type mix
     /// ([`Selection::type_mix`](crate::query::Selection::type_mix)).
-    pub type_mix: Option<TypeMix>,
+    pub type_mix: Option<Box<TypeMix>>,
 }
 
 /// What a request asks rows to measure, or `None` when it asks for nothing, which is
@@ -662,14 +662,14 @@ impl RowTallies {
         let known = known && !tally.unknown;
         let measures = tally.measures.finish(known);
         let type_mix = match (self.measuring.type_mix, tally.types) {
-            (Some(bound), Some(types)) => Some(type_mix(types, bound, &measures, known)),
+            (Some(bound), Some(types)) => Some(Box::new(type_mix(types, bound, &measures, known))),
             _ => None,
         };
         let row = RowMeasures {
             metrics: self.measuring.metrics.then_some(measures),
             estimates: tally.estimates.map(|estimates| {
                 let (all, unignored) = *estimates;
-                RowEstimates { all, unignored: known.then_some(unignored) }
+                Box::new(RowEstimates { all, unignored: known.then_some(unignored) })
             }),
             type_mix,
         };

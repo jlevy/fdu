@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -854,6 +854,40 @@ class FileClassification:
     documentation: bool
 
 
+class _FrozenMeasureMap[Value](Mapping[str, Value]):
+    """A read-only measure map that keeps its containing row hashable and picklable."""
+
+    __slots__ = ("_data",)
+    _data: Mapping[str, Value]
+
+    def __init__(self, values: Mapping[str, Value] | None = None) -> None:
+        object.__setattr__(self, "_data", MappingProxyType({} if values is None else dict(values)))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("measure maps are read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("measure maps are read-only")
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def __getitem__(self, key: str) -> Value:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self.items()))
+
+    def __reduce__(self) -> tuple[type[_FrozenMeasureMap[Value]], tuple[dict[str, Value]]]:
+        return type(self), (dict(self),)
+
+
 @dataclass(frozen=True, slots=True)
 class MeasureCoverage:
     """One enabled analyzer unit's coverage of a population's counted files.
@@ -864,7 +898,7 @@ class MeasureCoverage:
 
     measured_files: int
     missing_records: int
-    outcomes: MappingProxyType[str, int]
+    outcomes: Mapping[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -880,11 +914,9 @@ class Measure:
     files: int
     bytes: int
     allocated_bytes: int
-    values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
+    values: Mapping[str, int | None] = field(default_factory=_FrozenMeasureMap)
     #: Coverage by enabled unit; pooled estimates describe this same measured subset.
-    coverage: MappingProxyType[str, MeasureCoverage] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    coverage: Mapping[str, MeasureCoverage] = field(default_factory=_FrozenMeasureMap)
 
 
 @dataclass(frozen=True, slots=True)
@@ -906,7 +938,7 @@ class Estimate:
     coverage identifies the measured subset; an estimate is not a numerical lower bound
     for the full population."""
 
-    values: MappingProxyType[str, int | None] = field(default_factory=lambda: MappingProxyType({}))
+    values: Mapping[str, int | None] = field(default_factory=_FrozenMeasureMap)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2204,16 +2236,16 @@ def _file_classification(value: dict[str, Any] | None) -> FileClassification | N
 _MEASURE_FIELDS = ("files", "bytes", "allocated_bytes", "coverage")
 
 
-def _measure_coverage(value: object) -> MappingProxyType[str, MeasureCoverage]:
+def _measure_coverage(value: object) -> Mapping[str, MeasureCoverage]:
     if not isinstance(value, dict):
         raise TypeError("measure coverage must be an object")
     raw = cast(dict[str, Any], value)
-    return MappingProxyType(
+    return _FrozenMeasureMap(
         {
             str(unit): MeasureCoverage(
                 measured_files=int(coverage["measured_files"]),
                 missing_records=int(coverage["missing_records"]),
-                outcomes=_int_map(coverage["outcomes"]),
+                outcomes=_FrozenMeasureMap(_int_map(coverage["outcomes"])),
             )
             for unit, coverage in raw.items()
         }
@@ -2231,7 +2263,7 @@ def _measure(value: object) -> Measure | None:
         bytes=int(raw["bytes"]),
         allocated_bytes=int(raw["allocated_bytes"]),
         coverage=_measure_coverage(raw.get("coverage", {})),
-        values=MappingProxyType(
+        values=_FrozenMeasureMap(
             {
                 str(name): _optional_int(metric)
                 for name, metric in raw.items()
@@ -2260,7 +2292,7 @@ def _estimate(value: object) -> Estimate | None:
         raise TypeError("an estimate must be an object or null")
     raw = cast(dict[str, Any], value)
     return Estimate(
-        values=MappingProxyType({str(name): _optional_int(metric) for name, metric in raw.items()})
+        values=_FrozenMeasureMap({str(name): _optional_int(metric) for name, metric in raw.items()})
     )
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import pickle
+from dataclasses import asdict
 from pathlib import Path
 
 import fdu
@@ -98,6 +100,13 @@ def test_partial_coverage_survives_hidden_children_and_the_type_remainder(tmp_pa
     assert src.type_mix is not None and src.type_mix.others is not None
     assert src.type_mix.others.metrics == src.metrics
     assert src.type_mix == node.type_mix
+
+    for row in (src, node):
+        assert row in {row}
+        assert asdict(row)["metrics"]["all"]["values"]["code_lines"] == 1
+        restored = pickle.loads(pickle.dumps(row))
+        assert restored == row
+        assert hash(restored) == hash(row)
 
 
 def test_type_mixes_use_the_file_rows_content_detection(tmp_path: Path) -> None:

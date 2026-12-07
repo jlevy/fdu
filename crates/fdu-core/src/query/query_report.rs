@@ -882,13 +882,13 @@ impl TreeNode {
     /// The node's pooled estimates per population, when the request enabled words
     /// analysis.
     pub fn estimates(&self) -> Option<&RowEstimates> {
-        self.measures.as_deref().and_then(|measures| measures.estimates.as_ref())
+        self.measures.as_deref().and_then(|measures| measures.estimates.as_deref())
     }
 
     /// A directory node's files by type, when the request asked for a type mix
     /// ([`Selection::type_mix`]).
     pub fn type_mix(&self) -> Option<&TypeMix> {
-        self.measures.as_deref().and_then(|measures| measures.type_mix.as_ref())
+        self.measures.as_deref().and_then(|measures| measures.type_mix.as_deref())
     }
 }
 
@@ -1508,13 +1508,13 @@ impl FileRow {
     /// The row's pooled estimates per population, when the request enabled words
     /// analysis, on the terms of [`Self::metrics`].
     pub fn estimates(&self) -> Option<&RowEstimates> {
-        self.measures.as_deref().and_then(|measures| measures.estimates.as_ref())
+        self.measures.as_deref().and_then(|measures| measures.estimates.as_deref())
     }
 
     /// A directory row's files by type, when the request asked for a type mix
     /// ([`Selection::type_mix`]); `None` for every other row.
     pub fn type_mix(&self) -> Option<&TypeMix> {
-        self.measures.as_deref().and_then(|measures| measures.type_mix.as_ref())
+        self.measures.as_deref().and_then(|measures| measures.type_mix.as_deref())
     }
 
     /// The entry's observed change time, or `None` when its status change was not
@@ -1704,6 +1704,7 @@ impl Section {
 
 /// A rendered answer: provenance, plus one section per requested view.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Report {
     /// The instant every age is measured from, on the report's clock, in epoch
     /// nanoseconds; unknown outside i64.
@@ -5083,29 +5084,13 @@ fn root_trees(
     let requested_measuring = RowMeasuring::for_request(content, query.selection.type_mix);
     let measuring = requested_measuring.filter(|_| include_row_measures);
     let metric_sorted = matches!(query.selection.sort, Some(SortKey::Metric(_)));
-    let mut sort_members: Vec<Option<Cow<'_, [FileRow]>>> = vec![None; reads.len()];
-    // Under `Limit(0)` no rows survive; under `Limit(1)` `TreeTotal` takes the sole row
-    // and `cap_tree_forest(forest, 0, &mut top)` discards every root tree without reading
-    // its children, so neither needs per-root expansion or metric sorting.
-    let expand_roots = !matches!(limit, Bound::Limit(0 | 1));
     let mut rows: Vec<(TreeNode, usize)> = reads
         .iter()
         .map(|read| {
             let recency =
                 read.recency().expect("a tree view reads recency from its pass or its walk");
             let label = labels[read.root].label.to_string_lossy().into_owned();
-            let mut node = tree_root(read, recency, label);
-            if expand_roots {
-                let members = metric_sorted.then(|| read.members());
-                let metric_values =
-                    tree_metric_values(read.index, query, content, members.as_deref());
-                let walked = read.walked.as_ref();
-                let children =
-                    expand(read.index, query, walked, &metric_values, recency, grand, &mut node);
-                *examined = examined.saturating_add(children);
-                sort_members[read.root] = members;
-            }
-            (node, read.root)
+            (tree_root(read, recency, label), read.root)
         })
         .collect();
     sort_rows_by(
@@ -5137,29 +5122,49 @@ fn root_trees(
         complete: rows.iter().all(|(row, _)| row.complete == Some(true)),
         age_ns: None,
     };
-    let order: Vec<usize> = rows.iter().map(|(_, root)| *root).collect();
-    let forest: Vec<(TreeNode, bool)> =
-        rows.into_iter().map(|(node, root)| (node, reads[root].listed_in_full())).collect();
+    // The total takes one row. Each root spends the rest of the budget in
+    // pre-order, and roots cut by the budget need only their summary.
+    let mut remaining = limit.limit().map(|cap| cap.saturating_sub(1));
+    let total = (limit != Bound::Limit(0)).then_some(total);
     let mut top = Vec::new();
-    let (total, kept) = match limit {
-        Bound::Limit(0) => (None, cap_tree_forest(forest, 0, &mut top)),
-        // The total is the first row, so the trees share what is left of the cap.
-        Bound::Limit(cap) => (Some(total), cap_tree_forest(forest, cap - 1, &mut top)),
-        Bound::All => (Some(total), forest.into_iter().map(|(node, _)| node).collect()),
-    };
-    // A row cap keeps a prefix of the trees in order, so the kept trees are the first roots.
-    // Finish classifications and row measures only on the capped forest so cut roots and
-    // subtrees pay neither `every_entry` nor `count_members`.
-    let mut trees: Vec<RootTree> =
-        kept.into_iter().zip(order).map(|(tree, root)| RootTree { root, tree }).collect();
+    let mut trees = Vec::new();
+    for (mut node, root) in rows {
+        let read = &reads[root];
+        let members = if remaining == Some(0) {
+            None
+        } else {
+            let members = (metric_sorted || measuring.is_some()).then(|| read.members());
+            let metric_values = tree_metric_values(read.index, query, content, members.as_deref());
+            let recency =
+                read.recency().expect("a tree view reads recency from its pass or its walk");
+            let children = expand(
+                read.index,
+                query,
+                read.walked.as_ref(),
+                &metric_values,
+                recency,
+                grand,
+                &mut node,
+            );
+            *examined = examined.saturating_add(children);
+            members
+        };
+        if let Some(remaining) = &mut remaining {
+            let Some(kept) = cap_tree_forest_with_budget(
+                vec![(node, read.listed_in_full())],
+                remaining,
+                &mut top,
+            )
+            .pop() else {
+                continue;
+            };
+            node = kept;
+        }
+        finish_tree_rows(read, content, measuring, members.as_deref(), &mut node);
+        trees.push(RootTree { root, tree: node });
+    }
     if !trees.is_empty() && !include_row_measures && requested_measuring.is_some() {
         *row_measures_omitted = true;
-    }
-    for root_tree in &mut trees {
-        let read = &reads[root_tree.root];
-        let members =
-            sort_members[root_tree.root].take().or_else(|| measuring.map(|_| read.members()));
-        finish_tree_rows(read, content, measuring, members.as_deref(), &mut root_tree.tree);
     }
     (RootTrees { total, trees }, top)
 }
@@ -5370,7 +5375,15 @@ fn record_omission(
 /// Returns the trees that kept their roots, in order.
 fn cap_tree_forest(
     trees: Vec<(TreeNode, bool)>,
-    cap: usize,
+    mut cap: usize,
+    top: &mut Vec<TreeOmission>,
+) -> Vec<TreeNode> {
+    cap_tree_forest_with_budget(trees, &mut cap, top)
+}
+
+fn cap_tree_forest_with_budget(
+    trees: Vec<(TreeNode, bool)>,
+    remaining: &mut usize,
     top: &mut Vec<TreeOmission>,
 ) -> Vec<TreeNode> {
     struct Pending {
@@ -5386,7 +5399,7 @@ fn cap_tree_forest(
         .collect();
     let mut kept: Vec<Pending> = Vec::new();
     while let Some(mut item) = pending.pop() {
-        if kept.len() == cap {
+        if *remaining == 0 {
             let complete = item.complete;
             let omission = TreeOmission {
                 reason: TreeOmissionReason::Rows,
@@ -5424,6 +5437,7 @@ fn cap_tree_forest(
             }
             continue;
         }
+        *remaining -= 1;
         let children = std::mem::take(&mut item.node.children);
         let (current, complete) = (kept.len(), item.complete);
         kept.push(item);

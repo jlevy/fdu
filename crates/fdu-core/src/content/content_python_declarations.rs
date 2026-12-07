@@ -606,7 +606,7 @@ impl PythonDeclarations {
 
     pub(super) fn commit(
         &mut self,
-        observation: Box<PythonObservation>,
+        mut observation: Box<PythonObservation>,
     ) -> Result<(), PythonRefusal> {
         if self.prepared.producer != observation.prepared.producer
             || self.prepared.limits != observation.prepared.limits
@@ -621,6 +621,7 @@ impl PythonDeclarations {
                 next_usage.subtract(occupied.get());
                 next_usage.admit(self.prepared.limits, &observation)?;
                 self.usage = next_usage;
+                observation.path = occupied.key().clone();
                 occupied.insert(observation);
             }
             std::collections::btree_map::Entry::Vacant(vacant) => {

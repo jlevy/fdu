@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `fdu --extract=graph`, Python’s `fdu.prepare_graph()`, and the Rust prepared capture
+  API export metadata and Python declarations in JSON or JSON Lines.
+  Declaration extraction uses a caller-selected worker.
+  A caller can also select CPython admission.
+  See the [graph extraction guide](docs/project/guides/graph-extraction.md).
+
 - Lean is a code language.
   `.lean` files, and `.hlean` files from Lean 3’s HoTT library, are the `lean` type, and
   `--analyze code` counts their code, comment, and blank lines.
@@ -70,15 +76,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every tree node has `classification`, the object a list row carries, null on a
   directory, and the request echoes `type_mix` when set, null meaning `all`. In Rust,
   `FileRow` and `TreeNode` gain one `measures` field, an `Option<Box<RowMeasures>>` read
-  through their new `metrics()`, `estimates()`, and `type_mix()` methods, so a row of a
-  report that measures nothing is no larger; `TreeNode` gains `classification`; and the
-  measure types `RowMeasures`, `RowMetrics`, `Measure`, `MeasureCoverage`,
-  `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, and `TypeOthers` are new and
-  `#[non_exhaustive]`, so the entity tallies the code-structure plan adds next are
-  additive. `MetricDef` gains `rollup` (`MetricRollup::Sum` or `Pooled`) and is now
+  through their new `metrics()`, `estimates()`, and `type_mix()` methods.
+  Rows allocate measures only when the request asks for them.
+  `TreeNode` gains `classification`, and the measure types `RowMeasures`, `RowMetrics`,
+  `Measure`, `MeasureCoverage`, `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, and
+  `TypeOthers` are new and `#[non_exhaustive]`, so the entity tallies the code-structure
+  plan adds next are additive.
+  `MetricDef` gains `rollup` (`MetricRollup::Sum` or `Pooled`) and is now
   `#[non_exhaustive]`; `content::metric_def` looks one up by name.
-  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`; a struct literal
-  of `ReadSpec` or `AxisNames` outside the engine needs the new field.
+  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`. Use
+  `ReadSpec::new` and request a report from the engine.
+  A custom `AxisNames` literal needs the new field.
   In Python, `FileRow` and `TreeNode` gain the same fields, `TreeNode` gains
   `classification`, `ReportRequest` gains `type_mix`, and `Measure`, `MeasureCoverage`,
   `RowMetrics`, `Estimate`, `RowEstimates`, `TypeMix`, `TypeShare`, and `TypeOthers` are
