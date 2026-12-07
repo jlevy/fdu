@@ -228,8 +228,19 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
             .map(|entry| entry.expect("native directory entry").file_name())
             .find(|name| name != &stored_name)
             .expect("second file");
-        assert!(body.contains(&file_key(&raw_stored)));
-        assert_eq!(body.contains("unix-bytes"), raw_stored.to_str().is_none());
+        let raw_key = file_key(&raw_stored);
+        let raw_node = body
+            .lines()
+            .find(|line| {
+                line.contains(&format!("\"key\": \"{raw_key}\""))
+                    && line.contains("\"kind\": \"file\"")
+            })
+            .expect("serialized file node for raw filename");
+        assert_eq!(
+            raw_node.contains("\"path_raw\": {\"encoding\": \"unix-bytes\""),
+            raw_stored.to_str().is_none(),
+            "{raw_node}"
+        );
     }
 }
 
@@ -398,6 +409,7 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
         assert!(body.contains("\"reason\": \"declarations\""));
         assert!(body.contains("\"capped_files\": 1"));
         assert!(!body.contains("\"name\": \"kept\""));
+        assert!(!body.contains("\"kind\": \"entity\""));
 
         args.truncate(args.len() - 3);
         args.push("--allow-partial".into());
@@ -408,5 +420,7 @@ fn explicit_compiler_exports_distinct_producer_and_whole_file_refusal_in_both_fo
         assert!(body.contains("\"reason\": \"declarations\""));
         assert!(body.contains("\"capped_files\": 2"));
         assert!(!body.contains("\"name\": \"kept\""));
+        assert!(!body.contains("\"name\": \"withheld\""));
+        assert!(!body.contains("\"kind\": \"entity\""));
     }
 }

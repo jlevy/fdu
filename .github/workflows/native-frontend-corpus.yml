@@ -1049,6 +1049,22 @@ jobs:
               [file] = [node for node in nodes if node.get("path") == "encoding.py"]
               [coverage] = file["coverage"]
               assert coverage["reason"] == "unsupported_encoding"
+              capped_target = directory / "capped.json"
+              capped = capture.write_python(
+                  capped_target, worker=sys.argv[1], compiler=sys.argv[2], format="json",
+                  limits=fdu.PythonAdmissionLimits(
+                      source_bytes=4096, declarations=0, retained_bytes=16384,
+                      retained_files=8, retained_declarations=32,
+                  ),
+              )
+              assert (capped.prepared, capped.refused, capped.declarations) == (0, 2, 0)
+              capped_doc = json.loads(capped_target.read_bytes())
+              [good_file] = [node for node in capped_doc["nodes"] if node.get("path") == "good.py"]
+              [good_coverage] = good_file["coverage"]
+              assert good_coverage["outcome"] == "capped"
+              assert good_coverage["reason"] == "declarations"
+              assert capped_doc["summary"]["coverage"]["capped_files"] >= 1
+              assert not any(node.get("kind") == "entity" for node in capped_doc["nodes"])
           PYTHON
           )
           status=0
