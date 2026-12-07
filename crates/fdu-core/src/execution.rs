@@ -5370,9 +5370,11 @@ mod tests {
         fs::write(target_dir.join("other.txt"), b"other").expect("target file");
         let valid_canon = valid_dir.canonicalize().expect("canonical valid");
         let target_canon = target_dir.canonicalize().expect("canonical target");
-        // Non-canonical `root.path` with `sub/..` has distinct `Path` components and
-        // simulates a path whose canonical target changed between validation and the walk.
-        let mismatched_path = target_canon.join("sub").join("..");
+        // Non-canonical `root.path` with `sub/..` (joined onto non-verbatim `target_dir` so
+        // Windows does not normalize `..` away on a `\\?\` verbatim prefix) has distinct `Path`
+        // components and simulates a path whose canonical target changed between validation and
+        // the walk.
+        let mismatched_path = target_dir.join("sub").join("..");
         assert_ne!(mismatched_path, target_canon);
 
         // Single-root path (`prepare_capture` and `prepare_roots_report`).
