@@ -361,7 +361,7 @@ jobs:
         path: ".github/workflows/ci.yml",
         text: valid.replace(
           "      - run: npm ci --ignore-scripts",
-          "      - name: Install folded\n        run: >\n          npm ci\n          --ignore-scripts\n          --prefix references",
+          "      - name: Install folded\n        run: >\n          npm ci\n          --ignore-scripts\n          --prefix references -- --no-ignore-scripts",
         ),
       },
     ]),

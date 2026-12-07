@@ -757,35 +757,37 @@ const NPM_CI_COMMANDS = new Set([
   "clean-install-test",
 ]);
 
+const NPM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--userconfig", "--cache", "--workspace", "-w"]);
+
 function checkNpmCiSegment(workflowPath, segment) {
   const tokens = segment.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i] !== "npm") {
       continue;
     }
-    // Scan past global flags (such as `--prefix dir` or `-C dir`) to locate the subcommand.
-    let subcommandIndex = -1;
+    let subcommand;
+    let disablesScripts = false;
+    let reEnablesScripts = false;
     for (let j = i + 1; j < tokens.length; j += 1) {
       const token = tokens[j];
+      // Values after the terminator are positional arguments. A value consumed
+      // by an option is also not a separate switch.
       if (token === "--") {
         break;
       }
-      if (token.startsWith("-")) {
-        if (!token.includes("=") && (token === "--prefix" || token === "-C" || token === "--userconfig" || token === "--cache" || token === "--workspace" || token === "-w")) {
-          j += 1;
+      if (NPM_VALUE_OPTIONS.has(token)) {
+        if (tokens[j + 1] === "--") {
+          break;
         }
-        continue;
+        j += 1;
+      } else if (token.startsWith("-")) {
+        disablesScripts ||= token === "--ignore-scripts" || token === "--ignore-scripts=true";
+        reEnablesScripts ||= token === "--no-ignore-scripts" || token === "--ignore-scripts=false";
+      } else {
+        subcommand ??= token;
       }
-      subcommandIndex = j;
-      break;
     }
-    if (subcommandIndex === -1 || !NPM_CI_COMMANDS.has(tokens[subcommandIndex])) {
-      continue;
-    }
-    const args = tokens.slice(i + 1);
-    const disablesScripts = args.some((arg) => arg === "--ignore-scripts" || arg === "--ignore-scripts=true");
-    const reEnablesScripts = args.some((arg) => arg === "--no-ignore-scripts" || arg === "--ignore-scripts=false");
-    if (!disablesScripts || reEnablesScripts) {
+    if (NPM_CI_COMMANDS.has(subcommand) && (!disablesScripts || reEnablesScripts)) {
       fail(`${workflowPath}: npm ci must explicitly disable lifecycle scripts`);
     }
   }
