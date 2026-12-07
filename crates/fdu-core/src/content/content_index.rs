@@ -228,11 +228,10 @@ impl ContentRollUp {
 /// The sidecar is written in this order and read back by key, so the order is unobservable
 /// outside this module.
 ///
-/// `Path` equality ignores which separator a component boundary uses where the platform
-/// accepts more than one; bytes do not. Keys and lookups therefore pass through
-/// [`normalized`], which rebuilds a path from its components -- and so with the platform's
-/// own separator -- only on such a platform and only when the path carries the other one.
-/// Everywhere else it borrows, and a lookup allocates nothing.
+/// `Path` equality ignores alternate separators, redundant separators, trailing separators,
+/// and interior `.` components; raw bytes do not. Keys and lookups therefore pass through
+/// [`normalized`], which borrows canonical paths without allocating and rebuilds from
+/// `Path::components()` only when the spelling needs normalization.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct PathKey(PathBuf);
 
@@ -254,20 +253,18 @@ fn needs_normalization(bytes: &[u8]) -> bool {
     if std::path::MAIN_SEPARATOR != '/' && std::path::is_separator('/') && bytes.contains(&b'/') {
         return true;
     }
-    if bytes.len() > 1 && bytes.last() == Some(&sep) {
+    if bytes.len() > 1 && bytes[bytes.len() - 1] == sep {
         return true;
     }
-    let mut index = 0;
-    while index + 1 < bytes.len() {
-        if bytes[index] == sep {
-            let next = bytes[index + 1];
-            if next == sep
-                || (next == b'.' && (index + 2 == bytes.len() || bytes[index + 2] == sep))
-            {
+    let mut rest = bytes;
+    while let Some(pos) = rest.iter().position(|&b| b == sep) {
+        let after = &rest[pos + 1..];
+        if let Some(&next) = after.first() {
+            if next == sep || (next == b'.' && (after.len() == 1 || after[1] == sep)) {
                 return true;
             }
         }
-        index += 1;
+        rest = after;
     }
     false
 }
@@ -480,7 +477,7 @@ impl ContentIndex {
         // (an empty path) has no separator form and owns every record.
         let path = normalized(path);
         if let Some(python) = &mut self.python {
-            python.invalidate(&path);
+            python.invalidate_normalized_bytes(path_bytes(&path));
         }
         let mut removed: Vec<(PathBuf, FileAnalysis)> = Vec::new();
         if let Some((key, analysis)) = self.files.get_key_value(path_bytes(&path)) {
