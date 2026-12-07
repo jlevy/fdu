@@ -66,6 +66,9 @@ pub enum PythonProviderRefusal {
     /// This provider recognizes an encoding outside its source projection.
     UnsupportedEncoding,
     /// A declaration count exceeded the admission bound.
+    ///
+    /// [`PreparedCapture::prepare_python_graph`] normalizes this refusal to
+    /// [`PythonGraphRefusal::Admission`]`(`[`PythonRefusal::Declarations`]`)`.
     DeclarationLimit,
     /// The provider could not complete its bounded operation.
     Failed,
@@ -818,13 +821,33 @@ mod tests {
             files[0].status,
             PythonFileStatus::Refused(PythonGraphRefusal::Admission(PythonRefusal::Identity))
         ));
-        for reason in [PythonProviderRefusal::Unsupported, PythonProviderRefusal::Failed] {
+        for (reason, expected) in [
+            (
+                PythonProviderRefusal::Unsupported,
+                PythonGraphRefusal::Provider(PythonProviderRefusal::Unsupported),
+            ),
+            (
+                PythonProviderRefusal::UnsupportedEncoding,
+                PythonGraphRefusal::Provider(PythonProviderRefusal::UnsupportedEncoding),
+            ),
+            (
+                PythonProviderRefusal::DeclarationLimit,
+                PythonGraphRefusal::Admission(PythonRefusal::Declarations),
+            ),
+            (
+                PythonProviderRefusal::Failed,
+                PythonGraphRefusal::Provider(PythonProviderRefusal::Failed),
+            ),
+        ] {
             let mut provider = Provider::new(Vec::new());
             provider.reply = Err(reason);
             let (report, files) = outcomes(&capture, &mut provider, LIMITS);
-            assert_eq!((report.refused, report.inapplicable), (1, 0));
+            assert_eq!(
+                (report.prepared, report.refused, report.inapplicable, report.declarations),
+                (0, 1, 0, 0)
+            );
             assert!(
-                matches!(files[0].status, PythonFileStatus::Refused(PythonGraphRefusal::Provider(value)) if value == reason)
+                matches!(files[0].status, PythonFileStatus::Refused(value) if value == expected)
             );
         }
     }

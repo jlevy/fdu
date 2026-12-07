@@ -84,14 +84,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plan adds next are additive.
   `MetricDef` gains `rollup` (`MetricRollup::Sum` or `Pooled`) and is now
   `#[non_exhaustive]`; `content::metric_def` looks one up by name.
-  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`. Use
-  `ReadSpec::new` and request a report from the engine.
+  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`, and `Report` is
+  now `#[non_exhaustive]` (breaking external struct literals and exhaustive pattern
+  matching on `Report`). Use `ReadSpec::new` and request a report from the engine.
   A custom `AxisNames` literal needs the new field.
-  In Python, `FileRow` and `TreeNode` gain the same fields, `TreeNode` gains
-  `classification`, `ReportRequest` gains `type_mix`, and `Measure`, `MeasureCoverage`,
-  `RowMetrics`, `Estimate`, `RowEstimates`, `TypeMix`, `TypeShare`, and `TypeOthers` are
-  new, a measure’s content metrics in its `values` mapping and enabled-unit coverage in
-  its `coverage` mapping.
+  In Python, `FileRow` and `TreeNode` gain `metrics`, `estimates`, and `type_mix`
+  fields, `TreeNode` gains `classification`, `ReportRequest` gains `type_mix`, and
+  `Measure`, `MeasureCoverage`, `RowMetrics`, `Estimate`, `RowEstimates`, `TypeMix`,
+  `TypeShare`, and `TypeOthers` are new, a measure’s content metrics in its `values`
+  mapping and enabled-unit coverage in its `coverage` mapping.
 
 - `code-sloc-v1` is version 6, and the compiled file-type rules have a new fingerprint.
   Neither adds to the cost of upgrading from a release: the crate version moves the

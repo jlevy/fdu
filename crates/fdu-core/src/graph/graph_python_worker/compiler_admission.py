@@ -65,8 +65,9 @@ def read_exact(source: BinaryIO, count: int) -> bytes:
         return part
     if not part:
         raise EOFError("truncated request frame")
-    # On BufferedReader, a short read normally precedes immediate EOF on a
-    # truncated frame. Probe before allocating a multi-chunk assembly buffer.
+    # Probe once before allocating a multi-chunk assembly buffer: a short read
+    # normally precedes immediate EOF on a truncated frame, while frames larger
+    # than _READ_CHUNK_BYTES also continue into the bounded read loop below.
     remaining = count - len(part)
     second = source.read(min(remaining, _READ_CHUNK_BYTES))
     if not second:

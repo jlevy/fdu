@@ -417,6 +417,21 @@ mod tests {
         assert_eq!(decode_declarations(reply, 1, SOURCE, 1), Err(Failure::MalformedReply));
     }
 
+    #[test]
+    fn provider_refusal_preserves_typed_worker_refusals() {
+        assert_eq!(
+            provider_refusal(Failure::DeclarationLimit),
+            PythonProviderRefusal::DeclarationLimit,
+        );
+        assert_eq!(
+            provider_refusal(Failure::UnsupportedEncoding),
+            PythonProviderRefusal::UnsupportedEncoding,
+        );
+        assert_eq!(provider_refusal(Failure::Encoding), PythonProviderRefusal::Unsupported);
+        assert_eq!(provider_refusal(Failure::SourceRefused), PythonProviderRefusal::Failed);
+        assert_eq!(provider_refusal(Failure::MalformedReply), PythonProviderRefusal::Failed);
+    }
+
     const SOURCE: &str = "def f(): pass";
     const COMPLETE: &[u8] =
         br#"{"id":1,"status":"complete","payload":[["function","f",null,0,13,4,5,8]]}"#;
@@ -610,12 +625,134 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn wire_frame(payload: &[u8]) -> Vec<u8> {
+        let mut bytes =
+            u32::try_from(payload.len()).expect("fixture length").to_be_bytes().to_vec();
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[cfg(unix)]
+    fn octal_escape(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+
+        let mut escaped = String::new();
+        for byte in bytes {
+            write!(escaped, "\\{byte:03o}").expect("write fixture octal escape");
+        }
+        escaped
+    }
+
+    #[cfg(unix)]
+    fn shell_quote(path: &Path) -> String {
+        let text = path.to_str().expect("UTF-8 fixture path");
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+
+    #[cfg(unix)]
+    fn hello_frame(protocol: &str) -> Vec<u8> {
+        wire_frame(
+            json!({
+                "protocol": protocol,
+                "producer": PRODUCER.analyzer.0,
+                "version": PRODUCER.version.0,
+                "options_fingerprint": PRODUCER.options.0,
+            })
+            .to_string()
+            .as_bytes(),
+        )
+    }
+
+    #[cfg(unix)]
     fn fixture_worker(script: &str) -> (tempfile::TempDir, PythonDeclarationWorker) {
         let directory = tempfile::tempdir().expect("test worker directory");
         let executable = directory.path().join("worker");
         write_executable_fixture(&executable, script);
         let provider = PythonDeclarationWorker::new(&executable).expect("absolute worker");
         (directory, provider)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_encoding_mode_passes_flag_rejects_legacy_hello_before_source_and_poisons_worker() {
+        let _guard = lock_fixture_lifecycle();
+        let directory = tempfile::tempdir().expect("test worker directory");
+        let executable = directory.path().join("worker");
+        let argv_path = directory.path().join("argv.txt");
+        let stdin_path = directory.path().join("stdin.txt");
+        let hello = octal_escape(&hello_frame(PROTOCOL));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > {argv}\nprintf '{hello}'\nline=''\nIFS= read -r line\nif [ -n \"$line\" ]; then\n  printf 'received\\n' > {stdin}\nfi\n",
+            argv = shell_quote(&argv_path),
+            stdin = shell_quote(&stdin_path),
+        );
+        write_executable_fixture(&executable, &script);
+
+        let mut worker =
+            PythonDeclarationWorker::with_mode(&executable, true).expect("typed-encoding worker");
+        let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        for _ in 0..2 {
+            assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::InvalidSelection));
+        }
+        assert_eq!(worker.starts(), 1);
+        assert!(worker.incompatible);
+        assert!(worker.process.is_none());
+        assert_eq!(
+            std::fs::read_to_string(&argv_path).expect("recorded worker argv"),
+            format!("2\n{MODE}\n{TYPED_ENCODING_OPTION}\n"),
+        );
+        assert!(
+            !stdin_path.exists(),
+            "legacy v1 hello must be rejected before sending any source bytes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_worker_rejects_unexpected_unsupported_encoding_reply_and_retires_process() {
+        let _guard = lock_fixture_lifecycle();
+        let directory = tempfile::tempdir().expect("test worker directory");
+        let executable = directory.path().join("worker");
+        let argv_path = directory.path().join("argv.txt");
+        let reply = wire_frame(
+            br#"{"id":1,"status":"error","error":{"code":"unsupported_encoding","message":"refused"}}"#,
+        );
+        let mut output = hello_frame(PROTOCOL);
+        output.extend_from_slice(&reply);
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > {argv}\nprintf '{bytes}'\nwhile :; do :; done\n",
+            argv = shell_quote(&argv_path),
+            bytes = octal_escape(&output),
+        );
+        write_executable_fixture(&executable, &script);
+
+        let mut worker = PythonDeclarationWorker::new(&executable).expect("ordinary worker");
+        let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::MalformedReply));
+        assert!(worker.process.is_none());
+        assert_eq!(worker.starts(), 1);
+        assert!(!worker.incompatible);
+        assert_eq!(
+            std::fs::read_to_string(&argv_path).expect("recorded ordinary argv"),
+            format!("1\n{MODE}\n"),
+        );
+
+        let typed_executable = directory.path().join("typed-worker");
+        let mut typed_output = hello_frame(TYPED_ENCODING_PROTOCOL);
+        typed_output.extend_from_slice(&reply);
+        let typed_script = format!(
+            "#!/bin/sh\nprintf '{bytes}'\nwhile :; do :; done\n",
+            bytes = octal_escape(&typed_output),
+        );
+        write_executable_fixture(&typed_executable, &typed_script);
+        let mut typed_worker = PythonDeclarationWorker::with_mode(&typed_executable, true)
+            .expect("typed-encoding worker");
+        assert_eq!(
+            typed_worker.project(SOURCE.as_bytes(), limits),
+            Err(Failure::UnsupportedEncoding),
+        );
+        assert!(typed_worker.process.is_some());
+        assert_eq!(typed_worker.starts(), 1);
     }
 
     #[cfg(unix)]

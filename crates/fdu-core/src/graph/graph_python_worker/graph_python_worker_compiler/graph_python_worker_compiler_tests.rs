@@ -208,7 +208,7 @@ mod lifecycle {
     #[test]
     fn composite_last_worker_stays_usable_then_exhaustion_stops_compiler_dispatch() {
         use crate::graph::graph_python_worker::{
-            MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
+            MAX_START_ATTEMPTS, PythonCompilerDeclarationWorker,
         };
         let _guard = lock_fixture_lifecycle();
 
@@ -219,7 +219,7 @@ mod lifecycle {
         let (_compiler_dir, compiler) = fixture(&compiler_output, true);
         let mut declarations = wire(
             serde_json::json!({
-                "protocol": "fdu.python-declarations-worker/1",
+                "protocol": "fdu.python-declarations-worker/1-typed-encoding",
                 "producer": "ruff-python-parser-0.0.23/py312/declarations",
                 "version": 1,
                 "options_fingerprint": 0,
@@ -237,11 +237,9 @@ mod lifecycle {
             ));
         }
         let (_declaration_dir, declaration_fixture) = fixture(&declarations, true);
-        let mut worker = PythonCompilerDeclarationWorker {
-            declaration: PythonDeclarationWorker::new(&declaration_fixture.runtime)
-                .expect("explicit declaration fixture"),
-            compiler,
-        };
+        let mut worker =
+            PythonCompilerDeclarationWorker::new(&declaration_fixture.runtime, &compiler.runtime)
+                .expect("explicit composite fixture");
         worker.declaration.attempts = MAX_START_ATTEMPTS - 1;
         let limits = crate::graph::PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
         for _ in 0..2 {

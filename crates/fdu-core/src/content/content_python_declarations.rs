@@ -699,3 +699,91 @@ impl PythonDeclarations {
         self.files.get(path_bytes(&normalized(path))).map(Box::as_ref).ok_or(PythonRefusal::Input)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use super::{
+        AnalysisCandidate, AnalyzerId, AnalyzerVersion, EntryId, OptionsFingerprint,
+        PythonAdmissionLimits, PythonDeclaration, PythonDeclarationKind, PythonDeclarations,
+        PythonObservation, PythonProducer,
+    };
+    use crate::Attrs;
+
+    #[test]
+    fn commit_overwrite_shares_existing_map_key_allocation_with_replacement_observation() {
+        let producer = PythonProducer::new(
+            AnalyzerId("python-declarations-test"),
+            AnalyzerVersion(1),
+            OptionsFingerprint(1),
+        );
+        let limits = PythonAdmissionLimits::new(1024, 16, 4096, 8, 64);
+        let mut store = PythonDeclarations::prepare(producer, limits);
+        let prepared = store.preparation();
+
+        let make_candidate = |rel: &str, revision: u64, size: u64| AnalysisCandidate {
+            entry_id: EntryId::ROOT,
+            revision,
+            relative_path: PathBuf::from(rel),
+            absolute_path: PathBuf::from("/root").join(rel),
+            attrs: Attrs { size, ..Attrs::default() },
+            classification: crate::classify::classify_path(Path::new(rel)),
+            cached: None,
+        };
+
+        let first_source = b"def alpha():\n    pass\n";
+        let first_decl =
+            PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 22, 4, 9, 12);
+        let first = PythonObservation::capture(
+            prepared.clone(),
+            &make_candidate("pkg/mod.py", 1, first_source.len() as u64),
+            first_source,
+            vec![first_decl],
+        )
+        .expect("capture first");
+        store.commit(Box::new(first)).expect("commit first");
+
+        let (initial_key, initial_obs) = store.files.iter().next().expect("stored entry");
+        let initial_key_arc = Arc::clone(&initial_key.0);
+        assert!(Arc::ptr_eq(&initial_key.0, &initial_obs.path.0));
+
+        let second_source = b"def beta_longer():\n    return 1\n";
+        let second_decl =
+            PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 32, 4, 15, 18);
+        let second = PythonObservation::capture(
+            prepared.clone(),
+            &make_candidate("pkg//mod.py", 2, second_source.len() as u64),
+            second_source,
+            vec![second_decl],
+        )
+        .expect("capture second");
+        assert!(
+            !Arc::ptr_eq(&initial_key_arc, &second.path.0),
+            "fresh capture allocates its own path before commit"
+        );
+        store.commit(Box::new(second)).expect("commit replacement");
+
+        assert_eq!(store.files.len(), 1);
+        let (key, replaced) = store.files.iter().next().expect("replaced entry");
+        assert!(
+            Arc::ptr_eq(&key.0, &replaced.path.0),
+            "map key and replacement observation share one Arc<Path>"
+        );
+        assert!(
+            Arc::ptr_eq(&initial_key_arc, &key.0),
+            "occupied map key allocation is retained on overwrite"
+        );
+        assert_eq!(replaced.source(), second_source);
+        assert_eq!(replaced.revision, 2);
+        assert_eq!(
+            store.usage(),
+            (
+                1,
+                1,
+                second_source.len() + std::mem::size_of::<PythonDeclaration>() + "pkg/mod.py".len()
+            )
+        );
+    }
+}

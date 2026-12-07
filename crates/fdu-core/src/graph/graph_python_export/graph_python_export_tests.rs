@@ -426,6 +426,15 @@ fn refused_files_emit_no_entities_and_preserve_typed_reason_and_partial_counts()
             2,
         ),
         (
+            Err(PythonProviderRefusal::DeclarationLimit),
+            LIMITS,
+            "capped",
+            "admission",
+            "declarations",
+            "capped_files",
+            2,
+        ),
+        (
             Err(PythonProviderRefusal::Failed),
             LIMITS,
             "unreliable",
@@ -483,9 +492,12 @@ fn refused_files_emit_no_entities_and_preserve_typed_reason_and_partial_counts()
             file["coverage"][0],
             json!({"producer": PRODUCER.analyzer.0, "unit": UNIT, "outcome": outcome, "stage": stage, "reason": reason})
         );
-        assert_eq!(document["nodes"].as_array().expect("nodes").len(), 2);
+        let nodes = document["nodes"].as_array().expect("nodes");
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|row| row["kind"] != "entity"));
         assert_eq!(document["summary"]["coverage"][counter], 1);
         assert_eq!(document["summary"]["coverage"]["units"][0]["refused"], 1);
+        assert_eq!(document["summary"]["coverage"]["units"][0]["declarations"], 0);
         assert_eq!(document["summary"]["complete"], false);
         assert_eq!(provider.calls.len(), calls);
     }
