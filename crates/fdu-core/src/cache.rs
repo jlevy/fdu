@@ -1573,8 +1573,8 @@ mod tests {
             ["ac", "ab.z", "aa", "ab", "ab.a", "b"].into_iter().map(OsString::from).collect(),
         );
         assert_eq!(names.with_prefix(OsStr::new("ab")), ["ab", "ab.a", "ab.z"].map(OsString::from));
-        assert!(names.with_prefix(OsStr::new("ad")).is_empty());
-        assert!(names.with_prefix(OsStr::new("z")).is_empty());
+        assert_eq!(names.with_prefix(OsStr::new("ad")), &[] as &[OsString]);
+        assert_eq!(names.with_prefix(OsStr::new("z")), &[] as &[OsString]);
     }
 
     /// A sidecar a later build wrote for a unit this one does not know is still fdu's, and
