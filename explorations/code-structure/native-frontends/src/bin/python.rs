@@ -1008,7 +1008,7 @@ fn main() -> ExitCode {
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
             eprintln!(
-                "       python-probe --worker | --declaration-worker-v1 | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
+                "       python-probe --worker | --declaration-worker-v1 [--typed-encoding] | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
             );
             return ExitCode::FAILURE;
         }

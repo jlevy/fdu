@@ -252,31 +252,194 @@ class AtomicWriteTests(unittest.TestCase):
         and hasattr(os, "O_DIRECTORY"),
         "private anchored publication needs dir_fd and link follow_symlinks=False",
     )
-    def test_private_writer_requires_matching_staging_and_publication_identity(self) -> None:
-        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, directory_fd)
-        for name, comparisons in (
-            ("before.bin", [False, True]),
-            ("after.bin", [True, False, True]),
-        ):
+    def test_private_writer_refuses_staging_and_publication_tampering_on_disk(self) -> None:
+        # (a) Replacing the staging temporary with a symlink during yield refuses
+        # publication, keeps the symlink target link count at 1, and preserves the
+        # planted symlink rather than unlinking it in cleanup.
+        with self.subTest("symlink_replacement"):
+            subdir = self.directory / "symlink_replacement"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            target = subdir / "target.txt"
+            target.write_bytes(b"target-body")
+            planted: Path | None = None
             with (
-                self.subTest(name=name),
-                mock.patch.object(os.path, "samestat", side_effect=comparisons),
-                self.assertRaisesRegex(OSError, "changed"),
-                open_private_atomic_at(directory_fd, name) as output,
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "swapped.bin") as output,
             ):
-                output.write(b"private")
-            self.assertEqual(leftovers(self.directory), [])
-        self.assertFalse((self.directory / "before.bin").exists())
+                output.write(b"temp-body")
+                (temporary_name,) = leftovers(subdir)
+                planted = subdir / temporary_name
+                planted.unlink()
+                planted.symlink_to(target.name)
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private staging file changed", str(ctx.exception))
+            swapped = subdir / "swapped.bin"
+            self.assertFalse(swapped.exists() or swapped.is_symlink())
+            self.assertEqual(target.stat().st_nlink, 1)
+            self.assertEqual(target.read_bytes(), b"target-body")
+            assert planted is not None
+            self.assertTrue(planted.is_symlink())
+            self.assertEqual(os.readlink(planted), target.name)
 
-        with (
-            mock.patch.object(stat, "S_ISREG", side_effect=[False, True]),
-            self.assertRaisesRegex(OSError, "staging file changed"),
-            open_private_atomic_at(directory_fd, "nonregular.bin") as output,
-        ):
-            output.write(b"private")
-        self.assertFalse((self.directory / "nonregular.bin").exists())
-        self.assertEqual(leftovers(self.directory), [])
+        # (b) Replacing the staging temporary with a different regular file during
+        # yield refuses publication and preserves the foreign file untouched.
+        with self.subTest("regular_file_replacement"):
+            subdir = self.directory / "regular_file_replacement"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            planted = None
+            with (
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "replaced.bin") as output,
+            ):
+                output.write(b"ours")
+                (temporary_name,) = leftovers(subdir)
+                planted = subdir / temporary_name
+                planted.unlink()
+                planted.write_bytes(b"foreign")
+                planted.chmod(0o600)
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private staging file changed", str(ctx.exception))
+            self.assertFalse((subdir / "replaced.bin").exists())
+            assert planted is not None
+            self.assertTrue(planted.exists() and not planted.is_symlink())
+            self.assertEqual(planted.read_bytes(), b"foreign")
+
+        # (c) Unlinking the staging temporary during yield fails closed without
+        # publishing the final name.
+        with self.subTest("unlinked_staging"):
+            subdir = self.directory / "unlinked_staging"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            with (
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "unlinked.bin") as output,
+            ):
+                output.write(b"ours")
+                (temporary_name,) = leftovers(subdir)
+                (subdir / temporary_name).unlink()
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private staging file changed", str(ctx.exception))
+            self.assertFalse((subdir / "unlinked.bin").exists())
+            self.assertEqual(leftovers(subdir), [])
+
+        # (d) Post-link swap race: another writer replaces the final name right after
+        # os.link; publication fails closed, the replacement survives, and our own
+        # staging temporary is cleaned up.
+        with self.subTest("post_link_swap_race"):
+            subdir = self.directory / "post_link_swap_race"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            replacement = subdir / "replacement.bin"
+            replacement.write_bytes(b"concurrent-winner")
+            replacement.chmod(0o600)
+            real_link = os.link
+
+            def link_then_swap(src: str, dst: str, **kwargs: object) -> None:
+                real_link(src, dst, **kwargs)
+                os.replace(replacement, subdir / dst)
+
+            with (
+                mock.patch.object(atomic_write.os, "link", side_effect=link_then_swap),
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "after.bin") as output,
+            ):
+                output.write(b"ours")
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private publication changed", str(ctx.exception))
+            published = subdir / "after.bin"
+            self.assertTrue(published.exists() and not published.is_symlink())
+            self.assertEqual(published.read_bytes(), b"concurrent-winner")
+            self.assertEqual(leftovers(subdir), [])
+
+        # (e) Widened permissions or an extra hard link planted during yield are
+        # refused fail-closed before publication, while our own staging name is removed.
+        with self.subTest("widened_permissions"):
+            subdir = self.directory / "widened_permissions"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            with (
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "chmod.bin") as output,
+            ):
+                output.write(b"secret")
+                (temporary_name,) = leftovers(subdir)
+                (subdir / temporary_name).chmod(0o644)
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private staging file changed", str(ctx.exception))
+            self.assertFalse((subdir / "chmod.bin").exists())
+            self.assertEqual(leftovers(subdir), [])
+
+        with self.subTest("extra_hard_link"):
+            subdir = self.directory / "extra_hard_link"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            extra = subdir / "extra.bin"
+            with (
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "linked.bin") as output,
+            ):
+                output.write(b"secret")
+                (temporary_name,) = leftovers(subdir)
+                os.link(subdir / temporary_name, extra)
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertIn("private staging file changed", str(ctx.exception))
+            self.assertFalse((subdir / "linked.bin").exists())
+            self.assertTrue(extra.exists())
+            self.assertEqual(leftovers(subdir), [])
+
+        # Pre-yield fdopen failure after closing the descriptor propagates the real
+        # error instead of a masking EBADF, removing our temporary only if unchanged.
+        with self.subTest("fdopen_closes_descriptor_before_failing"):
+            subdir = self.directory / "fdopen_cleanup"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+
+            def fail_after_closing(fd: int, *_args: object, **_kwargs: object) -> object:
+                os.close(fd)
+                raise RuntimeError("fdopen failed")
+
+            with (
+                mock.patch.object(atomic_write.os, "fdopen", side_effect=fail_after_closing),
+                self.assertRaisesRegex(RuntimeError, "fdopen failed"),
+                open_private_atomic_at(directory_fd, "setup.bin"),
+            ):
+                pass
+            self.assertEqual(leftovers(subdir), [])
+
+        with self.subTest("fdopen_failure_preserves_replaced_temporary"):
+            subdir = self.directory / "fdopen_replaced"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            planted = None
+
+            def replace_then_fail(fd: int, *_args: object, **_kwargs: object) -> object:
+                nonlocal planted
+                (temporary_name,) = leftovers(subdir)
+                planted = subdir / temporary_name
+                os.close(fd)
+                planted.unlink()
+                planted.write_bytes(b"foreign-setup")
+                raise RuntimeError("fdopen failed after swap")
+
+            with (
+                mock.patch.object(atomic_write.os, "fdopen", side_effect=replace_then_fail),
+                self.assertRaisesRegex(RuntimeError, "fdopen failed after swap"),
+                open_private_atomic_at(directory_fd, "setup-swapped.bin"),
+            ):
+                pass
+            assert planted is not None
+            self.assertTrue(planted.exists())
+            self.assertEqual(planted.read_bytes(), b"foreign-setup")
 
 
 if __name__ == "__main__":
