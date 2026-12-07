@@ -326,10 +326,14 @@ fn estimated_unit_bytes(
     limits: SetLimits,
 ) -> usize {
     // Fixed header/identity/root/footer envelope (~256 bytes plus root path bytes).
-    let mut total: u64 = 256_u64.saturating_add(u64::try_from(root.as_os_str().len()).unwrap_or(0));
+    let mut total: u64 = 256_u64.saturating_add(
+        u64::try_from(crate::snapshot::encoded_os_str_len(root.as_os_str())).unwrap_or(0),
+    );
     for (relative_path, record) in records {
         // 4-byte path length + path bytes + 40-byte fingerprint.
-        let path_bytes = u64::try_from(relative_path.as_os_str().len()).unwrap_or(0);
+        let path_bytes =
+            u64::try_from(crate::snapshot::encoded_os_str_len(relative_path.as_os_str()))
+                .unwrap_or(0);
         let payload: u64 = match unit {
             ContentUnit::Lines => {
                 // 8 bytes + 4 type len + type bytes + 4 metadata bytes + 1 outcome tag + 32 metrics
@@ -576,6 +580,11 @@ fn read_unit_bytes(file: &mut fs::File, length: u64, limit: u64) -> io::Result<O
 /// A record whose path no candidate holds, whose fingerprint is not the file's, whose
 /// outcome is an operational failure, or that repeats a path is stale: it describes no
 /// file of this tree as it is. A record whose path leaves the root fails the set.
+/// Minimum encoded byte size of any unit record: 4-byte path length prefix, 40-byte
+/// fingerprint, and at least 1 byte of outcome payload (`Code`/`Words` excluded/binary
+/// tag; `Lines` is strictly larger at >= 62 bytes).
+const MIN_UNIT_RECORD_BYTES: usize = 4 + 40 + 1;
+
 fn restore_unit(
     stream: &mut UnitStream<'_, '_>,
     join: &mut Join,
@@ -584,9 +593,13 @@ fn restore_unit(
 ) -> Option<u64> {
     let unit = stream.admission.unit();
     let count = usize::try_from(stream.remaining).ok()?;
+    let max_possible = stream.reader.len() / MIN_UNIT_RECORD_BYTES;
+    if count > max_possible {
+        return None;
+    }
     let recording = record_positions && join.first.is_empty();
     if recording {
-        join.first.reserve(count);
+        join.first.try_reserve(count).ok()?;
     }
     let mut stale = 0_u64;
     for position in 0..count {
@@ -841,8 +854,10 @@ fn sidecar_prologue(path: &Path) -> Result<Option<SidecarPrologue>> {
 /// build does not know is stale whatever its header says, since this build never reads its
 /// set, and so is a file under the name that this process may not read, whose header
 /// nothing can read: status reports what is there rather than failing on it. Only the
-/// bounded header and the trailer are read, never the records, and only a regular file is
-/// opened, so a symbolic link is never followed out of the cache directory.
+/// bounded header and the trailer are read, never the records; Unix opens with
+/// `O_NONBLOCK | O_NOFOLLOW` and checks `fstat` (`file.metadata()`) to reject non-regular
+/// files, while non-Unix checks `symlink_metadata` first, so symbolic links are never
+/// followed out of the cache directory and FIFOs never block.
 pub(crate) fn identify_sidecar(
     path: &Path,
     unit: Option<crate::cache::SidecarUnit>,
@@ -1091,7 +1106,8 @@ fn parse_header<'a, 'identity>(
         return None;
     }
     let count = reader.u64()?;
-    if count > MAX_RECORDS {
+    let max_possible = u64::try_from(reader.len() / MIN_UNIT_RECORD_BYTES).unwrap_or(u64::MAX);
+    if count > MAX_RECORDS || count > max_possible {
         return None;
     }
     Some(UnitStream { reader, remaining: count, admission })
@@ -1473,6 +1489,10 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(remaining: &'a [u8]) -> Self {
         Self { remaining }
+    }
+
+    fn len(&self) -> usize {
+        self.remaining.len()
     }
 
     fn take(&mut self, count: usize) -> Option<&'a [u8]> {
@@ -3112,5 +3132,44 @@ mod tests {
             let status = identify_sidecar(&short_path, unit).expect("short").expect("claimed");
             assert_eq!(status.state, ContentState::Stale(StaleReason::Unreadable));
         }
+    }
+
+    #[test]
+    fn crafted_sidecar_claiming_max_records_with_short_payload_is_rejected_without_allocation() {
+        let tree = mixed_tree();
+        let index = scanned(tree.path());
+        let wanted = index.content_identity(AnalysisSet::ALL);
+        let unit_identity = wanted.unit(LINES);
+
+        let mut crafted = Vec::new();
+        crafted.extend_from_slice(MAGIC);
+        crafted.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        crafted.extend_from_slice(&unit_identity.entries.engine.to_le_bytes());
+        crafted.push(crate::snapshot::path_encoding());
+        put_identity(&mut crafted, &unit_identity).expect("identity");
+        crate::snapshot::put_os_str(&mut crafted, index.root_path().as_os_str()).expect("root");
+        crafted.extend_from_slice(&MAX_RECORDS.to_le_bytes());
+        let checksum = crate::snapshot::crc32c(&crafted);
+        crafted.extend_from_slice(&checksum.to_le_bytes());
+        crafted.extend_from_slice(TRAILER);
+
+        assert!(
+            parse_header(&crafted, index.root_path(), &wanted, LINES).is_none(),
+            "parse_header must reject record counts impossible for the remaining payload bytes"
+        );
+
+        // Even if `restore_unit` is handed a stream whose remaining count exceeds the
+        // payload byte bound directly, it must return `None` without reserving `join.first`.
+        let admission = wanted.admit_unit(LINES, &unit_identity).expect("admit");
+        let mut stream = UnitStream { reader: Reader::new(&[]), remaining: MAX_RECORDS, admission };
+        let RestoreCandidates { slots, by_path, .. } =
+            index.restore_analysis_candidates(wanted.analysis, Slot::new);
+        let mut join = Join { slots, by_path, first: Vec::new() };
+        assert!(restore_unit(&mut stream, &mut join, true, &mut None).is_none());
+        assert_eq!(
+            join.first.capacity(),
+            0,
+            "restore_unit must not allocate join.first for impossible record counts"
+        );
     }
 }

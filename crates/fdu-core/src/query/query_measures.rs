@@ -64,6 +64,11 @@ const LINES_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::LINES_ONLY);
 const CODE_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::CODE_ONLY);
 const WORDS_SUM_MASK: u16 = owner_sum_mask(AnalysisSet::WORDS_ONLY);
 
+const _: () = assert!(
+    SLOTS <= 16
+        && (LINES_METRIC_MASK | CODE_METRIC_MASK | WORDS_METRIC_MASK) == ((1u16 << SLOTS) - 1)
+);
+
 const fn enabled_sum_mask(analysis: AnalysisSet) -> u16 {
     let mut mask = 0u16;
     if analysis.is_enabled() {

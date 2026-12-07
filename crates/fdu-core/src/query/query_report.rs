@@ -1703,7 +1703,7 @@ impl Section {
 }
 
 /// A rendered answer: provenance, plus one section per requested view.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Report {
     /// The instant every age is measured from, on the report's clock, in epoch
     /// nanoseconds; unknown outside i64.
@@ -1791,6 +1791,42 @@ pub struct Report {
     /// unless the report says otherwise; these two tallies are what lets it say so, in a
     /// note for people and in fields a parser needs no note for.
     pub selection: SelectionCoverage,
+    /// True when the caller prepared this report with `include_row_measures = false` and
+    /// skipped a `RowMeasuring` pass that `RowMeasuring::for_request` would otherwise have
+    /// run; machine renderers refuse such a report rather than emitting incomplete rows.
+    pub(crate) row_measures_omitted: bool,
+}
+
+impl std::fmt::Debug for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("Report");
+        s.field("age_reference_ns", &self.age_reference_ns)
+            .field("format", &self.format)
+            .field("status", &self.status)
+            .field("provenance", &self.provenance)
+            .field("scope", &self.scope)
+            .field("requested_analysis", &self.requested_analysis)
+            .field("requested_views", &self.requested_views)
+            .field("omitted_views", &self.omitted_views)
+            .field("root", &self.root)
+            .field("roots", &self.roots)
+            .field("notes", &self.notes)
+            .field("tips", &self.tips)
+            .field("axes", &self.axes)
+            .field("size", &self.size)
+            .field("time", &self.time)
+            .field("sort_metric", &self.sort_metric)
+            .field("type_mix", &self.type_mix)
+            .field("analysis", &self.analysis)
+            .field("ignored_entries", &self.ignored_entries)
+            .field("ignore_rules", &self.ignore_rules)
+            .field("sections", &self.sections)
+            .field("selection", &self.selection);
+        if self.row_measures_omitted {
+            s.field("row_measures_omitted", &self.row_measures_omitted);
+        }
+        s.finish()
+    }
 }
 
 /// What a report's selection admitted, beside what its scan retained.
@@ -2641,6 +2677,7 @@ fn report_of(
 
     let age_reference_ns = crate::query::system_time_to_nanos(request.now);
     let mut examined = 0;
+    let mut row_measures_omitted = false;
     let mut sections: Vec<Section> = query
         .views
         .iter()
@@ -2660,6 +2697,7 @@ fn report_of(
                 age_reference_ns,
                 capacity,
                 include_row_measures,
+                &mut row_measures_omitted,
                 &mut examined,
             )
         })
@@ -2810,6 +2848,7 @@ fn report_of(
         ignore_rules,
         sections,
         selection,
+        row_measures_omitted,
     };
     (report, examined)
 }
@@ -3040,6 +3079,7 @@ pub(crate) fn report_summary(
             scanned: EntryTotals::of(&summary),
         },
         sections: vec![Section::Summary(summary)],
+        row_measures_omitted: false,
     }
 }
 
@@ -3610,6 +3650,7 @@ fn build_section(
     now_ns: Option<i64>,
     capacity: Option<&crate::query::VolumesObservation>,
     include_row_measures: bool,
+    row_measures_omitted: &mut bool,
     examined: &mut u64,
 ) -> Section {
     if query.tree_for(view) {
@@ -3620,8 +3661,15 @@ fn build_section(
             rows: query.limit_for(view),
         };
         if let Some(labels) = labels {
-            let (roots, omissions) =
-                root_trees(reads, labels, query, content, include_row_measures, examined);
+            let (roots, omissions) = root_trees(
+                reads,
+                labels,
+                query,
+                content,
+                include_row_measures,
+                row_measures_omitted,
+                examined,
+            );
             return Section::Tree {
                 view,
                 limits,
@@ -3630,7 +3678,14 @@ fn build_section(
                 roots: Some(Box::new(roots)),
             };
         }
-        let (root, omissions) = tree_section(reads, query, content, include_row_measures, examined);
+        let (root, omissions) = tree_section(
+            reads,
+            query,
+            content,
+            include_row_measures,
+            row_measures_omitted,
+            examined,
+        );
         return Section::Tree { view, limits, root: root.map(Box::new), omissions, roots: None };
     }
     match view {
@@ -3689,8 +3744,15 @@ fn build_section(
         | ViewSpec::Files
         | ViewSpec::Largest
         | ViewSpec::Recent => {
-            let (rows, total, ignored_demoted) =
-                file_rows(view, reads, labels, query, content, include_row_measures);
+            let (rows, total, ignored_demoted) = file_rows(
+                view,
+                reads,
+                labels,
+                query,
+                content,
+                include_row_measures,
+                row_measures_omitted,
+            );
             Section::Files { view, rows, total, ignored_demoted }
         }
     }
@@ -4424,6 +4486,7 @@ fn file_rows(
     query: &Query,
     content: AnalysisSet,
     include_row_measures: bool,
+    row_measures_omitted: &mut bool,
 ) -> (Vec<FileRow>, usize, usize) {
     let ranks = labels.map(label_ranks);
     let ranks = ranks.as_deref();
@@ -4435,8 +4498,16 @@ fn file_rows(
     // rather than building them a second time.
     if let [read] = reads {
         let source = read.entry_rows();
-        let (rows, total) =
-            root_file_rows(view, read, &source, ranks, query, content, include_row_measures);
+        let (rows, total) = root_file_rows(
+            view,
+            read,
+            &source,
+            ranks,
+            query,
+            content,
+            include_row_measures,
+            row_measures_omitted,
+        );
         return match ranked {
             Some(limit) => {
                 let rows = rank_ignored_last(rows, limit, query, view, ranks);
@@ -4459,8 +4530,16 @@ fn file_rows(
     let mut sources = Vec::new();
     for read in reads {
         let source = read.entry_rows();
-        let (part, count) =
-            root_file_rows(view, read, &source, ranks, query, content, include_row_measures);
+        let (part, count) = root_file_rows(
+            view,
+            read,
+            &source,
+            ranks,
+            query,
+            content,
+            include_row_measures,
+            row_measures_omitted,
+        );
         rows.extend(part);
         total += count;
         if ranked.is_some() {
@@ -4641,6 +4720,7 @@ fn file_row_accessors<R: Fn(&FileRow) -> usize>(
 }
 
 /// One root's rows for a flat view: classified, sorted, and bounded on their own.
+#[allow(clippy::too_many_arguments)]
 fn root_file_rows(
     view: ViewSpec,
     read: &RootRead<'_>,
@@ -4649,6 +4729,7 @@ fn root_file_rows(
     query: &Query,
     content: AnalysisSet,
     include_row_measures: bool,
+    row_measures_omitted: &mut bool,
 ) -> (Vec<FileRow>, usize) {
     let (index, walked) = (read.index, read.walked.as_ref());
     let candidates: Vec<usize> = (0..source.len())
@@ -4710,16 +4791,16 @@ fn root_file_rows(
     }
     // Only a request with content analysis or a type mix measures rows, and then only the
     // rows this view keeps, from the files its selection counts. Callers rendering only
-    // human formats that never emit row measures skip this pass.
-    if let Some(measuring) = include_row_measures
-        .then(|| {
-            RowMeasuring::for_request(
-                content,
-                query.selection.type_mix.filter(|_| query.mixes_types(view)),
-            )
-        })
-        .flatten()
-    {
+    // human formats that never emit row measures skip this pass, recording the omission so
+    // machine renderers refuse to emit incomplete rows.
+    let requested_measuring = RowMeasuring::for_request(
+        content,
+        query.selection.type_mix.filter(|_| query.mixes_types(view)),
+    );
+    if !include_row_measures && requested_measuring.is_some() {
+        *row_measures_omitted = true;
+    }
+    if let Some(measuring) = requested_measuring.filter(|_| include_row_measures) {
         let members = walked.map_or(source, |walked| walked.members.as_slice());
         // A symlink or other entry counts no regular file, so it carries no measure.
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
@@ -4937,6 +5018,7 @@ fn tree_section(
     query: &Query,
     content: AnalysisSet,
     include_row_measures: bool,
+    row_measures_omitted: &mut bool,
     examined: &mut u64,
 ) -> (Option<TreeNode>, Vec<TreeOmission>) {
     debug_assert_eq!(reads.len(), 1, "several roots' trees assemble once the section has a total");
@@ -4954,9 +5036,11 @@ fn tree_section(
         SizeMetric::Apparent => root.bytes,
         SizeMetric::Allocated => root.allocated,
     };
-    let measuring = include_row_measures
-        .then(|| RowMeasuring::for_request(content, query.selection.type_mix))
-        .flatten();
+    let requested_measuring = RowMeasuring::for_request(content, query.selection.type_mix);
+    if !include_row_measures && requested_measuring.is_some() {
+        *row_measures_omitted = true;
+    }
+    let measuring = requested_measuring.filter(|_| include_row_measures);
     let members = tree_members(read, query, measuring);
     let metric_values = tree_metric_values(read.index, query, content, members.as_deref());
     let walked = read.walked.as_ref();
@@ -4987,6 +5071,7 @@ fn root_trees(
     query: &Query,
     content: AnalysisSet,
     include_row_measures: bool,
+    row_measures_omitted: &mut bool,
     examined: &mut u64,
 ) -> (RootTrees, Vec<TreeOmission>) {
     let summary = sum_roots(reads.iter().map(RootRead::summary));
@@ -4995,11 +5080,14 @@ fn root_trees(
         SizeMetric::Allocated => summary.allocated,
     };
     let limit = query.limit_for(ViewSpec::Tree);
-    let measuring = include_row_measures
-        .then(|| RowMeasuring::for_request(content, query.selection.type_mix))
-        .flatten();
+    let requested_measuring = RowMeasuring::for_request(content, query.selection.type_mix);
+    let measuring = requested_measuring.filter(|_| include_row_measures);
     let metric_sorted = matches!(query.selection.sort, Some(SortKey::Metric(_)));
     let mut sort_members: Vec<Option<Cow<'_, [FileRow]>>> = vec![None; reads.len()];
+    // Under `Limit(0)` no rows survive; under `Limit(1)` `TreeTotal` takes the sole row
+    // and `cap_tree_forest(forest, 0, &mut top)` discards every root tree without reading
+    // its children, so neither needs per-root expansion or metric sorting.
+    let expand_roots = !matches!(limit, Bound::Limit(0 | 1));
     let mut rows: Vec<(TreeNode, usize)> = reads
         .iter()
         .map(|read| {
@@ -5007,7 +5095,7 @@ fn root_trees(
                 read.recency().expect("a tree view reads recency from its pass or its walk");
             let label = labels[read.root].label.to_string_lossy().into_owned();
             let mut node = tree_root(read, recency, label);
-            if limit != Bound::Limit(0) {
+            if expand_roots {
                 let members = metric_sorted.then(|| read.members());
                 let metric_values =
                     tree_metric_values(read.index, query, content, members.as_deref());
@@ -5064,6 +5152,9 @@ fn root_trees(
     // subtrees pay neither `every_entry` nor `count_members`.
     let mut trees: Vec<RootTree> =
         kept.into_iter().zip(order).map(|(tree, root)| RootTree { root, tree }).collect();
+    if !trees.is_empty() && !include_row_measures && requested_measuring.is_some() {
+        *row_measures_omitted = true;
+    }
     for root_tree in &mut trees {
         let read = &reads[root_tree.root];
         let members =
@@ -11532,34 +11623,80 @@ mod tests {
     #[test]
     fn skipping_row_measures_preserves_every_human_format_rendering_exactly() {
         use crate::report_format::{Format, render};
+        type HumanParityCase = (&'static [ViewSpec], Format, Option<SortKey>, Option<Bound>, bool);
 
         let (_root, index) = measured_fixture(true);
-        for (views, format) in [
-            (&[ViewSpec::Summary, ViewSpec::Code, ViewSpec::Tree][..], Format::Text),
-            (&[ViewSpec::List][..], Format::Tree),
-            (&[ViewSpec::Files][..], Format::Paths),
-            (&[ViewSpec::Files][..], Format::Long),
-            (&[ViewSpec::Largest][..], Format::Text),
-        ] {
+        let (_root_b, index_b) = measured_fixture(true);
+        let roots = labelled(&[
+            ("a", index.root_path().to_str().expect("utf8")),
+            ("b", index_b.root_path().to_str().expect("utf8")),
+        ]);
+
+        let cases: &[HumanParityCase] = &[
+            (&[ViewSpec::Summary, ViewSpec::Code, ViewSpec::Tree], Format::Text, None, None, false),
+            (&[ViewSpec::List], Format::Tree, None, Some(Bound::All), false),
+            (&[ViewSpec::Files], Format::Paths, None, None, false),
+            (&[ViewSpec::Files], Format::Long, None, None, false),
+            (&[ViewSpec::Largest], Format::Text, None, None, false),
+            (
+                &[ViewSpec::Files],
+                Format::Text,
+                Some(SortKey::Metric("code_lines")),
+                Some(Bound::All),
+                false,
+            ),
+            (
+                &[ViewSpec::Files],
+                Format::Text,
+                Some(SortKey::Metric("document_words")),
+                None,
+                false,
+            ),
+            (
+                &[ViewSpec::Tree],
+                Format::Tree,
+                Some(SortKey::Metric("code_lines")),
+                Some(Bound::All),
+                false,
+            ),
+            (&[ViewSpec::Summary, ViewSpec::Tree], Format::Text, None, Some(Bound::All), true),
+            (
+                &[ViewSpec::List],
+                Format::Tree,
+                Some(SortKey::Metric("document_words")),
+                Some(Bound::All),
+                true,
+            ),
+            (&[ViewSpec::Files], Format::Paths, None, None, true),
+            (&[ViewSpec::Files], Format::Long, None, None, true),
+        ];
+
+        for &(views, format, sort, type_mix, multi_root) in cases {
             let mut query = query(
                 views,
                 Selection {
+                    sort,
+                    type_mix,
                     min_share: Some(ShareThreshold::parse("0%").expect("share")),
                     ..Selection::default()
                 },
             );
             query.format = format;
             let request = crate::test_support::read_of(&index, query);
+            let (indexes, labels): (&[&Index], Option<&Roots>) =
+                if multi_root { (&[&index, &index_b], Some(&roots)) } else { (&[&index], None) };
             let measured =
-                read_indexes_with_row_measures(&[&index], None, &request, generated_at(), true)
+                read_indexes_with_row_measures(indexes, labels, &request, generated_at(), true)
                     .expect("measured");
             let skipped =
-                read_indexes_with_row_measures(&[&index], None, &request, generated_at(), false)
+                read_indexes_with_row_measures(indexes, labels, &request, generated_at(), false)
                     .expect("skipped");
+            assert!(!measured.row_measures_omitted);
+            assert!(skipped.row_measures_omitted);
             assert_eq!(
                 render(&skipped, format, false).expect("render skipped"),
                 render(&measured, format, false).expect("render measured"),
-                "{views:?} {format:?}"
+                "{views:?} {format:?} sort={sort:?} type_mix={type_mix:?} multi_root={multi_root}"
             );
             for section in &skipped.sections {
                 match section {
@@ -11568,6 +11705,15 @@ mod tests {
                     }
                     Section::Tree { root: Some(tree), .. } => {
                         assert!(nodes(tree).into_iter().all(|node| node.measures.is_none()));
+                    }
+                    Section::Tree { roots: Some(forest), .. } => {
+                        for root_tree in &forest.trees {
+                            assert!(
+                                nodes(&root_tree.tree)
+                                    .into_iter()
+                                    .all(|node| node.measures.is_none())
+                            );
+                        }
                     }
                     _ => {}
                 }

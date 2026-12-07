@@ -1033,6 +1033,12 @@ impl<'a> PrepareReportOptions<'a> {
 
 /// [`prepare_roots_report`], configured with [`PrepareReportOptions`].
 ///
+/// The returned diagnostics `Vec` is empty when `options.collect_scan_diagnostics` is
+/// `false`, and otherwise holds one entry per root in request order. Single-root callers
+/// needing [`PrepareReportOptions`] (such as `with_row_measures(false)`) should pass a
+/// single-root [`RootsRequest`], which takes the same single-root execution path as
+/// [`prepare_report`].
+///
 /// # Errors
 ///
 /// As [`prepare_roots_report`].
@@ -1270,7 +1276,7 @@ fn run_roots(
             states: vec![run.state],
             pending: run.save.map_or_else(PendingSave::none, |save| save.spawn(progress)),
             performance: vec![run.performance],
-            diagnostics: vec![run.diagnostics],
+            diagnostics: if collect_scan_diagnostics { vec![run.diagnostics] } else { Vec::new() },
         });
     }
     let aliases = roots.aliases();
@@ -1278,7 +1284,7 @@ fn run_roots(
     let mut states = Vec::with_capacity(count);
     let mut saves = Vec::with_capacity(count);
     let mut performance = Vec::with_capacity(count);
-    let mut diagnostics = Vec::with_capacity(count);
+    let mut diagnostics = Vec::with_capacity(if collect_scan_diagnostics { count } else { 0 });
     for (position, (root, root_request)) in request.per_root().enumerate() {
         if let Some(progress) = progress {
             progress.enter_root(position, count);
@@ -1307,7 +1313,9 @@ fn run_roots(
         }
         states.push(run.state);
         performance.push(run.performance);
-        diagnostics.push(run.diagnostics);
+        if collect_scan_diagnostics {
+            diagnostics.push(run.diagnostics);
+        }
     }
     // Every root is walked, so no write can land inside one while it is.
     let pending = crate::spawn_saves(saves, progress);

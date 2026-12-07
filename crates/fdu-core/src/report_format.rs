@@ -395,6 +395,15 @@ fn render_flat(report: &Report, format: Format) -> String {
 
 fn checked_format(report: &Report, format: Format) -> crate::Result<Format> {
     let format = if format == Format::Text { report.format } else { format };
+    if report.row_measures_omitted && format.is_machine() {
+        return Err(crate::Error::InvalidRequest(
+            crate::query::Rejection::new(
+                format.label(),
+                "incompatible with a report prepared without row measures; enable row measures when rendering a machine format",
+            )
+            .on("format"),
+        ));
+    }
     let valid = match format {
         Format::Paths | Format::Long => {
             report.sections.len() == 1 && matches!(report.sections[0], Section::Files { .. })
@@ -7134,5 +7143,76 @@ mod tests {
         let notes = report_notes(&report);
         assert!(notes.iter().any(|note| note.contains("below 50% of total")), "{notes:?}");
         assert!(!notes.iter().any(|note| note.contains("of root")), "{notes:?}");
+    }
+
+    #[test]
+    fn machine_formats_refuse_reports_prepared_without_row_measures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").expect("write");
+
+        let mut spec = crate::query::RequestSpec::new(dir.path());
+        spec.analyze = Some("code");
+        spec.read.views = Some("tree");
+        let request = crate::query::Request::build(
+            &spec,
+            std::time::SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FIELDS,
+        )
+        .expect("request");
+        let delivery = crate::query::Delivery::new(crate::CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], request, &delivery)
+                .expect("roots");
+
+        let (prepared, diagnostics) = crate::prepare_roots_report_with_options(
+            &roots,
+            &delivery,
+            crate::PrepareReportOptions::default().with_row_measures(false),
+        )
+        .expect("prepare");
+        prepared.pending.join().expect("join");
+        assert_eq!(diagnostics.len(), 0);
+
+        // Human formats still render cleanly.
+        assert!(super::render(&prepared.report, Format::Text, false).is_ok());
+        assert!(super::render(&prepared.report, Format::Tree, false).is_ok());
+
+        // Every machine format rejects the report rather than emitting incomplete rows.
+        for format in [Format::Json, Format::Jsonl, Format::Yaml] {
+            let err = super::render(&prepared.report, format, false)
+                .expect_err("machine format must refuse omitted row measures");
+            assert!(
+                matches!(err, crate::Error::InvalidRequest(_)),
+                "{format:?}: expected InvalidRequest, got {err:?}"
+            );
+            let mut buf = Vec::new();
+            let write_err = super::write(&prepared.report, format, false, &mut buf)
+                .expect_err("write must refuse omitted row measures");
+            assert_eq!(write_err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+
+        // Metadata-only requests with no `type_mix` omit nothing and still render machine formats.
+        let mut meta_spec = crate::query::RequestSpec::new(dir.path());
+        meta_spec.read.views = Some("tree");
+        let meta_request = crate::query::Request::build(
+            &meta_spec,
+            std::time::SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FIELDS,
+        )
+        .expect("meta request");
+        let meta_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            meta_request,
+            &delivery,
+        )
+        .expect("meta roots");
+        let (meta_prepared, _) = crate::prepare_roots_report_with_options(
+            &meta_roots,
+            &delivery,
+            crate::PrepareReportOptions::default().with_row_measures(false),
+        )
+        .expect("prepare meta");
+        meta_prepared.pending.join().expect("join");
+        assert!(super::render(&meta_prepared.report, Format::Json, false).is_ok());
     }
 }

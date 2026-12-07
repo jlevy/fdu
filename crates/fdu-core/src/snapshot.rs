@@ -1137,6 +1137,31 @@ pub(crate) fn path_encoding() -> u8 {
     PATH_ENCODING_UTF8
 }
 
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(unix)]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    value.as_bytes().len()
+}
+
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(windows)]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    value.len().saturating_mul(2)
+}
+
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    value.len()
+}
+
 #[cfg(unix)]
 pub(crate) fn put_os_str(buf: &mut Vec<u8>, value: &OsStr) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -1332,9 +1357,13 @@ fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
     reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
 }
 
-/// Open a cache image without following a symlink or waiting for a FIFO writer, then check
-/// the opened object. A path's metadata alone cannot protect the open: another process may
-/// replace a regular file with a symlink or FIFO between those operations.
+/// Open a regular cache image without following a symlink or blocking on a FIFO writer.
+///
+/// On Unix, opens directly with `O_NONBLOCK | O_NOFOLLOW` and checks `fstat`
+/// (`file.metadata()`) to reject directories, FIFOs, and other non-regular files, falling
+/// back to `symlink_metadata` only when `open` itself fails with a non-`NotFound` error.
+/// On non-Unix platforms, checks `symlink_metadata` before opening and confirms the
+/// opened handle is a regular file.
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
     Ok(open_regular_file_with_metadata(path)?.map(|(file, _)| file))
 }
@@ -1365,10 +1394,14 @@ pub(crate) fn open_regular_file_with_metadata(
             // On Unix `O_NONBLOCK | O_NOFOLLOW` avoids an upfront `lstat` on the happy
             // path. Only if `open` fails (for instance on a mode-000 directory, FIFO, or
             // Unix socket) inspect `symlink_metadata` so non-regular files still yield
-            // `Ok(None)` instead of an error.
+            // `Ok(None)` instead of an error, and a concurrent deletion still reports
+            // `NotFound`.
             match fs::symlink_metadata(path) {
                 Ok(metadata) if !metadata.file_type().is_file() => return Ok(None),
                 Err(meta_error) if is_symlink_error(&meta_error) => return Ok(None),
+                Err(meta_error) if meta_error.kind() == io::ErrorKind::NotFound => {
+                    return Err(meta_error);
+                }
                 _ => return Err(error),
             }
         }
@@ -3767,5 +3800,34 @@ mod tests {
         assert!(restored.lookup(&first).is_some());
         assert!(restored.lookup(&second).is_some());
         assert!(!restored.serving_indexes_enabled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mode_zero_directories_and_unix_sockets_return_none_from_open_regular_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // A mode-000 directory fails `open` with EACCES for non-root (and succeeds then
+        // fails `fstat().is_file()` for root); both must yield `Ok(None)`.
+        let locked_dir = dir.path().join("locked_dir");
+        fs::create_dir(&locked_dir).expect("mkdir");
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let dir_result = open_regular_file_with_metadata(&locked_dir);
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).expect("restore perm");
+        assert!(dir_result.expect("mode-000 dir must not error").is_none());
+
+        // A Unix domain socket fails `open` with EOPNOTSUPP/ENXIO on Unix; the fallback
+        // inspects `symlink_metadata` and yields `Ok(None)`.
+        let socket_path = dir.path().join("sock.fdu");
+        let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        assert!(
+            open_regular_file_with_metadata(&socket_path)
+                .expect("unix socket must yield Ok(None)")
+                .is_none()
+        );
+        assert!(identify(&socket_path).expect("identify unix socket").is_none());
     }
 }
