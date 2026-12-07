@@ -1,8 +1,10 @@
-use super::{Context, Kind, Token, TokenSink, layout::LayoutKind};
-use crate::content::content_code_metrics::{CodeMachine, EmptySink, LINE_WINDOW_BYTES, UTF8_BOM};
+use super::{super::Boundary, Context, Kind, Token, TokenSink, layout::LayoutKind};
+use crate::content::content_code_metrics::{
+    ClassifierSink, CodeMachine, EmptySink, LINE_WINDOW_BYTES, LexicalContext, UTF8_BOM,
+};
 use std::ops::Range;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Observed {
     label: String,
     span: Range<usize>,
@@ -206,6 +208,7 @@ fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
         b"kept = 0o78\nclass Fake: pass",
         b"kept = \\ \nclass Fake: pass",
         b"kept = \\x\nclass Fake: pass",
+        b"kept = \\\xC3\nclass Fake: pass",
         b"kept = \\",
         b"kept = 'open\nclass Fake: pass",
         b"kept = \xC3\nclass Fake: pass",
@@ -216,9 +219,122 @@ fn uncertainty_keeps_the_confirmed_prefix_and_refuses_later_claims() {
             let result = replay(source, split, 3, false);
             assert_eq!(result.first().expect("trusted prefix").span, 0..4);
             assert_eq!(result.last().expect("context loss").label, "context_lost");
+            assert!(!result.iter().any(|item| item.label == "code.continuation"));
+            assert!(result.windows(2).all(|pair| pair[0].span.end <= pair[1].span.start));
             assert!(!result.iter().any(|item| &source[item.span.clone()] == b"Fake"));
         }
     }
+}
+
+#[test]
+fn truncated_utf8_after_backslash_loses_context_without_continuation() {
+    let expected = [
+        Observed { label: "code.name".to_owned(), span: 0..4 },
+        Observed { label: "code.operator".to_owned(), span: 5..6 },
+        Observed { label: "context_lost".to_owned(), span: 8..8 },
+    ];
+    for source in [
+        b"kept = \\\xC3\nclass Fake: pass".as_slice(),
+        b"kept = \\\xC3\r\nclass Fake: pass",
+        b"kept = \\\xC3\rclass Fake: pass",
+        b"kept = \\\xE2\x82\nclass Fake: pass",
+    ] {
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                for layout in [false, true] {
+                    assert_eq!(
+                        replay_events(source, split, window, layout),
+                        expected,
+                        "source {source:?}, split {split}, window {window}, layout {layout}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn truncated_utf8_before_quote_loses_context_without_stale_prefix_or_layout() {
+    let expected_tokens = [
+        Observed { label: "code.name".to_owned(), span: 0..2 },
+        Observed { label: "code.operator".to_owned(), span: 3..4 },
+        Observed { label: "code.number".to_owned(), span: 5..6 },
+        Observed { label: "context_lost".to_owned(), span: 8..8 },
+    ];
+    let expected_with_layout = [
+        Observed { label: "code.name".to_owned(), span: 0..2 },
+        Observed { label: "code.operator".to_owned(), span: 3..4 },
+        Observed { label: "code.number".to_owned(), span: 5..6 },
+        Observed { label: "NEWLINE".to_owned(), span: 6..7 },
+        Observed { label: "context_lost".to_owned(), span: 8..8 },
+    ];
+    for source in [
+        b"rb = 1\nr\xC3'hello'\nclass Fake: pass".as_slice(),
+        b"rb = 1\nr\xC3'''hello'''\nclass Fake: pass",
+    ] {
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                assert_eq!(
+                    replay_events(source, split, window, false),
+                    expected_tokens,
+                    "source {source:?}, split {split}, window {window}"
+                );
+                assert_eq!(
+                    replay_events(source, split, window, true),
+                    expected_with_layout,
+                    "source {source:?}, split {split}, window {window}"
+                );
+            }
+        }
+    }
+
+    // Before the fix, `ordinary_start` read stale `self.name[1] == b'b'`, deferred
+    // `ContextLost`, and passed the fabricated `Ordinary.start` to `layout.begin`,
+    // emitting a spurious `DEDENT` or `INDENT` before `context_lost`.
+    let suite_prefix = [
+        Observed { label: "code.name".to_owned(), span: 0..2 },
+        Observed { label: "code.name".to_owned(), span: 3..7 },
+        Observed { label: "code.operator".to_owned(), span: 7..8 },
+        Observed { label: "NEWLINE".to_owned(), span: 8..9 },
+        Observed { label: "INDENT".to_owned(), span: 9..13 },
+        Observed { label: "code.name".to_owned(), span: 13..15 },
+        Observed { label: "code.operator".to_owned(), span: 16..17 },
+        Observed { label: "code.number".to_owned(), span: 18..19 },
+        Observed { label: "NEWLINE".to_owned(), span: 19..20 },
+    ];
+    for (source, loss_offset) in [
+        (b"if True:\n    rb = 1\nr\xC3'hello'\nclass Fake: pass".as_slice(), 21),
+        (b"if True:\n    rb = 1\n        r\xC3'hello'\nclass Fake: pass".as_slice(), 29),
+    ] {
+        let mut expected = suite_prefix.to_vec();
+        expected
+            .push(Observed { label: "context_lost".to_owned(), span: loss_offset..loss_offset });
+        for split in 0..=source.len() {
+            for window in [1, 3, LINE_WINDOW_BYTES] {
+                let events = replay_events(source, split, window, true);
+                assert_eq!(events, expected, "source {source:?}, split {split}, window {window}");
+            }
+        }
+    }
+
+    // Verify directly at the `Boundary::QuoteStart` seam (before any string body
+    // fragment arrives) that `ordinary_start` immediately reports `ContextLost`
+    // and leaves no pending ordinary literal from stale `self.name` bytes.
+    let mut direct = Vec::new();
+    let mut sink = TokenSink::new(|token| direct.push(observed(token)));
+    sink.fragment(LexicalContext::Code, b"rb");
+    sink.fragment(LexicalContext::LineEnding, b"\n");
+    sink.fragment(LexicalContext::Code, b"r\xC3");
+    sink.python_boundary(Boundary::QuoteStart, 1);
+    assert!(sink.lost);
+    assert!(sink.ordinary.is_none());
+    assert_eq!(
+        direct,
+        [
+            Observed { label: "code.name".to_owned(), span: 0..2 },
+            Observed { label: "context_lost".to_owned(), span: 4..4 },
+        ]
+    );
 }
 
 #[test]

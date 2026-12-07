@@ -316,7 +316,9 @@ impl<F: for<'a> FnMut(Token<'a>)> TokenSink<F> {
     }
 
     fn ordinary_start(&mut self) -> Ordinary {
-        if let Pending::Name { start, complete: true } = self.pending {
+        if self.utf8_len == 0
+            && let Pending::Name { start, complete: true } = self.pending
+        {
             let width = self.offset - start;
             // The top-level classifier reports the quote at this seam. Defer this one
             // adjacent name and ask the existing prefix recognizer whether it belongs
@@ -363,7 +365,9 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
                 }
             }
             LexicalContext::LineEnding => {
-                if let Pending::Continuation { start: slash } = self.pending {
+                if self.utf8_len == 0
+                    && let Pending::Continuation { start: slash } = self.pending
+                {
                     self.pending = Pending::Empty;
                     self.emit(Kind::Continuation, slash..start);
                 }
@@ -408,6 +412,9 @@ impl<F: for<'a> FnMut(Token<'a>)> ClassifierSink for TokenSink<F> {
         self.flush_layout_cr();
         if boundary == Boundary::QuoteStart {
             let ordinary = self.ordinary_start();
+            if self.lost {
+                return;
+            }
             self.layout_step(|layout, output| layout.begin(ordinary.start, output));
             self.ordinary = Some(ordinary);
             return;
