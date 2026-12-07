@@ -203,10 +203,14 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
         .expect("native filename")
         .expect("native directory entry")
         .file_name();
-    let mut name_hex = String::new();
-    for byte in stored_name.as_bytes() {
-        write!(name_hex, "{byte:02x}").expect("write filename bytes to a string");
-    }
+    let file_key = |name: &OsStr| {
+        let tag = if name.to_str().is_some() { 'u' } else { 'b' };
+        let mut key = format!("f:r0:{tag}:");
+        for byte in name.as_bytes() {
+            write!(key, "{byte:02x}").expect("write filename bytes to a string");
+        }
+        key
+    };
     let raw_name = OsString::from_vec(b"raw-\xff.txt".to_vec());
     let raw_created = match fs::write(root.join(&raw_name), b"raw") {
         Ok(()) => true,
@@ -216,10 +220,16 @@ fn graph_arguments_and_keys_preserve_native_path_spelling() {
     let output = run(fixture.path(), &[OsStr::new("--extract=graph"), root.as_os_str()]);
     assert!(output.status.success(), "{output:?}");
     let body = text(&output);
-    assert!(body.contains(&format!("f:r0:u:{name_hex}")));
+    assert!(body.contains(&file_key(&stored_name)));
     if raw_created {
-        assert!(body.contains("f:r0:b:7261772dff2e747874"));
-        assert!(body.contains("unix-bytes"));
+        // Some filesystems accept the byte spelling but store an escaped name.
+        let raw_stored = fs::read_dir(&root)
+            .expect("root listing after creating byte filename")
+            .map(|entry| entry.expect("native directory entry").file_name())
+            .find(|name| name != &stored_name)
+            .expect("second file");
+        assert!(body.contains(&file_key(&raw_stored)));
+        assert_eq!(body.contains("unix-bytes"), raw_stored.to_str().is_none());
     }
 }
 
