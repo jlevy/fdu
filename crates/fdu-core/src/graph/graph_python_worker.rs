@@ -144,7 +144,7 @@ impl PythonDeclarationWorker {
         let hello = process.receive(remaining(started)?);
         match hello {
             Ok(bytes) if check_hello(&bytes, self.typed_encoding).is_ok() => {
-                self.process = Some(process)
+                self.process = Some(process);
             }
             Ok(_) => {
                 self.incompatible = true;
