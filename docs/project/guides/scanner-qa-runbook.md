@@ -2493,7 +2493,15 @@ spans refer to the original bytes, including CRLF inside quoted identifiers.
 The separate 40-source newline matrix matches 21 admissions and 19 refusals, with 47
 exact complete records.
 All 508 earlier LF outputs are unchanged.
-The comparison tracks 131 declarations inside wrappers or mutual groups separately.
+The original-position index records only the carriage returns removed from CRLF. The
+normalized offset already identifies the original byte on LF-only input.
+For CRLF, add the number of removed bytes strictly before the offset.
+This maps the boundary before a normalized newline to the start of the original CRLF
+pair. The position controls compare 737 valid UTF-8 boundaries against the prior Lean
+`FileMap` bridge and reject 338 invalid boundaries.
+Measure the cost of this mapping separately from parsing using the same accepted source
+and record population (`fdu-sgdx`). The comparison tracks 131 declarations inside
+wrappers or mutual groups separately.
 Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
 identity, source scope and publication boundaries.
 

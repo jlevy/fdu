@@ -2484,8 +2484,14 @@ written versus normalized identity in separate acceptance rows (`fdu-juy8`, `fdu
 validated positions back to original byte slices (`fdu-9ikl`). Independent controls
 check admitted names, ranges, and written scope prefixes, including line breaks inside
 quoted identifiers. The 40-source newline matrix matches all admissions and refusals and
-47 full records. Keep the cost of mapping and production publication as separate
-qualification work.
+47 full records. The original-position index (`fdu-sgdx`) validates the two inputs once
+and stores only omitted carriage returns.
+LF-only endpoint mapping uses the same byte offset.
+CRLF uses a binary search for the count of omitted bytes before each endpoint.
+The fixed replay compares that map with the prior Lean `FileMap` translation and
+preserves the 508 LF outputs.
+Measure elapsed time and peak memory separately before drawing a performance conclusion.
+Production graph publication remains separate.
 [Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-native-declaration-candidate)
 
 An earlier Python follow-up improved from 2,242 to 5,335 exact declaration records out

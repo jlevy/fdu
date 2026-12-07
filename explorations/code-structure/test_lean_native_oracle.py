@@ -614,34 +614,90 @@ def verify_declaration_newline_controls(lean: Path, root: Path) -> None:
 def verify_declaration_position_controls(lean: Path, root: Path) -> None:
     # Exercise unreachable malformed parser positions without adding a public
     # oracle mode. The copied module can call its own private mapping helpers.
+    mapping_samples = [
+        "",
+        "\n",
+        "\r\n",
+        "\r\r\n",
+        "\r\n\r\n",
+        "\n\r\n\r",
+        "\N{GREEK SMALL LETTER ALPHA}😀\r\nβ\n",
+        "«A\r\nB».C",
+        "\N{GREEK SMALL LETTER ALPHA}" * 128 + "\r\n" + "😀" * 64,
+        "x\r\n" * 128,
+        "x\n" * 128,
+    ]
     checks = r"""
 #eval show IO Unit from do
-  let source : DeclarationSource := {
-    original := FileMap.ofString "α\r\n😀", normalized := FileMap.ofString "α\n😀" }
+  let source := declarationSource "α\r\n😀" (FileMap.ofString "α\n😀")
   let position := fun mapping byte =>
-    match originalDeclarationPosition mapping ⟨byte⟩ with
+    match mapping >>= (originalDeclarationPosition · ⟨byte⟩) with
     | .ok mapped => toJson mapped.byteIdx
     | .error _ => Json.null
   let slice := fun mapping first last =>
-    match originalDeclarationSlice mapping ⟨first⟩ ⟨last⟩ with
+    match mapping >>= (originalDeclarationSlice · ⟨first⟩ ⟨last⟩) with
     | .ok (text, start, finish) => Json.mkObj [
         ("text", toJson text), ("span", toJson #[start, finish])]
     | .error _ => Json.null
-  let truncated : DeclarationSource := {
-    original := FileMap.ofString "α", normalized := source.normalized }
-  let changed : DeclarationSource := {
-    original := FileMap.ofString "β\r\n😀", normalized := source.normalized }
-  let empty : DeclarationSource := {
-    original := FileMap.ofString "", normalized := FileMap.ofString "" }
+  let truncated := declarationSource "α" (FileMap.ofString "α\n😀")
+  let changed := declarationSource "β\r\n😀" (FileMap.ofString "α\n😀")
+  let empty := declarationSource "" (FileMap.ofString "")
+  let badMap := declarationSource "α\r\n😀"
+    { source := "α\n😀", positions := #[0, ⟨2⟩, ⟨7⟩] }
+  let missingLine := declarationSource "α\r\n😀"
+    { source := "α\n😀", positions := #[0, ⟨7⟩] }
+  let extraLine := declarationSource "α\r\n😀"
+    { source := "α\n😀", positions := #[0, ⟨3⟩, ⟨7⟩, ⟨7⟩] }
+  let samples : Array String := MAPPING_SAMPLES
+  let mut valid := 0
+  let mut invalid := 0
+  for original in samples do
+    let normalized := FileMap.ofString original.crlfToLf
+    let originalMap := FileMap.ofString original
+    let .ok mapping := declarationSource original normalized
+      | throw (IO.userError "canonical mapping refused")
+    for byte in [:normalized.source.utf8ByteSize + 2] do
+      let pos : String.Pos.Raw := ⟨byte⟩
+      if String.Pos.Raw.isValid normalized.source pos then
+        let logical := normalized.toPosition pos
+        let expected := originalMap.ofPosition logical
+        unless originalMap.toPosition expected == logical do
+          throw (IO.userError "reference mapping did not round trip")
+        match originalDeclarationPosition mapping pos with
+        | .ok mapped =>
+          unless mapped == expected do
+            throw (IO.userError "indexed mapping differs from FileMap bridge")
+        | .error _ => throw (IO.userError "indexed mapping refused valid boundary")
+        valid := valid + 1
+      else
+        match originalDeclarationPosition mapping pos with
+        | .error _ => pure ()
+        | .ok _ => throw (IO.userError "indexed mapping admitted invalid UTF-8 boundary")
+        invalid := invalid + 1
   IO.println (Json.mkObj [
+    ("equivalence_valid", toJson valid), ("equivalence_invalid", toJson invalid),
     ("positions", toJson ((List.range 9).map (position source))),
     ("slices", toJson [
       slice source 0 2, slice source 2 3, slice source 3 7, slice source 0 7,
       slice source 0 0, slice source 3 2, slice source 1 2, slice source 3 8, slice source 3 4]),
     ("clamped", position truncated 3),
     ("changed", slice changed 0 2),
-    ("empty_eof", position empty 0)]).compress
+    ("empty_eof", position empty 0),
+    ("bad_map", position badMap 0),
+    ("missing_line", position missingLine 0),
+    ("extra_line", position extraLine 0)]).compress
 """  # noqa: RUF001 -- Intentional Unicode byte-boundary controls.
+    checks = checks.replace(
+        "MAPPING_SAMPLES",
+        "#["
+        + ", ".join(json.dumps(sample, ensure_ascii=False) for sample in mapping_samples)
+        + "]",
+    )
+    normalized_samples = [sample.replace("\r\n", "\n") for sample in mapping_samples]
+    valid_boundaries = sum(len(sample) + 1 for sample in normalized_samples)
+    invalid_boundaries = sum(
+        len(sample.encode("utf-8")) - len(sample) + 1 for sample in normalized_samples
+    )
     adapter = root / "PositionControls.lean"
     adapter.write_text(ADAPTER.read_text() + checks)
     completed = invoke(lean, str(adapter), cwd=root)
@@ -652,6 +708,8 @@ def verify_declaration_position_controls(lean: Path, root: Path) -> None:
     require(
         json.loads(completed.stdout)
         == {
+            "equivalence_valid": valid_boundaries,
+            "equivalence_invalid": invalid_boundaries,
             "positions": [0, None, 2, 4, None, None, None, 8, None],
             "slices": [
                 {"text": "\N{GREEK SMALL LETTER ALPHA}", "span": [0, 2]},
@@ -663,6 +721,9 @@ def verify_declaration_position_controls(lean: Path, root: Path) -> None:
             "clamped": None,
             "changed": None,
             "empty_eof": 0,
+            "bad_map": None,
+            "missing_line": None,
+            "extra_line": None,
         },
         "Lean mapping accepted invalid positions or changed original byte slices",
     )

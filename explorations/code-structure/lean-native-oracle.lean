@@ -49,19 +49,55 @@ private partial def writtenIdentifiers : Syntax → Array (String × Nat × Nat)
   | _ => #[]
 
 private structure DeclarationSource where
-  original : FileMap
+  original : String
   normalized : FileMap
+  -- Normalized offsets of the CR bytes removed from CRLF pairs, in source order.
+  deletedCR : Array Nat
+
+private def declarationSource (original : String) (normalized : FileMap) :
+    Except String DeclarationSource := do
+  let mut deletedCR := #[]
+  let mut originalPos : String.Pos.Raw := 0
+  let mut normalizedPos : String.Pos.Raw := 0
+  let mut line := 1
+  unless normalized.positions[0]? == some 0 do throw "invalid normalized source map"
+  while !originalPos.atEnd original do
+    let char := originalPos.get original
+    let next := originalPos.next original
+    if char == '\r' && !next.atEnd original && next.get original == '\n' then
+      deletedCR := deletedCR.push normalizedPos.byteIdx
+    else
+      unless !normalizedPos.atEnd normalized.source &&
+          normalizedPos.get normalized.source == char do
+        throw "normalized source differs from original source"
+      normalizedPos := normalizedPos.next normalized.source
+      if char == '\n' then
+        unless normalized.positions[line]? == some normalizedPos do
+          throw "invalid normalized source map"
+        line := line + 1
+    originalPos := next
+  unless normalizedPos.atEnd normalized.source &&
+      normalized.positions[line]? == some normalizedPos &&
+      normalized.positions.size == line + 1 do
+    throw "incomplete normalized source map"
+  return { original, normalized, deletedCR }
 
 private def originalDeclarationPosition (source : DeclarationSource) (pos : String.Pos.Raw) :
     Except String String.Pos.Raw := do
-  -- FileMap.ofPosition clamps invalid positions. Check UTF-8 boundaries before
-  -- converting, then require a round trip instead of accepting that clamping.
   unless String.Pos.Raw.isValid source.normalized.source pos do
     throw "invalid normalized declaration position"
-  let logical := source.normalized.toPosition pos
-  let mapped := source.original.ofPosition logical
-  unless String.Pos.Raw.isValid source.original.source mapped &&
-      source.original.toPosition mapped == logical do
+  -- Strict lower bound preserves the boundary *before* a normalized LF: it maps
+  -- to the CR, not between the original CR and LF. LF-only sources take no steps.
+  let mut lower := 0
+  let mut upper := source.deletedCR.size
+  while lower < upper do
+    let middle := lower + (upper - lower) / 2
+    if source.deletedCR[middle]! < pos.byteIdx then
+      lower := middle + 1
+    else
+      upper := middle
+  let mapped : String.Pos.Raw := ⟨pos.byteIdx + lower⟩
+  unless String.Pos.Raw.isValid source.original mapped do
     throw "invalid original declaration position"
   return mapped
 
@@ -71,7 +107,7 @@ private def originalDeclarationSlice (source : DeclarationSource)
   let start ← originalDeclarationPosition source first
   let finish ← originalDeclarationPosition source last
   unless start < finish do throw "empty or reversed original declaration range"
-  let written := start.extract source.original.source finish
+  let written := start.extract source.original finish
   let normalized := first.extract source.normalized.source last
   unless written.crlfToLf == normalized do throw "declaration range differs from original source"
   return (written, start.byteIdx, finish.byteIdx)
@@ -138,7 +174,7 @@ private def directDeclarations (commands : Array Syntax) (source : DeclarationSo
   let bytes := source.normalized.source.utf8ByteSize
   unless lastCommand.getKind == ``Parser.Command.eoi && first.byteIdx == bytes && last.byteIdx == bytes do
     throw "incomplete source"
-  unless (← originalDeclarationPosition source last).byteIdx == source.original.source.utf8ByteSize do
+  unless (← originalDeclarationPosition source last).byteIdx == source.original.utf8ByteSize do
     throw "incomplete original source"
   let mut scopes : Array DeclarationScope := #[]
   let mut records := #[]
@@ -211,7 +247,9 @@ private def declarationFile (env : Environment) (filename : String) : IO Json :=
   -- Match the official frontend's CRLF normalization without exposing its
   -- normalized spelling or offsets as facts about the original file.
   let input := Parser.mkInputContext source filename
-  let maps : DeclarationSource := { original := FileMap.ofString source, normalized := input.fileMap }
+  let maps ← match declarationSource source input.fileMap with
+    | .ok maps => pure maps
+    | .error reason => throw (IO.userError reason)
   let (_, state, messages) ← Parser.parseHeader input
   if messages.hasUnreported then throw (IO.userError "native Lean header rejected input")
   let commands ← declarationCommands env input state messages
