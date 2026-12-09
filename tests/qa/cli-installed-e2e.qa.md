@@ -349,7 +349,7 @@ fdu "$FDU_QA_SMALL" --cache-status
 
 - [ ] Footer `cached` count rose on the second auto run
 - [ ] If the second auto run is not materially faster, record that as a finding (not a
-  silent pass)
+  silent pass), unless the first was already warm as described above
 
 **Check for ERROR conditions**:
 
