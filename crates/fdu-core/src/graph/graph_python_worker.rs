@@ -843,22 +843,35 @@ mod tests {
     #[test]
     fn mid_run_restart_exhaustion_after_successful_handshake_emits_no_startup_refusal() {
         let _guard = lock_fixture_lifecycle();
-        let reply = wire_frame(br#"{"id":1,"status":"complete","payload":[]}"#);
-        let mut output = hello_frame(PROTOCOL);
-        output.extend_from_slice(&reply);
-        // First invocation completes handshake + request 1, then exits; subsequent
-        // restarts exit immediately after handshake until the launch budget is exhausted.
-        let script = format!("#!/bin/sh\nprintf '{}'\nexit 0\n", octal_escape(&output));
-        let (_dir, mut worker) = fixture_worker(&script);
+        let directory = tempfile::tempdir().expect("temp dir");
+        let marker = directory.path().join("started");
+        let executable = directory.path().join("worker");
         let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+        let request_len = declaration_request(1, SOURCE.as_bytes(), limits.source_bytes)
+            .expect("request 1")
+            .1
+            .len();
+        let hello = hello_frame(PROTOCOL);
+        let reply = wire_frame(br#"{"id":1,"status":"complete","payload":[]}"#);
+        // First invocation prints hello, drains request 1 before replying so the parent
+        // never races EPIPE on write_all, then exits; subsequent restarts fail immediately.
+        let script = format!(
+            "#!/bin/sh\nif [ ! -f '{marker}' ]; then\n  : > '{marker}'\n  printf '{hello}'\n  dd bs=1 count={request_len} >/dev/null 2>&1\n  printf '{reply}'\n  exit 0\nfi\nexit 1\n",
+            marker = marker.display(),
+            hello = octal_escape(&hello),
+            reply = octal_escape(&reply),
+        );
+        write_executable_fixture(&executable, &script);
+        let mut worker = PythonDeclarationWorker::new(&executable).expect("fixture worker");
 
         assert_eq!(worker.project(SOURCE.as_bytes(), limits), Ok(vec![]));
+        assert_eq!(worker.starts(), 1);
         assert_eq!(worker.startup_refusal(), None);
 
-        // Request 2 sees EOF on the exited child (retires process), then retries up to
+        // Request 2 sees EOF/EPIPE on the exited child (retires process), then retries up to
         // MAX_START_ATTEMPTS before hitting Failure::LaunchLimit.
         for _ in 0..MAX_START_ATTEMPTS {
-            assert!(worker.project(SOURCE.as_bytes(), limits).is_err());
+            assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::Exchange));
             assert_eq!(worker.startup_refusal(), None);
         }
         assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::LaunchLimit));
