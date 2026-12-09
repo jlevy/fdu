@@ -45,6 +45,8 @@ on:
       - explorations/code-structure/test_python_written_type_aliases.py
       - explorations/code-structure/python_compiler_admission.py
       - explorations/code-structure/test_python_compiler_admission.py
+      - explorations/code-structure/test_python_compiler_worker.py
+      - explorations/code-structure/*replay_python_compiler_supervisor.py
       - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
@@ -89,6 +91,7 @@ on:
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
+      - deny.toml
       - scripts/atomic-write.mjs
       - scripts/atomic_write.py
       - scripts/check-supply-chain.mjs
@@ -141,12 +144,12 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
-      - name: Audit the Oxc and SWC benchmark dependency graph
+      - name: Audit the native frontend dependency graph
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           rust-version: "1.100.0"
           manifest-path: explorations/code-structure/native-frontends/Cargo.toml
-          arguments: "--no-default-features --features swc-next-benchmark --locked --config deny.toml"
+          arguments: "--all-features --locked --config deny.toml"
       - name: Build and test the locked candidate and oracle tools
         id: native-tools
         shell: bash
@@ -157,7 +160,9 @@ jobs:
         run: |
           set -euo pipefail
           tools=explorations/code-structure/native-frontends
-          npm ci --ignore-scripts --prefix "$tools/references"
+          npm ci --ignore-scripts --no-audit --prefix "$tools/references"
+          npm audit --audit-level=moderate --prefix "$tools/references"
+          npm audit signatures --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
           node --test "$tools/benchmark-js-ts-entity-adapters.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
@@ -195,6 +200,10 @@ jobs:
             --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --github-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json")"
+          [[ "$native_build_receipt_sha" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "invalid native build receipt sha256" >&2; exit 1; }
+          [[ -n "$FDU_NATIVE_RELEASE_DIR" && "$FDU_NATIVE_RELEASE_DIR" != *$'\n'* && "$FDU_NATIVE_RELEASE_DIR" != *$'\r'* ]] \
+            || { echo "invalid FDU_NATIVE_RELEASE_DIR" >&2; exit 1; }
           printf 'FDU_NATIVE_RELEASE_DIR=%s\nFDU_NATIVE_BUILD_RECEIPT_SHA256=%s\n' \
             "$FDU_NATIVE_RELEASE_DIR" "$native_build_receipt_sha" >> "$GITHUB_ENV"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
@@ -251,6 +260,7 @@ jobs:
           mkdir -p "$results"
           npm ci --ignore-scripts --no-audit --prefix "$aligned"
           npm audit --audit-level=moderate --prefix "$aligned"
+          npm audit signatures --prefix "$aligned"
           node explorations/code-structure/compare_typescript_syntax_admission.mjs \
             --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
             --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
@@ -326,6 +336,15 @@ jobs:
               ($expected[0].refusals | map({path,git_blob}) | sort_by(.path))' \
             "$work/results/python-cpython-type-aliases-full-lib-audit.json"
           "$PYTHON312" -I -B explorations/code-structure/test_python_compiler_admission.py
+          "$PYTHON312" -I -B -S explorations/code-structure/test_python_compiler_worker.py
+          "$PYTHON312" -I -B -S explorations/code-structure/test_replay_python_compiler_supervisor.py
+          FDU_QA_CPYTHON312="$PYTHON312" cargo test --locked -p fdu-core --lib \
+            --no-default-features graph_python_worker_compiler:: -- --include-ignored
+          FDU_QA_CPYTHON312="$PYTHON312" \
+          FDU_QA_PYTHON_DECLARATIONS="$FDU_NATIVE_RELEASE_DIR/python-probe" \
+            cargo test --locked -p fdu-core --lib --no-default-features \
+              compiled_provider_qualifies_the_same_verified_bytes_before_graph_emission \
+              -- --include-ignored
           # The legacy qualification remains unchanged. This separate audit distinguishes
           # compiler refusals from inputs excluded by the native UTF-8 byte profile.
           compiler_status=0
@@ -591,7 +610,15 @@ jobs:
             gh api "repos/nodejs/node/contents/$file?ref=$commit" \
               --header 'Accept: application/vnd.github.raw+json' > "$root/$file"
           done
+          unset GH_TOKEN GITHUB_TOKEN
           heritage="$work/results/javascript-node-class-extends.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
+          jq -e '.summary == {
+            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
+            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
+            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
+          }' "$heritage"
           node explorations/code-structure/compare_javascript_module_arrows.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-module-arrows.json"
@@ -607,13 +634,6 @@ jobs:
           node explorations/code-structure/compare_javascript_function_expressions.mjs \
             "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
             node "$root" "$work/results/javascript-node-function-expressions.json"
-          node explorations/code-structure/compare_javascript_class_extends.mjs \
-            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
-          jq -e '.summary == {
-            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
-            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
-            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
-          }' "$heritage"
       - name: Compare Rust function, use, and type alias records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
@@ -627,7 +647,8 @@ jobs:
           mkdir -p "$work/results"
           archive="$work/rust-analyzer.gz"
           analyzer="$work/rust-analyzer"
-          curl --fail --location --retry 3 \
+          curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+            --fail --location --retry 3 \
             https://github.com/rust-lang/rust-analyzer/releases/download/2026-09-14/rust-analyzer-x86_64-unknown-linux-gnu.gz \
             --output "$archive"
           printf '%s  %s\n' \
@@ -723,7 +744,8 @@ jobs:
           prepared_python_graph="$work/results/prepared-python-graph"
           FDU_PYTHON_GRAPH_QA="$prepared_python_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
             graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
-          "$PYTHON312" -I -B explorations/code-structure/test_qualify_prepared_python_graph.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_qualify_prepared_python_graph.py
           UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
             explorations/code-structure/qualify_prepared_python_graph.py \
             "$prepared_python_graph" "$work/results/prepared-python-graph-qualification.json"
@@ -997,6 +1019,54 @@ jobs:
           UV_PROJECT_ENVIRONMENT="$environment" uv sync --project explorations/benchmarks \
             --frozen --only-group dev --python "$PYTHON312"
           uv pip install --python "$environment/bin/python" --no-index --no-deps "${wheels[0]}"
+          (
+            cd "$work"
+            "$environment/bin/python" -I -B - "$FDU_NATIVE_RELEASE_DIR/python-probe" "$PYTHON312" <<'PYTHON'
+          import json
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import fdu
+
+          with tempfile.TemporaryDirectory() as name:
+              directory = Path(name)
+              source = directory / "source"
+              source.mkdir()
+              (source / "good.py").write_bytes(b"def visible(): pass\n")
+              (source / "encoding.py").write_bytes(b"#coding:latin1\r\n\r\n\r\n\r\n")
+              capture = fdu.prepare_graph(source, cache=fdu.CachePolicy.OFF)
+              target = directory / "graph.json"
+              result = capture.write_python(
+                  target, worker=sys.argv[1], compiler=sys.argv[2], format="json",
+                  limits=fdu.PythonAdmissionLimits(
+                      source_bytes=4096, declarations=16, retained_bytes=16384,
+                      retained_files=8, retained_declarations=32,
+                  ),
+              )
+              assert (result.prepared, result.refused, result.declarations) == (1, 1, 1)
+              nodes = json.loads(target.read_bytes())["nodes"]
+              [file] = [node for node in nodes if node.get("path") == "encoding.py"]
+              [coverage] = file["coverage"]
+              assert coverage["reason"] == "unsupported_encoding"
+              capped_target = directory / "capped.json"
+              capped = capture.write_python(
+                  capped_target, worker=sys.argv[1], compiler=sys.argv[2], format="json",
+                  limits=fdu.PythonAdmissionLimits(
+                      source_bytes=4096, declarations=0, retained_bytes=16384,
+                      retained_files=8, retained_declarations=32,
+                  ),
+              )
+              assert (capped.prepared, capped.refused, capped.declarations) == (0, 2, 0)
+              capped_doc = json.loads(capped_target.read_bytes())
+              [good_file] = [node for node in capped_doc["nodes"] if node.get("path") == "good.py"]
+              [good_coverage] = good_file["coverage"]
+              assert good_coverage["outcome"] == "capped"
+              assert good_coverage["reason"] == "declarations"
+              assert capped_doc["summary"]["coverage"]["capped_files"] >= 1
+              assert not any(node.get("kind") == "entity" for node in capped_doc["nodes"])
+          PYTHON
+          )
           status=0
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"

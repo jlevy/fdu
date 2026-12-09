@@ -1477,12 +1477,19 @@ impl Request {
             return Err(invalid(self.query.axes.breadth, "", "requires a hierarchical view"));
         }
         // A type mix breaks a directory row down, so a report must have directory rows.
-        if self.query.selection.type_mix.is_some()
-            && !self.query.views.iter().any(|view| self.query.mixes_types(*view))
+        if let Some(bound) = self
+            .query
+            .selection
+            .type_mix
+            .filter(|_| !self.query.views.iter().any(|view| self.query.mixes_types(*view)))
         {
+            let value = match bound {
+                Bound::All => "all".to_owned(),
+                Bound::Limit(n) => n.to_string(),
+            };
             return Err(invalid(
                 self.query.axes.type_mix,
-                "",
+                value,
                 "requires a view with directory rows: list, files, or tree",
             ));
         }
@@ -4421,5 +4428,25 @@ mod tests {
         let roots = Roots::resolve(&[&root]).expect("a directory");
         assert_eq!(roots.first().label.as_os_str().as_bytes(), root.as_os_str().as_bytes());
         assert!(roots.first().label.to_str().is_none());
+    }
+
+    #[test]
+    fn type_mix_refusal_reports_the_requested_bound_instead_of_empty_quotes() {
+        for (axes, label) in [(&AxisNames::FLAGS, "--type-mix"), (&AxisNames::FIELDS, "type_mix")] {
+            for raw in ["2", "all"] {
+                let mut spec = RequestSpec::new(Path::new("."));
+                spec.read.views = Some("summary");
+                spec.read.type_mix = Some(raw);
+                let request =
+                    Request::build(&spec, std::time::UNIX_EPOCH, axes).expect("parse request");
+                let error = request.validate().expect_err("summary has no directory rows");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "invalid {label} \"{raw}\": requires a view with directory rows: list, files, or tree"
+                    )
+                );
+            }
+        }
     }
 }

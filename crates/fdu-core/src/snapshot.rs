@@ -164,26 +164,26 @@ const MAX_SNAPSHOT_BYTES: u64 = 64 * GIBIBYTE;
 /// Process-local discriminator for exclusive sibling temporary files.
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
-/// Per-process entropy mixed into temporary file names.
+/// Draw fresh OS-seeded entropy for each temporary file creation attempt.
 ///
 /// Correctness never depended on this: `O_EXCL` is what guarantees one creator wins,
-/// and the counter above is what keeps two threads of this process from even trying the
-/// same name. Randomness closes two gaps the counter cannot.
+/// and [`NEXT_TEMP_FILE`] is what keeps two threads of this process from even trying the
+/// same name. Per-attempt randomness closes two gaps the counter cannot.
 ///
 /// A killed writer leaves its temporary behind and nothing reaps it. With a
 /// pid-and-counter name, a later process that recycles that pid restarts its counter at
 /// zero and collides with the corpse on every run — correct, because it retries, but it
 /// accumulates litter and in the pathological case walks the whole retry budget. And
-/// the names are otherwise entirely predictable, which matters because
-/// [`MAX_TEMP_CREATE_ATTEMPTS`] exists specifically to survive a hostile directory: an
-/// attacker who can guess the names can pre-create the whole budget and deny every save.
+/// reusing one process-wide entropy value would let an observer who sees a single staging
+/// name in a shared directory pre-create the next [`MAX_TEMP_CREATE_ATTEMPTS`] sequential
+/// names and deny later saves from this process.
 ///
 /// Seeded from `RandomState`, whose keys the standard library takes from the operating
 /// system, so this needs no dependency and no clock.
-static TEMP_FILE_ENTROPY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+fn temp_file_entropy() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new().build_hasher().finish()
-});
+}
 
 /// Stale files can survive a killed writer. Try enough unique sequence values to step
 /// over them without turning an attacker-controlled directory into an unbounded loop.
@@ -367,8 +367,9 @@ fn publish(path: &Path, mut payload: Vec<u8>) -> Result<()> {
 /// absent, and keeping it would keep every later run cold.
 fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
     const FOOTER_BYTES: usize = CHECKSUM_BYTES + TRAILER.len();
-    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
-    let Ok(metadata) = file.metadata() else { return false };
+    let Ok(Some((mut file, metadata))) = open_for_comparison(path) else {
+        return false;
+    };
     let image_len = payload.len().checked_add(FOOTER_BYTES).and_then(|len| u64::try_from(len).ok());
     if image_len != Some(metadata.len()) {
         return false;
@@ -405,7 +406,7 @@ fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
         && !matches!(metadata.modified(), Ok(modified) if modified >= pass_started)
     {
         // Best effort, as for any kept image: a stale mtime understates freshness.
-        let _ = touch(path, pass_started);
+        let _ = file.set_modified(pass_started);
     }
     true
 }
@@ -479,13 +480,13 @@ fn load_with_types_and_size_limit(
     types: std::sync::Arc<crate::classify::TypeRegistry>,
     wanted: Option<SnapshotIdentity>,
 ) -> Result<LoadOutcome> {
-    let mut file = match open_regular_file(path) {
-        Ok(Some(file)) => file,
+    let (mut file, metadata) = match open_regular_file(path) {
+        Ok(Some(opened)) => opened,
         Ok(None) => return Ok(LoadOutcome::Absent),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadOutcome::Absent),
         Err(e) => return Err(Error::io(path, e)),
     };
-    let file_len = file.metadata().map_err(|e| Error::io(path, e))?.len();
+    let file_len = metadata.len();
     let footer_bytes = CHECKSUM_BYTES
         .checked_add(TRAILER.len())
         .and_then(|bytes| u64::try_from(bytes).ok())
@@ -639,6 +640,18 @@ pub fn read_header(path: &Path) -> Result<Option<crate::cache::SnapshotInfo>> {
     })
 }
 
+/// What a single non-following open observed at a cache path.
+#[derive(Debug)]
+pub(crate) enum ObservedFile<T> {
+    /// Nothing was at the path.
+    Absent,
+    /// Something other than a plain regular file was at the path (such as a symbolic
+    /// link, directory, FIFO, socket, or Windows reparse point).
+    NonRegular,
+    /// A verified regular file was opened; `bytes` comes from that exact handle.
+    Regular { bytes: u64, value: T },
+}
+
 /// What a file's leading bytes and trailer say it is.
 #[derive(Debug)]
 pub(crate) enum Identity {
@@ -650,6 +663,26 @@ pub(crate) enum Identity {
     Foreign,
 }
 
+/// Identify the file at `path` in one non-following open, preserving whether nothing was
+/// there, a non-regular entry was refused, or a verified regular file was decoded along
+/// with that handle's byte length.
+pub(crate) fn identify_observed(path: &Path) -> Result<ObservedFile<Identity>> {
+    let (mut file, metadata) = match open_regular_file(path) {
+        Ok(Some(opened)) => opened,
+        Ok(None) => return Ok(ObservedFile::NonRegular),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ObservedFile::Absent),
+        Err(error) => return Err(Error::io(path, error)),
+    };
+    let bytes = metadata.len();
+    let trailer_intact =
+        has_intact_trailer(&file, bytes).map_err(|error| Error::io(path, error))?;
+    // The trailer check left the cursor at the end. The header lives at the start.
+    file.seek(SeekFrom::Start(0)).map_err(|error| Error::io(path, error))?;
+    let value = identify_prologue(&mut BufReader::new(file), trailer_intact)
+        .map_err(|error| Error::io(path, error))?;
+    Ok(ObservedFile::Regular { bytes, value })
+}
+
 /// Identify the file at `path` by its contents, or return `None` when nothing is there.
 ///
 /// The magic alone decides whether a file is fdu's; the rest of the prologue decides
@@ -658,22 +691,13 @@ pub(crate) enum Identity {
 /// release is recognised as stale rather than mistaken for a foreign file. That is what
 /// lets the cache lifecycle reclaim the snapshots an upgrade leaves behind.
 ///
-/// Opening follows a symbolic link at `path`, so a caller that must not follow one checks
-/// the path's own metadata first.
+/// Opening refuses a symbolic link at `path` (via own metadata and, on Unix, `O_NOFOLLOW`),
+/// returning `Ok(None)` rather than following it out of the cache directory.
 pub(crate) fn identify(path: &Path) -> Result<Option<Identity>> {
-    let file = match open_regular_file(path) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io(path, error)),
-    };
-    let trailer_intact = has_intact_trailer(&file).map_err(|error| Error::io(path, error))?;
-    // The trailer check left the cursor at the end; the header lives at the start.
-    let mut file = file;
-    file.seek(SeekFrom::Start(0)).map_err(|error| Error::io(path, error))?;
-    identify_prologue(&mut BufReader::new(file), trailer_intact)
-        .map(Some)
-        .map_err(|error| Error::io(path, error))
+    Ok(match identify_observed(path)? {
+        ObservedFile::Regular { value, .. } => Some(value),
+        ObservedFile::Absent | ObservedFile::NonRegular => None,
+    })
 }
 
 /// Classify a file from its prologue. Only an I/O failure is an error; every malformed
@@ -731,9 +755,8 @@ fn invalid_as_none<T>(result: ParseResult<T>) -> io::Result<Option<T>> {
 ///
 /// Cheap enough for a status listing — one seek and eight bytes — and it is exactly what
 /// a truncated write destroys.
-fn has_intact_trailer(file: &fs::File) -> io::Result<bool> {
+fn has_intact_trailer(file: &fs::File, file_len: u64) -> io::Result<bool> {
     let footer_bytes = CHECKSUM_BYTES + TRAILER.len();
-    let file_len = file.metadata()?.len();
     if file_len < u64::try_from(footer_bytes).unwrap_or(u64::MAX) {
         return Ok(false);
     }
@@ -1008,6 +1031,10 @@ fn read_controls(
     }
     let mut controls = crate::control::ControlTable::with_limits(limits);
     for (path, source) in sources {
+        // An upsert with different bytes would silently replace the first source.
+        if controls.contains(&path) {
+            return Err(ParseError::Invalid);
+        }
         let admission = controls.upsert(&path, source).map_err(|_| ParseError::Invalid)?;
         if admission != (crate::control::ControlAdmission::Retained { changed: true }) {
             return Err(ParseError::Invalid);
@@ -1137,6 +1164,31 @@ pub(crate) fn path_encoding() -> u8 {
     PATH_ENCODING_UTF8
 }
 
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(unix)]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    value.as_bytes().len()
+}
+
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(windows)]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    value.len().saturating_mul(2)
+}
+
+/// Upper-bound byte length of `value`'s payload as encoded by [`put_os_str`] (excluding
+/// the 4-byte length prefix): exact on Unix and non-Windows platforms, and a tight
+/// `2 * value.len()` upper bound for Windows WTF-16LE encoding.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn encoded_os_str_len(value: &OsStr) -> usize {
+    value.len()
+}
+
 #[cfg(unix)]
 pub(crate) fn put_os_str(buf: &mut Vec<u8>, value: &OsStr) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -1217,8 +1269,39 @@ fn replace_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(Error::io(path, e));
     }
-    reap_stale_temporaries(parent, path, STALE_TEMP_AGE);
+    if let Some(role) = CacheStagingRole::from_bytes(bytes) {
+        reap_stale_temporaries(parent, path, role, STALE_TEMP_AGE);
+    }
     Ok(())
+}
+
+/// Whether `path` names a file explicitly rather than a directory-syntax path.
+///
+/// `Path::file_name` and `std::path::absolute` strip trailing separators and trailing `.`
+/// components, which would turn `nonexistent/.` into a regular file at `nonexistent` or let
+/// `dangling_symlink/` slip past pre-staging refusal. Check the raw trailing segment before
+/// any normalization.
+fn has_explicit_file_name(path: &Path) -> bool {
+    if path.file_name().is_none() {
+        return false;
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let tail = match bytes.iter().rposition(|&byte| is_raw_path_separator(byte)) {
+        Some(index) => &bytes[index + 1..],
+        None => bytes,
+    };
+    !matches!(tail, b"" | b"." | b"..")
+}
+
+fn is_raw_path_separator(byte: u8) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(byte, b'/' | b'\\')
+    }
+    #[cfg(not(windows))]
+    {
+        byte == b'/'
+    }
 }
 
 /// Stream into a private sibling and publish under a previously unused name.
@@ -1226,7 +1309,7 @@ pub(crate) fn write_new_file_atomically<T>(
     path: &Path,
     write_contents: impl FnOnce(&mut dyn Write) -> io::Result<T>,
 ) -> io::Result<T> {
-    if path.file_name().is_none() {
+    if !has_explicit_file_name(path) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
     }
     let absolute = std::path::absolute(path)?;
@@ -1237,7 +1320,15 @@ pub(crate) fn write_new_file_atomically<T>(
         Err(error) => return Err(error),
     }
 
-    let (path_to_temp, file) = create_temp_file(path, parent_dir(path)).map_err(|error| {
+    // Bound staging names independently of the destination length. Keep the first
+    // digit distinct when the filesystem folds case or drops leading periods from
+    // a short filename alias.
+    let destination_prefix = path.file_name().and_then(|name| {
+        name.as_encoded_bytes().iter().copied().find(|byte| !matches!(byte, b'.' | b' '))
+    });
+    let basename =
+        Path::new(if destination_prefix == Some(b'0') { "1-fdu-graph" } else { "0-fdu-graph" });
+    let (path_to_temp, file) = create_temp_file(basename, parent_dir(path)).map_err(|error| {
         let kind = match &error {
             Error::Io { source, .. } => source.kind(),
             _ => io::ErrorKind::Other,
@@ -1271,52 +1362,170 @@ impl Drop for UnpublishedFile {
 /// and moving the mtime says so without writing the payload. Best effort: a stale mtime
 /// understates that, which fails safe.
 fn keep_identical(path: &Path, bytes: &[u8]) -> bool {
-    if !same_bytes_on_disk(path, bytes) {
+    let Ok(Some((mut file, metadata))) = open_for_comparison(path) else {
         return false;
-    }
-    let _ = touch(path, std::time::SystemTime::now());
-    true
-}
-
-/// Whether `path` already holds exactly `bytes`.
-///
-/// Streamed in 1 MiB pieces rather than read whole, so deciding not to write a 14 MB
-/// snapshot does not cost a second 14 MB allocation beside the one being compared. Any
-/// error -- missing file, short read, a file that grew under the comparison -- reads as
-/// "different", and the caller writes; the comparison can only ever save work.
-fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
-    let Ok(metadata) = file.metadata() else { return false };
+    };
     if metadata.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
         return false;
     }
-    // A file that holds every byte and then more is not the same file.
-    reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
+    // Compare in chunks. A file that starts with every byte and has a longer
+    // payload is a different image.
+    if !reads_as(&mut file, bytes) || !matches!(file.read(&mut [0u8; 1]), Ok(0)) {
+        return false;
+    }
+    let _ = file.set_modified(std::time::SystemTime::now());
+    true
 }
 
-/// Open a cache image without waiting for a FIFO writer, then check the opened object.
-/// A path's metadata alone cannot protect the open: another process may replace a
-/// regular file with a FIFO between those operations.
-pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
-    if !fs::metadata(path)?.is_file() {
+/// Only plain files can hold cache data. Some Windows reparse points report a regular
+/// file type, so check their attributes both before and after opening the leaf.
+pub(crate) fn is_cache_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+/// Observe whether `path` currently names a plain cache file without following links,
+/// returning its length when it does.
+pub(crate) fn observed_regular_bytes(path: &Path) -> io::Result<ObservedFile<()>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if is_cache_file(&metadata) => {
+            Ok(ObservedFile::Regular { bytes: metadata.len(), value: () })
+        }
+        Ok(_) => Ok(ObservedFile::NonRegular),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ObservedFile::Absent),
+        Err(error) if is_symlink_error(&error) => Ok(ObservedFile::NonRegular),
+        Err(error) => Err(error),
+    }
+}
+
+/// Get the metadata of an eligible leaf without following its final component.
+fn cache_file_at(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(is_cache_file(&metadata)),
+        Err(error) if is_symlink_error(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Read an existing image, with permission to set the mtime when available.
+fn open_for_comparison(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    #[cfg(unix)]
+    {
+        // `File::set_modified` calls `futimens(fd, ...)`, which works on an `O_RDONLY`
+        // descriptor owned by the caller without triggering Linux `IN_CLOSE_WRITE`,
+        // opening a raced FIFO's write end, or failing on mode-0400 files.
+        open_regular_file(path)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES};
+
+        let mut options = regular_open_options();
+        options.access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+        match open_cache_file_with(path, &options) {
+            Ok(opened) => Ok(opened),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(error),
+            Err(_) => open_regular_file(path),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut writable = regular_open_options();
+        writable.read(true).write(true);
+        match open_cache_file_with(path, &writable) {
+            Ok(opened) => Ok(opened),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(error),
+            Err(_) => open_regular_file(path),
+        }
+    }
+}
+
+/// Open a regular cache image without following a symlink or blocking on a FIFO writer.
+///
+/// Reject known special files before opening them, since even opening a device can
+/// have side effects. The name can change after inspection, so also restrict the open
+/// and verify the resulting handle before using it.
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    let mut options = regular_open_options();
+    options.read(true);
+    open_cache_file_with(path, &options)
+}
+
+fn open_cache_file_with(
+    path: &Path,
+    options: &OpenOptions,
+) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+    if !cache_file_at(path)? {
         return Ok(None);
     }
-    let file = nonblocking_options().read(true).open(path)?;
-    Ok(file.metadata()?.is_file().then_some(file))
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if is_symlink_error(&error) || error.kind() == io::ErrorKind::IsADirectory => {
+            return Ok(None);
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            // A replacement may be a socket or an unreadable directory. Preserve
+            // NotFound when another process removed the name during this check.
+            match cache_file_at(path) {
+                Ok(false) => return Ok(None),
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => return Err(missing),
+                _ => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    Ok(is_cache_file(&metadata).then_some((file, metadata)))
 }
 
-fn nonblocking_options() -> OpenOptions {
+fn regular_open_options() -> OpenOptions {
+    let options = OpenOptions::new();
+    #[cfg(any(unix, windows))]
+    let mut options = options;
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        let mut options = OpenOptions::new();
-        options.custom_flags(libc::O_NONBLOCK);
-        options
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        OpenOptions::new()
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
+    options
+}
+
+#[cfg(unix)]
+fn is_symlink_error(error: &io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(libc::ELOOP) => true,
+        #[cfg(target_os = "freebsd")]
+        Some(libc::EMLINK) => true,
+        #[cfg(target_os = "netbsd")]
+        Some(libc::EFTYPE) => true,
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn is_symlink_error(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME;
+    error.raw_os_error().and_then(|code| u32::try_from(code).ok())
+        == Some(ERROR_CANT_RESOLVE_FILENAME)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_symlink_error(_error: &io::Error) -> bool {
+    false
 }
 
 /// Whether the next bytes `file` yields are exactly `bytes`.
@@ -1341,55 +1550,143 @@ fn reads_as(file: &mut fs::File, bytes: &[u8]) -> bool {
     true
 }
 
-/// Move `path`'s modification time to `when` without touching its contents.
+/// Move `path`'s modification time to `when` without touching its contents or following a
+/// symbolic link.
+#[cfg(test)]
 fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache image is not a regular file",
-        ));
-    }
-    let file = nonblocking_options().write(true).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache image is not a regular file",
-        ));
-    }
+    let not_regular =
+        || io::Error::new(io::ErrorKind::InvalidInput, "cache image is not a regular file");
+    let Some((file, _)) = open_for_comparison(path)? else {
+        return Err(not_regular());
+    };
     file.set_modified(when)
 }
 
-/// Remove long-abandoned temporaries beside `path`.
+/// Which cache role a staging file belongs to, so stale-temporary reaping removes only
+/// corpses that match the target's own cache format (or were abandoned empty before
+/// writing their header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheStagingRole {
+    Snapshot,
+    Sidecar,
+}
+
+impl CacheStagingRole {
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(MAGIC) {
+            Some(Self::Snapshot)
+        } else if bytes.starts_with(crate::content::SIDECAR_MAGIC) {
+            Some(Self::Sidecar)
+        } else {
+            None
+        }
+    }
+
+    const fn magic(self) -> [u8; 8] {
+        match self {
+            Self::Snapshot => *MAGIC,
+            Self::Sidecar => *crate::content::SIDECAR_MAGIC,
+        }
+    }
+}
+
+/// Whether `suffix` (the bytes after `.{target}.tmp.`) has the `{pid}.{entropy}.{sequence}`
+/// discriminator format written by [`temp_name`].
+pub(crate) fn is_staging_discriminator(suffix: &[u8]) -> bool {
+    let mut parts = suffix.split(|&byte| byte == b'.');
+    let (Some(pid), Some(entropy), Some(sequence), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(pid).ok().and_then(|value| value.parse::<u32>().ok()).is_some()
+        && entropy.len() == 16
+        && entropy.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !sequence.is_empty()
+        && sequence.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(sequence).ok().and_then(|value| value.parse::<u64>().ok()).is_some()
+}
+
+/// Whether an opened staging temporary is either empty (crashed before writing its header)
+/// or begins with `expected_magic`.
+fn has_staging_header(file: &mut fs::File, expected_magic: [u8; 8]) -> io::Result<bool> {
+    let mut header = [0u8; 8];
+    let mut filled = 0;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled == 0 || (filled == header.len() && header == expected_magic))
+}
+
+/// Remove long-abandoned temporaries beside `path` that belong to `role`.
 ///
 /// Best effort and deliberately silent: this is housekeeping, and a snapshot that was
 /// written correctly must not fail because a directory could not be tidied. Anything
-/// that cannot be read or removed is left for the next writer.
-fn reap_stale_temporaries(parent: &Path, path: &Path, older_than: std::time::Duration) {
+/// that cannot be read or removed is left for the next writer. Each candidate must pass
+/// the shared file-kind check (`symlink_metadata` + [`is_cache_file`] and handle
+/// verification via [`open_regular_file`]), the strict staging-name discriminator check,
+/// the age threshold, and a content-role header check (empty or matching magic), so
+/// symlinks, directories, foreign files, and wrong-role files are never unlinked.
+fn reap_stale_temporaries(
+    parent: &Path,
+    path: &Path,
+    role: CacheStagingRole,
+    older_than: std::time::Duration,
+) {
     let Some(prefix) = temp_prefix(path) else { return };
     let Ok(entries) = fs::read_dir(parent) else { return };
     let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name.as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
+        let Some(suffix) = name.as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes()) else {
+            continue;
+        };
+        if !is_staging_discriminator(suffix) {
             continue;
         }
-        let stale = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
+        let candidate = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&candidate) else { continue };
+        if !is_cache_file(&meta) {
+            continue;
+        }
+        let stale = meta
+            .modified()
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= older_than);
-        if stale {
-            let _ = fs::remove_file(entry.path());
+        if !stale {
+            continue;
         }
+        let Ok(Some((mut file, handle_meta))) = open_regular_file(&candidate) else {
+            continue;
+        };
+        let still_stale = handle_meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= older_than);
+        if !still_stale {
+            continue;
+        }
+        let Ok(true) = has_staging_header(&mut file, role.magic()) else {
+            continue;
+        };
+        drop(file);
+        let _ = fs::remove_file(&candidate);
     }
 }
 
 /// The shared leading portion of every temporary written for `path`.
 ///
-/// Matching on this rather than on a full parse keeps the reaper from depending on the
-/// pid, entropy, and sequence encoding: a temporary written by an older build with a
-/// different suffix layout is still recognised and still collected.
+/// Paired with [`is_staging_discriminator`] so only names shaped like [`temp_name`] are
+/// considered for reaping.
 fn temp_prefix(path: &Path) -> Option<OsString> {
     let mut prefix = OsString::from(".");
     prefix.push(path.file_name()?);
@@ -1410,22 +1707,37 @@ fn parent_dir(path: &Path) -> &Path {
     }
 }
 
-/// The temporary name this process uses for `path` at `sequence`.
+/// The temporary name this process uses for `path` at `entropy` and `sequence`.
 ///
 /// Split out so a test can plant a collision at a name the writer will actually try.
-/// Guessing the shape does not work — the entropy is per process — and getting that
+/// Guessing the shape does not work — the entropy is freshly drawn — and getting that
 /// wrong is how the first version of the stale-temporary test came to exercise nothing.
-fn temp_name(path: &Path, sequence: u64) -> OsString {
+fn temp_name(path: &Path, entropy: u64, sequence: u64) -> OsString {
     let mut name = OsString::from(".");
     name.push(path.file_name().unwrap_or_else(|| OsStr::new("snapshot")));
-    name.push(format!(".tmp.{}.{:016x}.{}", std::process::id(), *TEMP_FILE_ENTROPY, sequence));
+    name.push(format!(".tmp.{}.{:016x}.{}", std::process::id(), entropy, sequence));
     name
 }
 
 fn create_temp_file(path: &Path, parent: &Path) -> Result<(PathBuf, fs::File)> {
+    create_temp_file_with(
+        path,
+        parent,
+        || NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed),
+        temp_file_entropy,
+    )
+}
+
+fn create_temp_file_with(
+    path: &Path,
+    parent: &Path,
+    mut next_sequence: impl FnMut() -> u64,
+    mut next_entropy: impl FnMut() -> u64,
+) -> Result<(PathBuf, fs::File)> {
     for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-        let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(temp_name(path, sequence));
+        let sequence = next_sequence();
+        let entropy = next_entropy();
+        let tmp = parent.join(temp_name(path, entropy, sequence));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1453,6 +1765,161 @@ mod tests {
     use super::*;
     use crate::engine_contract::Observation;
     use crate::index::ExtTally;
+
+    #[test]
+    fn streaming_publication_never_stages_at_a_temporary_shaped_destination() {
+        const CHILD: &str = "FDU_PUBLICATION_TEMP_NAME_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "snapshot::tests::streaming_publication_never_stages_at_a_temporary_shaped_destination",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("run isolated temporary-name test");
+            assert!(
+                result.status.success(),
+                "isolated temporary-name test failed: {}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("output directory");
+        let sample_entropy = 0x0123_4567_89ab_cdef_u64;
+        for (prefix, opposite_prefix) in
+            [("0-fdu-graph", ".1-fdu-graph.tmp."), ("1-fdu-graph", ".0-fdu-graph.tmp.")]
+        {
+            for uppercase in [false, true] {
+                let sequence = NEXT_TEMP_FILE.load(Ordering::Relaxed);
+                let name = temp_name(Path::new(prefix), sample_entropy, sequence)
+                    .into_string()
+                    .expect("ASCII name");
+                let target =
+                    dir.path().join(if uppercase { name.to_ascii_uppercase() } else { name });
+                write_new_file_atomically(&target, |sink| {
+                    let staged = fs::read_dir(dir.path())?.next().expect("staged graph")?;
+                    assert!(
+                        staged
+                            .file_name()
+                            .as_encoded_bytes()
+                            .starts_with(opposite_prefix.as_bytes()),
+                        "staging must use the bounded distinct prefix: {:?}",
+                        staged.file_name()
+                    );
+                    assert!(!target.exists(), "staging must preserve destination invisibility");
+                    sink.write_all(b"complete graph")
+                })
+                .expect("publish at a temporary-shaped destination");
+                assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+                fs::remove_file(&target).expect("remove completed graph");
+                assert_eq!(fs::read_dir(dir.path()).expect("no staging leftovers").count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_publication_rejects_directory_syntax_paths_before_writing() {
+        let dir = tempfile::tempdir().expect("output directory");
+        let existing_dir = dir.path().join("dir");
+        fs::create_dir(&existing_dir).expect("existing directory");
+
+        let mut rejected = vec![
+            PathBuf::new(),
+            PathBuf::from("."),
+            PathBuf::from(".."),
+            dir.path().join("nonexistent").join("."),
+            dir.path().join("nonexistent").join(".."),
+            PathBuf::from(format!("{}/nonexistent/", dir.path().display())),
+            PathBuf::from(format!("{}/dir/", dir.path().display())),
+            existing_dir.join("."),
+            existing_dir.join(".."),
+        ];
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling_symlink");
+            std::os::unix::fs::symlink(dir.path().join("missing_target"), &dangling)
+                .expect("dangling symlink");
+            rejected.push(PathBuf::from(format!("{}/", dangling.display())));
+            rejected.push(dangling.join("."));
+        }
+        #[cfg(windows)]
+        {
+            rejected.push(PathBuf::from(format!("{}\\nonexistent\\.", dir.path().display())));
+            rejected.push(PathBuf::from(format!("{}\\nonexistent\\", dir.path().display())));
+            rejected.push(PathBuf::from(format!("{}\\dir\\", dir.path().display())));
+        }
+
+        for path in &rejected {
+            let mut invoked = false;
+            let error = write_new_file_atomically(path, |_| -> io::Result<()> {
+                invoked = true;
+                Ok(())
+            })
+            .expect_err("directory-syntax path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {path:?}");
+            assert!(!invoked, "writer must not run for rejected path: {path:?}");
+        }
+
+        assert!(
+            fs::symlink_metadata(dir.path().join("nonexistent")).is_err(),
+            "nonexistent/. must not create a regular file at nonexistent"
+        );
+        let expected_entries = if cfg!(unix) { 2 } else { 1 };
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("list directory").count(),
+            expected_entries,
+            "refused paths must leave no staging files behind"
+        );
+    }
+
+    #[test]
+    fn streaming_publication_uses_a_distinct_prefix_for_short_aliases() {
+        let dir = tempfile::tempdir().expect("output directory");
+        for (name, expected_staging) in [("0-FDU-~1.1", ".1"), ("1-FDU-~1.1", ".0")] {
+            let target = dir.path().join(name);
+            write_new_file_atomically(&target, |sink| {
+                let staged = fs::read_dir(dir.path())?.next().expect("staged graph")?;
+                assert!(
+                    staged.file_name().as_encoded_bytes().starts_with(expected_staging.as_bytes())
+                );
+                assert!(!target.exists(), "an alias must not expose staged data");
+                sink.write_all(b"complete graph")
+            })
+            .expect("publish to a short-name-shaped destination");
+            assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+            fs::remove_file(&target).expect("remove completed graph");
+        }
+        assert_eq!(fs::read_dir(dir.path()).expect("no staging leftovers").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_publication_supports_long_file_names() {
+        let dir = tempfile::tempdir().expect("output directory");
+        for length in [230, 250, 255] {
+            let target = dir.path().join("x".repeat(length));
+            fs::write(&target, b"host accepts this name").expect("create long target directly");
+            fs::remove_file(&target).expect("remove preflight target");
+            write_new_file_atomically(&target, |sink| {
+                assert!(!target.exists(), "partial output must stay private");
+                sink.write_all(b"complete graph")
+            })
+            .expect("publish at a supported long filename");
+            assert_eq!(fs::read(&target).expect("read graph"), b"complete graph");
+            let error = write_new_file_atomically(&target, |_| -> io::Result<()> {
+                panic!("an existing output must be refused before writing")
+            })
+            .expect_err("preserve the published graph");
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&target).expect("preserved graph"), b"complete graph");
+            fs::remove_file(&target).expect("remove completed output");
+            assert_eq!(fs::read_dir(dir.path()).expect("list output directory").count(), 0);
+        }
+    }
 
     #[test]
     fn streaming_publication_cleans_up_after_writer_failure() {
@@ -2244,6 +2711,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn repeated_control_sources_are_invalid_even_when_the_bytes_differ() {
+        let tier =
+            ControlTierIdentity::Observed { limits: crate::control::ControlLimits::default() };
+        for second in [b"*.log\n", b"*.tmp\n"] {
+            let mut section = 2_u32.to_le_bytes().to_vec();
+            for source in [b"*.log\n", second] {
+                put_os_str(&mut section, OsStr::new(".gitignore")).expect("path");
+                section.extend_from_slice(&6_u32.to_le_bytes());
+                section.extend_from_slice(source);
+            }
+            section.extend_from_slice(&0_u32.to_le_bytes());
+            assert!(matches!(
+                read_controls(&mut section.as_slice(), tier),
+                Err(ParseError::Invalid)
+            ));
+        }
+    }
+
     /// The refusal records are parsed as strictly as the rest: an unknown reason, and a
     /// refusal naming a retained source, are corrupt.
     #[test]
@@ -2636,26 +3122,108 @@ mod tests {
         // pid reuse.
         //
         // The threshold is a parameter so both sides are testable without setting
-        // mtimes, which the standard library cannot do and which is not worth a
-        // dependency.
+        // mtimes.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("snap.fdu");
         let prefix = temp_prefix(&path).expect("a named target has a prefix");
 
-        let mut corpse = prefix.clone();
-        corpse.push("111.0123456789abcdef.7");
-        let unrelated = OsString::from("notes.txt");
-        fs::write(dir.path().join(&corpse), b"a writer killed long ago").expect("plant");
-        fs::write(dir.path().join(&unrelated), b"not ours").expect("plant");
+        let with_suffix = |suffix: &str| {
+            let mut name = prefix.clone();
+            name.push(suffix);
+            dir.path().join(name)
+        };
+        let corpse = with_suffix("111.0123456789abcdef.7");
+        let empty_corpse = with_suffix("111.0123456789abcdef.8");
+        let foreign = with_suffix("111.0123456789abcdef.9");
+        let wrong_role = with_suffix("111.0123456789abcdef.10");
+        let bad_suffix = with_suffix("backup");
+        let nested_dir = with_suffix("111.0123456789abcdef.11");
+        let unrelated = dir.path().join("notes.txt");
+
+        let mut snap_header = MAGIC.to_vec();
+        snap_header.extend_from_slice(b"partial snapshot");
+        let mut sidecar_header = crate::content::SIDECAR_MAGIC.to_vec();
+        sidecar_header.extend_from_slice(b"partial sidecar");
+
+        fs::write(&corpse, &snap_header).expect("plant snapshot corpse");
+        fs::write(&empty_corpse, b"").expect("plant empty corpse");
+        fs::write(&foreign, b"a writer killed long ago").expect("plant foreign");
+        fs::write(&wrong_role, &sidecar_header).expect("plant wrong-role cache file");
+        fs::write(&bad_suffix, &snap_header).expect("plant non-staging suffix");
+        fs::create_dir(&nested_dir).expect("plant directory with staging name");
+        fs::write(&unrelated, b"not ours").expect("plant unrelated");
 
         // The shipped threshold spares anything that could still be in flight.
-        reap_stale_temporaries(dir.path(), &path, STALE_TEMP_AGE);
-        assert!(dir.path().join(&corpse).exists(), "a fresh corpse must be left alone");
+        reap_stale_temporaries(dir.path(), &path, CacheStagingRole::Snapshot, STALE_TEMP_AGE);
+        assert!(corpse.exists(), "a fresh corpse must be left alone");
+        assert!(empty_corpse.exists(), "a fresh empty corpse must be left alone");
 
-        // Past the threshold it is collected, and only it.
-        reap_stale_temporaries(dir.path(), &path, std::time::Duration::ZERO);
-        assert!(!dir.path().join(&corpse).exists(), "an old corpse must be collected");
-        assert!(dir.path().join(&unrelated).exists(), "unrelated files are never touched");
+        // Past the threshold, only genuine cache corpses of this role are collected.
+        reap_stale_temporaries(
+            dir.path(),
+            &path,
+            CacheStagingRole::Snapshot,
+            std::time::Duration::ZERO,
+        );
+        assert!(!corpse.exists(), "an old snapshot corpse must be collected");
+        assert!(!empty_corpse.exists(), "an old empty corpse must be collected");
+        assert!(foreign.exists(), "a foreign file with a staging name must survive");
+        assert!(wrong_role.exists(), "a sidecar staged under a snapshot target must survive");
+        assert!(bad_suffix.exists(), "a non-staging suffix must survive even with snapshot magic");
+        assert!(nested_dir.is_dir(), "a directory with a staging name must survive");
+        assert!(unrelated.exists(), "unrelated files are never touched");
+
+        // Sidecar reaping collects sidecar corpses and spares snapshot/foreign files.
+        let sidecar_target = dir.path().join("0123456789abcdef.lines.analysis.bin");
+        let sidecar_prefix = temp_prefix(&sidecar_target).expect("sidecar prefix");
+        let sidecar_with = |suffix: &str| {
+            let mut name = sidecar_prefix.clone();
+            name.push(suffix);
+            dir.path().join(name)
+        };
+        let sidecar_corpse = sidecar_with("222.fedcba9876543210.1");
+        let sidecar_wrong_role = sidecar_with("222.fedcba9876543210.2");
+        let sidecar_foreign = sidecar_with("222.fedcba9876543210.3");
+        fs::write(&sidecar_corpse, &sidecar_header).expect("plant sidecar corpse");
+        fs::write(&sidecar_wrong_role, &snap_header).expect("plant snapshot under sidecar");
+        fs::write(&sidecar_foreign, b"foreign sidecar bytes").expect("plant foreign");
+
+        reap_stale_temporaries(
+            dir.path(),
+            &sidecar_target,
+            CacheStagingRole::Sidecar,
+            std::time::Duration::ZERO,
+        );
+        assert!(!sidecar_corpse.exists(), "an old sidecar corpse must be collected");
+        assert!(sidecar_wrong_role.exists(), "a snapshot staged under a sidecar must survive");
+        assert!(sidecar_foreign.exists(), "a foreign file staged under a sidecar must survive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_symlinks_matching_staging_names_are_never_reaped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let path = dir.path().join("snap.fdu");
+        let external = outside.path().join("real.snap");
+        save(&sample_index(), &external).expect("save external snapshot");
+
+        let mut link_name = temp_prefix(&path).expect("prefix");
+        link_name.push("111.0123456789abcdef.42");
+        let link = dir.path().join(link_name);
+        std::os::unix::fs::symlink(&external, &link).expect("plant staging symlink");
+
+        reap_stale_temporaries(
+            dir.path(),
+            &path,
+            CacheStagingRole::Snapshot,
+            std::time::Duration::ZERO,
+        );
+        assert!(
+            fs::symlink_metadata(&link).expect("symlink preserved").file_type().is_symlink(),
+            "reaper must never unlink a symbolic link"
+        );
+        assert!(external.exists(), "external symlink target must remain intact");
     }
 
     #[test]
@@ -2676,23 +3244,42 @@ mod tests {
         // to go. `O_EXCL` plus the retry loop is what makes that safe: the collision is
         // detected and stepped over, never shared.
         //
-        // The corpse is planted at names this process will really try, via `temp_name`.
-        // An earlier version of this test guessed the shape and planted
-        // `.snap.fdu.tmp.{pid}.0`, which the entropy in the name means the writer can
-        // never generate — so it collided with nothing and proved nothing, while
-        // reading as though it had.
+        // The corpse is planted at names this writer will really try, via `temp_name` and a
+        // fixed test entropy source passed to `create_temp_file_with`. An earlier version
+        // guessed the shape and planted `.snap.fdu.tmp.{pid}.0`, which collided with nothing
+        // and proved nothing while reading as though it had.
+        const CORPSE_ENTROPY: u64 = 0x1234_5678_9abc_def0;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("snap.fdu");
 
-        // Block a window of upcoming sequence values. A window rather than one name
-        // because the counter is process-global and other tests draw from it too;
-        // whichever value this write lands on, it starts inside the blocked range.
-        let first = NEXT_TEMP_FILE.load(Ordering::Relaxed);
+        // Block the first few sequence values supplied to `create_temp_file_with` using
+        // a test-local sequence generator so parallel tests drawing from the process-global
+        // counter cannot race past the planted collisions.
         let planted: Vec<OsString> =
-            (first..first + 32).map(|sequence| temp_name(&path, sequence)).collect();
+            (0_u64..4).map(|sequence| temp_name(&path, CORPSE_ENTROPY, sequence)).collect();
         for name in &planted {
             fs::write(dir.path().join(name), b"corpse").expect("plant a stale temporary");
         }
+
+        let mut next_sequence = 0_u64;
+        let mut attempts = 0usize;
+        let (created, file) = create_temp_file_with(
+            &path,
+            dir.path(),
+            || {
+                let value = next_sequence;
+                next_sequence += 1;
+                value
+            },
+            || {
+                attempts += 1;
+                CORPSE_ENTROPY
+            },
+        )
+        .expect("step over colliding stale temporaries");
+        assert_eq!(attempts, 5, "expected 4 collision retries plus 1 winning create");
+        drop(file);
+        fs::remove_file(&created).expect("remove created temporary");
 
         write_atomically(&path, b"payload").expect("write past the stale temporaries");
         assert_eq!(fs::read(&path).expect("read back"), b"payload");
@@ -2753,10 +3340,10 @@ mod tests {
 
         // And a file that holds the payload as a prefix is not the payload.
         fs::write(&path, b"payload-b-and-more").expect("lengthen");
-        assert!(!same_bytes_on_disk(&path, b"payload-b"));
-        assert!(!same_bytes_on_disk(&path, b"payload-b-and-mor"));
-        assert!(same_bytes_on_disk(&path, b"payload-b-and-more"));
-        assert!(!same_bytes_on_disk(&dir.path().join("absent"), b""));
+        assert!(!keep_identical(&path, b"payload-b"));
+        assert!(!keep_identical(&path, b"payload-b-and-mor"));
+        assert!(keep_identical(&path, b"payload-b-and-more"));
+        assert!(!keep_identical(&dir.path().join("absent"), b""));
     }
 
     /// A nonregular cache name is a miss, and writeback must replace it without waiting
@@ -2778,11 +3365,11 @@ mod tests {
         let worker = std::thread::spawn(move || {
             // Exercise the open itself too: a preceding regular-file stat could have
             // raced this FIFO into place, bypassing the helper's preliminary check.
-            let opened = nonblocking_options().read(true).open(&target).expect("open raced FIFO");
+            let opened = regular_open_options().read(true).open(&target).expect("open raced FIFO");
             assert!(!opened.metadata().expect("opened metadata").is_file());
             drop(opened);
             // Zero bytes also must not look identical to a FIFO whose stat reports zero.
-            assert!(!same_bytes_on_disk(&target, b""));
+            assert!(!keep_identical(&target, b""));
             assert!(open_regular_file(&target).expect("open FIFO").is_none());
             assert!(identify(&target).expect("identify FIFO").is_none());
             assert!(touch(&target, std::time::SystemTime::now()).is_err());
@@ -2806,6 +3393,115 @@ mod tests {
         drop(release);
         assert!(completion.is_ok(), "FIFO writeback waited for a peer: {completion:?}");
         assert_eq!(fs::read(&path).expect("replacement"), b"payload");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_target_is_refused_by_regular_open_touch_and_writeback() {
+        let outside = tempfile::tempdir().expect("outside");
+        let cache = tempfile::tempdir().expect("cache");
+        let external = outside.path().join("external.bin");
+        let payload = b"external-payload";
+        fs::write(&external, payload).expect("write external target");
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&external)
+            .expect("open external")
+            .set_modified(old_time)
+            .expect("set external mtime");
+        let original_mtime =
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime");
+
+        let link = cache.path().join("snap.fdu");
+        std::os::unix::fs::symlink(&external, &link).expect("symlink to external");
+        let dangling = cache.path().join("dangling.fdu");
+        std::os::unix::fs::symlink(outside.path().join("missing.bin"), &dangling)
+            .expect("dangling symlink");
+        let loop_a = cache.path().join("loop_a.fdu");
+        let loop_b = cache.path().join("loop_b.fdu");
+        std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+        std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+        let intermediate_loop = loop_a.join("child.fdu");
+
+        // Exercise O_NOFOLLOW directly on the open options: even if a symlink is swapped
+        // in after symlink_metadata, the kernel refuses the open.
+        let read_err =
+            regular_open_options().read(true).open(&link).expect_err("O_NOFOLLOW blocks read");
+        assert!(is_symlink_error(&read_err), "unexpected read error: {read_err:?}");
+        let write_err =
+            regular_open_options().write(true).open(&link).expect_err("O_NOFOLLOW blocks write");
+        assert!(is_symlink_error(&write_err), "unexpected write error: {write_err:?}");
+
+        assert!(open_regular_file(&link).expect("open symlink").is_none());
+        assert!(open_regular_file(&dangling).expect("open dangling").is_none());
+        assert!(open_regular_file(&loop_a).expect("open symlink loop").is_none());
+        assert!(open_regular_file(&intermediate_loop).expect("open intermediate loop").is_none());
+        assert!(identify(&link).expect("identify symlink").is_none());
+        assert!(load(&link).expect("load symlink").is_none());
+        assert!(!keep_identical(&link, payload));
+
+        for non_regular in [&link, &dangling, &loop_a, &intermediate_loop] {
+            let error = touch(non_regular, std::time::SystemTime::now())
+                .expect_err("touch must refuse symlinks");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {non_regular:?}");
+        }
+        assert_eq!(
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime"),
+            original_mtime,
+            "touch on a symlink must never mutate its target's mtime"
+        );
+
+        // Identical bytes at the link target must NOT keep the symlink or touch external;
+        // write_atomically must replace the symlink with an independent regular file.
+        write_atomically(&link, payload).expect("replace symlink with regular file");
+        assert!(
+            fs::symlink_metadata(&link).expect("link metadata").file_type().is_file(),
+            "symlink must be replaced by a regular file"
+        );
+        assert_eq!(fs::read(&link).expect("read replaced"), payload);
+        assert_eq!(
+            fs::metadata(&external).expect("external metadata").modified().expect("mtime"),
+            original_mtime,
+            "write_atomically over a symlink must not touch external target"
+        );
+        // Touching the now-regular file succeeds and advances its mtime.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&link)
+            .expect("open regular")
+            .set_modified(old_time)
+            .expect("backdate regular");
+        touch(&link, std::time::SystemTime::now()).expect("touch regular file");
+        assert!(
+            fs::metadata(&link).expect("regular metadata").modified().expect("mtime") > old_time
+        );
+
+        // Also verify save() (keep_equivalent_image path) replaces a symlink to a real
+        // snapshot instead of touching the external snapshot.
+        let index = sample_index();
+        let external_snap = outside.path().join("real.snap");
+        save(&index, &external_snap).expect("save external snapshot");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&external_snap)
+            .expect("open external snap")
+            .set_modified(old_time)
+            .expect("backdate external snap");
+        let snap_original_mtime =
+            fs::metadata(&external_snap).expect("snap metadata").modified().expect("mtime");
+        let snap_link = cache.path().join("linked.snap");
+        std::os::unix::fs::symlink(&external_snap, &snap_link).expect("symlink to snapshot");
+        save(&index, &snap_link).expect("save over symlink");
+        assert!(
+            fs::symlink_metadata(&snap_link).expect("snap link metadata").file_type().is_file(),
+            "save must replace the symlink with a regular file"
+        );
+        assert_eq!(
+            fs::metadata(&external_snap).expect("snap metadata").modified().expect("mtime"),
+            snap_original_mtime,
+            "save over a symlink must not touch external snapshot"
+        );
     }
 
     #[cfg(unix)]
@@ -2836,16 +3532,65 @@ mod tests {
     }
 
     #[test]
-    fn a_temporary_name_is_unique_per_sequence_and_carries_process_entropy() {
+    fn a_temporary_name_is_unique_per_sequence_and_carries_entropy() {
         // The two components that make a corpse unreachable by a future process, and a
         // writer unable to collide with itself.
         let path = Path::new("/cache/snap.fdu");
-        assert_ne!(temp_name(path, 0), temp_name(path, 1), "the counter separates files");
-        let name = temp_name(path, 0).to_string_lossy().into_owned();
+        let entropy = 0x0123_4567_89ab_cdef_u64;
+        assert_ne!(
+            temp_name(path, entropy, 0),
+            temp_name(path, entropy, 1),
+            "the counter separates files"
+        );
+        assert_ne!(
+            temp_name(path, 1, 0),
+            temp_name(path, 2, 0),
+            "distinct entropy values separate names at the same sequence"
+        );
+        let name = temp_name(path, entropy, 0).to_string_lossy().into_owned();
         assert!(name.starts_with(".snap.fdu.tmp."), "reaper prefix must match: {name}");
         assert!(
-            name.contains(&format!("{:016x}", *TEMP_FILE_ENTROPY)),
+            name.contains(&format!("{entropy:016x}")),
             "entropy must be in the name, or a recycled pid regenerates a corpse: {name}"
+        );
+    }
+
+    #[test]
+    fn create_temp_file_draws_fresh_entropy_per_call() {
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("snap.fdu");
+        let expected_prefix = format!(".snap.fdu.tmp.{}.", std::process::id());
+        let mut entropies = BTreeSet::new();
+        let mut sequences = Vec::new();
+        let mut created = Vec::new();
+        for _ in 0..8 {
+            let (tmp, file) = create_temp_file(&target, dir.path()).expect("create temp file");
+            drop(file);
+            let file_name = tmp.file_name().expect("file name").to_string_lossy().into_owned();
+            let rest = file_name
+                .strip_prefix(&expected_prefix)
+                .unwrap_or_else(|| panic!("missing prefix {expected_prefix:?} in {file_name:?}"));
+            let (entropy_hex, seq_str) =
+                rest.split_once('.').unwrap_or_else(|| panic!("expected entropy.seq in {rest:?}"));
+            assert_eq!(entropy_hex.len(), 16, "expected 16 hex digits: {entropy_hex:?}");
+            let entropy = u64::from_str_radix(entropy_hex, 16).expect("hex entropy");
+            let sequence: u64 = seq_str.parse().expect("numeric sequence");
+            entropies.insert(entropy);
+            sequences.push(sequence);
+            created.push(tmp);
+        }
+        for tmp in created {
+            fs::remove_file(tmp).expect("cleanup temp file");
+        }
+        assert!(
+            entropies.len() > 1,
+            "create_temp_file must draw fresh entropy per call, got {entropies:?}"
+        );
+        assert!(
+            sequences.windows(2).all(|pair| pair[0] < pair[1]),
+            "sequence numbers must strictly advance: {sequences:?}"
         );
     }
 
@@ -3338,5 +4083,151 @@ mod tests {
         assert!(restored.lookup(&first).is_some());
         assert!(restored.lookup(&second).is_some());
         assert!(!restored.serving_indexes_enabled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mode_zero_directories_and_unix_sockets_return_none_from_open_regular_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // A directory is refused before opening, independent of access permissions.
+        let locked_dir = dir.path().join("locked_dir");
+        fs::create_dir(&locked_dir).expect("mkdir");
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let dir_result = open_regular_file(&locked_dir);
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).expect("restore perm");
+        assert!(dir_result.expect("mode-000 dir must not error").is_none());
+
+        // The socket must be rejected at the same preflight.
+        let socket_path = dir.path().join("sock.fdu");
+        let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        assert!(!cache_file_at(&socket_path).expect("preflight"));
+        assert!(
+            open_regular_file(&socket_path).expect("unix socket must yield Ok(None)").is_none()
+        );
+        assert!(identify(&socket_path).expect("identify unix socket").is_none());
+        assert!(matches!(
+            identify_observed(&socket_path).expect("observe unix socket"),
+            ObservedFile::NonRegular
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_identical_and_keep_equivalent_image_update_mtime_on_mode_0400_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old_time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+
+        // Exercise keep_identical on a mode-0400 owner-owned regular file.
+        let raw_path = dir.path().join("raw.bin");
+        let payload = b"owner-read-only-cache-payload";
+        write_atomically(&raw_path, payload).expect("write raw");
+        touch(&raw_path, old_time).expect("backdate raw");
+        let first_raw = fs::metadata(&raw_path).expect("first raw metadata");
+        fs::set_permissions(&raw_path, fs::Permissions::from_mode(0o400)).expect("chmod 0400");
+        assert!(
+            OpenOptions::new().read(true).write(true).open(&raw_path).is_err(),
+            "mode-0400 file must refuse O_RDWR so this test proves O_RDONLY futimens"
+        );
+        assert!(keep_identical(&raw_path, payload), "identical mode-0400 file should be kept");
+        let second_raw = fs::metadata(&raw_path).expect("second raw metadata");
+        assert_same_file(&first_raw, &second_raw);
+        assert_eq!(second_raw.permissions().mode() & 0o777, 0o400);
+        assert!(
+            second_raw.modified().expect("mtime") > old_time,
+            "keep_identical must advance mtime on a mode-0400 file via O_RDONLY futimens"
+        );
+
+        // Exercise keep_equivalent_image (via save) on a mode-0400 owner-owned snapshot.
+        let snap_path = dir.path().join("snap.fdu");
+        let mut first = sample_index();
+        first.set_writing_pass_started_at_ns(1_000);
+        save(&first, &snap_path).expect("save first");
+        touch(&snap_path, old_time).expect("backdate snap");
+        let first_snap = fs::metadata(&snap_path).expect("first snap metadata");
+        fs::set_permissions(&snap_path, fs::Permissions::from_mode(0o400)).expect("chmod 0400");
+
+        let later_started = old_time + Duration::from_secs(60);
+        let later_nanos = i64::try_from(
+            later_started.duration_since(UNIX_EPOCH).expect("after epoch").as_nanos(),
+        )
+        .expect("nanos");
+        let mut later = sample_index();
+        later.set_writing_pass_started_at_ns(later_nanos);
+        save(&later, &snap_path).expect("save equivalent over mode-0400 snapshot");
+        let second_snap = fs::metadata(&snap_path).expect("second snap metadata");
+        assert_same_file(&first_snap, &second_snap);
+        assert_eq!(second_snap.permissions().mode() & 0o777, 0o400);
+        assert_eq!(
+            second_snap.modified().expect("mtime"),
+            later_started,
+            "keep_equivalent_image must advance mtime on a mode-0400 snapshot"
+        );
+    }
+
+    #[test]
+    fn identify_observed_distinguishes_absent_nonregular_and_handle_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        assert!(matches!(
+            identify_observed(&dir.path().join("missing.fdu")).expect("absent"),
+            ObservedFile::Absent
+        ));
+
+        let nested_dir = dir.path().join("dir.fdu");
+        fs::create_dir(&nested_dir).expect("mkdir");
+        assert!(matches!(identify_observed(&nested_dir).expect("dir"), ObservedFile::NonRegular));
+
+        let foreign = dir.path().join("foreign.fdu");
+        fs::write(&foreign, b"foreign-payload").expect("write foreign");
+        assert!(matches!(
+            identify_observed(&foreign).expect("foreign"),
+            ObservedFile::Regular { bytes: 15, value: Identity::Foreign }
+        ));
+
+        let snap = dir.path().join("snap.fdu");
+        save(&sample_index(), &snap).expect("save");
+        let expected_len = fs::metadata(&snap).expect("metadata").len();
+        assert!(matches!(
+            identify_observed(&snap).expect("snapshot"),
+            ObservedFile::Regular { bytes, value: Identity::Current(_) } if bytes == expected_len
+        ));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.fdu");
+            std::os::unix::fs::symlink(&snap, &link).expect("symlink");
+            let dangling = dir.path().join("dangling.fdu");
+            std::os::unix::fs::symlink(dir.path().join("nope"), &dangling).expect("dangling");
+            let loop_a = dir.path().join("loop_a");
+            let loop_b = dir.path().join("loop_b");
+            std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+            std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+            let intermediate_loop = loop_a.join("child.fdu");
+            let fifo = dir.path().join("fifo.fdu");
+            assert!(
+                std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success()
+            );
+
+            for non_regular in [&link, &dangling, &loop_a, &intermediate_loop, &fifo] {
+                assert!(
+                    matches!(
+                        identify_observed(non_regular).expect("non-regular"),
+                        ObservedFile::NonRegular
+                    ),
+                    "expected NonRegular for {}",
+                    non_regular.display()
+                );
+            }
+        }
     }
 }

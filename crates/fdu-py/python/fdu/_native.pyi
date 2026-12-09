@@ -143,6 +143,7 @@ class PreparedGraph:
         retained_files: int,
         retained_declarations: int,
         format: str = ...,
+        compiler: str | PathLike[str] | None = ...,
     ) -> dict[str, str | int]: ...
 
 def prepare_graph(roots: list[str | PathLike[str]], **kwargs: object) -> PreparedGraph: ...

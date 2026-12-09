@@ -32,6 +32,8 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
   state, commits, serving, paging, observation, and shutdown
 - [Surface architecture](project/architecture/fdu-surface-architecture.md): how the
   engine, command line, and Python package stay in parity
+- The [graph extraction overview](project/guides/graph-extraction.md) covers shared
+  capture, batch export, and the scope of the current evidence.
 - [Python and Rust boundary review](project/reviews/review-2026-10-13-python-rust-boundary.md):
   materialization costs, bounded reads, integration choices, and measurement gaps
 - [Cache design](project/guides/cache-design.md): metadata snapshots, content sidecars,
@@ -56,8 +58,8 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 
 ## Active Implementation Plans
 
-- [Code structure from fdu-owned scanners](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md):
-  in design review
+- [Code structure and graph extraction](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
+  tracks draft delivery, the remaining language and consumer gates, and open decisions.
 
 ## Completed Implementation Plans
 

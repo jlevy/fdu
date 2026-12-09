@@ -48,8 +48,72 @@ private partial def writtenIdentifiers : Syntax → Array (String × Nat × Nat)
   | .node _ _ children => children.foldl (fun found child => found ++ writtenIdentifiers child) #[]
   | _ => #[]
 
-private partial def scopeIdentifiers : Syntax → Array (String × Name)
-  | .ident (.original ..) raw name _ => #[(raw.toString, name)]
+private structure DeclarationSource where
+  original : String
+  normalized : FileMap
+  -- Normalized offsets of the CR bytes removed from CRLF pairs, in source order.
+  deletedCR : Array Nat
+
+private def declarationSource (original : String) (normalized : FileMap) :
+    Except String DeclarationSource := do
+  let mut deletedCR := #[]
+  let mut originalPos : String.Pos.Raw := 0
+  let mut normalizedPos : String.Pos.Raw := 0
+  let mut line := 1
+  unless normalized.positions[0]? == some 0 do throw "invalid normalized source map"
+  while !originalPos.atEnd original do
+    let char := originalPos.get original
+    let next := originalPos.next original
+    if char == '\r' && !next.atEnd original && next.get original == '\n' then
+      deletedCR := deletedCR.push normalizedPos.byteIdx
+    else
+      unless !normalizedPos.atEnd normalized.source &&
+          normalizedPos.get normalized.source == char do
+        throw "normalized source differs from original source"
+      normalizedPos := normalizedPos.next normalized.source
+      if char == '\n' then
+        unless normalized.positions[line]? == some normalizedPos do
+          throw "invalid normalized source map"
+        line := line + 1
+    originalPos := next
+  unless normalizedPos.atEnd normalized.source &&
+      normalized.positions[line]? == some normalizedPos &&
+      normalized.positions.size == line + 1 do
+    throw "incomplete normalized source map"
+  return { original, normalized, deletedCR }
+
+private def originalDeclarationPosition (source : DeclarationSource) (pos : String.Pos.Raw) :
+    Except String String.Pos.Raw := do
+  unless String.Pos.Raw.isValid source.normalized.source pos do
+    throw "invalid normalized declaration position"
+  -- Strict lower bound preserves the boundary *before* a normalized LF: it maps
+  -- to the CR, not between the original CR and LF. LF-only sources take no steps.
+  let mut lower := 0
+  let mut upper := source.deletedCR.size
+  while lower < upper do
+    let middle := lower + (upper - lower) / 2
+    if source.deletedCR[middle]! < pos.byteIdx then
+      lower := middle + 1
+    else
+      upper := middle
+  let mapped : String.Pos.Raw := ⟨pos.byteIdx + lower⟩
+  unless String.Pos.Raw.isValid source.original mapped do
+    throw "invalid original declaration position"
+  return mapped
+
+private def originalDeclarationSlice (source : DeclarationSource)
+    (first last : String.Pos.Raw) : Except String (String × Nat × Nat) := do
+  unless first < last do throw "empty or reversed declaration range"
+  let start ← originalDeclarationPosition source first
+  let finish ← originalDeclarationPosition source last
+  unless start < finish do throw "empty or reversed original declaration range"
+  let written := start.extract source.original finish
+  let normalized := first.extract source.normalized.source last
+  unless written.crlfToLf == normalized do throw "declaration range differs from original source"
+  return (written, start.byteIdx, finish.byteIdx)
+
+private partial def scopeIdentifiers : Syntax → Array (String × Name × String.Pos.Raw × String.Pos.Raw)
+  | .ident (.original _ start _ finish) raw name _ => #[(raw.toString, name, start, finish)]
   | .node _ _ children => children.foldl (fun found child => found ++ scopeIdentifiers child) #[]
   | _ => #[]
 
@@ -58,7 +122,10 @@ private structure DeclarationScope where
   writtenNamespace : Option String := none
   continuesNamespace : Bool := false
 
-private def writtenScopeParts (raw : String) (name : Name) : Except String (Array (String × String)) := do
+private def writtenScopeParts (source : DeclarationSource) (raw : String) (name : Name)
+    (start finish : String.Pos.Raw) : Except String (Array (String × String)) := do
+  let (original, _, _) ← originalDeclarationSlice source start finish
+  unless original.crlfToLf == raw do throw "scope token differs from normalized source"
   -- Match semantic Name components as Lean's elaborator does. Consume their exact
   -- raw spellings so quoted dots and a partially closed namespace keep source text.
   let mut rest := raw.toList
@@ -70,21 +137,26 @@ private def writtenScopeParts (raw : String) (name : Name) : Except String (Arra
     unless spelling.isPrefixOf rest do throw "scope name differs from original spelling"
     rest := rest.drop spelling.length
     writtenPrefix := writtenPrefix ++ (if parts.isEmpty then "" else ".") ++ String.ofList spelling
-    parts := parts.push (header, writtenPrefix)
+    -- Match normalized semantic components, but retain each full original-byte
+    -- prefix. A quoted component can contain CRLF, including before a partial end.
+    let (originalPrefix, _, _) ← originalDeclarationSlice source start
+      ⟨start.byteIdx + writtenPrefix.utf8ByteSize⟩
+    parts := parts.push (header, originalPrefix)
     if parts.size < name.getNumParts then
       unless rest.head? == some '.' do throw "scope name has no original separator"
       rest := rest.drop 1
   unless rest.isEmpty && !parts.isEmpty do throw "incomplete original scope name"
   return parts
 
-private def closeDeclarationScope (scopes : Array DeclarationScope) (label : Option (String × Name)) :
+private def closeDeclarationScope (scopes : Array DeclarationScope)
+    (label : Option (String × Name × String.Pos.Raw × String.Pos.Raw)) :
     Except String (Array DeclarationScope) := do
   let some innermost := scopes.back? | throw "scope end without opener"
   let count ← match label with
     | none => do
       unless innermost.header == "" do throw "scope end requires its name"
       pure 1
-    | some (_, name) => do
+    | some (_, name, _, _) => do
       let count := name.getNumParts
       unless 0 < count && count ≤ scopes.size do throw "scope end has too many components"
       -- An unnamed section blocks a qualified end from reaching its outer scopes.
@@ -94,12 +166,16 @@ private def closeDeclarationScope (scopes : Array DeclarationScope) (label : Opt
       pure count
   return scopes.extract 0 (scopes.size - count)
 
-private def directDeclarations (commands : Array Syntax) (bytes : Nat) : Except String (Array Json) := do
+private def directDeclarations (commands : Array Syntax) (source : DeclarationSource) :
+    Except String (Array Json) := do
   let some lastCommand := commands.back? | throw "missing end-of-input command"
   let .atom (.original _ first _ last) _ := lastCommand.getArg 0
     | throw "missing original end-of-input token"
+  let bytes := source.normalized.source.utf8ByteSize
   unless lastCommand.getKind == ``Parser.Command.eoi && first.byteIdx == bytes && last.byteIdx == bytes do
     throw "incomplete source"
+  unless (← originalDeclarationPosition source last).byteIdx == source.original.utf8ByteSize do
+    throw "incomplete original source"
   let mut scopes : Array DeclarationScope := #[]
   let mut records := #[]
   for command in commands do
@@ -114,8 +190,8 @@ private def directDeclarations (commands : Array Syntax) (bytes : Nat) : Except 
         scopes ← closeDeclarationScope scopes label
       else
         let namespaceScope := kind == ``Parser.Command.namespace
-        if let some (raw, name) := label then
-          let parts ← writtenScopeParts raw name
+        if let some (raw, name, start, finish) := label then
+          let parts ← writtenScopeParts source raw name start finish
           for index in [:parts.size] do
             let (header, writtenPrefix) := parts[index]!
             scopes := scopes.push {
@@ -131,9 +207,10 @@ private def directDeclarations (commands : Array Syntax) (bytes : Nat) : Except 
       let #[declaration] := authored | throw "ambiguous direct declaration"
       let #[nameSlot] := declaration.getArgs.filter (·.getKind == ``Parser.Command.declId)
         | throw "declaration has no unique identifier slot"
-      let #[(name, start, finish)] := writtenIdentifiers (nameSlot.getArg 0)
+      let #[(raw, first, last)] := writtenIdentifiers (nameSlot.getArg 0)
         | throw "declaration has no unique original name"
-      unless start < finish && finish ≤ bytes do throw "declaration name falls outside source"
+      let (name, start, finish) ← originalDeclarationSlice source ⟨first⟩ ⟨last⟩
+      unless name.crlfToLf == raw do throw "declaration token differs from normalized source"
       let mut namespaces : Array String := #[]
       for scope in scopes do
         if let some written := scope.writtenNamespace then
@@ -167,12 +244,17 @@ private def declarationCommands (env : Environment) (input : Parser.InputContext
 
 private def declarationFile (env : Environment) (filename : String) : IO Json := do
   let source ← IO.FS.readFile filename
-  let input := Parser.mkInputContext source filename (normalizeLineEndings := false)
+  -- Match the official frontend's CRLF normalization without exposing its
+  -- normalized spelling or offsets as facts about the original file.
+  let input := Parser.mkInputContext source filename
+  let maps ← match declarationSource source input.fileMap with
+    | .ok maps => pure maps
+    | .error reason => throw (IO.userError reason)
   let (_, state, messages) ← Parser.parseHeader input
   if messages.hasUnreported then throw (IO.userError "native Lean header rejected input")
   let commands ← declarationCommands env input state messages
   let bytes := source.rawEndPos.byteIdx
-  let records ← match directDeclarations commands bytes with
+  let records ← match directDeclarations commands maps with
     | .ok records => pure records
     | .error reason => throw (IO.userError reason)
   return Json.mkObj [("file", toJson filename), ("bytes", toJson bytes), ("status", toJson "accepted"),

@@ -13,6 +13,7 @@ from graph_verify import PYTHON_PROJECTION, PYTHON_UNIT, verify_document, verify
 from qualify_captured_python_graph_revisions import (
     native_records,
     validate_export_shapes,
+    validate_graph_shape,
 )
 from qualify_captured_python_module_inventory import (
     canonical,
@@ -91,6 +92,7 @@ def compare_capture_scope(python_scope, metadata_scope):
 def compare_capture_encodings(document_raw, lines, metadata_raw, complete):
     document = strict_json(document_raw)
     metadata = strict_json(metadata_raw)
+    validate_graph_shape(metadata, "document", "metadata.json")
     require(verify_document(metadata) is True, "metadata inventory lost completeness")
     require(verify_document(document) is complete, "unexpected Python document completeness")
     require(
@@ -112,7 +114,7 @@ def compare_capture_encodings(document_raw, lines, metadata_raw, complete):
     against_capture(metadata)
     for field in ("snapshot", "revision", "roots"):
         require(
-            document["inventory"][field] == metadata["inventory"][field],
+            canonical(document["inventory"][field]) == canonical(metadata["inventory"][field]),
             f"capture {field} differs",
         )
     compare_capture_scope(document["inventory"]["scope"], metadata["inventory"]["scope"])
@@ -122,8 +124,8 @@ def compare_capture_encodings(document_raw, lines, metadata_raw, complete):
         if node["kind"] != "entity"
     ]
     require(
-        {node["key"]: node for node in path_nodes}
-        == {node["key"]: node for node in metadata["nodes"]},
+        canonical({node["key"]: node for node in path_nodes})
+        == canonical({node["key"]: node for node in metadata["nodes"]}),
         "Python and metadata paths or retained file facts differ",
     )
     return document

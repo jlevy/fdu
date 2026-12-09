@@ -44,25 +44,6 @@ Usage: fdu [OPTIONS] <PATH>...
 ARGUMENTS
   [PATH]...  Report roots, disjoint; optional only for the discovery and cache-lifecycle flags
 
-EXTRACTION
-      --extract <KIND>
-          Stream the retained path graph instead of a report: graph [possible values: graph]
-      --graph-unit <UNIT>
-          Explicit graph content unit: python-declarations. Without it, export metadata only
-          [possible values: python-declarations]
-      --graph-python-worker <PATH>
-          Absolute path to a trusted Python declaration worker; never discovered automatically
-      --graph-source-bytes <N>
-          Maximum original source bytes per Python file; required for Python declarations
-      --graph-declarations <N>
-          Maximum declarations per Python file; required for Python declarations
-      --graph-retained-bytes <N>
-          Maximum cumulative admitted source, row and path bytes; required for Python declarations
-      --graph-retained-files <N>
-          Maximum cumulative admitted Python file payloads; required for Python declarations
-      --graph-retained-declarations <N>
-          Maximum cumulative admitted declarations; required for Python declarations
-
 SCOPE
       --scan-depth <N>               Limit scanning and retention to N entry levels
       --one-filesystem               Stay on the filesystem the root lives on
@@ -152,6 +133,27 @@ OTHER
                           .claude/skills/fdu/
       --agent-base <DIR>  With --install-skill, write DIR/skills/fdu/SKILL.md instead: one agent's
                           user scope, such as ~/.claude
+
+EXTRACTION (EXPERIMENTAL)
+      --extract <KIND>
+          Stream the retained path graph instead of a report: graph [possible values: graph]
+      --graph-unit <UNIT>
+          Explicit graph content unit: python-declarations. Without it, export metadata only
+          [possible values: python-declarations]
+      --graph-python-worker <PATH>
+          Absolute path to a trusted Python declaration worker; never discovered automatically
+      --graph-python-compiler <PATH>
+          Also require compilation by this trusted absolute CPython 3.12.13 executable
+      --graph-source-bytes <N>
+          Maximum original source bytes per Python file; required for Python declarations
+      --graph-declarations <N>
+          Maximum declarations per Python file; required for Python declarations
+      --graph-retained-bytes <N>
+          Maximum cumulative admitted source, row and path bytes; required for Python declarations
+      --graph-retained-files <N>
+          Maximum cumulative admitted Python file payloads; required for Python declarations
+      --graph-retained-declarations <N>
+          Maximum cumulative admitted declarations; required for Python declarations
 
 Agent setup:
   uvx --no-build fdu@latest --install-skill
@@ -321,7 +323,7 @@ Display limits never change totals.
 Notes also name a percentage denominator other than bytes, with the section it applies
 to when several views are shown
 (`note: percentages are shares of code lines (CODE), document words (DOCUMENTS)`), and
-the code view’s coverage (`note: 15 languages analyzed`,
+the code view’s coverage (`note: 16 languages analyzed`,
 `note: not analyzed: 2 unsupported`). Machine formats send the same lines to stderr, so
 stdout stays parseable; check their structured fields, not the notes, before trusting a
 result. Use `--quiet` (`-q`) to hide notes, tips, performance lines, and progress.
@@ -423,7 +425,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
 | Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
-| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size` |
+| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
 | Mode | How is work performed? | `--cache auto\|on\|off`, `--stale-ok`, `--cache-dir DIR`, `--watch`, `--workers N` |

@@ -30,6 +30,37 @@ impl JsonSink<String> {
     pub(crate) fn line() -> Self {
         Self { out: String::new(), stack: Vec::new(), pretty: false }
     }
+
+    pub(crate) fn clear(&mut self) {
+        self.out.clear();
+        self.stack.clear();
+    }
+
+    pub(crate) fn shrink_if_over(&mut self, max_capacity: usize, target_capacity: usize) {
+        if self.out.capacity() > max_capacity {
+            self.out.shrink_to(target_capacity);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.out.capacity()
+    }
+
+    pub(crate) fn push_raw(&mut self, text: &str) {
+        debug_assert!(
+            self.stack.is_empty(),
+            "raw text may only be written outside JSON collections"
+        );
+        self.out.push_str(text);
+    }
+
+    /// Borrow the formatted compact JSON bytes without consuming the reusable sink.
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        debug_assert!(!self.pretty, "as_bytes is only for compact single-line sinks");
+        debug_assert!(self.stack.is_empty(), "all JSON collections must close");
+        self.out.as_bytes()
+    }
 }
 
 impl<'a> JsonSink<IoFmt<'a>> {

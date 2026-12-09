@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from benchmarks.realtree import tool_observations
 from benchmarks.realtree.tool_observations import (
+    ObservationError,
     ObservationStore,
     anchored_private_storage_available,
     json_bytes,
@@ -191,6 +192,29 @@ class ObservationStoreTest(unittest.TestCase):
         self.assertFalse((moved / "manifest.json").exists())
         self.assertEqual(list(target.iterdir()), [])
 
+    def test_rollback_suppresses_missing_manifest_and_preserves_original_error(self):
+        self.store(sample(), result())
+        target = self.root / "target"
+        target.mkdir()
+        moved = self.root / "moved-capture"
+        publish = tool_observations.exclusive_write
+
+        def replace_publish_then_remove_manifest(directory_fd, name, data):
+            self.store.root.rename(moved)
+            self.store.root.symlink_to(target, target_is_directory=True)
+            publish(directory_fd, name, data)
+            (moved / name).unlink()
+
+        with (
+            patch.object(
+                tool_observations, "exclusive_write", replace_publish_then_remove_manifest
+            ),
+            self.assertRaisesRegex(ObservationError, "directory changed"),
+        ):
+            self.store.seal(self.run_receipt())
+        self.assertFalse((moved / "manifest.json").exists())
+        self.assertEqual(list(target.iterdir()), [])
+
     def test_first_and_repeated_outputs_use_bounded_temporary_memory(self):
         payload = random.Random(42).randbytes(8 * 1024 * 1024)
         observed = {**result(), "stdout": payload}
@@ -223,6 +247,11 @@ class UnsupportedStorageTest(unittest.TestCase):
             ):
                 ObservationStore(root)
             self.assertFalse(root.exists())
+
+    def test_anchored_private_storage_requires_link_follow_symlinks(self):
+        without_link = set(os.supports_follow_symlinks) - {os.link}
+        with patch.object(tool_observations.os, "supports_follow_symlinks", without_link):
+            self.assertFalse(anchored_private_storage_available())
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 # Code Structure Extraction by Language
 
 FDU’s released CLI and libraries expose inventory and content metrics.
-The structure work in the scanner stack uses private Rust test observers, standalone
-parser probes, and diagnostic graph exports.
-These have narrower contracts than the proposed structure analyzer.
-Use the tables below to see which fields each tool actually produces and which
-comparisons establish their accuracy.
+The scanner draft exposes batch metadata and explicit Python declaration exports.
+Private Rust test observers, standalone parser probes, and diagnostic graph exports
+qualify additional projections for the proposed structure analyzer.
+The tables list the fields each tool produces and the comparisons that establish their
+accuracy. [Graph extraction overview](graph-extraction.md) ·
 [Scanner plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md) ·
 [QA runbook](scanner-qa-runbook.md) ·
 [Pinned corpus evidence](../research/evidence/code-structure-corpus-2026-12-04.md)
@@ -35,7 +35,9 @@ Exactness applies to those registered records; it does not qualify every entity 
 relationship in the language.
 The private retained Python path additionally exercises FDU’s verified read, content
 commit and graph writer.
-None of these paths exposes a public structure request yet.
+The draft batch API exposes the narrower metadata and explicit Python declaration
+projections. The general `--analyze=graph` report and its relationship producers remain
+separate delivery work.
 
 | Language | Current measured projection | Whole-file evidence |
 | --- | --- | --- |
@@ -205,8 +207,11 @@ JSX, references, calls and other type-argument positions.
 Native admission requires the corresponding retained empty AST node and pinned parser
 diagnostic. Empty declaration parameters use a separate AST witness and diagnostic.
 The profile still refuses empty generic arrows.
-This finite corpus does not establish universal TSX admission, async/generator facets,
-type resolution or public graph delivery.
+Generator declarations with a constructor-spelled key use the method kind on the
+qualified original-byte controls.
+This includes the tested escaped and quoted spellings and the async-generator form.
+Whole-dialect admission, async and generator attributes, type resolution and public
+graph delivery still have separate qualification requirements.
 [TypeScript and TSX replay](scanner-qa-runbook.md#plain-typescript-class-expression-members)
 
 ### TypeScript Constructor Parameter Properties
@@ -460,6 +465,10 @@ and `.ilean` reference.
 Parsed `Name` components govern how nested and qualified scopes close.
 Written grouping preserves source labels and quoting, including when a qualified close
 removes only part of a group.
+The declaration candidate parses with Lean’s normal CRLF handling and validates each
+selected position back against the original file.
+It reconstructs written names and namespace prefixes from original slices, including
+newlines inside quoted identifiers.
 
 On 508 original Init/Data files, 487 sources provide 21,545 emitted declarations with
 exact independent name, kind, and byte-span evidence.

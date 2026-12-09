@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { loadTypeScript, projectEntities } from "./collect_typescript_declaration_oracle.mjs";
 import { loadOxc } from "./compare_typescript_heritage.mjs";
 import { classExpressionSelectors, projectTypeScriptClassExpressionMembers } from "./collect_typescript_class_expression_members_oracle.mjs";
 import { projectSource, projectOxcTypeScriptClassExpressionMembers, compareOriginals } from "./compare_typescript_class_expression_members.mjs";
@@ -91,6 +92,248 @@ test("escaped constructor admission and native grammar remain distinct", () => {
     assert.equal(result.native.expressions[0].members[0].kind, "method");
     const ordinary = project(`const C=class{${key}(){}}`, `a.${suffix}`);
     assert.equal(compareCompilerProjections(ordinary.reference, ordinary.native), "source_refused");
+  }
+});
+
+test("generator constructor spelling retains compiler admission and exact authored method facts", () => {
+  const keys = ["constructor", String.raw`\u0063onstructor`, '"constructor"', String.raw`"construc\u0074or"`];
+  const bodies = ["(){ function nested(){} return class { leaf(){} }; }",
+    "<T>(value: T): T;", "(value=class { leaf(){} }){ return value; }"];
+  const run = (mode, filename, source) => {
+    const result = spawnSync(candidate, [mode, "--stdin", filename], { input: source, encoding: "utf8", timeout: 5_000 });
+    assert.ok(!result.error && !result.signal, String(result.error ?? result.signal));
+    return result;
+  };
+  for (const extension of ["ts", "tsx", "mts", "cts"]) {
+    const filename = "generator." + extension;
+    for (const key of keys) for (const modifier of ["", "public ", "async "]) for (const body of bodies) {
+      const raw = Buffer.from("\ufeff// café 🦀\r\nconst C=class Outer{ " + modifier + "*" + key + body + " }; function After() {}");
+      const { reference, native } = project(raw.toString(), filename);
+      assert.equal(compareCompilerProjections(reference, native), "exact", raw.toString());
+      const method = native.expressions[0].members[0];
+      assert.equal(method.kind, "method");
+      assert.equal(method.name, key);
+      assert.equal(raw.subarray(method.start, method.end).toString(), key);
+      assert.equal(method.owner, native.expressions[0].span[0]);
+
+      const entities = run("--swc-compiler-profile-entities", filename, raw);
+      assert.equal(entities.status, 0, entities.stderr);
+      assert.deepEqual(JSON.parse(entities.stdout).entities, projectEntities(ts, filename, raw).entities);
+      const strict = run("--swc-entities", filename, raw);
+      assert.equal(strict.status, 2, raw.toString());
+      assert.equal(strict.stdout, "");
+      assert.match(strict.stderr, /Constructor cannot be a generator/);
+    }
+    for (const source of [
+      "const C=class{*constructor(){return 0}}; const Broken=;",
+      "const C=class{async *constructor(){return (}};",
+    ]) {
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+      const entities = run("--swc-compiler-profile-entities", filename, Buffer.from(source));
+      assert.equal(entities.status, 2);
+      assert.equal(entities.stdout, "");
+    }
+  }
+  for (const filename of ["generator.d.ts", "generator.d.mts", "generator.d.cts"]) {
+    const source = "declare class C { *constructor(); }";
+    const { reference, native } = project(source, filename);
+    assert.equal(compareCompilerProjections(reference, native), "exact", filename);
+    const entities = run("--swc-compiler-profile-entities", filename, Buffer.from(source));
+    assert.equal(entities.status, 0, entities.stderr);
+    assert.deepEqual(JSON.parse(entities.stdout).entities, projectEntities(ts, filename, Buffer.from(source)).entities);
+  }
+});
+
+test("quoted constructor generator admission preserves TypeScript escape refusals", () => {
+  const slash = String.fromCharCode(92);
+  const refused = [
+    '"construc' + slash + '164or"',
+    '"' + slash + '143onstructor"',
+    '"constructo' + slash + '162"',
+    '"' + ["143", "157", "156", "163", "164", "162", "165", "143", "164", "157", "162"]
+      .map((digits) => slash + digits).join("") + '"',
+    '"' + slash + 'u0063onstruc' + slash + '164or"',
+    "'construc" + slash + "164or'",
+  ];
+  const admitted = [
+    "constructor", slash + "u0063onstructor", '"constructor"',
+    '"construc' + slash + 'u0074or"', '"construc' + slash + 'u{74}or"',
+    '"construc' + slash + 'x74or"', '"' + slash + 'constructor"',
+    ...["\n", "\r\n", "\r"].map((newline) => '"construc' + slash + newline + 'tor"'),
+    '"construc' + slash + slash + '164or"',
+  ];
+  const extensions = ["ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"];
+  for (const [keys, expected] of [[refused, "source_refused"], [admitted, "exact"]]) {
+    for (const key of keys) for (const modifier of ["", "async "]) for (const extension of extensions) {
+      const filename = "escaped-key." + extension;
+      const declaration = extension.startsWith("d.");
+      const source = (declaration ? "declare class C{" : "const C=class{")
+        + modifier + "*" + key + (declaration ? "();}" : "(){}};");
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), expected, source);
+      const entities = spawnSync(candidate, ["--swc-compiler-profile-entities", "--stdin", filename],
+        { input: source, encoding: "utf8", timeout: 5_000 });
+      assert.ok(!entities.error && !entities.signal, String(entities.error ?? entities.signal));
+      const entityReference = projectEntities(ts, filename, Buffer.from(source));
+      if (expected === "source_refused") {
+        assert.equal(entityReference.status, "native_rejected", source);
+        assert.equal(entities.status, 2, source);
+        assert.equal(entities.stdout, "");
+        assert.ok(entities.stderr.trim());
+      } else {
+        assert.equal(entityReference.status, "accepted", source);
+        assert.equal(entities.status, 0, entities.stderr);
+        assert.deepEqual(JSON.parse(entities.stdout).entities, entityReference.entities, source);
+      }
+    }
+  }
+});
+
+
+function assertCompilerStringCase(source, filename, expected) {
+  const { reference, native } = project(source, filename);
+  assert.equal(compareCompilerProjections(reference, native), expected, source);
+  const entities = spawnSync(candidate, ["--swc-compiler-profile-entities", "--stdin", filename],
+    { input: source, encoding: "utf8", timeout: 5_000 });
+  assert.ok(!entities.error && !entities.signal, String(entities.error ?? entities.signal));
+  const entityReference = projectEntities(ts, filename, Buffer.from(source));
+  if (expected === "source_refused") {
+    assert.equal(entityReference.status, "native_rejected", source);
+    assert.equal(entities.status, 2, source);
+    assert.equal(entities.stdout, "");
+    assert.ok(entities.stderr.trim());
+  } else {
+    assert.equal(entityReference.status, "accepted", source);
+    assert.equal(entities.status, 0, entities.stderr);
+    assert.equal(entities.stderr, "");
+    assert.deepEqual(JSON.parse(entities.stdout).entities, entityReference.entities, source);
+  }
+}
+
+test("numeric string escapes follow the compiler through ordinary and typed AST roles", () => {
+  const slash = String.fromCharCode(92);
+  const refused = ["141", "1", "08", "8", "9"].map((digits) => slash + digits);
+  const admitted = [slash + "0", slash + slash + "141", slash + "x61", slash + "u0061", slash + "a"];
+  const forms = [
+    (key) => "const value=" + key + ";",
+    (key) => key + ";",
+    (key) => "function f(value=" + key + "){}",
+    (key) => "const o={" + key + ":1};",
+    (key) => "const C=class{" + key + "(){} };",
+    (key) => "const C=class{*"+ key + "(){} };",
+    (key) => "const C=class{[" + key + "](){} field=" + key + ";};",
+    (key) => "import value from " + key + ";",
+    (key) => "import {" + key + " as value} from 'pkg';",
+    (key) => "export {value} from " + key + ";",
+    (key) => "export {value as " + key + "};",
+    (key) => "const value=import(" + key + ");",
+    (key) => "import value=require(" + key + ");",
+    (key) => "type A=" + key + ";",
+    (key) => "type A=import(" + key + ");",
+    (key) => "interface I{" + key + "():void}",
+    (key) => "enum E{" + key + "=1}",
+    (key) => "declare module " + key + "{}",
+    (key) => "import value from 'pkg' with {type:" + key + "};",
+  ];
+  for (const [spellings, expected] of [[refused, "source_refused"], [admitted, "exact"]]) {
+    for (const spelling of spellings) for (const form of forms) for (const extension of ["ts", "tsx"]) {
+      assertCompilerStringCase("\ufeff// café 🦀\r\n" + form('"p' + spelling + 'q"'),
+        "literal." + extension, expected);
+    }
+    for (const spelling of spellings) for (const extension of ["mts", "cts", "d.ts", "d.mts", "d.cts"]) {
+      assertCompilerStringCase('type A="p' + spelling + 'q"; declare function after():void;',
+        "literal." + extension, expected);
+    }
+  }
+});
+
+test("numeric escape guards preserve JSX text, template and regex contexts", () => {
+  const slash = String.fromCharCode(92), tick = String.fromCharCode(96);
+  for (const spelling of ["141", "1", "08", "8", "9"].map((digits) => slash + digits)) {
+    const admitted = [
+      'const el=<x value="p' + spelling + 'q">p' + spelling + 'q</x>;',
+      "const value=tag" + tick + "p" + spelling + "q" + tick + ";",
+      "const value=tag" + tick + "p${value}" + spelling + "q" + tick + ";",
+      "const r=/p" + spelling + "q/u;",
+      "/* p" + spelling + "q */ const value=1;",
+      "// p" + spelling + "q\nconst value=1;",
+    ];
+    const refused = [
+      'const el=<x value={"p' + spelling + 'q"}/>;',
+      'const el=<x value={<y value={"p' + spelling + 'q"}/>}/>;',
+      "const value=" + tick + "p" + spelling + "q" + tick + ";",
+      "const value=tag" + tick + '${"p' + spelling + 'q"}' + tick + ";",
+    ];
+    for (const source of admitted) assertCompilerStringCase(source, "literal.tsx", "exact");
+    for (const source of refused) assertCompilerStringCase(source, "literal.tsx", "source_refused");
+  }
+});
+
+
+test("empty JSX attribute expressions retain exact typed records and original byte positions", () => {
+  const trivia = ["", " \t", "\r\n", "/* comment */", "/* }> 🦀 \\08 */",
+    "// comment\n", "// comment\u2028", "\u00a0\ufeff\u2003\u2029"];
+  const carriers = [
+    (inside) => "const C=class{field=<X value={" + inside + "} child={class{leaf(){}}}/>;m(){}};",
+    (inside) => 'function outer(){return <X a={' + inside + '} raw="\\08" ns:flag={' + inside +
+      '}>{class{leaf(){}}}</X>}',
+    (inside) => "const C=class{field=<X child=<Y a={" + inside + "}/>/>;};",
+    (inside) => "const C=class{field=<><X a={" + inside + "}/>{class{leaf(){}}}</>;};",
+    (inside) => "const C=class{field=<X>{" + inside + "}{class{leaf(){}}}</X>;};",
+  ];
+  for (const prefix of ["", "// café 🦀\r\n", "\ufeff// café 🦀\r"]) {
+    for (const inside of trivia) for (const carrier of carriers) {
+      const source = prefix + carrier(inside);
+      assertCompilerStringCase(source, "empty.tsx", "exact");
+      const { reference, native } = project(source);
+      assert.deepEqual(native.expressions, reference.expressions);
+      assert.ok(native.expressions.length > 0, source);
+      const raw = Buffer.from(source);
+      for (const expression of native.expressions) {
+        assert.ok(raw.subarray(...expression.span).toString().startsWith("class"));
+        for (const member of expression.members) {
+          assert.equal(raw.subarray(member.start, member.end).toString(), member.name);
+          assert.equal(member.owner, expression.span[0]);
+        }
+      }
+    }
+  }
+});
+
+test("empty JSX attribute witnesses leave complete alternatives and unrelated refusals distinct", () => {
+  const admitted = [
+    "<X value/>", '<X value="\\08"/>', "<X value={value}/>", "<X value={{}}/>",
+    "<X value={a,b}/>", "<X value={/\\08/}/>", "<X value={tag`\\08`}/>",
+    "<X value={class{leaf(){}}}/>", "<X value={<Y a={}/>}/>",
+    "<X a={} value={class{leaf(){}}}/>",
+    "<X a={/* comment */} value={class{leaf(){}}}/>",
+  ];
+  const refused = [
+    "<X a={;}/>", "<X a={...value}/>", "<X a={value +}/>", "<X a={(/* comment */)}/>",
+    "<X a={/* unterminated }/>", "<X a={/* comment */>",
+    '<X a={} value={"\\08"}/>', '<X a={} value={<Y value={"\\08"}/>}/>',
+    "<X a={} value={`\\08`}/>", "<X a={}>}</X>", "<X a={}>></X>",
+    "<X a={}/>; const =",
+  ];
+  for (const [cases, expected] of [[admitted, "exact"], [refused, "source_refused"]]) {
+    for (const jsx of cases) {
+      assertCompilerStringCase("const C=class{m(){return " + jsx + "}};", "empty.tsx", expected);
+    }
+  }
+  for (const extension of ["ts", "mts", "cts", "d.ts", "d.mts", "d.cts"]) {
+    assertCompilerStringCase("const C=class{field=<X a={}/>};", "empty." + extension, "source_refused");
+  }
+  for (const extension of ["js", "jsx"]) for (const inside of ["", "/* comment */"]) {
+    const source = "const C=class{field=<X a={" + inside + "}/>};";
+    for (const mode of ["--swc-entities", "--swc-compiler-profile-entities", "--typescript-class-expression-members"]) {
+      const run = spawnSync(candidate, [mode, "--stdin", "empty." + extension],
+        { input: source, encoding: "utf8", timeout: 5_000 });
+      assert.ok(!run.error && !run.signal, String(run.error ?? run.signal));
+      assert.equal(run.status, 2);
+      assert.equal(run.stdout, "");
+      assert.ok(run.stderr.trim());
+    }
   }
 });
 

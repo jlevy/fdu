@@ -1,12 +1,13 @@
 //! Metadata graph export over a borrowed immutable capture.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
 use super::graph_python_export::PythonProjection;
 use super::graph_writer::{GraphWriter, Record};
-use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry};
+use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry, push_path_key};
 use crate::content::AnalysisSet;
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::query::{Basis, Query, ReportProvenance, Request, TreeStatus};
@@ -85,9 +86,10 @@ fn write_capture(
         write_header(capture, &inventory, &mut writer, generated_at, None)?;
     writer.begin_nodes()?;
     let mut nodes = 0_u64;
+    let mut keys = EntryKeyCache::default();
     inventory.visit(|entry| {
         writer.record(Record::Node, |sink| {
-            emit_entry(sink, &entry);
+            emit_entry(sink, &entry, &mut keys);
         })?;
         nodes += 1;
         Ok::<_, io::Error>(())
@@ -183,14 +185,58 @@ pub(super) fn write_header(
     Ok((inventory_complete, controls_complete))
 }
 
-pub(super) fn emit_entry(sink: &mut impl Sink, entry: &InventoryEntry<'_>) {
-    emit_str_field(sink, "key", &entry.key());
+#[derive(Default)]
+pub(super) struct EntryKeyCache {
+    root: String,
+    parent_path: OsString,
+    parent_key: String,
+    has_parent: bool,
+    key_buf: String,
+}
+
+impl EntryKeyCache {
+    pub(super) fn entry_key(&mut self, entry: &InventoryEntry<'_>) -> &str {
+        self.key_buf.clear();
+        push_path_key(&mut self.key_buf, &entry.root.key, entry.kind, entry.path);
+        &self.key_buf
+    }
+
+    /// Returns the key computed by the immediately preceding [`Self::entry_key`] call.
+    pub(super) fn current_key(&self) -> &str {
+        debug_assert!(!self.key_buf.is_empty(), "current_key requires a preceding entry_key call");
+        &self.key_buf
+    }
+
+    pub(super) fn parent_key(&mut self, entry: &InventoryEntry<'_>) -> Option<&str> {
+        let parent = entry.path.parent()?;
+        if !self.has_parent
+            || self.root != entry.root.key
+            || self.parent_path.as_os_str() != parent.as_os_str()
+        {
+            self.root.clear();
+            self.root.push_str(&entry.root.key);
+            self.parent_path.clear();
+            self.parent_path.push(parent.as_os_str());
+            self.parent_key.clear();
+            push_path_key(&mut self.parent_key, &entry.root.key, EntryKind::Dir, parent);
+            self.has_parent = true;
+        }
+        Some(&self.parent_key)
+    }
+}
+
+pub(super) fn emit_entry(
+    sink: &mut impl Sink,
+    entry: &InventoryEntry<'_>,
+    keys: &mut EntryKeyCache,
+) {
+    emit_str_field(sink, "key", keys.entry_key(entry));
     emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
     emit_str_field(sink, "root", &entry.root.key);
     emit_path_fields(sink, entry.path);
-    let parent = entry.parent_key();
+    let parent = keys.parent_key(entry);
     sink.event(Event::Key("parent"));
-    sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
+    sink.event(Event::Scalar(parent.map_or(Scalar::Null, Scalar::Str)));
     sink.event(Event::Key("attrs"));
     sink.event(Event::BeginMap(Shape::Inline));
     emit_u64_field(sink, "size", entry.attrs.size);
@@ -748,5 +794,111 @@ mod tests {
         assert_eq!(sink.writes_after_failure, 0);
         assert_eq!(sink.flushes, 0);
         assert!(!String::from_utf8_lossy(&sink.bytes).contains("\"record\":\"summary\""));
+    }
+
+    #[test]
+    fn graph_writer_batches_each_record_into_a_single_write_call() {
+        struct CountingSink {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+
+        impl Write for CountingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("fixture");
+        fs::create_dir(temp.path().join("dir")).expect("dir");
+        for name in ["a.txt", "b.txt", "dir/c.txt", "dir/d.txt"] {
+            fs::write(temp.path().join(name), b"held").expect("source");
+        }
+        let capture = capture(temp.path());
+        // 1 root dir + 1 subdir + 4 files = 6 nodes; plus 1 header + 1 summary = 8 records.
+        let mut lines = CountingSink { bytes: Vec::new(), writes: 0 };
+        write_capture(&capture, GraphEncoding::JsonLines, &mut lines, UNIX_EPOCH)
+            .expect("write jsonl");
+        assert_eq!(lines.writes, 8, "one write call per JSON Lines record");
+        assert_eq!(lines.bytes, write(&capture, GraphEncoding::JsonLines));
+
+        // Document: 8 records + begin_nodes + begin_edges + finish("}\n") = 11 write calls.
+        let mut doc = CountingSink { bytes: Vec::new(), writes: 0 };
+        write_capture(&capture, GraphEncoding::Document, &mut doc, UNIX_EPOCH)
+            .expect("write document");
+        assert_eq!(doc.writes, 11, "one write call per Document record plus three framing markers");
+        assert_eq!(doc.bytes, write(&capture, GraphEncoding::Document));
+    }
+
+    #[test]
+    fn entry_key_cache_handles_multi_root_siblings_and_unnormalized_raw_parents() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let paths = ["alpha", "beta"].map(|name| temp.path().join(name));
+        for path in &paths {
+            fs::create_dir(path).expect("fixture root");
+        }
+        let capture =
+            prepare(&request(&paths, Scope::default()), &Delivery::new(CachePolicy::Off, None));
+        let inventory = capture.graph_inventory();
+        let r0 = &inventory.roots()[0];
+        let r1 = &inventory.roots()[1];
+        let attrs = crate::Attrs::default();
+        let make_entry = |root, kind, path| InventoryEntry {
+            root,
+            id: crate::EntryId::ROOT,
+            kind,
+            path,
+            attrs: &attrs,
+        };
+
+        let mut cache = EntryKeyCache::default();
+
+        // Root entries have no parent; multi-root empty-parent files must not collide across roots.
+        let r0_root = make_entry(r0, EntryKind::Dir, Path::new(""));
+        assert_eq!(cache.entry_key(&r0_root), "d:r0:u:");
+        assert_eq!(cache.current_key(), "d:r0:u:");
+        assert_eq!(cache.parent_key(&r0_root), None);
+
+        let r0_top = make_entry(r0, EntryKind::File, Path::new("top.txt"));
+        assert_eq!(cache.entry_key(&r0_top), r0_top.key());
+        assert_eq!(cache.current_key(), r0_top.key());
+        assert_eq!(cache.parent_key(&r0_top), Some("d:r0:u:"));
+
+        let r1_top = make_entry(r1, EntryKind::File, Path::new("top.txt"));
+        assert_eq!(cache.entry_key(&r1_top), r1_top.key());
+        assert_eq!(cache.current_key(), r1_top.key());
+        assert_eq!(cache.parent_key(&r1_top), Some("d:r1:u:"));
+
+        // Sibling hit under the same root and parent.
+        let sib_one = make_entry(r0, EntryKind::File, Path::new("a/b/one.txt"));
+        let sib_two = make_entry(r0, EntryKind::File, Path::new("a/b/two.txt"));
+        let expected_ab = sib_one.parent_key();
+        assert_eq!(cache.parent_key(&sib_one), expected_ab.as_deref());
+        assert_eq!(cache.parent_key(&sib_two), expected_ab.as_deref());
+
+        // Distinct raw OsStr bytes whose normalized Path components compare equal must miss.
+        let double_sep = make_entry(r0, EntryKind::File, Path::new("a//b/two.txt"));
+        let dot_seg = make_entry(r0, EntryKind::File, Path::new("a/./b/three.txt"));
+        let p_norm = sib_one.path.parent().expect("a/b");
+        let p_double = double_sep.path.parent().expect("a//b");
+        let p_dot = dot_seg.path.parent().expect("a/./b");
+        assert_eq!(p_norm, p_double);
+        assert_eq!(p_norm, p_dot);
+        assert_ne!(p_norm.as_os_str(), p_double.as_os_str());
+        assert_ne!(p_norm.as_os_str(), p_dot.as_os_str());
+
+        let expected_double = double_sep.parent_key();
+        let expected_dot = dot_seg.parent_key();
+        assert_ne!(expected_ab, expected_double);
+        assert_ne!(expected_ab, expected_dot);
+        assert_eq!(cache.parent_key(&double_sep), expected_double.as_deref());
+        assert_eq!(cache.parent_key(&dot_seg), expected_dot.as_deref());
+        assert_eq!(cache.parent_key(&sib_one), expected_ab.as_deref());
     }
 }

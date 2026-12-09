@@ -243,6 +243,27 @@ class NativeBuildReceiptTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("side evidence remains unsigned", stdout.getvalue())
 
+    def test_build_cli_writes_lf_receipt_matching_printed_sha256(self):
+        document = Fixture().build()
+        expected_raw = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+        expected_sha = hashlib.sha256(expected_raw.encode("utf-8")).hexdigest()
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(Path, "resolve", side_effect=lambda *args, **kwargs: ROOT),
+            mock.patch.object(receipt, "build", return_value=document),
+            mock.patch.object(receipt, "write_text_atomic") as write_atomic,
+            mock.patch("sys.stdout", stdout),
+        ):
+            result = receipt.main([
+                "build", "--source-root", str(ROOT), "--target-dir", str(TARGET),
+                "--target", TRIPLE, "--output", "/receipt.json",
+            ])
+        self.assertEqual(result, 0)
+        write_atomic.assert_called_once_with(
+            Path("/receipt.json"), expected_raw, encoding="utf-8", newline="\n"
+        )
+        self.assertEqual(stdout.getvalue(), f"{expected_sha}\n")
+
     def test_build_failure_and_invalid_cargo_messages_are_refusals(self):
         for output, code in (
             ("null", 0), ("not-json", 0), ('{"reason":"build-finished","success":false}', 2),

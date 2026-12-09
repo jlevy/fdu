@@ -1,14 +1,19 @@
 //! Framed request/reply transport shared with the experimental parser replays.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
+#[cfg(test)]
 use std::marker::PhantomData;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde::de::{IgnoredAny, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(test)]
+use serde::Deserializer;
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::value::RawValue;
 
 use crate::graph::{PythonDeclaration, PythonDeclarationKind};
@@ -28,7 +33,11 @@ pub(crate) struct WorkerProcess {
 }
 
 impl WorkerProcess {
-    pub(crate) fn spawn(command: &mut Command, hello: bool) -> io::Result<Self> {
+    pub(crate) fn spawn(
+        command: &mut Command,
+        hello: bool,
+        reply_bytes: usize,
+    ) -> io::Result<Self> {
         let child =
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let (request_sender, requests) = mpsc::sync_channel::<Vec<u8>>(1);
@@ -37,8 +46,10 @@ impl WorkerProcess {
             Self { child, requests: Some(request_sender), responses, transport: None };
         let mut input =
             process.child.stdin.take().ok_or_else(|| io::Error::other("missing stdin"))?;
-        let mut output =
+        let output =
             process.child.stdout.take().ok_or_else(|| io::Error::other("missing stdout"))?;
+        let reader_capacity = reply_bytes.saturating_add(4).clamp(4096, 64 * 1024);
+        let mut output = io::BufReader::with_capacity(reader_capacity, output);
         process.transport =
             Some(thread::Builder::new().name("fdu-parser-io".into()).spawn(move || {
                 if hello && replies.send(read_frame(&mut output, HELLO_BYTES)).is_err() {
@@ -48,7 +59,7 @@ impl WorkerProcess {
                     let reply = input
                         .write_all(&frame)
                         .and_then(|()| input.flush())
-                        .and_then(|()| read_response(&mut output));
+                        .and_then(|()| read_frame(&mut output, reply_bytes));
                     let failed = reply.is_err();
                     if replies.send(reply).is_err() || failed {
                         break;
@@ -130,17 +141,24 @@ impl Write for RequestFrame {
 }
 
 pub(crate) fn request_frame(request: &Request<'_>) -> io::Result<Vec<u8>> {
-    let mut frame = RequestFrame(vec![0; 4]);
+    let limit = REQUEST_BYTES + 4;
+    let initial = request
+        .source
+        .len()
+        .saturating_add(request.source.len() / 8)
+        .saturating_add(request.source_name.len())
+        .saturating_add(128)
+        .min(limit);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(initial).map_err(io::Error::other)?;
+    bytes.resize(4, 0);
+    let mut frame = RequestFrame(bytes);
     serde_json::to_writer(&mut frame, request).map_err(|error| {
         io::Error::new(error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData), error)
     })?;
     let length = u32::try_from(frame.0.len() - 4).map_err(invalid)?;
     frame.0[..4].copy_from_slice(&length.to_be_bytes());
     Ok(frame.0)
-}
-
-pub(crate) fn read_response(input: &mut impl io::Read) -> io::Result<Vec<u8>> {
-    read_frame(input, RESPONSE_BYTES)
 }
 
 pub(crate) fn read_frame(input: &mut impl io::Read, maximum: usize) -> io::Result<Vec<u8>> {
@@ -163,6 +181,7 @@ pub(crate) fn read_frame(input: &mut impl io::Read, maximum: usize) -> io::Resul
     Ok(payload)
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply<'frame> {
@@ -174,6 +193,7 @@ struct Reply<'frame> {
     error: Option<Refusal>,
 }
 
+#[cfg(test)]
 fn present_field<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     decoder: D,
 ) -> Result<Option<T>, D::Error> {
@@ -198,15 +218,22 @@ pub(crate) struct Refusal {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RefusalCode {
     SourceRefused,
+    UnsupportedEncoding,
     ResponseTooLarge,
 }
 
+#[cfg(test)]
 pub(crate) enum ReplyPayload<'frame> {
     Complete(&'frame RawValue),
     Refused(Refusal),
 }
 
-pub(crate) fn reply_payload(frame: &[u8], request_id: u32) -> io::Result<ReplyPayload<'_>> {
+#[cfg(test)]
+pub(crate) fn reply_payload(
+    frame: &[u8],
+    request_id: u32,
+    typed_encoding: bool,
+) -> io::Result<ReplyPayload<'_>> {
     if frame.len() > RESPONSE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -220,17 +247,224 @@ pub(crate) fn reply_payload(frame: &[u8], request_id: u32) -> io::Result<ReplyPa
     match (reply.status, reply.payload, reply.error) {
         (ReplyStatus::Complete, Some(payload), None) => Ok(ReplyPayload::Complete(payload)),
         (ReplyStatus::Error, None, Some(error)) if error.message.len() <= MAX_ERROR_BYTES => {
+            if !typed_encoding && matches!(error.code, RefusalCode::UnsupportedEncoding) {
+                return Err(invalid("encoding refusal requires the typed worker mode"));
+            }
             Ok(ReplyPayload::Refused(error))
         }
         _ => Err(invalid("unexpected probe reply envelope")),
     }
 }
 
+pub(super) enum DeclarationReply {
+    Complete(Vec<PythonDeclaration>),
+    DeclarationLimit,
+    Refused(Refusal),
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum ReplyField {
+    Id,
+    Status,
+    Payload,
+    Error,
+}
+
+#[derive(Deserialize)]
+struct BorrowedPythonFact<'frame>(
+    PythonKind,
+    #[serde(borrow)] Cow<'frame, str>,
+    Option<u32>,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+);
+
+enum ParsedDeclarations {
+    Rows(Vec<PythonDeclaration>),
+    LimitExceeded,
+}
+
+struct DeclarationRowsSeed<'source> {
+    source: &'source str,
+    limit: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for DeclarationRowsSeed<'_> {
+    type Value = ParsedDeclarations;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
+        decoder.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for DeclarationRowsSeed<'_> {
+    type Value = ParsedDeclarations;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a bounded list of Python declarations")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
+        let mut rows = Vec::new();
+        while rows.len() < self.limit {
+            let Some(BorrowedPythonFact(
+                kind,
+                name,
+                owner,
+                start,
+                end,
+                name_start,
+                name_end,
+                header_end,
+            )) = list.next_element()?
+            else {
+                return Ok(ParsedDeclarations::Rows(rows));
+            };
+            // The engine independently validates geometry, source prefixes, order and ownership.
+            // The transport also checks the worker's explicit name, which the engine does not carry.
+            if name.is_empty()
+                || self.source.get(name_start as usize..name_end as usize) != Some(name.as_ref())
+            {
+                return Err(serde::de::Error::custom(
+                    "Python declaration worker name differs from original bytes",
+                ));
+            }
+            let kind = match kind {
+                PythonKind::Class => PythonDeclarationKind::Class,
+                PythonKind::Function => PythonDeclarationKind::Function,
+                PythonKind::AsyncFunction => PythonDeclarationKind::AsyncFunction,
+            };
+            rows.push(PythonDeclaration::new(
+                kind, owner, start, end, name_start, name_end, header_end,
+            ));
+        }
+        if list.next_element::<IgnoredAny>()?.is_none() {
+            return Ok(ParsedDeclarations::Rows(rows));
+        }
+        // Validate the rest of the JSON frame without allocating or admitting a prefix.
+        while list.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(ParsedDeclarations::LimitExceeded)
+    }
+}
+
+struct ParsedDeclarationReply {
+    id: u32,
+    status: ReplyStatus,
+    payload: Option<ParsedDeclarations>,
+    error: Option<Refusal>,
+}
+
+struct DeclarationReplySeed<'source> {
+    source: &'source str,
+    limit: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for DeclarationReplySeed<'_> {
+    type Value = ParsedDeclarationReply;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
+        decoder.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for DeclarationReplySeed<'_> {
+    type Value = ParsedDeclarationReply;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a Python declaration worker reply object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut id = None;
+        let mut status = None;
+        let mut payload = None;
+        let mut error = None;
+        while let Some(field) = map.next_key::<ReplyField>()? {
+            match field {
+                ReplyField::Id => {
+                    if id.is_some() {
+                        return Err(serde::de::Error::duplicate_field("id"));
+                    }
+                    id = Some(map.next_value()?);
+                }
+                ReplyField::Status => {
+                    if status.is_some() {
+                        return Err(serde::de::Error::duplicate_field("status"));
+                    }
+                    status = Some(map.next_value()?);
+                }
+                ReplyField::Payload => {
+                    if payload.is_some() {
+                        return Err(serde::de::Error::duplicate_field("payload"));
+                    }
+                    payload = Some(map.next_value_seed(DeclarationRowsSeed {
+                        source: self.source,
+                        limit: self.limit,
+                    })?);
+                }
+                ReplyField::Error => {
+                    if error.is_some() {
+                        return Err(serde::de::Error::duplicate_field("error"));
+                    }
+                    error = Some(map.next_value()?);
+                }
+            }
+        }
+        let id = id.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+        let status = status.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+        Ok(ParsedDeclarationReply { id, status, payload, error })
+    }
+}
+
+pub(super) fn decode_declaration_reply(
+    frame: &[u8],
+    request_id: u32,
+    source: &str,
+    limit: usize,
+    typed_encoding: bool,
+) -> io::Result<DeclarationReply> {
+    if frame.len() > RESPONSE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "probe response frame exceeds limit",
+        ));
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(frame);
+    let reply = DeclarationReplySeed { source, limit: limit.min(MAX_FACTS) }
+        .deserialize(&mut decoder)
+        .map_err(invalid)?;
+    decoder.end().map_err(invalid)?;
+    if reply.id != request_id {
+        return Err(invalid("probe reply does not match the active request ID"));
+    }
+    match (reply.status, reply.payload, reply.error) {
+        (ReplyStatus::Complete, Some(ParsedDeclarations::Rows(rows)), None) => {
+            Ok(DeclarationReply::Complete(rows))
+        }
+        (ReplyStatus::Complete, Some(ParsedDeclarations::LimitExceeded), None) => {
+            Ok(DeclarationReply::DeclarationLimit)
+        }
+        (ReplyStatus::Error, None, Some(error)) if error.message.len() <= MAX_ERROR_BYTES => {
+            if !typed_encoding && matches!(error.code, RefusalCode::UnsupportedEncoding) {
+                return Err(invalid("encoding refusal requires the selected worker mode"));
+            }
+            Ok(DeclarationReply::Refused(error))
+        }
+        _ => Err(invalid("unexpected probe reply envelope")),
+    }
+}
+
+#[cfg(test)]
 struct Rows<T> {
     limit: usize,
     element: PhantomData<T>,
 }
 
+#[cfg(test)]
 impl<'de, T: Deserialize<'de>> Visitor<'de> for Rows<T> {
     type Value = Option<Vec<T>>;
 
@@ -269,6 +503,7 @@ impl PythonFacts {
     }
 }
 
+#[cfg(test)]
 impl PythonFact {
     fn into_declaration(self) -> PythonDeclaration {
         let Self(kind, _, owner, start, end, name_start, name_end, header_end) = self;
@@ -281,29 +516,6 @@ impl PythonFact {
     }
 }
 
-pub(super) fn declaration_rows(
-    body: &RawValue,
-    source: &str,
-    limit: usize,
-) -> io::Result<Option<Vec<PythonDeclaration>>> {
-    let mut decoder = serde_json::Deserializer::from_str(body.get());
-    let parsed = decoder
-        .deserialize_seq(Rows::<PythonFact> { limit: limit.min(MAX_FACTS), element: PhantomData })
-        .map_err(invalid)?;
-    decoder.end().map_err(invalid)?;
-    let Some(rows) = parsed else { return Ok(None) };
-    // The engine independently validates geometry, source prefixes, order and ownership.
-    // The transport also checks the worker's explicit name, which the engine does not carry.
-    for PythonFact(_, name, _, _, _, name_start, name_end, _) in &rows {
-        if name.is_empty()
-            || source.get(*name_start as usize..*name_end as usize) != Some(name.as_str())
-        {
-            return Err(invalid("Python declaration worker name differs from original bytes"));
-        }
-    }
-    Ok(Some(rows.into_iter().map(PythonFact::into_declaration).collect()))
-}
-
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PythonKind {
@@ -312,6 +524,7 @@ pub(crate) enum PythonKind {
     AsyncFunction,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct PythonFact(
     pub(crate) PythonKind,
@@ -330,3 +543,21 @@ pub(crate) struct PythonFact(
 pub(crate) struct PythonFacts(
     #[serde(deserialize_with = "bounded_rows")] pub(crate) Vec<PythonFact>,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_python_fact_borrows_unescaped_names_and_owns_escaped_names() {
+        let plain: BorrowedPythonFact<'_> =
+            serde_json::from_slice(br#"["function","helper",null,0,16,4,10,12]"#)
+                .expect("plain fact");
+        assert!(matches!(plain.1, Cow::Borrowed("helper")));
+
+        let escaped: BorrowedPythonFact<'_> =
+            serde_json::from_slice(br#"["function","caf\u00e9",null,0,17,4,9,12]"#)
+                .expect("escaped fact");
+        assert!(matches!(escaped.1, Cow::Owned(ref value) if value == "café"));
+    }
+}

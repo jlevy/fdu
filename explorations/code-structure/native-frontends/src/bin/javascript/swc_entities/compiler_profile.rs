@@ -8,8 +8,9 @@
 use std::{collections::HashMap, io, path::Path};
 
 use swc_next_ecma_ast::{
-    Ast, Diagnostic, GetSpan, MethodDefinitionKind, NodeKindData, PropertyKey, Severity, Span,
-    TsTypeParameterDeclaration, VariableDeclaration, VariableKind, Visit,
+    Ast, Diagnostic, ExprData, GetSpan, JsxAttributeValue, JsxAttributeValueData,
+    MethodDefinitionKind, NodeKindData, PropertyKey, PropertyKeyData, Severity, Span,
+    TsTypeParameterDeclaration, VariableDeclaration, VariableKind, Visit, VisitWith,
 };
 
 #[path = "contextual_computed_keys.rs"]
@@ -25,11 +26,13 @@ enum Exception {
     AwaitUsingBinding,
     AwaitBindingIdentifier,
     EscapedConstructorAccessor,
-    EscapedConstructorGenerator,
+    ConstructorGenerator,
+    ConstructorAsyncGenerator,
     RecoveredAwaitExpression,
     RecoveredYieldExpression,
     EmptyTypeArguments,
     EmptyTypeParameters,
+    EmptyJsxAttributeExpression,
 }
 
 impl Exception {
@@ -73,7 +76,8 @@ impl Exception {
             ("Constructor can't have get/set modifier", None) => {
                 Some(Self::EscapedConstructorAccessor)
             }
-            ("Constructor cannot be a generator", None) => Some(Self::EscapedConstructorGenerator),
+            ("Constructor cannot be a generator", None) => Some(Self::ConstructorGenerator),
+            ("Constructor cannot be async", None) => Some(Self::ConstructorAsyncGenerator),
             (
                 "Await expressions are only allowed within async functions and at the top level of modules",
                 None,
@@ -83,18 +87,19 @@ impl Exception {
             }
             ("A type argument list cannot be empty", None) => Some(Self::EmptyTypeArguments),
             ("A type parameter list cannot be empty", None) => Some(Self::EmptyTypeParameters),
+            (
+                "JSX attribute value cannot be an empty expression",
+                Some(
+                    "Replace {} with a valid expression or remove the braces to use a string literal",
+                ),
+            ) => Some(Self::EmptyJsxAttributeExpression),
             _ => None,
         }
     }
 }
 
-/// Written escaped identifier witness shared by admission and projection.
-/// Quoted and computed keys are different syntax, even when they spell constructor.
-pub(super) fn escaped_constructor_span(
-    ast: &Ast<'_>,
-    key: PropertyKey,
-    computed: bool,
-) -> Option<Span> {
+/// Written escaped constructor identifier used for the accessor and keyword checks.
+fn escaped_constructor_span(ast: &Ast<'_>, key: PropertyKey, computed: bool) -> Option<Span> {
     if computed {
         return None;
     }
@@ -105,12 +110,60 @@ pub(super) fn escaped_constructor_span(
     .then_some(span)
 }
 
+/// TypeScript retains a generator with this original key as a method. SWC
+/// assigns it constructor kind but still retains its flags, parameters and body.
+pub(super) fn generator_constructor_span(
+    ast: &Ast<'_>,
+    kind: MethodDefinitionKind,
+    key: PropertyKey,
+    computed: bool,
+    generator: bool,
+) -> Option<Span> {
+    if kind != MethodDefinitionKind::Constructor || computed || !generator {
+        return None;
+    }
+    let span = key.span(ast);
+    let spelling = ast.source().get(span.start as usize..span.end as usize)?;
+    let constructor_key = match ast.property_key_data(key) {
+        PropertyKeyData::IdentifierName(identifier) => {
+            ast.get_utf8(identifier.name(ast)) == "constructor"
+        }
+        PropertyKeyData::Expr(expression) => matches!(
+            ast.expr_data(expression),
+            ExprData::StringLiteral(literal)
+                if ast.get_wtf8(literal.value(ast)) == "constructor"
+                    && !contains_invalid_numeric_string_escape(spelling)
+        ),
+    };
+    (constructor_key && !spelling.is_empty()).then_some(span)
+}
+
+// Inspect original escape units: decoded values lose legacy octal spelling.
+// TypeScript accepts only a standalone zero among numeric string escapes.
+fn contains_invalid_numeric_string_escape(spelling: &str) -> bool {
+    if !spelling.contains('\\') {
+        return false;
+    }
+    let mut bytes = spelling.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' {
+            match bytes.next() {
+                Some(b'1'..=b'9') => return true,
+                Some(b'0') if bytes.peek().is_some_and(u8::is_ascii_digit) => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 struct Witnesses<'ast, 'source> {
     ast: &'ast Ast<'source>,
     exceptions: HashMap<Span, Vec<Exception>>,
     escaped_constructor: Option<Span>,
     invalid_jsx_text: Option<Span>,
     ambiguous_tsx_arrow: Option<Span>,
+    invalid_string_literal: Option<Span>,
 }
 
 impl Witnesses<'_, '_> {
@@ -264,17 +317,17 @@ impl Witnesses<'_, '_> {
         key: PropertyKey,
         computed: bool,
         generator: bool,
+        is_async: bool,
     ) {
-        if let Some(span) = escaped_constructor_span(self.ast, key, computed) {
-            // Accessors retain their kind and generators retain their body and flag.
-            // Only an ordinary bare method consumes the compiler's constructor keyword.
+        if let Some(span) = generator_constructor_span(self.ast, kind, key, computed, generator) {
+            self.add_exception(span, Exception::ConstructorGenerator);
+            if is_async {
+                self.add_exception(span, Exception::ConstructorAsyncGenerator);
+            }
+        } else if let Some(span) = escaped_constructor_span(self.ast, key, computed) {
             if matches!(kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
                 self.add_exception(span, Exception::EscapedConstructorAccessor);
-            } else if generator {
-                if kind == MethodDefinitionKind::Constructor {
-                    self.add_exception(span, Exception::EscapedConstructorGenerator);
-                }
-            } else {
+            } else if !generator {
                 self.escaped_constructor.get_or_insert(span);
             }
         }
@@ -286,9 +339,43 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
         self.ast
     }
 
+    fn visit_jsx_attribute_value(&mut self, value: JsxAttributeValue) {
+        let ast = self.ast;
+        match ast.jsx_attribute_value_data(value) {
+            // Quoted JSX attributes are raw text, not ordinary string literals.
+            JsxAttributeValueData::StringLiteral(_) => return,
+            JsxAttributeValueData::JsxExpressionContainer(container) => {
+                if let Some(empty) = container.expression(ast).as_jsx_empty_expression(ast) {
+                    let span = container.span(ast);
+                    let inside = empty.span(ast);
+                    // The pinned parser retains an empty expression only when
+                    // trivia separates the original braces. Anchor it in the
+                    // attribute-value role; empty JSX children are not witnesses.
+                    if span.start.checked_add(1) == Some(inside.start)
+                        && inside.end.checked_add(1) == Some(span.end)
+                        && self
+                            .spelling(span)
+                            .is_some_and(|text| text.starts_with('{') && text.ends_with('}'))
+                    {
+                        self.add_exception(span, Exception::EmptyJsxAttributeExpression);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Containers and nested JSX still visit ordinary string literals.
+        value.visit_children_with(self);
+    }
+
     fn enter_node(&mut self, node: NodeKindData) {
         let ast = self.ast;
         match node {
+            NodeKindData::StringLiteral(literal) if self.invalid_string_literal.is_none() => {
+                let span = literal.span(ast);
+                if self.spelling(span).is_none_or(contains_invalid_numeric_string_escape) {
+                    self.invalid_string_literal = Some(span);
+                }
+            }
             NodeKindData::VariableDeclaration(declaration) => {
                 self.visit_declaration(
                     declaration,
@@ -318,12 +405,14 @@ impl<'source> Visit<'source> for Witnesses<'_, 'source> {
                 method.key(ast),
                 method.computed(ast),
                 method.value(ast).generator(ast),
+                method.value(ast).r#async(ast),
             ),
             NodeKindData::TsMethodDefinition(method) => self.visit_class_method(
                 method.kind(ast),
                 method.key(ast),
                 method.computed(ast),
                 method.value(ast).generator(ast),
+                method.value(ast).r#async(ast),
             ),
             // These context diagnostics leave the complete expression in
             // the AST. Other diagnostics at this node remain disqualifying.
@@ -380,6 +469,7 @@ fn admit_witnessed(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> 
         escaped_constructor: None,
         invalid_jsx_text: None,
         ambiguous_tsx_arrow: None,
+        invalid_string_literal: None,
     };
     witnesses.visit_program(ast.root_program());
     for diagnostic in diagnostics {
@@ -411,6 +501,12 @@ fn admit_witnessed(ast: &Ast<'_>, diagnostics: &[Diagnostic]) -> io::Result<()> 
             format!("ambiguous TSX generic arrow at {span:?}"),
         ));
     }
+    if let Some(span) = witnesses.invalid_string_literal {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid compiler-profile string literal at {span:?}"),
+        ));
+    }
     Ok(())
 }
 
@@ -419,6 +515,124 @@ mod tests {
     use std::path::Path;
 
     use super::super::{project, project_compiler_profile};
+
+    #[test]
+    fn empty_jsx_attribute_expressions_keep_strict_and_compiler_profiles_separate() {
+        for inside in ["", " \t\r\n", "/* 🦀 }> */", "// comment\u{2028}", "\u{a0}\u{feff}"] {
+            let source = format!(
+                "\u{feff}// café 🦀\r\nfunction outer(){{return <X a={{{inside}}} raw=\"\\08\"/>}}"
+            );
+            assert!(project(&source, Path::new("a.tsx")).is_err(), "{source}");
+            let entities = project_compiler_profile(&source, Path::new("a.tsx")).unwrap();
+            assert_eq!(entities.entities.len(), 1);
+            let fact = &entities.entities[0];
+            assert_eq!(fact.name, "outer");
+            assert_eq!(&source[fact.start as usize..fact.end as usize], "outer");
+            for extension in ["js", "jsx", "ts", "mts", "cts"] {
+                assert!(
+                    project_compiler_profile(&source, Path::new(&format!("a.{extension}")))
+                        .is_err(),
+                    "{extension}: {source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_jsx_attribute_witness_requires_exact_diagnostic_and_attribute_role() {
+        use swc_next_allocator::Allocator;
+        use swc_next_ecma_ast::{Label, Severity, Span};
+
+        use super::super::{parse, with_ast};
+
+        let source = "\u{feff}// 🦀\r\nconst x=<X a={/* comment */}/>;";
+        let allocator = Allocator::new();
+        let parsed = parse(&allocator, source, Path::new("a.tsx")).unwrap();
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let diagnostic = parsed.diagnostics[0].clone();
+        with_ast(&parsed.ast, |ast| {
+            assert!(super::admit_witnessed(ast, std::slice::from_ref(&diagnostic)).is_ok());
+            for mutation in 0..6 {
+                let mut changed = diagnostic.clone();
+                match mutation {
+                    0 => changed.message = "Different diagnostic".into(),
+                    1 => changed.help = None,
+                    2 => changed.severity = Severity::Warning,
+                    3 => changed
+                        .labels
+                        .push(Label { span: changed.span, message: "Additional evidence".into() }),
+                    4 => changed.span.start += 1,
+                    5 => changed.span.end -= 1,
+                    _ => unreachable!(),
+                }
+                assert!(super::admit_witnessed(ast, &[changed]).is_err(), "{mutation}");
+            }
+        });
+        for source in
+            ["const x=<X>{/* comment */}</X>;", "const x=<X a={value}/>;", "const x=<X a={{}}/>;"]
+        {
+            let allocator = Allocator::new();
+            let parsed = parse(&allocator, source, Path::new("a.tsx")).unwrap();
+            assert!(parsed.diagnostics.is_empty());
+            let start = source.find('{').unwrap() as u32;
+            let end = source.rfind('}').unwrap() as u32 + 1;
+            let mut fake = diagnostic.clone();
+            fake.span = Span::new(start, end);
+            with_ast(&parsed.ast, |ast| {
+                assert!(super::admit_witnessed(ast, &[fake]).is_err(), "{source}");
+            });
+        }
+    }
+
+    #[test]
+    fn numeric_string_escape_units_preserve_zero_and_escaped_backslashes() {
+        for spelling in [r"'\1'", r"'\141'", r"'\00'", r"'\08'", r"'\09'", r"'\8'", r"'\9'"] {
+            assert!(super::contains_invalid_numeric_string_escape(spelling), "{spelling}");
+        }
+        for spelling in [
+            "'plain'",
+            r"'\0'",
+            r"'\0a'",
+            r"'\\08'",
+            r"'\x61'",
+            r"'\u0061'",
+            r"'\a'",
+            "'\\\n08'",
+            "'\\\r\n08'",
+            "'\\\u{2028}08'",
+        ] {
+            assert!(!super::contains_invalid_numeric_string_escape(spelling), "{spelling}");
+        }
+    }
+
+    #[test]
+    fn numeric_string_admission_keeps_raw_and_jsx_contexts_separate() {
+        for source in [
+            r#"const value="p\141q";"#,
+            r#""p\8q";"#,
+            r#"type A=import("p\09q");"#,
+            r#"declare module "p\1q" {}"#,
+            r#"const el=<x value={<y value={"p\141q"}/>}/>;"#,
+            r#"const value=tag`${"p\141q"}`;"#,
+        ] {
+            assert!(project(source, Path::new("a.tsx")).is_ok(), "{source}");
+            assert!(project_compiler_profile(source, Path::new("a.tsx")).is_err(), "{source}");
+        }
+        for source in [
+            r#"const value="p\0q";"#,
+            r#"const value="p\\141q";"#,
+            r#"const el=<x value="p\141q">p\8q</x>;"#,
+            r#"const value=tag`p\141q`;"#,
+            r#"const value=/p\141q/u;"#,
+            r#"/* "\141" */ const value=1;"#,
+        ] {
+            assert_eq!(
+                project_compiler_profile(source, Path::new("a.tsx")).unwrap(),
+                project(source, Path::new("a.tsx")).unwrap(),
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn tsx_arrow_commas_must_be_outside_comments() {

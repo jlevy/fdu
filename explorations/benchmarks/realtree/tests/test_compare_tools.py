@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -363,6 +367,107 @@ class ToolComparisonTests(unittest.TestCase):
 
             compare_tools._require_external_output(root, root.parent / "external-results")
             compare_tools._require_external_file(root, root.parent / "external-tree.json")
+
+    def test_observations_dir_and_output_dir_must_be_disjoint(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            subject = base / "subject"
+            subject.mkdir()
+            output_dir = base / "results"
+            observations_dir = base / "observations"
+
+            for out, obs in (
+                (output_dir, output_dir),
+                (output_dir, output_dir / "obs"),
+                (output_dir, output_dir / "nested" / "obs"),
+                (observations_dir / "results", observations_dir),
+                (observations_dir / "nested" / "results", observations_dir),
+            ):
+                with (
+                    self.subTest(output_dir=out, observations_dir=obs),
+                    self.assertRaisesRegex(
+                        compare_tools.ComparisonError,
+                        "--observations-dir and --output-dir must be separate",
+                    ),
+                ):
+                    compare_tools._require_disjoint_directories(out, obs)
+
+            if hasattr(os, "symlink"):
+                output_dir.mkdir()
+                alias = base / "results-alias"
+                alias.symlink_to(output_dir, target_is_directory=True)
+                with self.assertRaisesRegex(
+                    compare_tools.ComparisonError,
+                    "--observations-dir and --output-dir must be separate",
+                ):
+                    compare_tools._require_disjoint_directories(output_dir, alias / "private")
+
+            compare_tools._require_disjoint_directories(output_dir, observations_dir)
+            compare_tools._require_disjoint_directories(output_dir, base / "results-private")
+
+            nested_observations = output_dir / "private"
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+                compare_tools.main(
+                    [
+                        "--root",
+                        str(subject),
+                        "--label",
+                        "fixture",
+                        "--anchor",
+                        f"fdu={sys.executable}",
+                        "--tool",
+                        f"bsd-du={sys.executable}",
+                        "--output-dir",
+                        str(output_dir),
+                        "--observations-dir",
+                        str(nested_observations),
+                    ]
+                )
+            self.assertEqual(exited.exception.code, 2)
+            self.assertIn("--observations-dir and --output-dir must be separate", stderr.getvalue())
+            self.assertFalse(nested_observations.exists())
+
+            for bad_baseline in (
+                observations_dir,
+                observations_dir / "baseline.json",
+                observations_dir / "nested" / "baseline.json",
+            ):
+                with (
+                    self.subTest(baseline_output=bad_baseline),
+                    self.assertRaisesRegex(
+                        compare_tools.ComparisonError,
+                        "--baseline-output and --observations-dir must not overlap",
+                    ),
+                ):
+                    compare_tools._require_disjoint_baseline_file(bad_baseline, observations_dir)
+            compare_tools._require_disjoint_baseline_file(base / "baseline.json", observations_dir)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+                compare_tools.main(
+                    [
+                        "--root",
+                        str(subject),
+                        "--label",
+                        "fixture",
+                        "--anchor",
+                        f"fdu={sys.executable}",
+                        "--tool",
+                        f"bsd-du={sys.executable}",
+                        "--output-dir",
+                        str(output_dir),
+                        "--observations-dir",
+                        str(observations_dir),
+                        "--baseline-output",
+                        str(observations_dir / "baseline.json"),
+                    ]
+                )
+            self.assertEqual(exited.exception.code, 2)
+            self.assertIn(
+                "--baseline-output and --observations-dir must not overlap",
+                stderr.getvalue(),
+            )
+            self.assertFalse(observations_dir.exists())
 
     def test_render_discloses_hardlink_semantics_without_names(self) -> None:
         note = compare_tools._hardlink_note(

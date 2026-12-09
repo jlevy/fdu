@@ -222,6 +222,15 @@ impl FString {
         }
     }
 
+    /// Reuse this state's mode and grouping buffers for a new top-level f-string.
+    pub(super) fn reset(&mut self, open: Opening) {
+        self.modes.clear();
+        self.modes.push(Mode::Literal(open.literal));
+        self.closing.clear();
+        self.formatted = 1;
+        self.opaque = false;
+    }
+
     pub(super) fn context(&self) -> LexicalContext {
         if self.opaque {
             LexicalContext::Opaque

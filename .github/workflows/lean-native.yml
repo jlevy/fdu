@@ -65,7 +65,8 @@ jobs:
           lean_tmp="$(mktemp -d "$RUNNER_TEMP/fdu-lean-native.XXXXXX")"
           trap 'rm -rf -- "$lean_tmp"' EXIT
           archive="$lean_tmp/lean.tar.zst"
-          curl --fail --location --retry 3 \
+          curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+            --fail --location --retry 3 \
             https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst \
             --output "$archive"
           printf '%s  %s\n' \

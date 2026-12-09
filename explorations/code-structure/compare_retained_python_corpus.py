@@ -247,9 +247,9 @@ def qualify_capture(
             rows[-1]["relationship_facts"] = qualify_import_facts(
                 record, source, name, limits["declarations"], dependencies=dependencies
             )
-        path_bytes += 2 * len(name.encode("utf-8"))
+        path_bytes += len(name.encode("utf-8"))
     count = sum(row["retained_declarations"] for row in rows)
-    # Charge the core's reported row size, source, and both stored path spellings.
+    # Charge the core's reported row size, source, and the shared stored path spelling.
     # This excludes allocator metadata, transient validation, worker memory and RSS.
     if type(summary["row_bytes"]) is not int or summary["row_bytes"] <= 0:
         raise ValueError("invalid retained row size")

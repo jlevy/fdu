@@ -228,11 +228,10 @@ impl ContentRollUp {
 /// The sidecar is written in this order and read back by key, so the order is unobservable
 /// outside this module.
 ///
-/// `Path` equality ignores which separator a component boundary uses where the platform
-/// accepts more than one; bytes do not. Keys and lookups therefore pass through
-/// [`normalized`], which rebuilds a path from its components -- and so with the platform's
-/// own separator -- only on such a platform and only when the path carries the other one.
-/// Everywhere else it borrows, and a lookup allocates nothing.
+/// `Path` equality ignores alternate separators, redundant separators, trailing separators,
+/// and interior `.` components; raw bytes do not. Keys and lookups therefore pass through
+/// [`normalized`], which borrows canonical paths without allocating and rebuilds from
+/// `Path::components()` only when the spelling needs normalization.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct PathKey(PathBuf);
 
@@ -249,12 +248,30 @@ impl PathKey {
     }
 }
 
+fn needs_normalization(bytes: &[u8]) -> bool {
+    let sep = std::path::MAIN_SEPARATOR as u8;
+    if std::path::MAIN_SEPARATOR != '/' && std::path::is_separator('/') && bytes.contains(&b'/') {
+        return true;
+    }
+    if bytes.len() > 1 && bytes[bytes.len() - 1] == sep {
+        return true;
+    }
+    let mut rest = bytes;
+    while let Some(pos) = rest.iter().position(|&b| b == sep) {
+        let after = &rest[pos + 1..];
+        if after.first().is_some_and(|&next| {
+            next == sep || (next == b'.' && (after.len() == 1 || after[1] == sep))
+        }) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// `path` spelled the way [`PathKey`] spells it.
-fn normalized(path: &Path) -> Cow<'_, Path> {
-    if std::path::MAIN_SEPARATOR != '/'
-        && std::path::is_separator('/')
-        && path.as_os_str().as_encoded_bytes().contains(&b'/')
-    {
+pub(super) fn normalized(path: &Path) -> Cow<'_, Path> {
+    if needs_normalization(path_bytes(path)) {
         Cow::Owned(path.components().collect())
     } else {
         Cow::Borrowed(path)
@@ -282,7 +299,7 @@ impl Borrow<[u8]> for PathKey {
     }
 }
 
-fn path_bytes(path: &Path) -> &[u8] {
+pub(super) fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_encoded_bytes()
 }
 
@@ -436,12 +453,12 @@ impl ContentIndex {
     }
 
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
+        let key = PathKey::new(path);
         // A fresh metrics read or sidecar restoration does not prove an old
         // declaration result describes its bytes, even for the same fingerprint.
         if let Some(python) = &mut self.python {
-            python.remove_file(&path);
+            python.remove_file_bytes(key.bytes());
         }
-        let key = PathKey::new(path);
         if let Some(previous) = self.files.remove(key.bytes())
             && update_rollups
         {
@@ -460,7 +477,7 @@ impl ContentIndex {
         // (an empty path) has no separator form and owns every record.
         let path = normalized(path);
         if let Some(python) = &mut self.python {
-            python.invalidate(&path);
+            python.invalidate_normalized_bytes(path_bytes(&path));
         }
         let mut removed: Vec<(PathBuf, FileAnalysis)> = Vec::new();
         if let Some((key, analysis)) = self.files.get_key_value(path_bytes(&path)) {
@@ -508,10 +525,9 @@ impl ContentIndex {
 
     pub(crate) fn commit_python(
         &mut self,
-        path: PathBuf,
         observation: Box<PythonObservation>,
     ) -> Result<(), PythonRefusal> {
-        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(path, observation)
+        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(observation)
     }
 
     #[cfg(test)]

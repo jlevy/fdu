@@ -1,10 +1,11 @@
 //! Explicit Python declaration projection over a prepared capture's path graph.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::graph_export::{emit_entry, write_header};
+use super::graph_export::{EntryKeyCache, emit_entry, write_header};
 use super::graph_writer::{GraphWriter, Record};
 use super::{
     GraphEncoding, GraphWriteStatus, PythonAdmissionLimits, PythonDeclaration,
@@ -144,14 +145,16 @@ fn write_capture(
         write_header(capture, &inventory, &mut writer, generated_at, Some(projection))?;
     writer.begin_nodes()?;
     let mut nodes = 0;
+    let mut keys = EntryKeyCache::default();
     inventory.visit(|entry| {
         if entry.kind == EntryKind::Dir {
-            writer.record(Record::Node, |sink| emit_entry(sink, &entry))?;
+            writer.record(Record::Node, |sink| emit_entry(sink, &entry, &mut keys))?;
             nodes += 1;
         }
         Ok::<_, io::Error>(())
     })?;
     let mut coverage = [0_u64; 4];
+    let mut entity_key = String::new();
     let report = capture.prepare_python_graph_for(
         &inventory,
         provider,
@@ -163,7 +166,7 @@ fn write_capture(
                 coverage[index] += 1;
             }
             writer.record(Record::Node, |sink| {
-                emit_entry(sink, entry);
+                emit_entry(sink, entry, &mut keys);
                 sink.event(Event::Key("coverage"));
                 sink.event(Event::BeginSeq(Shape::Inline));
                 sink.event(Event::BeginMap(Shape::Inline));
@@ -178,7 +181,7 @@ fn write_capture(
                 sink.event(Event::EndSeq);
             })?;
             nodes += 1;
-            write_declarations(&file, &mut writer, &mut nodes)
+            write_declarations(&file, keys.current_key(), &mut writer, &mut entity_key, &mut nodes)
         },
     )?;
     writer.begin_edges()?;
@@ -233,33 +236,50 @@ fn write_capture(
     Ok((status, report))
 }
 
+#[cfg(test)]
 fn entity_key(file: &str, start: u32) -> String {
     format!("e:{file}:{start}")
 }
 
 fn write_declarations(
     file: &PythonFileOutcome,
+    file_key: &str,
     writer: &mut GraphWriter<'_>,
+    entity_key: &mut String,
     nodes: &mut u64,
 ) -> io::Result<()> {
     let PythonFileStatus::Prepared(facts) = &file.status else {
         return Ok(());
     };
-    let key = file.key();
-    let source = std::str::from_utf8(facts.source()).map_err(io::Error::other)?;
-    for row in facts.declarations() {
+    let declarations = facts.declarations();
+    if declarations.is_empty() {
+        return Ok(());
+    }
+    let source = facts.source_str();
+    entity_key.clear();
+    entity_key.push_str("e:");
+    entity_key.push_str(file_key);
+    entity_key.push(':');
+    let prefix_len = entity_key.len();
+    for row in declarations {
         // Admission has checked these byte boundaries and every owner witness.
         let name = &source[row.name_start as usize..row.name_end as usize];
-        let kind = entity_kind(row, name, facts.declarations());
+        let kind = entity_kind(row, name, declarations);
         writer.record(Record::Node, |sink| {
-            emit_str_field(sink, "key", &entity_key(&key, row.start));
+            entity_key.truncate(prefix_len);
+            let _ = write!(entity_key, "{}", row.start);
+            emit_str_field(sink, "key", entity_key);
             emit_str_field(sink, "kind", "entity");
-            emit_str_field(sink, "file", &key);
-            emit_str_field(
-                sink,
-                "parent",
-                &row.owner.map_or_else(|| key.clone(), |owner| entity_key(&key, owner)),
-            );
+            emit_str_field(sink, "file", file_key);
+            let parent = match row.owner {
+                Some(owner) => {
+                    entity_key.truncate(prefix_len);
+                    let _ = write!(entity_key, "{owner}");
+                    entity_key.as_str()
+                }
+                None => file_key,
+            };
+            emit_str_field(sink, "parent", parent);
             emit_str_field(sink, "entity_kind", kind);
             emit_str_field(sink, "name", name);
             emit_str_field(sink, "producer", file.producer.analyzer.0);
@@ -314,6 +334,12 @@ fn outcome(status: &PythonFileStatus) -> Outcome {
                 }
                 PythonGraphRefusal::Provider(PythonProviderRefusal::Unsupported) => {
                     ("unsupported", "provider", "unsupported", 1)
+                }
+                PythonGraphRefusal::Provider(PythonProviderRefusal::UnsupportedEncoding) => {
+                    ("unsupported", "source", CoverageReason::UnsupportedEncoding.as_str(), 1)
+                }
+                PythonGraphRefusal::Provider(PythonProviderRefusal::DeclarationLimit) => {
+                    ("capped", "admission", "declarations", 2)
                 }
                 PythonGraphRefusal::Provider(PythonProviderRefusal::Failed) => {
                     ("unreliable", "provider", "failed", 3)

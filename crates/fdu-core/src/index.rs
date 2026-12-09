@@ -5594,31 +5594,37 @@ impl Index {
     fn apply_analysis_record(
         &mut self,
         observation: AnalysisObservation,
-        python: Option<Box<crate::content::content_python_declarations::PythonCapture>>,
+        python: Option<
+            Result<
+                Box<crate::content::content_python_declarations::PythonObservation>,
+                crate::content::content_python_declarations::PythonRefusal,
+            >,
+        >,
     ) -> AnalysisApplyOutcome {
-        let candidate = &observation.candidate;
-        if !self.analysis_candidate_is_current(candidate) {
+        if !self.analysis_candidate_is_current(&observation.candidate) {
             return AnalysisApplyOutcome::Stale;
         }
         let Some(content) = self.content.as_mut() else {
             return AnalysisApplyOutcome::Stale;
         };
-        let verified_metrics = python.is_some()
-            && observation.analysis.fingerprint == candidate.attrs.fingerprint()
-            && observation.analysis.lines.coverage() == crate::content::CoverageReason::Analyzed;
+        let python_admitted = python.map(|capture| match capture {
+            Ok(python)
+                if python.validate_analysis(&observation.candidate, &observation.analysis) =>
+            {
+                Ok(python)
+            }
+            Ok(_) => Err(crate::content::content_python_declarations::PythonRefusal::Input),
+            Err(reason) => Err(reason),
+        });
         if content.commit(
-            candidate.relative_path.clone(),
+            observation.candidate.relative_path,
             observation.profile,
             &observation.provenance,
             observation.analysis,
         ) {
-            if let Some(python) = python {
-                use crate::content::content_python_declarations::PythonRefusal;
-                let admitted = match *python {
-                    Ok(python) if python.validate_input(candidate) && verified_metrics => {
-                        content.commit_python(candidate.relative_path.clone(), Box::new(python))
-                    }
-                    Ok(_) => Err(PythonRefusal::Input),
+            if let Some(python) = python_admitted {
+                let admitted = match python {
+                    Ok(python) => content.commit_python(python),
                     Err(reason) => Err(reason),
                 };
                 if let Err(reason) = admitted {
@@ -5640,7 +5646,7 @@ impl Index {
         observation: AnalysisObservation,
         python: crate::content::content_python_declarations::PythonCapture,
     ) -> AnalysisApplyOutcome {
-        self.apply_analysis_record(observation, Some(Box::new(python)))
+        self.apply_analysis_record(observation, Some(python.map(Box::new)))
     }
 
     /// One live entry check for both metrics and the optional producer witness.

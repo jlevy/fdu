@@ -26,7 +26,7 @@ use super::{Fixture, REQUEST};
 
 use crate::graph::graph_python_worker::graph_python_worker_wire::{
     PythonFact, PythonFacts, PythonKind, RESPONSE_BYTES, Refusal, RefusalCode, ReplyPayload,
-    Request, WorkerProcess, bounded_rows, deadline_expired, invalid, read_response, remaining_time,
+    Request, WorkerProcess, bounded_rows, deadline_expired, invalid, read_frame, remaining_time,
     reply_payload, request_frame,
 };
 use crate::graph::{PythonDeclarationKind, PythonDeclarationWorker};
@@ -101,6 +101,7 @@ impl Worker {
             self.running = Some(WorkerProcess::spawn(
                 Command::new(&self.probe).arg(self.projection.argument()),
                 false,
+                RESPONSE_BYTES,
             )?);
             self.starts += 1;
         }
@@ -133,7 +134,9 @@ impl Worker {
         }
         reply?.map_err(|refusal| {
             let kind = match refusal.code {
-                RefusalCode::SourceRefused => io::ErrorKind::InvalidData,
+                RefusalCode::SourceRefused | RefusalCode::UnsupportedEncoding => {
+                    io::ErrorKind::InvalidData
+                }
                 RefusalCode::ResponseTooLarge => io::ErrorKind::FileTooLarge,
             };
             io::Error::new(kind, refusal.message)
@@ -150,7 +153,7 @@ fn decode_reply<P: Projection>(
     id: u32,
     source: &str,
 ) -> io::Result<Result<P, Refusal>> {
-    match reply_payload(frame, id)? {
+    match reply_payload(frame, id, false)? {
         ReplyPayload::Complete(payload) => {
             let payload: P = serde_json::from_str(payload.get()).map_err(invalid)?;
             payload.validate(source)?;
@@ -659,10 +662,10 @@ fn frames_refuse_bad_lengths_and_json_amplification() {
         frame.expect_err("escaped frame is larger than its input").kind(),
         io::ErrorKind::FileTooLarge
     );
-    assert!(read_response(&mut [0; 4].as_slice()).is_err());
+    assert!(read_frame(&mut [0; 4].as_slice(), RESPONSE_BYTES).is_err());
     let size = u32::try_from(RESPONSE_BYTES + 1).expect("test limit fits u32");
-    assert!(read_response(&mut size.to_be_bytes().as_slice()).is_err());
-    assert!(read_response(&mut b"\0\0\0\x08{\"id\":".as_slice()).is_err());
+    assert!(read_frame(&mut size.to_be_bytes().as_slice(), RESPONSE_BYTES).is_err());
+    assert!(read_frame(&mut b"\0\0\0\x08{\"id\":".as_slice(), RESPONSE_BYTES).is_err());
 }
 
 #[test]
@@ -670,6 +673,7 @@ fn typed_replies_refuse_mismatched_ids_envelopes_and_facts() {
     let source = "def f(): pass\n";
     for frame in [
         r#"{"id":2,"status":"complete","payload":[]}"#,
+        r#"{"id":1,"status":"error","error":{"code":"unsupported_encoding","message":"unexpected mode"}}"#,
         r#"{"id":1,"id":1,"status":"complete","payload":[]}"#,
         r#"{"id":1,"status":"error","error":{"code":"source_refused","message":"bad"},"payload":[]}"#,
         r#"{"id":1,"status":"error","error":{"code":"source_refused","message":"bad"},"payload":null}"#,

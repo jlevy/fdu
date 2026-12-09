@@ -35,7 +35,8 @@ pub use content_cache::{
     ContentCacheLoad, content_cache_path, load_content_cache, save_content_cache,
 };
 pub(crate) use content_cache::{
-    SidecarPrologue, content_sidecar_bytes, identify_sidecar, paired_sidecar, save_content_units,
+    MAGIC as SIDECAR_MAGIC, SidecarMatch, SidecarPrologue, identify_sidecar, paired_sidecar,
+    save_content_units, sidecar_prologue_observed,
 };
 pub use content_code_metrics::CodeAccumulator;
 pub(crate) use content_index::ContentTierState;

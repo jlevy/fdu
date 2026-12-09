@@ -209,6 +209,13 @@ fdu --extract=graph --format=jsonl --graph-unit=python-declarations \
   --graph-retained-declarations=4096 ./extract > declarations.jsonl
 ```
 
+Select compile-only admission by adding `--graph-python-compiler="$PYTHON312"` to that
+command. Use the absolute path to a trusted CPython 3.12.13 executable with its standard
+library. The compiler checks the verified original bytes before the declaration worker
+runs. A refused source still has a file row, with coverage instead of entities.
+The graph identifies this provider separately.
+Omitting the option selects the original Ruff-only provider.
+
 Join file keys and original byte extents against the ordinary file report.
 Replay both wire encodings and a source cap.
 Check the terminal coverage and the exit status for partial extraction.
@@ -234,6 +241,14 @@ Use `fdu.prepare_graph(...)` to keep an immutable inventory.
 Read that capture’s ordinary file report with `report()` and write metadata or Python
 declarations to a new path with `write_metadata` or `write_python`. The latter requires
 an absolute path to the trusted declaration worker and all five `PythonAdmissionLimits`.
+The compiler-backed provider requires a declaration worker with typed encoding refusals.
+If CPython admits an original whose encoding is outside the declaration projection, the
+entire file receives `unsupported_encoding`. A declaration count beyond the caller’s
+limit receives `capped` coverage, with no declarations published for that file.
+
+To select the same compiler-backed provider, pass the executable path as the optional
+`compiler` keyword to `write_python`. Exercise a refused source and an unavailable
+compiler when qualifying this path.
 Run both graph encodings, a warm ordinary metric capture and the source cap control.
 After an edit, check the held capture’s refusal and a fresh capture’s new declaration.
 
@@ -755,6 +770,12 @@ CI checks their exact paths and blob identities against the registered refusal
 inventory. An operational candidate error remains visible even when CPython refuses the
 source. [Native corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
 
+Reference projection failures use the same unavailable outcome even when the compiler
+refuses the file. A failed range assertion or token lookup yields evidence about the
+reference extractor, while the encoding decision remains separate.
+The returned faults have independent refusal and acceptance controls.
+The repair leaves all six registered reports byte-identical across 4,514 observations.
+
 On the same inputs, the raw class and function projection accepts eight compiler-refused
 future-directive controls.
 Seven of them emit 14 records in total.
@@ -768,6 +789,115 @@ Run the separate byte, no-execution, and profile controls with the pinned interp
 ```shell
 python3.12 -I -B explorations/code-structure/test_python_compiler_admission.py
 ```
+
+The private compiler endpoint adds a separate transport test.
+Run it with the pinned CPython 3.12.13 installed by uv.
+
+```shell
+uv run --no-project --python 3.12.13 python -I -B -S \
+  explorations/code-structure/test_python_compiler_worker.py -v
+```
+
+The tests start the endpoint as a subprocess, check the versioned hello, and compare the
+admission result and byte receipt with direct compilation.
+Controls cover the default integer conversion limit and exact byte transfer for BOM,
+CRLF, non-ASCII and encoding-cookie inputs.
+A refusal leaves the process available for the next file.
+A frame fault ends the process without a result for that request.
+
+Compare compile admission and graph capture eligibility separately.
+A byte stream can compile successfully under its own encoding cookie and still fall
+outside the UTF-8 graph projection.
+The native corpus workflow runs these transport controls on the same pinned interpreter
+as the direct compiler comparison.
+
+The standalone endpoint matches direct compilation on all 2,257 registered originals.
+The compiler accepts 2,240 and refuses 17. Count the three capture-encoding exclusions
+separately even though their bytes compile successfully.
+
+Run the private Rust supervisor checks against the same absolute trusted CPython path.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" cargo test --locked -p fdu-core --lib \
+  --no-default-features graph_python_worker_compiler:: -- --include-ignored
+```
+
+The test supervisor embeds the fixed compile endpoint and uses the declaration worker’s
+direct-child transport with a smaller reply bound.
+Verify the negotiated profile, request IDs, original-byte limits, typed replies, and the
+independent byte receipt.
+The pinned-runtime test is opt-in so ordinary Rust tests require no Python runtime.
+Installed graph requests still use their separately selected provider.
+
+To replay verified compiler originals through the Rust supervisor, use an immutable QA
+pack and a fresh receipt path in the task’s scratch directory.
+Build the test executable from the checkout under review.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" FDU_QA_COMPILER_PACK="$pack" \
+  FDU_QA_COMPILER_RECEIPTS="$receipts" \
+  cargo test --locked -p fdu-core --lib --no-default-features \
+  graph::graph_python_worker::replay_compiler_verified_originals \
+  -- --exact --ignored --test-threads=1
+```
+
+The pack starts with a bounded JSON header identified by
+`fdu.python-compiler-supervisor-replay/1`. Each case stores a sequence number, byte
+count, SHA-256 and the expected direct compiler result, followed by its exact source
+bytes. Check the pack against pinned Git blobs and record its digest before replay.
+A mismatch produces a retained failing row.
+A malformed pack withholds the receipt.
+
+On Linux or macOS, the portable driver builds the pack from local Git objects and
+compares the Rust receipt to direct compilation.
+Set `supervisor_test` to the absolute unit-test executable reported by
+`cargo test --no-run` with the build options above.
+Record and supply the interpreter and test executable SHA-256 digests, and point each
+repository variable at a clone containing the pinned corpus commit.
+Use a fresh output directory for each run.
+
+```shell
+"$PYTHON312" -I -B -S explorations/code-structure/replay_python_compiler_supervisor.py \
+  --python "$PYTHON312" --python-sha256 "$python_sha256" \
+  --test-binary "$supervisor_test" --test-binary-sha256 "$supervisor_test_sha256" \
+  --repo "fdu=$fdu_repo" --repo "metabrowser=$metabrowser_repo" \
+  --repo "cpython=$cpython_repo" --output "$supervisor_output"
+```
+
+Check `report.json` for a complete report with all registered originals, and keep it
+with the pack digest and Rust receipts.
+The driver verifies the pinned Git inventory before accepting any cohort.
+A missing blob or invalid receipt leaves the run unqualified.
+The driver checks and hashes the same bounded receipt snapshot.
+If the retained receipt changes before qualification, the report preserves the
+observations and records the run as unavailable (`fdu-l5tu`). An explicit `--corpus`
+selection is useful when diagnosing a cohort and cannot satisfy the full population
+gate.
+
+The separate Rust replay matches all 2,257 pinned originals in one worker session with
+2,240 admissions and 17 refusals.
+Each reply’s byte count and digest match the original.
+Keep graph encoding eligibility and compiler admission as separate observations.
+Use the hosted smoke test for the real-process, timeout and protocol fault controls, and
+the full replay for original populations.
+
+The explicit core provider test exercises one prepared capture with both pinned workers
+and both graph encodings.
+Select the trusted native declaration probe and `CPython` executables by absolute path.
+
+```shell
+FDU_QA_CPYTHON312="$PYTHON312" FDU_QA_PYTHON_DECLARATIONS="$python_probe" \
+  cargo test --locked -p fdu-core --lib --no-default-features \
+  compiled_provider_qualifies_the_same_verified_bytes_before_graph_emission \
+  -- --include-ignored
+```
+
+Compare the compiler-refused file, the next admitted file, an accepted zero-declaration
+file and a capture-refused input.
+Both graph outputs preserve the same coverage and producer identity, and the admitted
+entity retains the original BOM-relative byte range.
+Verify that the capture’s ordinary metric report is unchanged.
+The installed CLI and Python replay is a separate step.
 
 ### Rust Function Names and Records
 
@@ -1430,6 +1560,44 @@ lists. It covers a closing token shared with an alias equals sign, TSX comment
 boundaries, and refusal of empty generic arrows.
 
 An empty declaration must not make an unrelated invalid construct admissible.
+
+The numeric string controls exercise ordinary strings, quoted property keys, directives,
+imports and exports, type literals, and strings inside JSX and template expressions.
+Under the pinned compiler profile, a standalone zero escape remains valid.
+An escaped backslash also preserves the following written digits.
+Other numeric escape spellings refuse the entire source.
+Keep raw JSX attributes, template quasis, regex bodies and comments as separate
+controls, along with the unchanged strict SWC route.
+The 1,950-case context replay includes 435 repaired false admissions and leaves the 622
+registered TypeScript originals and separate 409-source strict comparison unchanged.
+
+The held-out empty JSX attribute qualification ran both native compiler projections on
+314 sources. Expect 254 typed admissions, including 162 repaired refusals, 44 matching
+typed syntax refusals, and 16 ordinary JavaScript controls that retain their
+unsupported-profile result.
+Compare full ordered entity and member records, including written byte positions, and
+require identical raw SWC and Oxc observations across the matrix.
+Keep empty child expressions, nonempty attributes, comment-only attributes, and
+unrelated syntax errors in the controls.
+TypeScript 5.9.3 emits diagnostic 17000 during semantic checking.
+The isolated syntax query used for these controls admits the empty attributes.
+
+The same comparison exercises generator methods whose written key is `constructor`.
+Check the native member kind, raw key bytes and lexical owner together with complete
+entity extraction through the method body.
+Bare, escaped and quoted keys are distinct spellings.
+An async generator keeps the original method and its nested records.
+Verify that unrelated malformed syntax still withholds the entire projection and that
+the strict SWC probe reports its original constructor diagnostics.
+
+The held-out matrix recovers 120 of 406 sources in both compiler-profile projections.
+Compare the written escape spellings separately from decoded key names.
+The constructor-key matrix checks 84 legacy octal refusals and 154 valid controls in
+both compiler projections, including declaration signatures, identity, hexadecimal and
+Unicode escapes, line continuations, and a doubled backslash.
+Other keys retain their separate lexer qualification.
+Keep ambient bodies and the remaining accessor and private-name disagreements in the
+inventory while qualifying them separately.
 The composition fixtures place TSX single-parameter arrows and TypeScript computed class
 keys after an otherwise eligible empty list.
 A comma inside a comment does not resolve TSX ambiguity.
@@ -2324,11 +2492,21 @@ It matched all 21,545 emitted direct names, kinds and byte spans against `.ilean
 definition references.
 These include 115 zero-record files.
 The remaining 21 sources need additional parser context.
-Keep CRLF separate from those parser-context refusals.
-The current adapter parses the original bytes with line-ending normalization off.
-Lean’s compiler accepts the CRLF control, and the adapter reports it unavailable.
-Qualify a mapping back to original byte spans before including these files (`fdu-9ikl`).
-The comparison tracks 131 declarations inside wrappers or mutual groups separately.
+The declaration candidate uses Lean’s CRLF normalization for parsing and maps validated
+positions back to the original file (`fdu-9ikl`). Names, namespace prefixes and byte
+spans refer to the original bytes, including CRLF inside quoted identifiers.
+The separate 40-source newline matrix matches 21 admissions and 19 refusals, with 47
+exact complete records.
+All 508 earlier LF outputs are unchanged.
+The original-position index records only the carriage returns removed from CRLF. The
+normalized offset already identifies the original byte on LF-only input.
+For CRLF, add the number of removed bytes strictly before the offset.
+This maps the boundary before a normalized newline to the start of the original CRLF
+pair. The position controls compare 737 valid UTF-8 boundaries against the prior Lean
+`FileMap` bridge and reject 338 invalid boundaries.
+Measure the cost of this mapping separately from parsing using the same accepted source
+and record population (`fdu-sgdx`). The comparison tracks 131 declarations inside
+wrappers or mutual groups separately.
 Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
 identity, source scope and publication boundaries.
 

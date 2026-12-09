@@ -145,7 +145,7 @@ Display limits never change totals.
 Notes also name a percentage denominator other than bytes, with the section it applies
 to when several views are shown
 (`note: percentages are shares of code lines (CODE), document words (DOCUMENTS)`), and
-the code view’s coverage (`note: 15 languages analyzed`,
+the code view’s coverage (`note: 16 languages analyzed`,
 `note: not analyzed: 2 unsupported`). Machine formats send the same lines to stderr, so
 stdout stays parseable; check their structured fields, not the notes, before trusting a
 result. Use `--quiet` (`-q`) to hide notes, tips, performance lines, and progress.
@@ -247,7 +247,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
 | Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
-| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size` |
+| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
 | Mode | How is work performed? | `--cache auto\|on\|off`, `--stale-ok`, `--cache-dir DIR`, `--watch`, `--workers N` |

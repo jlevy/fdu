@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use crate::query::{
     Delivery, NamedRoot, Report, ReportSource, Request, RootAliases, Roots, RootsRequest,
     SizeMetric, SortKey, SummaryPart, SummaryRow, TreeStatus, ViewSpec, read_indexes,
-    report_summary, summary_totals_fit,
+    read_indexes_with_row_measures, report_summary, summary_totals_fit,
 };
 use crate::{CachePolicy, EntryKind, Error, OpenPath, PendingSave, Progress, Result};
 
@@ -667,7 +667,7 @@ fn prepare_report_internal(
     // Started at once, as one root's write always has: the read and the caller's rendering
     // overlap it.
     let pending = save.map_or_else(PendingSave::none, |save| save.spawn(progress));
-    let report = read_states(vec![state], None, request, progress)?;
+    let report = read_states(vec![state], None, request, progress, true)?;
     Ok((report, pending, performance, diagnostics))
 }
 
@@ -845,14 +845,19 @@ fn run_root(
 
 /// A walk resolves its root again, so refuse state from a different root even after
 /// the path was validated. A symlink can change between validation and the walk.
+fn validate_state_root(state: &RootState, root: &NamedRoot) -> Result<()> {
+    if state.root() != root.path {
+        return Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch {
+            held: state.root().to_path_buf(),
+            requested: root.path.clone(),
+        }));
+    }
+    Ok(())
+}
+
 fn validate_state_roots(states: &[RootState], validated: &Roots) -> Result<()> {
     for (state, root) in states.iter().zip(validated) {
-        if state.root() != root.path {
-            return Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch {
-                held: state.root().to_path_buf(),
-                requested: root.path.clone(),
-            }));
-        }
+        validate_state_root(state, root)?;
     }
     Ok(())
 }
@@ -874,6 +879,7 @@ fn read_states(
     validated: Option<&Roots>,
     request: &Request,
     progress: Option<&Progress>,
+    include_row_measures: bool,
 ) -> Result<Report> {
     if let Some(validated) = validated {
         validate_state_roots(&states, validated)?;
@@ -909,7 +915,13 @@ fn read_states(
         progress.enter(crate::ProgressPhase::Summarizing);
     }
     let borrowed: Vec<&crate::Index> = indexes.iter().map(AsRef::as_ref).collect();
-    let answer = read_indexes(&borrowed, roots, request, SystemTime::now());
+    let answer = read_indexes_with_row_measures(
+        &borrowed,
+        roots,
+        request,
+        SystemTime::now(),
+        include_row_measures,
+    );
     // The answer is complete and owns no part of any index, so freeing them is no longer
     // the caller's wait.
     drop(borrowed);
@@ -966,7 +978,76 @@ pub struct RootsPrepared {
 /// several roots, for a delivery naming one snapshot file or a watch, neither of which can
 /// hold several roots; then any error of any root's run, and an overlap a walk found.
 pub fn prepare_roots_report(request: &RootsRequest, delivery: &Delivery) -> Result<RootsPrepared> {
-    prepare_roots_internal(request, delivery, false, None).map(|(prepared, _)| prepared)
+    prepare_roots_internal(request, delivery, PrepareReportOptions::default())
+        .map(|(prepared, _)| prepared)
+}
+
+/// Execution options for [`prepare_roots_report_with_options`].
+///
+/// Defaults preserve full row measures, no progress handle, and no scan diagnostics.
+/// Callers that will render only a human format (`text`, `tree`, `paths`, or `long`)
+/// can disable `include_row_measures` to skip per-row measure accumulation those
+/// renderers never read.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct PrepareReportOptions<'a> {
+    /// Progress sink for interactive reporting.
+    pub progress: Option<&'a Progress>,
+    /// Retain per-root scan diagnostics for trace output.
+    pub collect_scan_diagnostics: bool,
+    /// Populate per-row measures (`metrics`, `estimates`, `type_mix`) on list and tree
+    /// rows. Machine formats (`json`, `jsonl`, `yaml`) and typed report inspection
+    /// require `true` (the default).
+    pub include_row_measures: bool,
+}
+
+impl Default for PrepareReportOptions<'_> {
+    fn default() -> Self {
+        Self { progress: None, collect_scan_diagnostics: false, include_row_measures: true }
+    }
+}
+
+impl<'a> PrepareReportOptions<'a> {
+    /// Report walk and summarization progress through `progress`.
+    #[must_use]
+    pub const fn with_progress(mut self, progress: Option<&'a Progress>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Control whether per-root scan diagnostics are retained.
+    #[must_use]
+    pub const fn with_scan_diagnostics(mut self, collect: bool) -> Self {
+        self.collect_scan_diagnostics = collect;
+        self
+    }
+
+    /// Control whether per-row measures (`metrics`, `estimates`, `type_mix`) are
+    /// accumulated on list and tree rows.
+    #[must_use]
+    pub const fn with_row_measures(mut self, include: bool) -> Self {
+        self.include_row_measures = include;
+        self
+    }
+}
+
+/// [`prepare_roots_report`], configured with [`PrepareReportOptions`].
+///
+/// The returned diagnostics `Vec` is empty when `options.collect_scan_diagnostics` is
+/// `false`, and otherwise holds one entry per root in request order. Single-root callers
+/// needing [`PrepareReportOptions`] (such as `with_row_measures(false)`) should pass a
+/// single-root [`RootsRequest`], which takes the same single-root execution path as
+/// [`prepare_report`].
+///
+/// # Errors
+///
+/// As [`prepare_roots_report`].
+pub fn prepare_roots_report_with_options(
+    request: &RootsRequest,
+    delivery: &Delivery,
+    options: PrepareReportOptions<'_>,
+) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
+    prepare_roots_internal(request, delivery, options)
 }
 
 /// [`prepare_roots_report`], reporting its progress through `progress`.
@@ -984,7 +1065,12 @@ pub fn prepare_roots_report_with_progress(
     delivery: &Delivery,
     progress: &Progress,
 ) -> Result<RootsPrepared> {
-    prepare_roots_internal(request, delivery, false, Some(progress)).map(|(prepared, _)| prepared)
+    prepare_roots_internal(
+        request,
+        delivery,
+        PrepareReportOptions::default().with_progress(Some(progress)),
+    )
+    .map(|(prepared, _)| prepared)
 }
 
 /// [`prepare_roots_report`], retaining each root's scan diagnostics, in the roots' order,
@@ -997,23 +1083,32 @@ pub fn prepare_roots_report_with_scan_diagnostics(
     request: &RootsRequest,
     delivery: &Delivery,
 ) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
-    prepare_roots_internal(request, delivery, true, None)
+    prepare_roots_internal(
+        request,
+        delivery,
+        PrepareReportOptions::default().with_scan_diagnostics(true),
+    )
 }
 
 fn prepare_roots_internal(
     request: &RootsRequest,
     delivery: &Delivery,
-    collect_scan_diagnostics: bool,
-    progress: Option<&Progress>,
+    options: PrepareReportOptions<'_>,
 ) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
     let RootsRun { states, pending, performance, diagnostics } = run_roots(
         request,
         delivery,
         InventoryRequirement::Report,
-        collect_scan_diagnostics,
-        progress,
+        options.collect_scan_diagnostics,
+        options.progress,
     )?;
-    let report = read_states(states, Some(request.roots()), request.request(), progress)?;
+    let report = read_states(
+        states,
+        Some(request.roots()),
+        request.request(),
+        options.progress,
+        options.include_row_measures,
+    )?;
     Ok((RootsPrepared { report, pending, performance }, diagnostics))
 }
 
@@ -1107,6 +1202,15 @@ impl PreparedCapture {
     }
 }
 
+impl Drop for PreparedCapture {
+    fn drop(&mut self) {
+        // Finish any unjoined pending writes first so background writers release their
+        // index clones before offloading the last strong references.
+        drop(std::mem::replace(&mut self.pending, PendingSave::none()));
+        crate::release_indexes(std::mem::take(&mut self.indexes));
+    }
+}
+
 /// Prepare a full inventory for consumers that share one capture with a report.
 ///
 /// Walks and validates the roots as [`prepare_roots_report`] does, retaining each full
@@ -1167,11 +1271,12 @@ fn run_roots(
         let run =
             run_root(&request, &delivery, inventory, collect_scan_diagnostics, progress, None)
                 .map_err(|error| for_root(error, root, false))?;
+        validate_state_root(&run.state, root)?;
         return Ok(RootsRun {
             states: vec![run.state],
             pending: run.save.map_or_else(PendingSave::none, |save| save.spawn(progress)),
             performance: vec![run.performance],
-            diagnostics: vec![run.diagnostics],
+            diagnostics: if collect_scan_diagnostics { vec![run.diagnostics] } else { Vec::new() },
         });
     }
     let aliases = roots.aliases();
@@ -1179,7 +1284,7 @@ fn run_roots(
     let mut states = Vec::with_capacity(count);
     let mut saves = Vec::with_capacity(count);
     let mut performance = Vec::with_capacity(count);
-    let mut diagnostics = Vec::with_capacity(count);
+    let mut diagnostics = Vec::with_capacity(if collect_scan_diagnostics { count } else { 0 });
     for (position, (root, root_request)) in request.per_root().enumerate() {
         if let Some(progress) = progress {
             progress.enter_root(position, count);
@@ -1198,6 +1303,9 @@ fn run_roots(
             Ok(run) => run,
             Err(error) => return Err(failed(for_root(error, root, true), saves, progress)),
         };
+        if let Err(error) = validate_state_root(&run.state, root) {
+            return Err(failed(error, saves, progress));
+        }
         saves.extend(run.save);
         if let Some((other, at)) = run.reached {
             let refusal = roots.reached_inside(position, other, &at);
@@ -1205,7 +1313,9 @@ fn run_roots(
         }
         states.push(run.state);
         performance.push(run.performance);
-        diagnostics.push(run.diagnostics);
+        if collect_scan_diagnostics {
+            diagnostics.push(run.diagnostics);
+        }
     }
     // Every root is walked, so no write can land inside one while it is.
     let pending = crate::spawn_saves(saves, progress);
@@ -5331,10 +5441,134 @@ mod tests {
         let request = crate::test_support::read_of(&index, summary_query());
         let state = RootState::Full(std::sync::Arc::new(index));
         assert!(matches!(
-            read_states(vec![state], Some(&roots), &request, None),
+            read_states(vec![state], Some(&roots), &request, None, true),
             Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
                 if held == Path::new("/walked/elsewhere") && requested == Path::new("/validated/docs")
         ));
+    }
+
+    /// `run_roots` validates each root's walked identity before spawning or queuing its
+    /// snapshot save, so a mismatched root never writes a snapshot under the validated
+    /// root's cache path while earlier validated roots still flush their own saves.
+    #[test]
+    fn run_roots_refuses_a_mismatched_root_before_spawning_its_save() {
+        let base = tempfile::tempdir().expect("base");
+        let cache = tempfile::tempdir().expect("cache");
+        let valid_dir = base.path().join("valid");
+        let target_dir = base.path().join("target");
+        fs::create_dir_all(&valid_dir).expect("valid dir");
+        fs::create_dir_all(target_dir.join("sub")).expect("target dir");
+        fs::write(valid_dir.join("ok.txt"), b"ok").expect("valid file");
+        fs::write(target_dir.join("other.txt"), b"other").expect("target file");
+        let valid_canon = valid_dir.canonicalize().expect("canonical valid");
+        let target_canon = target_dir.canonicalize().expect("canonical target");
+        // Non-canonical `root.path` with `sub/..` (joined onto non-verbatim `target_dir` so
+        // Windows does not normalize `..` away on a `\\?\` verbatim prefix) has distinct `Path`
+        // components and simulates a path whose canonical target changed between validation and
+        // the walk.
+        let mismatched_path = target_dir.join("sub").join("..");
+        assert_ne!(mismatched_path, target_canon);
+
+        // Single-root path (`prepare_capture` and `prepare_roots_report`).
+        let single_roots = Roots::named(vec![NamedRoot {
+            label: PathBuf::from("target"),
+            path: mismatched_path.clone(),
+        }]);
+        let single_snapshot = cache.path().join("single.fdu");
+        let (single_req, single_delivery) = roots_split(
+            &single_roots,
+            &config(CachePolicy::On, Some(single_snapshot.clone())),
+            &summary_query(),
+        );
+        let single_delivery =
+            Delivery { cache_path: Some(single_snapshot.clone()), ..single_delivery };
+        assert!(matches!(
+            prepare_capture(&single_req, &single_delivery),
+            Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
+                if held == target_canon && requested == mismatched_path
+        ));
+        assert!(
+            !single_snapshot.exists(),
+            "single-root prepare_capture must not write a snapshot for a mismatched root"
+        );
+        assert!(matches!(
+            prepare_roots_report(&single_req, &single_delivery),
+            Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
+                if held == target_canon && requested == mismatched_path
+        ));
+        assert!(
+            !single_snapshot.exists(),
+            "single-root prepare_roots_report must not write a snapshot for a mismatched root"
+        );
+
+        // Multi-root path: root 0 is valid and flushes; root 1 mismatches and writes nothing.
+        let multi_roots = Roots::named(vec![
+            NamedRoot { label: PathBuf::from("valid"), path: valid_canon.clone() },
+            NamedRoot { label: PathBuf::from("target"), path: mismatched_path.clone() },
+        ]);
+        let (multi_req, multi_delivery) =
+            roots_split(&multi_roots, &config(CachePolicy::On, None), &summary_query());
+        let multi_delivery = under(cache.path(), &multi_delivery);
+        let valid_snapshot = crate::snapshot_path_in(cache.path(), &valid_canon);
+        let mismatched_snapshot = crate::snapshot_path_in(cache.path(), &mismatched_path);
+        assert!(matches!(
+            prepare_capture(&multi_req, &multi_delivery),
+            Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
+                if held == target_canon && requested == mismatched_path
+        ));
+        assert!(valid_snapshot.exists(), "earlier validated root still flushes its snapshot");
+        assert!(
+            !mismatched_snapshot.exists(),
+            "mismatched root must never enqueue or write a snapshot"
+        );
+    }
+
+    /// A validated root replaced by a symlink to another directory before the walk runs
+    /// fails with `RootMismatch` without persisting the retargeted directory under the
+    /// original root's cache location.
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_root_symlink_refuses_without_writing_snapshot() {
+        let base = tempfile::tempdir().expect("base");
+        let cache = tempfile::tempdir().expect("cache");
+        let ok_dir = base.path().join("ok");
+        let a_dir = base.path().join("a");
+        let b_dir = base.path().join("b");
+        for (dir, name) in [(&ok_dir, "ok.txt"), (&a_dir, "a.txt"), (&b_dir, "b.txt")] {
+            fs::create_dir_all(dir).expect("root dir");
+            fs::write(dir.join(name), name.as_bytes()).expect("file");
+        }
+        let single_roots = Roots::resolve(&[&a_dir]).expect("resolve single root");
+        let multi_roots = Roots::resolve(&[&ok_dir, &a_dir]).expect("resolve multi roots");
+        let expected_requested = single_roots.first().path.clone();
+        let expected_held = b_dir.canonicalize().expect("canonical b");
+
+        let moved = base.path().join("a-moved");
+        fs::rename(&a_dir, &moved).expect("move a aside");
+        std::os::unix::fs::symlink(&b_dir, &a_dir).expect("retarget a to b");
+
+        let (single_req, single_del) =
+            roots_split(&single_roots, &config(CachePolicy::On, None), &summary_query());
+        let single_del = under(cache.path(), &single_del);
+        let a_snapshot = crate::snapshot_path_in(cache.path(), &expected_requested);
+        assert!(matches!(
+            prepare_capture(&single_req, &single_del),
+            Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
+                if held == expected_held && requested == expected_requested
+        ));
+        assert!(!a_snapshot.exists(), "retargeted single root must not persist a snapshot");
+
+        let (multi_req, multi_del) =
+            roots_split(&multi_roots, &config(CachePolicy::On, None), &summary_query());
+        let multi_del = under(cache.path(), &multi_del);
+        let ok_snapshot = crate::snapshot_path_in(cache.path(), &multi_roots.first().path);
+        assert!(matches!(
+            prepare_capture(&multi_req, &multi_del),
+            Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch { held, requested }))
+                if held == expected_held && requested == expected_requested
+        ));
+        assert!(ok_snapshot.exists(), "earlier validated root still flushes its snapshot");
+        assert!(!a_snapshot.exists(), "retargeted second root must not persist a snapshot");
     }
 
     /// A walk that enters a directory with another root's identity has reached that root
@@ -5556,5 +5790,29 @@ mod tests {
             PerformanceSummary::sum(&[part(1, ReportSource::ColdScan)]).source,
             ReportSource::ColdScan
         );
+    }
+
+    #[test]
+    fn prepared_capture_drop_finishes_unjoined_pending_save_before_releasing_indexes() {
+        let root = tempfile::tempdir().expect("root");
+        fs::write(root.path().join("file.txt"), b"hello").expect("write file");
+        let cache = tempfile::tempdir().expect("cache");
+        let snapshot_path = cache.path().join("capture.fdu");
+        let roots = Roots::resolve(&[root.path()]).expect("resolve root");
+        let (request, delivery) = roots_split(
+            &roots,
+            &config(CachePolicy::On, Some(snapshot_path.clone())),
+            &summary_query(),
+        );
+        let delivery = Delivery { cache_path: Some(snapshot_path.clone()), ..delivery };
+        {
+            let capture = prepare_capture(&request, &delivery).expect("prepare capture");
+            assert_eq!(capture.indexes().len(), 1);
+            // Drop `capture` without calling `take_pending_save()`: `Drop` joins the
+            // background save before offloading index release.
+        }
+        assert!(snapshot_path.exists(), "dropping PreparedCapture must finish its snapshot write");
+        let loaded = crate::snapshot::load(&snapshot_path).expect("load saved snapshot");
+        assert!(loaded.is_some(), "saved snapshot must be complete and readable");
     }
 }

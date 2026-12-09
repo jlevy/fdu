@@ -308,9 +308,7 @@ fn retained_python_aggregate_caps_reclaim_replaced_and_removed_records() {
         ),
         (
             PythonAdmissionLimits {
-                retained_bytes: 14
-                    + std::mem::size_of::<PythonDeclaration>()
-                    + 2 * "source.py".len(),
+                retained_bytes: 14 + std::mem::size_of::<PythonDeclaration>() + "source.py".len(),
                 ..LIMITS
             },
             PythonRefusal::RetainedBytes,
@@ -615,5 +613,397 @@ fn retained_python_leaves_the_ordinary_worker_observation_layout_unchanged() {
         std::mem::size_of::<crate::content::ContentIndex>(),
         std::mem::size_of::<Index>(),
         std::mem::size_of::<PythonDeclaration>()
+    );
+}
+
+#[test]
+fn retained_python_normalizes_path_keys_and_subtree_invalidation() {
+    let source = b"def f(): pass\n";
+    let root = tempfile::tempdir().expect("source root");
+    for rel in ["src/a.py", "src/deep/b.py", "src-extra/a.py", "src2/b.py", "srcfile"] {
+        let full = root.path().join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(&full, source).expect("write source");
+    }
+    let (mut index, _) =
+        crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan root");
+    index.prepare_content_analysis(REQUEST);
+    let mut content = crate::content::ContentIndex::default();
+    content.prepare(crate::stored_state::ContentTierIdentity::for_request(
+        index.snapshot_identity().entries,
+        REQUEST.profile,
+    ));
+    let prepared = content.prepare_python(PRODUCER, LIMITS);
+    let candidates = index.pending_analysis_candidates(REQUEST);
+
+    let capture_for = |rel: &str, alias: &str| {
+        let mut candidate = candidates
+            .iter()
+            .find(|c| c.relative_path == Path::new(rel))
+            .expect("candidate")
+            .clone();
+        candidate.relative_path = PathBuf::from(alias);
+        let obs = PythonObservation::capture(prepared.clone(), &candidate, source, vec![row()])
+            .expect("capture");
+        (candidate, obs)
+    };
+
+    let (a_cand, a_obs) = capture_for("src/a.py", "src//a.py");
+    let (_, b_obs) = capture_for("src/deep/b.py", "src/./deep/b.py");
+    let (_, extra_obs) = capture_for("src-extra/a.py", "src-extra/a.py");
+    let (_, src2_obs) = capture_for("src2/b.py", "src2/b.py");
+    let (_, srcfile_obs) = capture_for("srcfile", "srcfile");
+
+    let expected_bytes = |paths: &[&str]| -> usize {
+        paths
+            .iter()
+            .map(|p| source.len() + std::mem::size_of::<PythonDeclaration>() + p.len())
+            .sum()
+    };
+
+    content.commit_python(Box::new(a_obs)).expect("commit src//a.py");
+    assert!(content.python_file(Path::new("src/a.py"), &prepared).is_ok());
+    assert!(content.python_file(Path::new("src//a.py"), &prepared).is_ok());
+
+    // Committing a metrics record under the canonical spelling evicts the declaration
+    // committed under a non-normalized spelling.
+    let (metrics, _) = read_candidate(index.types(), &a_cand, REQUEST, AnalysisLimits::default());
+    let provenance = ContentProvenance::for_request(REQUEST, index.types().fingerprint());
+    assert!(content.commit(PathBuf::from("src/a.py"), REQUEST.profile, &provenance, metrics));
+    assert!(content.python_file(Path::new("src/a.py"), &prepared).is_err());
+    assert_eq!(content.python_usage(), Some((0, 0, 0)));
+
+    // Re-insert all five paths and verify O(log R + k) subtree range invalidation stops
+    // at the separator boundary and accepts trailing separators.
+    let (_, a_obs) = capture_for("src/a.py", "src//a.py");
+    for obs in [a_obs, b_obs, extra_obs, src2_obs, srcfile_obs] {
+        content.commit_python(Box::new(obs)).expect("commit");
+    }
+    assert_eq!(
+        content.python_usage(),
+        Some((
+            5,
+            5,
+            expected_bytes(&[
+                "src/a.py",
+                "src/deep/b.py",
+                "src-extra/a.py",
+                "src2/b.py",
+                "srcfile"
+            ])
+        ))
+    );
+
+    content.invalidate(Path::new("src/"));
+    assert!(content.python_file(Path::new("src/a.py"), &prepared).is_err());
+    assert!(content.python_file(Path::new("src/deep/b.py"), &prepared).is_err());
+    assert!(content.python_file(Path::new("src-extra/a.py"), &prepared).is_ok());
+    assert!(content.python_file(Path::new("src2/b.py"), &prepared).is_ok());
+    assert!(content.python_file(Path::new("srcfile"), &prepared).is_ok());
+    assert_eq!(
+        content.python_usage(),
+        Some((3, 3, expected_bytes(&["src-extra/a.py", "src2/b.py", "srcfile"])))
+    );
+
+    content.invalidate(Path::new("srcfile"));
+    assert!(content.python_file(Path::new("srcfile"), &prepared).is_err());
+    assert_eq!(
+        content.python_usage(),
+        Some((2, 2, expected_bytes(&["src-extra/a.py", "src2/b.py"])))
+    );
+
+    content.invalidate(Path::new(""));
+    assert_eq!(content.python_usage(), Some((0, 0, 0)));
+    assert!(content.python_file(Path::new("src-extra/a.py"), &prepared).is_err());
+
+    // Mixed-separator behavior matches `Path::starts_with` and `ContentIndex::files`
+    // (normalizes `/` <-> `\` on Windows; treats `\` as a literal filename byte on Unix).
+    let other = PathBuf::from("src\\c.py");
+    let beneath = other.starts_with("src");
+    let (_, mixed_obs) = capture_for("src/a.py", "src\\c.py");
+    content.commit_python(Box::new(mixed_obs)).expect("commit mixed-separator spelling");
+    assert_eq!(content.python_file(Path::new("src/c.py"), &prepared).is_ok(), beneath);
+    assert!(content.python_file(&other, &prepared).is_ok());
+    content.invalidate(Path::new("src"));
+    assert_eq!(content.python_file(&other, &prepared).is_err(), beneath);
+}
+
+#[test]
+fn retained_python_direct_overwrite_reclaims_cap_budget_and_is_atomic_on_refusal() {
+    let source = b"def f(): pass\n";
+    let larger = b"def f(): return 1\n";
+    let root = tempfile::tempdir().expect("source root");
+    fs::create_dir_all(root.path().join("src")).expect("create src");
+    fs::write(root.path().join("src/a.py"), source).expect("write source");
+    let (mut index, _) =
+        crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan root");
+    index.prepare_content_analysis(REQUEST);
+    let exact_bytes = source.len() + std::mem::size_of::<PythonDeclaration>() + "src/a.py".len();
+    let limits = PythonAdmissionLimits {
+        retained_files: 1,
+        retained_declarations: 1,
+        retained_bytes: exact_bytes,
+        ..LIMITS
+    };
+    let mut content = crate::content::ContentIndex::default();
+    content.prepare(crate::stored_state::ContentTierIdentity::for_request(
+        index.snapshot_identity().entries,
+        REQUEST.profile,
+    ));
+    let prepared = content.prepare_python(PRODUCER, limits);
+    let other_prepared = PythonPreparation::new(PRODUCER, limits);
+    let candidate = index.pending_analysis_candidates(REQUEST).pop().expect("candidate");
+
+    let first =
+        PythonObservation::capture(prepared.clone(), &candidate, source, vec![row()]).expect("obs");
+    let mut aliased_candidate = candidate.clone();
+    aliased_candidate.relative_path = PathBuf::from("src//a.py");
+    let replacement =
+        PythonObservation::capture(prepared.clone(), &aliased_candidate, source, vec![row()])
+            .expect("replacement obs");
+    let too_big = PythonObservation::capture(
+        prepared.clone(),
+        &candidate,
+        larger,
+        vec![PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 17, 4, 5, 8)],
+    )
+    .expect("larger obs");
+    let wrong_lease =
+        PythonObservation::capture(other_prepared, &candidate, source, vec![row()]).expect("obs");
+
+    content.commit_python(Box::new(first)).expect("first commit");
+    assert_eq!(content.python_usage(), Some((1, 1, exact_bytes)));
+
+    // Overwriting an already-occupied key via a normalized alias reclaims the previous
+    // budget instead of double-counting or panicking.
+    content.commit_python(Box::new(replacement)).expect("overwrite at exact cap");
+    assert_eq!(content.python_usage(), Some((1, 1, exact_bytes)));
+
+    // Refused overwrites leave the existing record and cap accounting intact.
+    assert_eq!(content.commit_python(Box::new(too_big)), Err(PythonRefusal::RetainedBytes));
+    assert_eq!(content.commit_python(Box::new(wrong_lease)), Err(PythonRefusal::Identity));
+    assert_eq!(content.python_usage(), Some((1, 1, exact_bytes)));
+    assert_eq!(
+        content.python_file(Path::new("src/a.py"), &prepared).expect("kept").source(),
+        source
+    );
+
+    content.invalidate(Path::new("src/a.py"));
+    assert_eq!(content.python_usage(), Some((0, 0, 0)));
+}
+
+#[test]
+fn retained_python_validates_detection_size_and_error_at_commit() {
+    // 1. An extensionless shebang script whose content detection is "python" is admitted
+    //    even though name-only classification is "unknown".
+    let shebang = b"#!/usr/bin/env python3\ndef f(): pass\n";
+    let root = tempfile::tempdir().expect("source root");
+    fs::write(root.path().join("script"), shebang).expect("write script");
+    let (mut index, _) =
+        crate::scan::scan_into_index(root.path(), &ScanConfig::default()).expect("scan root");
+    index.prepare_content_analysis(REQUEST);
+    let prepared = index.prepare_python_declarations(PRODUCER, LIMITS);
+    let candidate = index.pending_analysis_candidates(REQUEST).pop().expect("script candidate");
+    assert_ne!(candidate.classification.file_type.as_str(), "python");
+    let script_row =
+        PythonDeclaration::new(PythonDeclarationKind::Function, None, 23, 36, 27, 28, 31);
+    let mut staged = None;
+    let (analysis, _) = analyze_open_file::<true, _>(
+        index.types(),
+        &candidate,
+        REQUEST,
+        AnalysisLimits::default(),
+        SourceCapture {
+            limit: LIMITS.source_bytes,
+            cancelled: None,
+            parse: |bytes: &[u8]| {
+                PythonObservation::capture(
+                    prepared.clone(),
+                    &candidate,
+                    bytes,
+                    vec![script_row.clone()],
+                )
+            },
+            staged: &mut staged,
+        },
+    );
+    assert_eq!(analysis.detection.file_type.as_str(), "python");
+    let captured = CapturedPython {
+        metrics: AnalysisObservation {
+            candidate: candidate.clone(),
+            profile: REQUEST.profile,
+            provenance: ContentProvenance::for_request(REQUEST, index.types().fingerprint()),
+            analysis,
+        },
+        producer: staged.expect("callback ran").expect("capture fits"),
+    };
+    assert_eq!(captured.apply(&mut index), AnalysisApplyOutcome::Applied);
+    assert_eq!(
+        index
+            .content()
+            .expect("content")
+            .python_file(&candidate.relative_path, &prepared)
+            .expect("admitted")
+            .declarations(),
+        &[script_row]
+    );
+
+    // 2. Non-python content detection, mismatched byte size, non-empty error, or wrong
+    //    fingerprint/coverage are all refused with PythonRefusal::Input while preserving metrics.
+    for mutate in [
+        (|a: &mut FileAnalysis| {
+            a.detection.file_type =
+                crate::classify::classify_path(Path::new("source.rs")).file_type;
+        }) as fn(&mut FileAnalysis),
+        |a| a.bytes += 1,
+        |a| a.error = Some("simulated read warning".to_owned()),
+        |a| a.fingerprint.size += 1,
+        |a| a.lines = crate::content::AnalyzerOutcome::unavailable(CoverageReason::IoError),
+    ] {
+        let mut fixture = Fixture::new(b"def f(): pass\n");
+        let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+        let (mut observation, _) = observe(&fixture, &prepared);
+        mutate(&mut observation.metrics.analysis);
+        let expected_metrics = observation.metrics.analysis.clone();
+        assert_eq!(
+            observation.apply(&mut fixture.index),
+            AnalysisApplyOutcome::AppliedWithoutDeclarations(PythonRefusal::Input)
+        );
+        let content = fixture.index.content().expect("prepared content");
+        assert_eq!(content.file(&fixture.candidate.relative_path), Some(&expected_metrics));
+        assert!(content.python_file(&fixture.candidate.relative_path, &prepared).is_err());
+    }
+}
+
+#[test]
+fn retained_python_enforces_keyword_boundaries_and_parent_header_end() {
+    let valid_cases: &[(&[u8], PythonDeclaration)] = &[
+        (
+            b"class A: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 13, 6, 7, 8),
+        ),
+        (
+            b"class\tA: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 13, 6, 7, 8),
+        ),
+        (
+            b"class\x0cA: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 13, 6, 7, 8),
+        ),
+        (
+            b"class\\\nA: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 14, 7, 8, 9),
+        ),
+        (
+            b"class\\\r\nA: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 15, 8, 9, 10),
+        ),
+        (
+            b"def\\\nf(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 14, 5, 6, 9),
+        ),
+        (
+            b"async def f(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 19, 10, 11, 14),
+        ),
+        (
+            b"async\\\ndef f(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 20, 11, 12, 15),
+        ),
+        (
+            b"async \x0c \\\r\n def \t f(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 27, 18, 19, 22),
+        ),
+    ];
+    for (source, decl) in valid_cases {
+        let mut fixture = Fixture::new(source);
+        let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+        let obs =
+            PythonObservation::capture(prepared, &fixture.candidate, source, vec![decl.clone()])
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "expected valid prefix for {:?}, got {err:?}",
+                        std::str::from_utf8(source)
+                    )
+                });
+        assert_eq!(obs.declarations(), std::slice::from_ref(decl));
+    }
+
+    let invalid_cases: &[(&[u8], PythonDeclaration)] = &[
+        (
+            b"classic_x = 1\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 13, 7, 9, 11),
+        ),
+        (
+            b"classFoo: 1\n",
+            PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 11, 5, 8, 9),
+        ),
+        (
+            b"define = 1\n",
+            PythonDeclaration::new(PythonDeclarationKind::Function, None, 0, 10, 6, 7, 9),
+        ),
+        (
+            b"async_fn = 1\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 12, 6, 8, 10),
+        ),
+        (
+            b"async for x in y: pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 22, 10, 11, 17),
+        ),
+        (
+            b"async\ndef f(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 19, 10, 11, 14),
+        ),
+        (
+            b"async define(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 20, 12, 13, 15),
+        ),
+        (
+            b"async defx(): pass\n",
+            PythonDeclaration::new(PythonDeclarationKind::AsyncFunction, None, 0, 18, 9, 10, 13),
+        ),
+    ];
+    for (source, decl) in invalid_cases {
+        let mut fixture = Fixture::new(source);
+        let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+        assert_eq!(
+            PythonObservation::capture(prepared, &fixture.candidate, source, vec![decl.clone()]),
+            Err(PythonRefusal::InvalidDeclaration),
+            "prefix {:?} must be rejected",
+            std::str::from_utf8(source)
+        );
+    }
+
+    // Nested declaration starting before parent.header_end is refused, while starting
+    // at parent.header_end (single-line suite) is accepted.
+    let single_line = b"class Outer:def f(): pass\n";
+    let mut fixture = Fixture::new(single_line);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+    let exact_boundary = vec![
+        PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 25, 6, 11, 12),
+        PythonDeclaration::new(PythonDeclarationKind::Function, Some(0), 12, 25, 16, 17, 20),
+    ];
+    assert!(
+        PythonObservation::capture(
+            prepared.clone(),
+            &fixture.candidate,
+            single_line,
+            exact_boundary
+        )
+        .is_ok()
+    );
+
+    let inside_header = b"class Outer(def f(): pass): pass\n";
+    let mut fixture = Fixture::new(inside_header);
+    let prepared = fixture.index.prepare_python_declarations(PRODUCER, LIMITS);
+    let bad_nested = vec![
+        PythonDeclaration::new(PythonDeclarationKind::Class, None, 0, 32, 6, 11, 27),
+        PythonDeclaration::new(PythonDeclarationKind::Function, Some(0), 12, 25, 16, 17, 20),
+    ];
+    assert_eq!(
+        PythonObservation::capture(prepared, &fixture.candidate, inside_header, bad_nested),
+        Err(PythonRefusal::InvalidDeclaration)
     );
 }

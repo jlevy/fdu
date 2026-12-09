@@ -32,8 +32,7 @@ use fdu_core::report_format;
 use fdu_core::report_format::human_count;
 use fdu_core::{CachePolicy, CacheScope, CacheState, Progress, default_cache_path_in};
 use fdu_core::{
-    PerformanceSummary, RootsPrepared, prepare_roots_report, prepare_roots_report_with_progress,
-    prepare_roots_report_with_scan_diagnostics,
+    PerformanceSummary, PrepareReportOptions, RootsPrepared, prepare_roots_report_with_options,
 };
 
 use crate::progress_line::{
@@ -665,38 +664,6 @@ pub struct Cli {
     )]
     pub paths: Vec<PathBuf>,
 
-    /// Stream the retained path graph instead of a report: graph.
-    #[arg(long, value_name = "KIND", value_parser = ["graph"], help_heading = "EXTRACTION")]
-    pub extract: Option<String>,
-
-    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
-    #[arg(long, value_name = "UNIT", value_parser = ["python-declarations"], requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_unit: Option<String>,
-
-    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
-    #[arg(long, value_name = "PATH", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_python_worker: Option<PathBuf>,
-
-    /// Maximum original source bytes per Python file; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_source_bytes: Option<usize>,
-
-    /// Maximum declarations per Python file; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_declarations: Option<usize>,
-
-    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_bytes: Option<usize>,
-
-    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_files: Option<usize>,
-
-    /// Maximum cumulative admitted declarations; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_declarations: Option<usize>,
-
     /// Limit scanning and retention to N entry levels.
     #[arg(long, value_name = "N", help_heading = "SCOPE")]
     pub scan_depth: Option<usize>,
@@ -949,6 +916,90 @@ pub struct Cli {
     /// With --install-skill, write DIR/skills/fdu/SKILL.md instead: one agent's user scope, such as ~/.claude.
     #[arg(long, value_name = "DIR", requires = "install_skill", help_heading = "OTHER")]
     pub agent_base: Option<PathBuf>,
+
+    // ---- experimental extraction: retained graph export ----
+    /// Stream the retained path graph instead of a report: graph.
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_parser = ["graph"],
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub extract: Option<String>,
+
+    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
+    #[arg(
+        long,
+        value_name = "UNIT",
+        value_parser = ["python-declarations"],
+        requires = "extract",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_unit: Option<String>,
+
+    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_python_worker: Option<PathBuf>,
+
+    /// Optional compiler admission before Python declaration projection.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)",
+        help = "Also require compilation by this trusted absolute CPython 3.12.13 executable"
+    )]
+    pub graph_python_compiler: Option<PathBuf>,
+
+    /// Maximum original source bytes per Python file; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_source_bytes: Option<usize>,
+
+    /// Maximum declarations per Python file; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_declarations: Option<usize>,
+
+    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_bytes: Option<usize>,
+
+    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_files: Option<usize>,
+
+    /// Maximum cumulative admitted declarations; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_declarations: Option<usize>,
 }
 
 /// Parse the scope a lifecycle flag applies to.
@@ -979,7 +1030,10 @@ impl Cli {
     ) -> anyhow::Result<RunOutcome> {
         let stderr_is_terminal = terminal.stderr_is_terminal;
         if self.extract.is_some() {
-            return self.run_graph_extraction(out, diagnostic);
+            let diagnostic_color =
+                ColorContext::from_environment(self.color, false, false, stderr_is_terminal)
+                    .enabled();
+            return self.run_graph_extraction(out, diagnostic, diagnostic_color);
         }
         if self.docs {
             let color =
@@ -1120,8 +1174,16 @@ impl Cli {
         // The measurement door comes first because it is a measurement: a ticker thread
         // polling beside the walk would be part of what it measures. A run that does not
         // draw takes the plain door and pays nothing for the indicator, not even a handle.
+        // Human formats (`text`, `tree`, `paths`, `long`) never render per-row measures, so
+        // skip `RowMeasuring`, `every_entry`, and `count_members` when rendering only them.
+        let options = PrepareReportOptions::default().with_row_measures(format.is_machine());
         let (prepared, scan_diagnostics) = if collect_scan_diagnostics {
-            prepare_roots_report_with_scan_diagnostics(&request, &delivery).map_err(walk_error)?
+            prepare_roots_report_with_options(
+                &request,
+                &delivery,
+                options.with_scan_diagnostics(true),
+            )
+            .map_err(walk_error)?
         } else if progress_plan.draw {
             // The one place the line is stopped on this route: right after the engine
             // returns, with a report or with an error, and before a byte reaches either
@@ -1131,11 +1193,15 @@ impl Cli {
             let progress = Progress::new();
             let mut ticker =
                 Ticker::start(progress_plan, progress.clone(), report_started, progress_io);
-            let prepared = prepare_roots_report_with_progress(&request, &delivery, &progress);
+            let prepared = prepare_roots_report_with_options(
+                &request,
+                &delivery,
+                options.with_progress(Some(&progress)),
+            );
             ticker.stop();
-            (prepared.map_err(walk_error)?, Vec::new())
+            prepared.map_err(walk_error)?
         } else {
-            (prepare_roots_report(&request, &delivery).map_err(walk_error)?, Vec::new())
+            prepare_roots_report_with_options(&request, &delivery, options).map_err(walk_error)?
         };
         let RootsPrepared { report, pending: pending_saves, performance } = prepared;
         // One line per root that walked, in the roots' order.
@@ -2343,16 +2409,11 @@ fn run_with_io(
             Ok(outcome)
         })
     });
-    // A complete bulk stream requires every write and flush to succeed. Ordinary
-    // report pipelines keep their conventional successful closed-reader exit.
-    let result = if cli.extract.is_some() {
-        result.map_err(cli_graph_extraction::stream_error)
-    } else {
-        result
-    };
     let diagnostic_color =
         ColorContext::from_environment(cli.color, false, false, stderr_is_terminal).enabled();
-    finish(result, diagnostic, diagnostic_color)
+    // A complete bulk stream requires every write and flush to succeed. Ordinary
+    // report pipelines keep their conventional successful closed-reader exit.
+    finish(result, diagnostic, diagnostic_color, cli.extract.is_some())
 }
 
 fn write_styled(
@@ -2418,11 +2479,16 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-fn finish(result: anyhow::Result<RunOutcome>, diagnostic: &mut dyn Write, color: bool) -> u8 {
+fn finish(
+    result: anyhow::Result<RunOutcome>,
+    diagnostic: &mut dyn Write,
+    color: bool,
+    fail_on_broken_pipe: bool,
+) -> u8 {
     match result {
         Ok(RunOutcome::Complete) => 0,
         Ok(RunOutcome::Partial) => 2,
-        Err(error) if is_broken_pipe(&error) && !cli_graph_extraction::is_stream_error(&error) => 0,
+        Err(error) if !fail_on_broken_pipe && is_broken_pipe(&error) => 0,
         Err(error) if is_usage_error(&error) => {
             let _ = writeln!(diagnostic, "{} {error}", paint("fdu:", STYLE_ERROR, color));
             2
@@ -2916,6 +2982,7 @@ mod tests {
             extract: None,
             graph_unit: None,
             graph_python_worker: None,
+            graph_python_compiler: None,
             graph_source_bytes: None,
             graph_declarations: None,
             graph_retained_bytes: None,
@@ -3172,7 +3239,7 @@ mod tests {
             assert!(is_usage_error(&error), "{axis:?} must exit like the bad argument it is");
 
             let mut diagnostic = Vec::new();
-            assert_eq!(finish(Err(error), &mut diagnostic, false), 2);
+            assert_eq!(finish(Err(error), &mut diagnostic, false, false), 2);
             assert_eq!(
                 String::from_utf8(diagnostic).expect("diagnostics are UTF-8"),
                 format!("fdu: unsupported scan configuration: {printed}\n")
@@ -4231,7 +4298,7 @@ mod tests {
             .filter(|line| {
                 !line.is_empty()
                     && !line.starts_with(char::is_whitespace)
-                    && line.chars().all(|c| c.is_uppercase() || c == ' ' || c == ':')
+                    && line.chars().all(|c| c.is_uppercase() || matches!(c, ' ' | ':' | '(' | ')'))
                     && line.chars().any(char::is_alphabetic)
             })
             .collect();
@@ -4450,7 +4517,11 @@ mod tests {
         // And nothing in its chain is a broken pipe, which `finish` would turn into a
         // silent exit 0 even with the headline intact.
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Err(error), &mut diagnostic, false), 1, "exit 1, not the broken-pipe 0");
+        assert_eq!(
+            finish(Err(error), &mut diagnostic, false, false),
+            1,
+            "exit 1, not the broken-pipe 0"
+        );
         assert!(
             String::from_utf8(diagnostic)
                 .expect("utf-8")
@@ -4515,14 +4586,20 @@ mod tests {
     #[test]
     fn run_outcomes_and_broken_pipes_have_stable_exit_codes() {
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Ok(RunOutcome::Complete), &mut diagnostic, false), 0);
-        assert_eq!(finish(Ok(RunOutcome::Partial), &mut diagnostic, false), 2);
+        assert_eq!(finish(Ok(RunOutcome::Complete), &mut diagnostic, false, false), 0);
+        assert_eq!(finish(Ok(RunOutcome::Partial), &mut diagnostic, false, false), 2);
 
         let broken_pipe =
             anyhow::Error::new(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"))
                 .context("render output");
-        assert_eq!(finish(Err(broken_pipe), &mut diagnostic, false), 0);
+        assert_eq!(finish(Err(broken_pipe), &mut diagnostic, false, false), 0);
         assert_eq!(String::from_utf8_lossy(&diagnostic), "");
+
+        let stream_broken_pipe =
+            anyhow::Error::new(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"));
+        assert_eq!(finish(Err(stream_broken_pipe), &mut diagnostic, false, true), 1);
+        assert_eq!(String::from_utf8_lossy(&diagnostic), "fdu: reader closed\n");
+        diagnostic.clear();
 
         let args = [OsString::from("fdu"), OsString::from("--help")];
         assert_eq!(
@@ -4565,7 +4642,7 @@ mod tests {
         assert!(!warning_codes.iter().any(|code| code == "1"), "warning is not bold: {warning:?}");
 
         let mut diagnostic = Vec::new();
-        assert_eq!(finish(Err(anyhow::anyhow!("failed")), &mut diagnostic, true), 1);
+        assert_eq!(finish(Err(anyhow::anyhow!("failed")), &mut diagnostic, true, false), 1);
         let fatal = String::from_utf8(diagnostic).expect("UTF-8 diagnostic");
         let error_codes = sgr(&fatal);
         assert!(error_codes.iter().any(|code| code == "31"), "red error: {fatal:?}");
@@ -4625,15 +4702,25 @@ mod tests {
             ProgressIo::inert(),
         );
         let help = String::from_utf8(out).expect("help is UTF-8");
-        let lines: Vec<&str> = help.lines().collect();
-        let color = lines
-            .iter()
-            .position(|line| line.trim_start().starts_with("--color <WHEN>"))
-            .expect("--color is in the help");
-        assert!(
-            lines[color + 1].trim_start().starts_with("--progress <WHEN>"),
-            "--progress follows --color:\n{help}"
-        );
+        let assert_progress_follows_color = |rendered: &str| {
+            let lines: Vec<&str> = rendered.lines().collect();
+            let color = lines
+                .iter()
+                .position(|line| line.trim_start().starts_with("--color <WHEN>"))
+                .expect("--color is in the help");
+            // Read across clap's wrapping, which is the terminal's business, not the text's.
+            let next_option = lines[color + 1..]
+                .iter()
+                .find(|line| line.trim_start().starts_with("--"))
+                .expect("an option follows --color");
+            assert!(
+                next_option.trim_start().starts_with("--progress <WHEN>"),
+                "--progress follows --color:\n{rendered}"
+            );
+        };
+        assert_progress_follows_color(&help);
+        let wrapped = Cli::command().term_width(80).render_help().to_string();
+        assert_progress_follows_color(&wrapped);
         let output = help.split("OUTPUT\n").nth(1).expect("an OUTPUT section");
         let output = output.split("\n\n").next().expect("the section ends at a blank line");
         assert!(output.contains("--progress <WHEN>"), "{output}");

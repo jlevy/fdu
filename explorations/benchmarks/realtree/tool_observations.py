@@ -10,7 +10,7 @@ import os
 import re
 import stat
 from collections.abc import Iterator, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +80,7 @@ def anchored_private_storage_available() -> bool:
     required = {os.open, os.mkdir, os.link, os.stat, os.unlink}
     return (
         required <= os.supports_dir_fd
-        and os.stat in os.supports_follow_symlinks
+        and {os.link, os.stat} <= os.supports_follow_symlinks
         and all(
             hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "geteuid")
         )
@@ -245,7 +245,8 @@ class ObservationStore:
         try:
             self._verify_directories()
         except (OSError, ObservationError):
-            os.unlink(manifest.name, dir_fd=self._root_fd)
+            with suppress(FileNotFoundError):
+                os.unlink(manifest.name, dir_fd=self._root_fd)
             raise
         self.close()
         return manifest

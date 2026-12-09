@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import signal
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ supervisor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(supervisor)
 
 STUB = """
-import json, os, struct, sys, time
+import json, os, signal, struct, sys, time
 input = sys.stdin.buffer
 output = sys.stdout.buffer
 while prefix := input.read(4):
@@ -29,6 +30,15 @@ while prefix := input.read(4):
         continue
     if source == 'exit':
         os._exit(17)
+    if source == 'close stdout then exit':
+        os.close(1)
+        time.sleep(0.02)
+        os._exit(17)
+    if source == 'sigsegv':
+        os.kill(os.getpid(), signal.SIGSEGV)
+    if source == 'close stdout then stall':
+        os.close(1)
+        time.sleep(60)
     if source == 'stall':
         time.sleep(60)
     response = {'id': request['id'], 'status': 'complete', 'payload': [source]}
@@ -96,6 +106,34 @@ class SupervisorTest(unittest.TestCase):
             self.worker.project(1, "a.js", b"after timeout")["payload"], ["after timeout"]
         )
         self.assertEqual(self.worker.starts, 2)
+
+    def test_pipe_eof_waits_briefly_to_preserve_crash_exit_code(self):
+        delayed = self.worker.project(0, "a.js", b"close stdout then exit")
+        self.assertEqual(delayed["error"]["code"], "worker_failed")
+        self.assertEqual(delayed["error"]["return_code"], 17)
+        self.assertNotIn("payload", delayed)
+        self.assertEqual(
+            self.worker.project(1, "a.js", b"after delayed exit")["payload"],
+            ["after delayed exit"],
+        )
+
+        for trial in range(10):
+            with self.subTest(trial=trial):
+                crashed = self.worker.project(trial * 2 + 2, "a.js", b"sigsegv")
+                self.assertEqual(crashed["error"]["code"], "worker_failed")
+                self.assertEqual(crashed["error"]["return_code"], -signal.SIGSEGV)
+                self.assertNotIn("payload", crashed)
+                recovered = self.worker.project(trial * 2 + 3, "a.js", b"after sigsegv")
+                self.assertEqual(recovered["payload"], ["after sigsegv"])
+
+        stalled = self.worker.project(100, "a.js", b"close stdout then stall")
+        self.assertEqual(stalled["error"]["code"], "worker_failed")
+        self.assertEqual(stalled["error"]["return_code"], -signal.SIGKILL)
+        self.assertNotIn("payload", stalled)
+        self.assertEqual(
+            self.worker.project(101, "a.js", b"after stall")["payload"],
+            ["after stall"],
+        )
 
 
 if __name__ == "__main__":

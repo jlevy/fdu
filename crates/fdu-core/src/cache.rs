@@ -18,13 +18,13 @@
 //! clear from racing a live writer or discarding a sidecar a snapshot still wants.
 //! Anything else is reported as unrecognized and never deleted.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::engine_contract::{Error, Result, ScanScope};
-use crate::snapshot::{self, Identity};
+use crate::snapshot::{self, Identity, ObservedFile};
 use crate::stored_state::{ContentTierIdentity, SnapshotIdentity};
 
 /// Hex digits in a snapshot's file name, one per nibble of the 64-bit root hash.
@@ -132,8 +132,20 @@ impl CachePaths {
     ///
     /// A later build's unit is found by listing the directory, since this build cannot name
     /// it; `names` is that listing when the caller already holds it.
-    fn sidecars(&self, names: Option<&[std::ffi::OsString]>) -> Result<Vec<SidecarPath>> {
-        let names = names_or_listed(names, self.directory())?;
+    fn sidecars(&self, names: Option<&DirectoryNames>) -> Result<Vec<SidecarPath>> {
+        let listed;
+        let names = if let Some(names) = names {
+            names.with_prefix(self.analysis_prefix.file_name().unwrap_or_default())
+        } else {
+            // A standalone lookup scans its one listing once. Directly named units
+            // still work when the directory can be entered but cannot be listed.
+            let directory = self.directory();
+            listed = match fs::read_dir(directory) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
+                listing => entry_names(present(listing, directory)?, directory)?,
+            };
+            &listed
+        };
         let mut unknown = names
             .iter()
             .filter_map(|name| self.unknown_label(name))
@@ -185,28 +197,23 @@ fn is_unit_label(label: &[u8]) -> bool {
         && label.iter().all(u8::is_ascii_lowercase)
 }
 
-/// `names`, or the names beside a snapshot in `directory` when the caller listed none.
-///
-/// A directory that can be entered but not listed names none: the listing only finds the
-/// units this build does not know, so status then reports the snapshot and every unit it
-/// knows, and a clear removes those, as both did before later units were looked for.
-fn names_or_listed<'a>(
-    names: Option<&'a [std::ffi::OsString]>,
-    directory: &Path,
-) -> Result<std::borrow::Cow<'a, [std::ffi::OsString]>> {
-    let Some(names) = names else {
-        let listed = match fs::read_dir(directory) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
-            listing => entry_names(present(listing, directory)?, directory)?,
-        };
-        return Ok(std::borrow::Cow::Owned(listed));
-    };
-    Ok(std::borrow::Cow::Borrowed(names))
-}
+/// A shared cache listing, sorted once by the same bytes that identify a sidecar.
+/// Each conventional snapshot searches only the range with its own 16-digit prefix.
+struct DirectoryNames(Vec<OsString>);
 
-/// The names in `directory`, or none when it is absent.
-fn directory_names(directory: &Path) -> Result<Vec<std::ffi::OsString>> {
-    entry_names(present(fs::read_dir(directory), directory)?, directory)
+impl DirectoryNames {
+    fn new(mut names: Vec<OsString>) -> Self {
+        names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        Self(names)
+    }
+
+    fn with_prefix(&self, prefix: &OsStr) -> &[OsString] {
+        let prefix = prefix.as_encoded_bytes();
+        let start = self.0.partition_point(|name| name.as_encoded_bytes() < prefix);
+        let tail = &self.0[start..];
+        let count = tail.partition_point(|name| name.as_encoded_bytes().starts_with(prefix));
+        &tail[..count]
+    }
 }
 
 /// The names a listing of `directory` yields, or none without one.
@@ -610,8 +617,8 @@ fn name_shape(name: &OsStr) -> NameShape {
         return NameShape::Other;
     };
     let (target, suffix) = rest.split_at(at);
-    if suffix.len() <= TEMP_NAME_INFIX.len() {
-        // No discriminator after the infix: not a name the writer produces.
+    if !snapshot::is_staging_discriminator(&suffix[TEMP_NAME_INFIX.len()..]) {
+        // Not the `{pid}.{entropy}.{sequence}` discriminator the writer produces.
         return NameShape::Other;
     }
     if is_snapshot_name_bytes(target) {
@@ -669,13 +676,7 @@ fn status_at(path: &Path) -> Result<Option<CacheStatus>> {
 
 /// [`status_at`], given the names in `path`'s directory when the caller already listed it,
 /// which is where a snapshot's sidecars for units this build does not know are found.
-fn status_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<Option<CacheStatus>> {
-    let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
-        return Ok(None);
-    };
-    if !metadata.file_type().is_file() {
-        return Ok(Some(unrecognized(path, reportable_bytes(&metadata))));
-    }
+fn status_among(path: &Path, names: Option<&DirectoryNames>) -> Result<Option<CacheStatus>> {
     // A staging file holds a complete image the moment before its rename, so identifying
     // it by contents alone would call it a current snapshot. The name is what says it was
     // never published, and only fdu's own staging names carry that meaning.
@@ -685,41 +686,63 @@ fn status_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<Opt
     // Falling through to the snapshot identification would read a snapshot image under a
     // sidecar's name as a snapshot, and then clear it under a name no snapshot is given
     // and without the age rule that name carries.
-    let leftover = match path.file_name().map_or(NameShape::Other, name_shape) {
-        NameShape::SnapshotTemporary => Some(leftover_or_unrecognized(
-            path,
-            metadata.len(),
-            LeftoverKind::StagingTemporary,
-            is_snapshot_image(path)?,
-        )),
-        NameShape::SidecarTemporary => Some(leftover_or_unrecognized(
-            path,
-            metadata.len(),
-            LeftoverKind::StagingTemporary,
-            is_sidecar_image(path)?,
-        )),
-        NameShape::Sidecar => Some(leftover_or_unrecognized(
-            path,
-            metadata.len(),
-            LeftoverKind::OrphanedContent,
-            is_sidecar_image(path)?,
-        )),
-        NameShape::Snapshot | NameShape::Other => None,
-    };
-    if let Some(status) = leftover {
-        return Ok(Some(status));
+    match path.file_name().map_or(NameShape::Other, name_shape) {
+        NameShape::SnapshotTemporary => {
+            return Ok(match snapshot::identify_observed(path)? {
+                ObservedFile::Absent => None,
+                ObservedFile::NonRegular => Some(unrecognized(path, 0)),
+                ObservedFile::Regular { bytes, value } => Some(leftover_or_unrecognized(
+                    path,
+                    bytes,
+                    LeftoverKind::StagingTemporary,
+                    matches!(value, Identity::Current(_) | Identity::Stale(_)),
+                )),
+            });
+        }
+        NameShape::SidecarTemporary => {
+            return Ok(match crate::content::sidecar_prologue_observed(path)? {
+                ObservedFile::Absent => None,
+                ObservedFile::NonRegular => Some(unrecognized(path, 0)),
+                ObservedFile::Regular { bytes, value } => Some(leftover_or_unrecognized(
+                    path,
+                    bytes,
+                    LeftoverKind::StagingTemporary,
+                    matches!(value, crate::content::SidecarMatch::Sidecar { .. }),
+                )),
+            });
+        }
+        NameShape::Sidecar => {
+            return Ok(match crate::content::sidecar_prologue_observed(path)? {
+                ObservedFile::Absent => None,
+                ObservedFile::NonRegular => Some(unrecognized(path, 0)),
+                ObservedFile::Regular { bytes, value } => Some(leftover_or_unrecognized(
+                    path,
+                    bytes,
+                    LeftoverKind::OrphanedContent,
+                    matches!(value, crate::content::SidecarMatch::Sidecar { .. }),
+                )),
+            });
+        }
+        NameShape::Snapshot | NameShape::Other => {}
     }
-    let state = match snapshot::identify(path)? {
-        None => return Ok(None),
-        Some(Identity::Foreign) => return Ok(Some(unrecognized(path, metadata.len()))),
-        Some(Identity::Current(info)) => CacheState::Current(info),
-        Some(Identity::Stale(reason)) => CacheState::Stale(reason),
+    let (bytes, state) = match snapshot::identify_observed(path)? {
+        ObservedFile::Absent => return Ok(None),
+        ObservedFile::NonRegular => return Ok(Some(unrecognized(path, 0))),
+        ObservedFile::Regular { bytes, value: Identity::Foreign } => {
+            return Ok(Some(unrecognized(path, bytes)));
+        }
+        ObservedFile::Regular { bytes, value: Identity::Current(info) } => {
+            (bytes, CacheState::Current(info))
+        }
+        ObservedFile::Regular { bytes, value: Identity::Stale(reason) } => {
+            (bytes, CacheState::Stale(reason))
+        }
     };
     let mut content = Vec::new();
     for (sidecar, unit) in CachePaths::from_metadata(path).sidecars(names)? {
         content.extend(crate::content::identify_sidecar(&sidecar, unit)?);
     }
-    Ok(Some(CacheStatus { path: path.to_path_buf(), bytes: metadata.len(), content, state }))
+    Ok(Some(CacheStatus { path: path.to_path_buf(), bytes, content, state }))
 }
 
 /// Whether a regular file at `path` begins with the snapshot magic.
@@ -728,16 +751,10 @@ fn status_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<Opt
 /// directory, and opening a directory succeeds on some platforms and fails on the first
 /// read, which would turn a question into an error.
 fn is_snapshot_image(path: &Path) -> Result<bool> {
-    let Some(metadata) = present(fs::symlink_metadata(path), path)? else { return Ok(false) };
-    if !metadata.file_type().is_file() {
-        return Ok(false);
-    }
-    Ok(matches!(snapshot::identify(path)?, Some(Identity::Current(_) | Identity::Stale(_))))
-}
-
-/// Whether the file at `path` begins with the content-sidecar magic.
-fn is_sidecar_image(path: &Path) -> Result<bool> {
-    Ok(crate::content::content_sidecar_bytes(path)?.is_some())
+    Ok(matches!(
+        snapshot::identify_observed(path)?,
+        ObservedFile::Regular { value: Identity::Current(_) | Identity::Stale(_), .. }
+    ))
 }
 
 /// The snapshot a content sidecar in the cache directory belongs to: the snapshot name of
@@ -789,7 +806,7 @@ fn leftover_or_unrecognized(
 /// file's size and summed into the unrecognized total, so a non-regular entry reports no
 /// bytes.
 fn reportable_bytes(metadata: &fs::Metadata) -> u64 {
-    if metadata.file_type().is_file() { metadata.len() } else { 0 }
+    if snapshot::is_cache_file(metadata) { metadata.len() } else { 0 }
 }
 
 /// Keep a filesystem answer, reading "not found" as nothing there rather than an error.
@@ -823,7 +840,7 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
     let entries = entries
         .map(|entry| entry.map_err(|error| Error::io(cache_dir, error)))
         .collect::<Result<Vec<_>>>()?;
-    let names = entries.iter().map(fs::DirEntry::file_name).collect::<Vec<_>>();
+    let names = DirectoryNames::new(entries.iter().map(fs::DirEntry::file_name).collect());
     let mut found = Vec::new();
     for entry in entries {
         let path = entry.path();
@@ -879,17 +896,35 @@ pub fn clear_snapshot(path: &Path) -> Result<SnapshotClear> {
     clear_cache_among(path, None)
 }
 
+/// Whether `path` is a regular file holding an fdu metadata snapshot under a snapshot
+/// name, checked without reading any of its content sidecars.
+fn is_clearable_snapshot(path: &Path) -> Result<bool> {
+    // Leftover staging/sidecar names are never snapshots even if they carry snapshot bytes.
+    if matches!(
+        path.file_name().map_or(NameShape::Other, name_shape),
+        NameShape::SnapshotTemporary | NameShape::SidecarTemporary | NameShape::Sidecar
+    ) {
+        return Ok(false);
+    }
+    Ok(matches!(
+        snapshot::identify_observed(path)?,
+        ObservedFile::Regular { value: Identity::Current(_) | Identity::Stale(_), .. }
+    ))
+}
+
 /// [`clear_snapshot`], given the names in `path`'s directory when the caller already
 /// listed it. Every sidecar is still identified again immediately before it is removed.
-fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<SnapshotClear> {
-    let paths = CachePaths::from_metadata(path);
-    let names = names_or_listed(names, paths.directory())?;
-    let Some(status) = status_among(path, Some(&names))? else {
-        return Ok(SnapshotClear::default());
-    };
-    if !status.is_fdu_snapshot() {
+fn clear_cache_among(path: &Path, names: Option<&DirectoryNames>) -> Result<SnapshotClear> {
+    if !is_clearable_snapshot(path)? {
         // Refusing to delete what this code cannot identify is the whole safety property:
         // the cache directory may hold files fdu did not write.
+        return Ok(SnapshotClear::default());
+    }
+    let paths = CachePaths::from_metadata(path);
+    let sidecars = paths.sidecars(names)?;
+    // A standalone clear just walked the directory. A replacement during that
+    // listing must pass the same identification as a snapshot in a bulk clear.
+    if names.is_none() && !is_clearable_snapshot(path)? {
         return Ok(SnapshotClear::default());
     }
     // `remove_file` unlinks a symbolic link rather than its target, so a link swapped in
@@ -898,13 +933,13 @@ fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Resul
         return Ok(SnapshotClear::default());
     }
     let mut left = Vec::new();
-    for (content_path, unit) in paths.sidecars(Some(&names))? {
+    for (content_path, unit) in sidecars {
         match crate::content::paired_sidecar(&content_path, unit.as_ref())? {
             Some(crate::content::SidecarPrologue::Sidecar { .. }) => {
                 remove_present(&content_path)?;
             }
             // Not removed: a file this process may not read cannot be told to be fdu's.
-            Some(crate::content::SidecarPrologue::Denied { .. }) => left.push(content_path),
+            Some(crate::content::SidecarPrologue::Denied) => left.push(content_path),
             None => {}
         }
     }
@@ -926,7 +961,8 @@ fn remove_present(path: &Path) -> Result<bool> {
 /// against the directory this call leaves rather than the one it found.
 pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
     let listed = list_caches(cache_dir)?;
-    let names = directory_names(cache_dir)?;
+    let names =
+        DirectoryNames::new(entry_names(present(fs::read_dir(cache_dir), cache_dir)?, cache_dir)?);
     let mut summary = ClearSummary::default();
     for status in &listed {
         if status.is_fdu_snapshot() && clear_cache_among(&status.path, Some(&names))?.removed {
@@ -962,6 +998,9 @@ fn clear_leftover(path: &Path, kind: LeftoverKind) -> Result<bool> {
             let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
                 return Ok(false);
             };
+            if !snapshot::is_cache_file(&metadata) {
+                return Ok(false);
+            }
             let Ok(modified) = metadata.modified() else { return Ok(false) };
             std::time::SystemTime::now()
                 .duration_since(modified)
@@ -1538,6 +1577,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_listing_limits_each_lookup_to_the_matching_prefix() {
+        let names = DirectoryNames::new(
+            ["ac", "ab.z", "aa", "ab", "ab.a", "b"].into_iter().map(OsString::from).collect(),
+        );
+        assert_eq!(names.with_prefix(OsStr::new("ab")), ["ab", "ab.a", "ab.z"].map(OsString::from));
+        assert_eq!(names.with_prefix(OsStr::new("ad")), &[] as &[OsString]);
+        assert_eq!(names.with_prefix(OsStr::new("z")), &[] as &[OsString]);
+    }
+
     /// A sidecar a later build wrote for a unit this one does not know is still fdu's, and
     /// still its snapshot's: status lists it with that snapshot, stale, rather than as the
     /// leftover of an interrupted write, and a clear of the snapshot or of the whole
@@ -1819,6 +1868,10 @@ mod tests {
             // unit labels no unit is given.
             ("0123456789ABCDEF.metadata.bin", NameShape::Other),
             (".0123456789abcdef.metadata.bin.tmp.", NameShape::Other),
+            (".0123456789abcdef.metadata.bin.tmp.backup", NameShape::Other),
+            (".0123456789abcdef.metadata.bin.tmp.1.0011223344556677", NameShape::Other),
+            (".0123456789abcdef.metadata.bin.tmp.1.001122334455667G.9", NameShape::Other),
+            (".0123456789abcdef.metadata.bin.tmp.+1.0011223344556677.9", NameShape::Other),
             (".notes.txt.tmp.1.0011223344556677.9", NameShape::Other),
             ("notes.txt.analysis.bin", NameShape::Other),
             ("notes.txt.code.analysis.bin", NameShape::Other),
@@ -1865,5 +1918,290 @@ mod tests {
             CacheScope::LABELS.map(CacheScope::parse),
             [Some(CacheScope::Root), Some(CacheScope::All)]
         );
+    }
+
+    #[test]
+    fn non_regular_entries_across_all_cache_names_report_unrecognized_with_zero_bytes() {
+        let cache = tempfile::tempdir().expect("cache");
+        let snapshot_name = layout_name(1);
+        let sidecar_name = analysis_name(2);
+        let snap_temp_name = staging_name(&layout_name(3));
+        let sidecar_temp_name = staging_name(&analysis_name(4));
+
+        // Absent paths under every cache shape report Absent with zero bytes.
+        for name in [&snapshot_name, &sidecar_name, &snap_temp_name, &sidecar_temp_name] {
+            let missing = cache.path().join(name);
+            assert_eq!(status_at(&missing).expect("absent status_at"), None);
+            let status = cache_status(&missing).expect("absent status");
+            assert_eq!(status.state, CacheState::Absent);
+            assert_eq!(status.bytes, 0);
+        }
+
+        // Directories under every cache shape report Unrecognized with zero bytes, never Absent.
+        for (index, name) in
+            [&snapshot_name, &sidecar_name, &snap_temp_name, &sidecar_temp_name].iter().enumerate()
+        {
+            let dir_entry = cache.path().join(format!("dir-{index}"));
+            fs::create_dir(&dir_entry).expect("mkdir");
+            let entry = dir_entry.join(name);
+            fs::create_dir(&entry).expect("mkdir entry");
+            let status = cache_status(&entry).expect("dir status");
+            assert_eq!(status.state, CacheState::Unrecognized, "{entry:?}");
+            assert_eq!(status.bytes, 0, "{entry:?}");
+        }
+
+        #[cfg(unix)]
+        {
+            let tree = tempfile::tempdir().expect("tree");
+            let outside = tempfile::tempdir().expect("outside");
+            let external_snap = outside.path().join(layout_name(99));
+            seed(tree.path(), &external_snap);
+            let external_sidecar = outside.path().join(analysis_name(99));
+            fs::write(&external_sidecar, b"FDUCTNT\0payload").expect("write sidecar");
+
+            let links_dir = cache.path().join("links");
+            fs::create_dir(&links_dir).expect("mkdir links");
+            let snap_link = links_dir.join(&snapshot_name);
+            std::os::unix::fs::symlink(&external_snap, &snap_link).expect("snap symlink");
+            let sidecar_link = links_dir.join(&sidecar_name);
+            std::os::unix::fs::symlink(&external_sidecar, &sidecar_link).expect("sidecar symlink");
+            let snap_temp_link = links_dir.join(&snap_temp_name);
+            std::os::unix::fs::symlink(&external_snap, &snap_temp_link).expect("temp symlink");
+            let sidecar_temp_link = links_dir.join(&sidecar_temp_name);
+            std::os::unix::fs::symlink(&external_sidecar, &sidecar_temp_link)
+                .expect("sidecar temp symlink");
+
+            let dangling_dir = cache.path().join("dangling");
+            fs::create_dir(&dangling_dir).expect("mkdir dangling");
+            let dangling = dangling_dir.join(&snapshot_name);
+            std::os::unix::fs::symlink(outside.path().join("missing"), &dangling)
+                .expect("dangling symlink");
+
+            let loop_a = cache.path().join("loop_a");
+            let loop_b = cache.path().join("loop_b");
+            std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+            std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+            let intermediate_loop = loop_a.join(&snapshot_name);
+
+            let fifo_dir = cache.path().join("fifos");
+            fs::create_dir(&fifo_dir).expect("mkdir fifos");
+            let snap_fifo = fifo_dir.join(&snapshot_name);
+            let temp_fifo = fifo_dir.join(&snap_temp_name);
+            let sidecar_fifo = fifo_dir.join(&sidecar_name);
+            for fifo in [&snap_fifo, &temp_fifo, &sidecar_fifo] {
+                assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(fifo)
+                        .status()
+                        .expect("mkfifo")
+                        .success()
+                );
+            }
+
+            for entry in [
+                &snap_link,
+                &sidecar_link,
+                &snap_temp_link,
+                &sidecar_temp_link,
+                &dangling,
+                &intermediate_loop,
+                &snap_fifo,
+                &temp_fifo,
+                &sidecar_fifo,
+            ] {
+                let status = cache_status(entry).expect("non-regular cache_status");
+                assert_eq!(
+                    status.state,
+                    CacheState::Unrecognized,
+                    "non-regular entry must never be hidden as Absent: {}",
+                    entry.display()
+                );
+                assert_eq!(status.bytes, 0, "non-regular entry must report 0 bytes: {entry:?}");
+            }
+
+            let listed = list_caches(&links_dir).expect("list links");
+            assert_eq!(listed.len(), 4, "all four symlinks stay visible");
+            assert!(
+                listed
+                    .iter()
+                    .all(|status| status.state == CacheState::Unrecognized && status.bytes == 0),
+                "listed symlinks must be Unrecognized with 0 bytes: {listed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_status_tracks_replaced_handle_bytes_and_state() {
+        let small_tree = tempfile::tempdir().expect("small tree");
+        let large_tree = tempfile::tempdir().expect("large tree");
+        let cache = tempfile::tempdir().expect("cache");
+
+        let small_snap = cache.path().join("small.snap");
+        seed(small_tree.path(), &small_snap);
+        let small_bytes = fs::read(&small_snap).expect("read small");
+
+        for i in 0..8 {
+            fs::write(large_tree.path().join(format!("file-{i}.txt")), b"content").expect("write");
+        }
+        let large_snap = cache.path().join("large.snap");
+        seed(large_tree.path(), &large_snap);
+        let large_bytes = fs::read(&large_snap).expect("read large");
+        assert_ne!(small_bytes.len(), large_bytes.len());
+
+        let target = cache.path().join(layout_name(10));
+        fs::write(&target, &small_bytes).expect("write small");
+        let first = cache_status(&target).expect("status small");
+        assert_eq!(first.bytes, u64::try_from(small_bytes.len()).expect("len"));
+        assert_eq!(first.snapshot().expect("small info").entries, 2);
+
+        fs::write(&target, &large_bytes).expect("replace with large");
+        let second = cache_status(&target).expect("status large");
+        assert_eq!(second.bytes, u64::try_from(large_bytes.len()).expect("len"));
+        assert_eq!(second.snapshot().expect("large info").entries, 10);
+
+        let foreign = b"not-a-snapshot-payload";
+        fs::write(&target, foreign).expect("replace with foreign");
+        let third = cache_status(&target).expect("status foreign");
+        assert_eq!(third.state, CacheState::Unrecognized);
+        assert_eq!(third.bytes, u64::try_from(foreign.len()).expect("len"));
+
+        fs::remove_file(&target).expect("remove");
+        let fourth = cache_status(&target).expect("status absent");
+        assert_eq!(fourth.state, CacheState::Absent);
+        assert_eq!(fourth.bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_status_reports_handle_bytes_consistently_under_concurrent_replacement() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let small_tree = tempfile::tempdir().expect("small tree");
+        let large_tree = tempfile::tempdir().expect("large tree");
+        let cache = tempfile::tempdir().expect("cache");
+        let scratch = tempfile::tempdir().expect("scratch");
+
+        let small_src = scratch.path().join("small.snap");
+        seed(small_tree.path(), &small_src);
+        let small_bytes = fs::read(&small_src).expect("read small");
+        let small_len = u64::try_from(small_bytes.len()).expect("small len");
+
+        for i in 0..8 {
+            fs::write(large_tree.path().join(format!("file-{i}.txt")), b"content").expect("write");
+        }
+        let large_src = scratch.path().join("large.snap");
+        seed(large_tree.path(), &large_src);
+        let large_bytes = fs::read(&large_src).expect("read large");
+        let large_len = u64::try_from(large_bytes.len()).expect("large len");
+        assert_ne!(small_len, large_len);
+
+        // 1. Atomic swaps between small snapshot, large snapshot, and symlink:
+        //    bytes must always match the exact handle decoded, and symlink must never hide as Absent.
+        let snap_path = cache.path().join(layout_name(20));
+        fs::write(&snap_path, &small_bytes).expect("seed snap");
+        let done = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(Barrier::new(2));
+
+        std::thread::scope(|scope| {
+            let writer_done = Arc::clone(&done);
+            let writer_start = Arc::clone(&start);
+            let writer_path = snap_path.clone();
+            let writer_dir = cache.path().to_path_buf();
+            let link_target = small_src.clone();
+            let small_buf = small_bytes.clone();
+            let large_buf = large_bytes.clone();
+            scope.spawn(move || {
+                writer_start.wait();
+                let mut turn = 0u64;
+                while !writer_done.load(Ordering::Relaxed) {
+                    let stage = writer_dir.join(format!("swap-stage-{turn}"));
+                    match turn % 3 {
+                        0 => fs::write(&stage, &small_buf).expect("stage small"),
+                        1 => fs::write(&stage, &large_buf).expect("stage large"),
+                        _ => std::os::unix::fs::symlink(&link_target, &stage).expect("stage link"),
+                    }
+                    fs::rename(&stage, &writer_path).expect("atomic swap");
+                    turn += 1;
+                }
+            });
+
+            start.wait();
+            for _ in 0..300 {
+                let status = cache_status(&snap_path).expect("status during swap");
+                match &status.state {
+                    CacheState::Current(info) if info.entries == 2 => {
+                        assert_eq!(status.bytes, small_len, "small snapshot byte mismatch");
+                    }
+                    CacheState::Current(info) if info.entries == 10 => {
+                        assert_eq!(status.bytes, large_len, "large snapshot byte mismatch");
+                    }
+                    CacheState::Unrecognized => {
+                        assert_eq!(status.bytes, 0, "swapped symlink must report 0 bytes");
+                    }
+                    other => panic!("unexpected state during atomic swap: {other:?} ({status:?})"),
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+
+        // 2. Staging temporary swapped between valid snapshot, larger foreign file, and deleted:
+        //    deleted temp becomes Absent (never Unrecognized with stale bytes), and regular
+        //    states always report their own handle's byte count.
+        let temp_path = cache.path().join(staging_name(&layout_name(21)));
+        let foreign_bytes = vec![b'x'; small_bytes.len() + 64];
+        let foreign_len = u64::try_from(foreign_bytes.len()).expect("foreign len");
+        fs::write(&temp_path, &small_bytes).expect("seed temp");
+        let done = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(Barrier::new(2));
+
+        std::thread::scope(|scope| {
+            let writer_done = Arc::clone(&done);
+            let writer_start = Arc::clone(&start);
+            let writer_path = temp_path.clone();
+            let writer_dir = cache.path().to_path_buf();
+            let small_buf = small_bytes.clone();
+            let foreign_buf = foreign_bytes.clone();
+            scope.spawn(move || {
+                writer_start.wait();
+                let mut turn = 0u64;
+                while !writer_done.load(Ordering::Relaxed) {
+                    match turn % 3 {
+                        0 => {
+                            let stage = writer_dir.join(format!("temp-stage-{turn}"));
+                            fs::write(&stage, &small_buf).expect("stage snap temp");
+                            fs::rename(&stage, &writer_path).expect("swap snap temp");
+                        }
+                        1 => {
+                            let stage = writer_dir.join(format!("temp-stage-{turn}"));
+                            fs::write(&stage, &foreign_buf).expect("stage foreign temp");
+                            fs::rename(&stage, &writer_path).expect("swap foreign temp");
+                        }
+                        _ => {
+                            let _ = fs::remove_file(&writer_path);
+                        }
+                    }
+                    turn += 1;
+                }
+            });
+
+            start.wait();
+            for _ in 0..300 {
+                let status = cache_status(&temp_path).expect("temp status during swap");
+                match &status.state {
+                    CacheState::Leftover(LeftoverKind::StagingTemporary) => {
+                        assert_eq!(status.bytes, small_len, "staged snapshot byte mismatch");
+                    }
+                    CacheState::Unrecognized => {
+                        assert_eq!(status.bytes, foreign_len, "foreign file byte mismatch");
+                    }
+                    CacheState::Absent => {
+                        assert_eq!(status.bytes, 0, "absent staging temp must report 0 bytes");
+                    }
+                    other => panic!("unexpected temp state: {other:?} ({status:?})"),
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
     }
 }

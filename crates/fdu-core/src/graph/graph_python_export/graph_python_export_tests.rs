@@ -98,6 +98,42 @@ fn path_writers_share_the_capture_and_refuse_to_overwrite_an_input() {
     assert_eq!(provider.calls, [] as [PathBuf; 0]);
     assert_eq!(fs::read(&input).expect("input preserved"), SOURCE);
 
+    let sub = dir.path().join("subdir");
+    fs::create_dir(&sub).expect("fixture subdir");
+    #[cfg_attr(not(any(unix, windows)), allow(unused_mut))]
+    let mut directory_syntax = vec![
+        dir.path().join("nonexistent").join("."),
+        dir.path().join("nonexistent").join(".."),
+        PathBuf::from(format!("{}/nonexistent/", dir.path().display())),
+        PathBuf::from(format!("{}/subdir/", dir.path().display())),
+    ];
+    #[cfg(unix)]
+    {
+        let dangling = dir.path().join("dangling_link");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("dangling link");
+        directory_syntax.push(PathBuf::from(format!("{}/", dangling.display())));
+    }
+    #[cfg(windows)]
+    {
+        directory_syntax.push(PathBuf::from(format!("{}\\nonexistent\\.", dir.path().display())));
+        directory_syntax.push(PathBuf::from(format!("{}\\nonexistent\\", dir.path().display())));
+        directory_syntax.push(PathBuf::from(format!("{}\\subdir\\", dir.path().display())));
+    }
+    for invalid in &directory_syntax {
+        let error = capture
+            .create_python_graph_file(&mut provider, LIMITS, GraphEncoding::Document, invalid)
+            .expect_err("directory-syntax destination must be refused before provider calls");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "path: {invalid:?}");
+    }
+    assert_eq!(provider.calls, [] as [PathBuf; 0]);
+    assert!(
+        fs::symlink_metadata(dir.path().join("nonexistent")).is_err(),
+        "nonexistent/. must not create a file"
+    );
+    fs::remove_dir(&sub).expect("cleanup fixture subdir");
+    #[cfg(unix)]
+    fs::remove_file(dir.path().join("dangling_link")).expect("cleanup dangling link");
+
     let metadata = dir.path().join("metadata.json");
     capture
         .create_metadata_graph_file(GraphEncoding::Document, &metadata)
@@ -381,6 +417,24 @@ fn refused_files_emit_no_entities_and_preserve_typed_reason_and_partial_counts()
             2,
         ),
         (
+            Err(PythonProviderRefusal::UnsupportedEncoding),
+            LIMITS,
+            "unsupported",
+            "source",
+            "unsupported_encoding",
+            "unsupported_files",
+            2,
+        ),
+        (
+            Err(PythonProviderRefusal::DeclarationLimit),
+            LIMITS,
+            "capped",
+            "admission",
+            "declarations",
+            "capped_files",
+            2,
+        ),
+        (
             Err(PythonProviderRefusal::Failed),
             LIMITS,
             "unreliable",
@@ -438,9 +492,12 @@ fn refused_files_emit_no_entities_and_preserve_typed_reason_and_partial_counts()
             file["coverage"][0],
             json!({"producer": PRODUCER.analyzer.0, "unit": UNIT, "outcome": outcome, "stage": stage, "reason": reason})
         );
-        assert_eq!(document["nodes"].as_array().expect("nodes").len(), 2);
+        let nodes = document["nodes"].as_array().expect("nodes");
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|row| row["kind"] != "entity"));
         assert_eq!(document["summary"]["coverage"][counter], 1);
         assert_eq!(document["summary"]["coverage"]["units"][0]["refused"], 1);
+        assert_eq!(document["summary"]["coverage"]["units"][0]["declarations"], 0);
         assert_eq!(document["summary"]["complete"], false);
         assert_eq!(provider.calls.len(), calls);
     }

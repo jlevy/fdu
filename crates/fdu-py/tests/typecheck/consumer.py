@@ -59,6 +59,7 @@ prepared: fdu.PreparedGraph = fdu.prepare_graph(
 capture_snapshot: str = prepared.snapshot
 captured_report: fdu.Report = prepared.report()
 prepared.write_metadata(Path("inventory.jsonl"))
+prepared.write_metadata(Path("inventory.json"), format=fdu.Format.JSON)
 graph_limits = fdu.PythonAdmissionLimits(
     source_bytes=4096,
     declarations=64,
@@ -69,8 +70,9 @@ graph_limits = fdu.PythonAdmissionLimits(
 declaration_totals: fdu.PythonPreparationReport = prepared.write_python(
     Path("python-graph.json"),
     worker=Path("python-probe").absolute(),
+    compiler=Path("python3").absolute(),
     limits=graph_limits,
-    format="json",
+    format=fdu.Format.JSON,
 )
 print(capture_snapshot, captured_report.scanned.files, declaration_totals.declarations)
 

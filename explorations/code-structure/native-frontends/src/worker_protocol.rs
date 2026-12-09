@@ -66,6 +66,11 @@ impl Response<'_> {
         self.send_error("source_refused", message)
     }
 
+    /// Refuse a recognized encoding outside the selected source projection.
+    pub fn refuse_encoding(self, message: &str) -> io::Result<()> {
+        self.send_error("unsupported_encoding", message)
+    }
+
     fn send_error(self, code: &'static str, message: &str) -> io::Result<()> {
         let end = message.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES.min(message.len()));
         let error = ReplyError { code, message: &message[..end] };

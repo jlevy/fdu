@@ -17,6 +17,7 @@ mod retained_python_module_cycles;
 mod retained_python_modules;
 #[cfg(any(unix, windows))]
 mod retained_python_prerequisites;
+#[cfg(test)]
 mod retained_python_tests;
 mod verified_parser_client;
 mod verified_source_replay;
@@ -161,6 +162,58 @@ fn a_refused_read_clears_the_previous_payload_in_the_same_slot() {
             assert!(staged.is_none());
         }
     }
+}
+
+#[test]
+fn direct_analyze_file_clears_stale_payload_on_early_refusal() {
+    struct FailingObservation;
+
+    impl Read for FailingObservation {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            panic!("observation failure must refuse before reading")
+        }
+    }
+
+    impl AnalysisFile for FailingObservation {
+        fn observation<const VERIFY_REGULAR: bool>(&self) -> io::Result<(Fingerprint, bool)> {
+            Err(io::Error::other("fstat failed"))
+        }
+    }
+
+    let fixture = Fixture::new(b"def f(): pass\n");
+
+    let mut staged = Some(Ok(b"stale payload".to_vec()));
+    let mut failing = FailingObservation;
+    let (analysis, bytes) = analyze_file::<true, _>(
+        fixture.index.types(),
+        &fixture.candidate,
+        REQUEST,
+        AnalysisLimits::default(),
+        &mut failing,
+        SourceCapture { limit: 1024, cancelled: None, parse: <[u8]>::to_vec, staged: &mut staged },
+    );
+    assert_eq!(analysis.lines.coverage(), CoverageReason::IoError);
+    assert_eq!(bytes, 0);
+    assert!(staged.is_none(), "direct analyze_file must clear stale staged payload on I/O refusal");
+
+    fs::write(&fixture.candidate.absolute_path, b"def replacement(): pass\n")
+        .expect("mutate indexed file");
+    let mut reopened = open_capture_file(&fixture.candidate.absolute_path).expect("open mutated");
+    let mut staged = Some(Ok(b"stale payload".to_vec()));
+    let (analysis, bytes) = analyze_file::<true, _>(
+        fixture.index.types(),
+        &fixture.candidate,
+        REQUEST,
+        AnalysisLimits::default(),
+        &mut reopened,
+        SourceCapture { limit: 1024, cancelled: None, parse: <[u8]>::to_vec, staged: &mut staged },
+    );
+    assert_eq!(analysis.lines.coverage(), CoverageReason::ChangedDuringRead);
+    assert_eq!(bytes, 0);
+    assert!(
+        staged.is_none(),
+        "direct analyze_file must clear stale staged payload on initial fingerprint mismatch"
+    );
 }
 
 #[test]

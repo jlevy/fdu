@@ -260,18 +260,20 @@ document, in the first record of JSON Lines, and on every watch stream record.
 Goldens expose changes in serialized output.
 Review those changes against the published contract using the
 [schema version rubric](../guides/release-process.md#machine-output-schema-versions).
-Each identity is a constant in the engine’s
-[`report_format`](../../../crates/fdu-core/src/report_format.rs) module, so every
-surface emits the same string.
+The engine defines these identifiers so that every surface emits the same string.
+Report, watch, and cache identifiers live in
+[`report_format`](../../../crates/fdu-core/src/report_format.rs), and the draft graph
+identifier lives in
+[`graph_writer`](../../../crates/fdu-core/src/graph/graph_writer.rs).
 
 | Schema | Document | Constant |
 | --- | --- | --- |
 | `fdu.report/14` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units, which list rows and tree nodes carry as measure objects per population; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
+| `fdu.graph/1` (draft) | Batch metadata and explicit Python declaration exports from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
 
-The three families version independently, so a report change never bumps the stream or
-cache-status schema, or the reverse.
+Each schema family versions independently.
 
 One iterative field walk in `report_format.rs` feeds JSON, JSON Lines, and YAML sinks;
 the command line writes those sinks directly to its output stream.

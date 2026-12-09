@@ -728,10 +728,10 @@ class PreparedGraph:
         self,
         destination: str | os.PathLike[str],
         *,
-        format: Literal["json", "jsonl"] = "jsonl",
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
     ) -> None:
         """Publish a new graph file with the captured directory and regular-file rows."""
-        _call(self._inner.write_metadata, destination, format=format)
+        _call(self._inner.write_metadata, destination, format=str(format))
 
     def write_python(
         self,
@@ -739,13 +739,17 @@ class PreparedGraph:
         *,
         worker: str | os.PathLike[str],
         limits: PythonAdmissionLimits,
-        format: Literal["json", "jsonl"] = "jsonl",
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
+        compiler: str | os.PathLike[str] | None = None,
     ) -> PythonPreparationReport:
         """Publish metadata and verified Python declarations with per-file coverage.
 
         Supply an absolute path to a trusted declaration worker. fdu verifies its
         protocol and identity before sending source. A source that cannot be verified
-        or admitted appears as a refusal in the graph.
+        or admitted appears as a refusal in the graph. Optionally supply an absolute
+        ``compiler`` path to a trusted CPython 3.12.13 installation to require compile-only
+        admission of the same bytes before declaration extraction. This selects a distinct
+        producer; fdu never discovers or substitutes either executable.
         """
         values = _call(
             self._inner.write_python,
@@ -756,7 +760,8 @@ class PreparedGraph:
             retained_bytes=limits.retained_bytes,
             retained_files=limits.retained_files,
             retained_declarations=limits.retained_declarations,
-            format=format,
+            format=str(format),
+            compiler=compiler,
         )
         return PythonPreparationReport(**values, limits=limits)
 

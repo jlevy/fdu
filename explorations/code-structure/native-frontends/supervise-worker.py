@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import selectors
@@ -96,13 +97,34 @@ class ParserWorker:
         os.set_blocking(self.process.stdin.fileno(), False)
         os.set_blocking(self.process.stdout.fileno(), False)
 
-    def close(self):
-        if self.process is not None:
-            self.process.kill()
-            self.process.wait()
-            self.process.stdin.close()
-            self.process.stdout.close()
-            self.process = None
+    def close(self, *, wait_seconds=0.0):
+        if self.process is None:
+            return None
+        process = self.process
+        self.process = None
+        try:
+            if process.stdin is not None:
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
+            if wait_seconds > 0:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=wait_seconds)
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            return process.returncode
+        finally:
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.kill()
+                with contextlib.suppress(OSError):
+                    process.wait()
+            if process.stdin is not None:
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
+            if process.stdout is not None:
+                with contextlib.suppress(OSError):
+                    process.stdout.close()
 
     def exchange(self, encoded):
         if self.process is None:
@@ -165,8 +187,7 @@ class ParserWorker:
             self.close()
             return self.failure(request_id, "worker_timeout")
         except (OSError, ValueError, RecursionError):
-            return_code = self.process.poll() if self.process else None
-            self.close()
+            return_code = self.close(wait_seconds=0.1)
             return self.failure(request_id, "worker_failed", return_code=return_code)
 
     @staticmethod

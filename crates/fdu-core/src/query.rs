@@ -37,8 +37,8 @@ pub use query_report::{
     report_roots,
 };
 pub(crate) use query_report::{
-    SummaryPart, measures_subtrees, read_indexes, report_in_shaped, report_summary,
-    summary_totals_fit,
+    SummaryPart, measures_subtrees, read_indexes, read_indexes_with_row_measures, report_in_shaped,
+    report_summary, summary_totals_fit,
 };
 pub use query_request::{
     Basis, BasisHolder, Delivery, NamedRoot, ReadSpec, Request, RequestDefaults, RequestError,
