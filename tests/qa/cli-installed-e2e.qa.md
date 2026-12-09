@@ -304,6 +304,7 @@ Same tree. Sequential.
 ### 3.1 Cache Disabled
 
 ```bash
+unset FDU_CACHE_DIR   # it would take precedence over XDG_CACHE_HOME
 export XDG_CACHE_HOME=/tmp/fdu-qa-cache-off
 fdu "$FDU_QA_SMALL" --analyze=code --cache=off
 fdu "$FDU_QA_SMALL" --analyze=code --cache=off
@@ -327,6 +328,7 @@ fdu "$FDU_QA_SMALL" --cache-status
 ### 3.2 Cache Enabled
 
 ```bash
+unset FDU_CACHE_DIR
 export XDG_CACHE_HOME=/tmp/fdu-qa-cache-on   # empty
 fdu "$FDU_QA_SMALL" --analyze=code --cache=auto
 fdu "$FDU_QA_SMALL" --analyze=code --cache=auto
