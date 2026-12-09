@@ -340,6 +340,9 @@ fdu "$FDU_QA_SMALL" --cache-status
 - First run: `cold scan`, non-zero `fresh`, `0 cached`
 - Second run: `warm revalidation`, non-zero `cached`, content bytes read at or near 0
 - Second run materially faster on an unchanged tree
+- The first `--analyze=lines` run may already be warm (`0 fresh`): content records are
+  cached per unit, and the `code` runs stored the lines records they read.
+  Then there is no speedup to judge, and the harness notes that instead of warning.
 - `--cache-status` lists a snapshot under the isolated dir
 
 **Verify**:

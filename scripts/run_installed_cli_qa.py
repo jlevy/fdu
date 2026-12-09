@@ -605,6 +605,11 @@ def judge_cache_reuse(runner: Runner) -> None:
             if on2 == 0:
                 on_row.verdict = "warn"
                 on_row.note = f"{on_row.note}; cache-on second run reported 0 cached"
+            elif count_token(on1.footer, "fresh") == 0:
+                # Content records are cached per unit, so an earlier request can leave
+                # this unit warm (`--analyze code` stores the lines records it reads).
+                # Two warm runs cannot differ by the cold-to-warm saving.
+                on_row.note = f"{on_row.note}; first run already warm, no speedup to judge"
             elif on_row.real_s >= on1.real_s * CACHE_REUSE_MAX_FRACTION_OF_FIRST:
                 on_row.verdict = "warn"
                 on_row.note = (
