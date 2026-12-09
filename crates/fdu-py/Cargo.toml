@@ -1,6 +1,6 @@
 [package]
 name = "fdu-py"
-version = "0.7.0"
+version = "0.8.0"
 description = "Python bindings for fdu, the incremental file roll-up engine"
 publish = false
 edition.workspace = true

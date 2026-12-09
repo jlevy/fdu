@@ -7,7 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
+content sidecars, and experimental batch graph extraction.
+See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details.
+
 ### Added
+
+- `--analyze=metrics` is an alias for `--analyze=all`, requesting the `lines`, `code`,
+  and `words` analyzer units together.
 
 - `fdu --extract=graph`, Python’s `fdu.prepare_graph()`, and the Rust prepared capture
   API export metadata and Python declarations in JSON or JSON Lines.

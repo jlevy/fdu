@@ -6,11 +6,11 @@ source facts behind that inventory.
 The two answers can share a capture, so a consumer can attach declarations to file rows
 without reconstructing paths or joining data from different filesystem states.
 
-FDU v0.7.0 exposes inventory and content reports.
-The scanner draft adds a separate batch command and matching Rust and Python APIs for
-metadata and explicit Python declaration exports.
-The draft also accepts `--analyze=metrics` as an alias for the v0.7.0 `--analyze=all`
-preset for lines, code, and words.
+fdu 0.8.0 ships experimental batch graph extraction (`fdu --extract=graph`, Python
+`fdu.prepare_graph()`, and Rust `prepare_capture`) alongside inventory and content
+reports, for metadata and explicit Python declaration exports.
+It also accepts `--analyze=metrics` as an alias for `--analyze=all` (lines, code, and
+words).
 The proposed `--analyze=graph` report would use graph facts for bounded views and
 rollups.
 [Scanner plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#reports-and-extraction)
@@ -66,7 +66,6 @@ for an exact account of what was delivered.
 
 ## Run a Metadata Export
 
-Use a build from the scanner draft.
 The following commands create a one-file fixture in an empty directory and inspect its
 graph. Put the output beside the scanned root, so redirecting stdout does not add a file
 to the inventory. JSON Lines is the default.

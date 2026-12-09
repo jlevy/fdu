@@ -28,7 +28,7 @@ patterns:
 $ fdu --cache off --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -117,7 +117,7 @@ one.
 $ fdu --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -212,7 +212,7 @@ fdu: snapshot is not usable: no usable snapshot for this root and scan scope; a 
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -299,7 +299,7 @@ Under `auto` the report scans fresh and leaves the snapshot as it found it.
 $ fdu --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -386,7 +386,7 @@ fixture expanded
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -464,7 +464,7 @@ answers with the changed total rather than the one the first run recorded.
 $ fdu --stale-ok --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -552,7 +552,7 @@ $ fdu --watch --stale-ok project
 $ fdu --view tree --format json --size apparent --scan-depth 1 --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -639,7 +639,7 @@ A run that writes replaces the corrupt file.
 $ fdu --cache on --view tree --format json --size apparent --scan-depth 1 --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -726,7 +726,7 @@ it reads only the sizes a default scan also recorded; it says it read no rules.
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -799,7 +799,7 @@ $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 p
 $ fdu --no-gitignore --stale-ok --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -870,7 +870,7 @@ stronger snapshot usable by a subsequent default `--stale-ok` request.
 $ fdu --no-gitignore --format json --size apparent --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -927,7 +927,7 @@ $ fdu --no-gitignore --format json --size apparent --limit 0 project
 $ fdu --stale-ok --format json --size apparent --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -995,7 +995,7 @@ way out.
 $ fdu --no-gitignore --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -1081,7 +1081,7 @@ $ fdu --cache on --quiet --kind file --since 2000-01-01T00:00:00Z --view summary
 $ fdu --stale-ok --kind dir --include src --view summary --format json --size apparent project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
@@ -1150,7 +1150,7 @@ $ fdu --stale-ok --kind dir --include src --view summary --format json --size ap
 $ fdu --stale-ok --kind file --since 2000-01-01T00:00:00Z --before 2200-01-01T00:00:00Z --view summary --format json --size apparent project
 {
   "schema": "fdu.report/14",
-  "generator": "fdu 0.7.0",
+  "generator": "fdu 0.8.0",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
   "age_reference_at": "[RFC3339]",
