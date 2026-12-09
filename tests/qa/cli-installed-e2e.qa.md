@@ -33,34 +33,35 @@ Library steps are time-boxed and must stay bounded.
 
 * * *
 
-## Current Status (Last Update 2026-12-01)
+## Current Status (Last Update 2026-12-09)
 
-The automated 0.7.0 stability pass ran on commit
-`6a0d9af2815c22357b1f7f2f74c2fff927e4324b` (tree
-`a597f938a6115bcd819a9673fd62d2cee369e0de`) on a bare-metal Apple Silicon Mac, macOS
-26.5.2, APFS, as an unprivileged user.
-The `fdu-0.7.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.7.0`.
+The automated 0.8.0 stability pass ran on commit
+`3ed49dde74a8444448f5317c6b2afc9c9050ea80` (tree
+`dd989883aa5140222349a070b3a15301e9c53288`) on a bare-metal Apple Silicon Mac, macOS
+26.5.2, APFS (with an external scratch volume for the build target and `uv` package
+cache), as an unprivileged user.
+The `fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.0`.
 The
-[stability report](../../docs/project/reports/report-2026-12-01-release-0.7.0-stability-pass.md)
+[stability report](../../docs/project/reports/report-2026-12-09-release-0.8.0-stability-pass.md)
 records the fixtures, four build gates, installed-wheel checks, and correctness results.
 
 | Phase | Status | Notes |
 | --- | --- | --- |
-| Phase 1: Setup | ✅ Passed | `fdu --version` printed `fdu 0.7.0`, from `fdu-0.7.0-cp312-abi3-macosx_11_0_arm64.whl` |
+| Phase 1: Setup | ✅ Passed | `fdu --version` printed `fdu 0.8.0`, from `fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` |
 | Phase 2: Small-tree views | ✅ Passed | 22 checks: 22 ok |
-| Phase 3: Cache × analyze | ✅ Passed | 16 checks: 16 ok |
+| Phase 3: Cache × analyze | ✅ Passed | 16 checks: 15 ok, 1 warn (`on-lines-2`: `on-lines-1` was already 100% warm via per-unit sidecars after `on-code-1`, `0.080s` vs `0.080s`) |
 | Phase 4: Medium tree | ✅ Passed | 9 checks: 9 ok |
 | Phase 5: Bounded large tree | ✅ Passed | 2 checks: 2 ok |
 | Phase 6: Terminal Progress | ⏳ Pending | The installed wheel passed all 38 pseudo-terminal checks and all three terminal tests on macOS. A person watching a window and Windows Terminal verification remain pending. |
-| Phase 7: Peer agreement | ⏳ Pending release disposition | The self-test and the checkout, Cargo registry, and Applications comparisons matched exactly. All three flagged Library size readings agreed in a fresh, bracketed comparison. The remaining interruption was among the same 64 paths consistently reported unreadable. The stability report retains the original failed run and the repeat. |
-| Phase 8: Results | ✅ Passed | 49 checks: 49 ok, 0 warn, 0 fail |
+| Phase 7: Peer agreement | ✅ Passed | du (GNU coreutils) 9.9, Dust 1.2.4, pdu 0.24.0, dua 2.41.1, diskus 0.9.0. Self-test: 13 readings agree exactly; 0 failed. Real trees (`fdu checkout`, `Cargo registry sources`): 26 of 26 readings agree exactly, 0 `UNEXPLAINED`. |
+| Phase 8: Results | ✅ Passed | 49 checks: 48 ok, 1 warn, 0 fail |
 
-The
-[0.6.0 report](../../docs/project/reports/report-2026-11-12-release-0.6.0-stability-pass.md)
-records the prior release’s Linux pass.
-The
-[0.5.0 macOS report](../../docs/project/reports/report-2026-10-12-release-0.5.0-stability-pass.md)
-records the earlier Mac pass.
+Earlier records: the
+[0.7.0 macOS report](../../docs/project/reports/report-2026-12-01-release-0.7.0-stability-pass.md),
+the
+[0.6.0 Linux report](../../docs/project/reports/report-2026-11-12-release-0.6.0-stability-pass.md),
+and the
+[0.5.0 macOS report](../../docs/project/reports/report-2026-10-12-release-0.5.0-stability-pass.md).
 
 **Status Legend**: ✅ Passed | ❌ Failed | ⏳ Pending | ⏸️ Blocked | ⏭️ Waived
 

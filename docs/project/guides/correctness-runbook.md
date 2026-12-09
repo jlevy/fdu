@@ -219,35 +219,36 @@ dataless files that a read can materialize — is tracked separately as `fdu-q09
 
 ### Last Recorded Run
 
-The 0.7.0 stability pass on 2026-12-01 tested commit
-`6a0d9af2815c22357b1f7f2f74c2fff927e4324b` (tree
-`a597f938a6115bcd819a9673fd62d2cee369e0de`). The verified
-`fdu-0.7.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.7.0`. The
+The 0.8.0 stability pass on 2026-12-09 tested commit
+`3ed49dde74a8444448f5317c6b2afc9c9050ea80` (tree
+`dd989883aa5140222349a070b3a15301e9c53288`). The verified
+`fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.0`. The
 host was a bare-metal Apple Silicon Mac running macOS 26.5.2 on APFS. All runs were
 unprivileged and each case used a fresh cache directory.
 
 The refusal tree held 14 kinds and the served tree held 13. Both omitted `chardev`,
-`blockdev`, and `non-utf8-name`. There were 30 cases in each tree and 72 cross-warm
+`blockdev`, and `non-utf8-name`. There were 30 cases in each tree and 90 cross-warm
 pairs.
 
 | Pass | Result |
 | --- | --- |
 | `--refusals-only`, refusal tree, as an unprivileged user | 30 of 30 cases partial and withheld; 0 answer mismatches, 0 mechanism failures, 0 stale reference instants; exit status 0 |
 | `warm_cold.py`, complete tree | 30 of 30 served `cache_only` and labelled `stale`; 0 answer mismatches, 0 mechanism failures, 0 stale reference instants; exit status 0 |
-| `cross_warm.py`, complete tree | 72 of 72 pairs matched the cold answer; 0 violations; exit status 0 |
+| `cross_warm.py`, complete tree | 90 of 90 pairs matched the cold answer; 0 violations; exit status 0 |
 
 Each pass was checked by breaking it:
 
 - **No snapshot stored.** A wrapper turned `--cache on` into `--cache off`:
   `warm_cold.py` exited 1, 30 of 30 cases caught (21 `NO-SNAPSHOT`, 9 `NOT-WARM`);
-  `cross_warm.py` exited 1, 17 of 17 same-analyzer pairs `NOT-WARM`.
+  `cross_warm.py` exited 1, 47 of 47 same-analyzer pairs `NOT-WARM`.
 - **Partial answer stored.** A wrapper answered `--stale-ok` with the cold output
   relabeled `cache_only`: `warm_cold.py --refusals-only` exited 1, 30 of 30 cases
   `PARTIAL-STORED`.
 
 The
-[0.7.0 stability report](../reports/report-2026-12-01-release-0.7.0-stability-pass.md)
-records each case.
+[0.8.0 stability report](../reports/report-2026-12-09-release-0.8.0-stability-pass.md)
+records each case (prior macOS pass:
+[0.7.0 stability report](../reports/report-2026-12-01-release-0.7.0-stability-pass.md)).
 
 ### Previous Run: 0.6.0 Release on Linux
 
