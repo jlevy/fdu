@@ -255,6 +255,7 @@ mod lifecycle {
         assert_eq!(worker.compiler.next_id, Some(3), "terminal failure must not dispatch source");
         assert!(worker.compiler.process.is_some());
         assert_eq!(worker.declaration.next_id, 3);
+        assert_eq!(worker.startup_refusal(), None);
     }
 
     #[test]
@@ -262,6 +263,7 @@ mod lifecycle {
         let _guard = lock_fixture_lifecycle();
         for output in [wire(b"{}"), 513_u32.to_be_bytes().to_vec()] {
             let (_dir, mut worker) = fixture(&output, true);
+            assert_eq!(worker.startup_refusal(), None);
             for _ in 0..4 {
                 assert!(worker.compile(b"", Duration::from_secs(2)).is_err());
             }
@@ -269,6 +271,10 @@ mod lifecycle {
             assert!(worker.process.is_none());
             assert_eq!(worker.attempts, 1);
             assert_eq!(worker.next_id, Some(1));
+            assert_eq!(
+                worker.startup_refusal(),
+                Some("Python compiler failed CPython 3.12.13 protocol handshake")
+            );
         }
     }
 
@@ -318,6 +324,14 @@ mod lifecycle {
             assert!(worker.compile(b"", timeout).is_err());
             assert_eq!(worker.attempts, STARTS);
             assert_eq!(worker.next_id, Some(if consumed { 4 } else { 1 }));
+            assert_eq!(
+                worker.startup_refusal(),
+                if consumed {
+                    None
+                } else {
+                    Some("Python compiler failed to start or did not match CPython 3.12.13")
+                }
+            );
         }
     }
 

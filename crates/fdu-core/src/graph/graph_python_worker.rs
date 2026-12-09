@@ -785,13 +785,19 @@ mod tests {
         let (_dir, mut worker) = fixture_worker("#!/bin/sh\nprintf '\\000\\000\\000\\002{}'\n");
         let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
         assert_eq!(worker.starts(), 0);
+        assert_eq!(worker.startup_refusal(), None);
         assert_eq!(worker.project(&[0; 65], limits), Err(Failure::RawSourceLimit));
         assert_eq!(worker.starts(), 0);
+        assert_eq!(worker.startup_refusal(), None);
         for _ in 0..3 {
             assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::InvalidSelection));
         }
         assert_eq!(worker.starts(), 1);
         assert!(worker.process.is_none());
+        assert_eq!(
+            worker.startup_refusal(),
+            Some("Python declaration worker failed protocol/identity handshake")
+        );
     }
 
     #[cfg(unix)]
@@ -827,6 +833,37 @@ mod tests {
         }
         assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::LaunchLimit));
         assert_eq!(worker.starts(), MAX_START_ATTEMPTS);
+        assert_eq!(
+            worker.startup_refusal(),
+            Some("Python declaration worker failed to start or complete handshake")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mid_run_restart_exhaustion_after_successful_handshake_emits_no_startup_refusal() {
+        let _guard = lock_fixture_lifecycle();
+        let reply = wire_frame(br#"{"id":1,"status":"complete","payload":[]}"#);
+        let mut output = hello_frame(PROTOCOL);
+        output.extend_from_slice(&reply);
+        // First invocation completes handshake + request 1, then exits; subsequent
+        // restarts exit immediately after handshake until the launch budget is exhausted.
+        let script = format!("#!/bin/sh\nprintf '{}'\nexit 0\n", octal_escape(&output));
+        let (_dir, mut worker) = fixture_worker(&script);
+        let limits = PythonAdmissionLimits::new(64, 4, 4096, 16, 64);
+
+        assert_eq!(worker.project(SOURCE.as_bytes(), limits), Ok(vec![]));
+        assert_eq!(worker.startup_refusal(), None);
+
+        // Request 2 sees EOF on the exited child (retires process), then retries up to
+        // MAX_START_ATTEMPTS before hitting Failure::LaunchLimit.
+        for _ in 0..MAX_START_ATTEMPTS {
+            assert!(worker.project(SOURCE.as_bytes(), limits).is_err());
+            assert_eq!(worker.startup_refusal(), None);
+        }
+        assert_eq!(worker.project(SOURCE.as_bytes(), limits), Err(Failure::LaunchLimit));
+        assert_eq!(worker.starts(), MAX_START_ATTEMPTS);
+        assert_eq!(worker.startup_refusal(), None);
     }
 }
 

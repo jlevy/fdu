@@ -1163,6 +1163,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
     let isCiInvocation = false;
     let ambiguousBeforeSubcommand = false;
     let maybeConsumed = false;
+    let maybeTerminated = false;
     let disablesScripts = false;
     let unsafeScriptsState = false;
 
@@ -1189,6 +1190,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
       // option scanning.
       if (NPM_TERMINATOR.test(token)) {
         if (swallowedByUnknown) {
+          maybeTerminated = true;
           if (subcommand === undefined) {
             ambiguousBeforeSubcommand = true;
           }
@@ -1220,22 +1222,23 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
 
       if (isIgnoreScriptsFamily(flagPart)) {
         maybeConsumed = false;
+        const activeOption = !swallowedByUnknown && !maybeTerminated;
         if (!hasEq && token === "--ignore-scripts") {
           if (tokenAt(j + 1) === "false") {
             unsafeScriptsState = true;
-            if (!swallowedByUnknown) {
+            if (activeOption) {
               j += 1;
             }
           } else {
-            if (!swallowedByUnknown) {
+            if (activeOption) {
               disablesScripts = true;
             }
-            if (!swallowedByUnknown && tokenAt(j + 1) === "true") {
+            if (activeOption && tokenAt(j + 1) === "true") {
               j += 1;
             }
           }
         } else if (token === "--ignore-scripts=true") {
-          if (!swallowedByUnknown) {
+          if (activeOption) {
             disablesScripts = true;
           }
         } else {
@@ -1246,7 +1249,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           unsafeScriptsState = true;
           if (
             !hasEq &&
-            !swallowedByUnknown &&
+            activeOption &&
             (tokenAt(j + 1) === "true" || tokenAt(j + 1) === "false")
           ) {
             j += 1;
@@ -1266,6 +1269,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           // possibility without breaking out of option scanning.
           if (NPM_TERMINATOR.test(eqValue)) {
             if (swallowedByUnknown) {
+              maybeTerminated = true;
               if (subcommand === undefined) {
                 ambiguousBeforeSubcommand = true;
               }
@@ -1314,7 +1318,11 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           continue;
         }
         maybeConsumed = false;
-        if (!swallowedByUnknown && (tokenAt(j + 1) === "true" || tokenAt(j + 1) === "false")) {
+        if (
+          !swallowedByUnknown &&
+          !maybeTerminated &&
+          (tokenAt(j + 1) === "true" || tokenAt(j + 1) === "false")
+        ) {
           j += 1;
         }
         continue;
