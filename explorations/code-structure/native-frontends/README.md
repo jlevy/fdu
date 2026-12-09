@@ -53,6 +53,12 @@ Each overload has a separate occurrence.
 Methods, anonymous declarations, and function and class expressions can enclose
 occurrences and do not introduce an owner.
 
+Use `javascript-probe --module-arrows <path>` for the separate JavaScript arrow
+projection. It preserves the identifier, arrow and body ranges of an immediate
+identifier-bound arrow in a top-level variable statement.
+A separate census counts all written arrows, including forms outside this projection.
+[Module arrow replay](../../../docs/project/guides/scanner-qa-runbook.md#javascript-module-arrow-bindings)
+
 ## Replay the Pinned Corpora
 
 From the repository root, use the pinned Rust and Node versions and CPython 3.12.13. Use
@@ -137,6 +143,27 @@ into the engine. The measurements exclude filesystem reading and report generati
 the per-arm timer. Run on a quiet host and keep production request timings and
 bounded-worker memory measurements alongside this baseline.
 [Performance loop](../../../docs/project/guides/performance-loop.md)
+
+## Compare Oxc and SWC Next Parsing
+
+Build the same optimized candidate with `--features swc-next-benchmark` and repeat the
+original entity qualification with that executable.
+Run the command above with `--parser-pair`, once for JavaScript and once for TypeScript.
+
+The pair uses Oxc 0.159.0 and SWC Next 0.7.0 on the same preloaded files.
+Both must accept the complete qualified population.
+The receipt records the source mode and checksums, alternating pair order, and timings
+before and after parser output and arena destruction.
+The outer CPU and peak RSS apply to the whole paired process.
+
+This measurement covers syntax parsing.
+The independent authored entity receipt qualifies the inputs and Oxc’s projection.
+SWC Next’s entity projection, language admission on refused sources, and complete worker
+transport have separate gates.
+The hosted two-pair runs check the measurement path.
+Use a controlled host and the
+[language performance runbook](../../../docs/project/guides/scanner-performance-benchmarks.md)
+for comparison decisions.
 
 ## Exercise an Isolated Parser Worker
 

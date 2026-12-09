@@ -1710,7 +1710,8 @@ record post-merge results.
 | Language | Reference for lexical facts | Reference for structure |
 | --- | --- | --- |
 | Python | [CPython’s tokenizer](https://docs.python.org/3.12/library/tokenize.html) for spans, lexical modes, logical lines and indentation. Use the Python input fixtures for byte mapping and recovery. | CPython `ast` and `symtable`, with the source-declaration and binding rules from this plan. |
-| JavaScript, JSX, TypeScript, TSX | The pinned oxc parser used by the [fixture probe](#typescript-oracle-fixture), with the relevant source type. Take comment, string, regular expression, template and JSX ranges from its parsed source wherever the adapter can establish them. | The same parser’s AST, with the source dialect kept in the result. |
+| JavaScript, JSX | The pinned Oxc parser used by the [fixture probe](#typescript-oracle-fixture), with the relevant source type. Take comment, string, regular expression, template and JSX ranges from its parsed source wherever the adapter can establish them. | The same parser’s AST, with the source dialect kept in the result. |
+| TypeScript, TSX | Pinned Oxc lexical witnesses where the adapter can establish the span. | The pinned TypeScript compiler for syntax admission and supported structure projections, as described in the [proposed syntax profile](#proposed-typescript-syntax-profile). Preserve the Oxc comparison to quantify candidate grammar differences. |
 | Rust | [`rustc_lexer`](https://github.com/rust-lang/rust/blob/main/compiler/rustc_lexer/src/lib.rs) for source token kinds and lengths on supported text. | Rust-analyzer’s `ra_ap_syntax` for declarations and containment. |
 | Lean 4 | The Lean parser’s [original token positions](https://lean-lang.org/doc/reference/latest/Notations-and-Macros/Defining-New-Syntax/#source-positions), with hand-labelled comment and literal cases where its output does not expose a distinction. | Original syntax for source-declared kinds and spans, with the separately labelled `.ilean` evidence below. |
 
@@ -1739,6 +1740,56 @@ Use hand-labelled recovery fixtures where the reference frontend cannot
 give a trustworthy span.
 Keep lexical agreement separate from the measured entity and edge accuracy below.
 
+#### Proposed TypeScript Syntax Profile
+
+Use the pinned TypeScript compiler to define raw TypeScript admission.
+The qualification adapter calls TypeScript 5.9.3’s syntactic diagnostic API on the
+original bytes with the file’s real extension and an isolated program.
+This keeps a file’s admission reproducible without resolving its imports or reading
+project configuration.
+Use `ScriptTarget.Latest`, JSX preservation, `noLib`, `noResolve` and `allowJs` as in
+the
+[compiler adapter](../../../../explorations/code-structure/collect_typescript_declaration_oracle.mjs).
+A checker diagnostic belongs to a separate test.
+For accepted files, the entity and relationship contracts define what the graph must
+extract and report.
+
+The
+[parser admission replay](../../guides/scanner-qa-runbook.md#typescript-parser-admission-differences)
+shows disagreement in both directions.
+A filter over Oxc can reject a tree the compiler would refuse, but it cannot recover a
+tree that Oxc refused to parse.
+Qualify SWC Next against the compiler profile as another candidate.
+Run the original corpora and held-out fixtures before choosing a backend.
+The backend choice also requires the controlled performance results below.
+
+For each candidate, compare the raw admission verdict, then compare each declared
+projection on the same admitted source.
+Record parser recovery, unsupported projections and checker diagnostics as separate
+outcomes. Keep the prior Oxc compatibility projection available to reproduce earlier
+comparisons, and derive the compiler profile’s projection exclusions from the declared
+entity contract. Include empty files and verify that a syntax refusal publishes no
+recovered records even when valid declarations precede the error.
+Verify the complete sorted or source-ordered records with the facet’s specified ordering
+and compare resolved graph edges against their independent reference.
+
+The pinned SWC version drops ambient function bodies even when TypeScript retains a body
+under the isolated syntactic profile.
+Matching an error’s location to a surviving node can establish an admission exception
+only when the surviving tree preserves every requested fact.
+A fixture with an authored declaration inside the ambient body tests that requirement.
+Qualify a frontend that preserves the full tree, starting with the pinned TypeScript
+compiler, and measure the cost and coverage of its use before choosing the production
+route.
+
+In the graph adapter, parse each admitted file once and use that result for all
+requested declaration and relationship facets.
+A separate member extractor cannot change the file’s syntax verdict.
+The profile and the producer identity belong to retained analysis compatibility so a
+cached file cannot carry a result from a different admission rule.
+Keep the compiler adapter in qualification and include ordinary requests in the
+end-to-end performance comparison.
+
 #### Corpora and Structure Accuracy
 
 The end-to-end corpora come first.
@@ -1755,7 +1806,7 @@ chosen for permissive licenses, size, and coverage of the language’s modern sy
 | Language | Corpora | Why these | Oracle |
 | --- | --- | --- | --- |
 | JavaScript | Node.js `lib/`; Preact | CommonJS and ES modules at scale; JSX | oxc, JavaScript and JSX source types; `oxc_resolver` for imports |
-| TypeScript | TypeScript `src/compiler/`; Excalidraw | the language’s own compiler, with overloads and namespaces; a TSX application | oxc, TypeScript and TSX source types; `oxc_resolver` for imports |
+| TypeScript | TypeScript `src/compiler/`; Excalidraw | the language’s own compiler, with overloads and namespaces; a TSX application | The TypeScript compiler for proposed syntax and structure projections; `oxc_resolver` for the existing import comparison. |
 | Python | CPython `Lib/`; Pydantic | the standard library, with every era of syntax; typed modern code | Python’s `ast`, with `symtable` for in-file edges and the import system for imports |
 | Rust | this repository; Rust `library/`; ripgrep | fdu’s own style; `core` and `std`, with heavy macros and traits; an application | `ra_ap_syntax`; hand-labelled samples for edges |
 | Lean 4 | Mathlib; Lean core `src/Init/` | the largest Lean corpus; the core library’s notation and attributes | `.ilean` declarations, references, and imports; a hand-labelled sample for kinds |
@@ -1913,9 +1964,11 @@ The current sidecar implementation needs paired evidence (`fdu-j5jh`).
 
 #### Comparable Frontend Baselines and the Performance Loop
 
-Run the existing FDU loop for every language as it comes online (`fdu-fsan`). Register
-the pinned file set, byte count, source dialect, build and frontend identities, metric
-projection, requested analyzer units, and host and cache regimes before timing.
+Run the existing FDU loop for every language as it comes online (`fdu-fsan`). The
+[language benchmark matrix](../../guides/scanner-performance-benchmarks.md) pins the
+reference tools, original corpora, and the stages to time for each language.
+Register the pinned file set, byte count, source dialect, build and frontend identities,
+metric projection, requested analyzer units, and host and cache regimes before timing.
 Require equal projected answers for a registered same-work comparison.
 In the structure-to-code-only comparison, structure’s additional output is the work
 being measured. Keep the full registered corpus in the timing evidence, including
@@ -1942,6 +1995,26 @@ small files cannot hide a slow large-file path.
 A separate end-to-end run includes file reads, linking, and output.
 Keep process startup and cache setup explicit in that run.
 A parser-only baseline cannot decide the performance of the whole command.
+
+For paired process comparisons, retain original stdout and stderr bytes and native wait
+counters outside the measured tree.
+Bind the private observations to the comparison and its setup, warmup and timed schedule
+so a later replay can verify output identity and derived statistics.
+[The benchmark guide](../../guides/scanner-performance-benchmarks.md#preserve-original-tool-output-for-replay)
+describes capture. The
+[offline replay](../../guides/scanner-performance-benchmarks.md#replay-a-sealed-comparison-offline)
+checks hashes, sample order, resource conversion and reported statistics without running
+the recorded commands (`fdu-0aqo`). A performance claim also requires independent
+workload validation, host qualification and a registered comparison budget (`fdu-oup4`,
+`fdu-rf5d`, `fdu-fsan`). When the harness records per-arm results without enough valid
+pairs, keep the raw receipt and an absent paired change.
+A zero change requires a measured paired result (`fdu-1dwn`).
+
+A native JavaScript or TypeScript benchmark worker can still consume resources after a
+deadline if it ignores the initial termination signal.
+The adapter must await worker exit before finishing the failed comparison.
+Keep the original failure and cover graceful exit and forced termination before
+collecting more timing evidence (`fdu-nfhz`).
 
 Use the [performance runbook](../../guides/performance-loop-runbook.md) and
 [performance loop](../../guides/performance-loop.md).
@@ -1984,6 +2057,27 @@ files. These projections can exercise the graph model before linking.
 Methods and fields, decoded docstrings, reference occurrences, and resolved targets
 still have separate gates.
 
+The opt-in written alias projection checks both extraction and source admission.
+Use the complete pinned CPython Lib inventory, including the files the compiler refuses,
+and compare the ordered written records on admitted files.
+Future directives and alias-expression scopes have independent compiler controls.
+The explicit compiler-admission QA mode records CPython syntax and binding refusal,
+UTF-8 eligibility, raw extraction and operational failure separately (`fdu-irim`). This
+keeps a compiler-accepted file outside the UTF-8 projection distinct from a compiler
+refusal, even when both produce zero records.
+It also records an extraction failure after compiler admission.
+Production runtime selection and admission remain separate.
+[Compiler admission QA](../../guides/scanner-qa-runbook.md#python-compiler-admission-and-extraction)
+The tentative whole-file admission backend is an explicit persistent CPython 3.12.13
+worker that compiles the same bytes supplied to the native projection.
+The targeted controls show that AST parsing and symbol-table construction alone miss
+compiler refusals. Admission must finish before any projected records are published.
+Qualify trusted runtime selection, versioned request identity, source encoding, process
+bounds and installed throughput before deciding on production use (`fdu-a3b3`,
+`fdu-lrij`). Keep the independently measured extraction and ordinary request paths
+available.
+[Written alias QA](../../guides/scanner-qa-runbook.md#python-written-type-aliases)
+
 The standalone Python class-base comparison grades the root name’s lookup class, ordered
 dotted identifiers, and the authored subscription range.
 It requires exact records for 779 simple names, 26 dotted bases, and 27 subscripted
@@ -2011,6 +2105,61 @@ A re-export, dynamic attribute, namespace loader, or more involved base expressi
 further linking evidence.
 [Imported class-link QA](../../guides/scanner-qa-runbook.md#imported-class-links)
 
+The JavaScript class heritage proof compares original `extends` spans across CommonJS
+and JSX grammar, including nested and anonymous class owners.
+It checks a finite lexical edge when the owner and the named class declaration share an
+immediate source or block statement list.
+The declaration anchor keeps source order so a future or self binding remains visible.
+That identity is useful for graph navigation even when evaluation could encounter the
+temporal dead zone or a reassigned value.
+Class expressions and computed bases keep their written ranges, and imports and
+cross-scope target lookup have separate qualification requirements.
+This proof is tracked in `fdu-3u09` under JavaScript parity `fdu-4uhi`.
+[JavaScript class heritage QA](../../guides/scanner-qa-runbook.md#javascript-and-jsx-class-heritage)
+
+The plain TypeScript class-expression member proof uses the existing compiler syntactic
+profile and a SWC Next AST projection, with independent TypeScript and Oxc references.
+The complete 15-file upstream class-expression cohort contributes 22 carriers and 19
+immediate written members; 394 existing non-TSX originals add zero witnesses.
+Signatures remain written occurrences, unsupported member shapes retain ranges, and
+strict comparisons reject admission differences.
+A separate 16-original class-root audit retains exact, refused and divergent outcomes,
+including the computed await/yield fields that compiler and native accept while Oxc
+refuses them. That audit preserves its per-original normalized observations and does not
+extend the strict 409-file three-parser population.
+The finite compiler-admission layer under `fdu-1f90` registers all 622 originals across
+seven cohorts, including every one of the 191 pinned JSX-directory TSX originals.
+It requires native/compiler agreement on 606 projections (34 carriers and 33 members)
+and 16 whole-file refusals; the TSX subset is 176 projections and 15 refusals.
+Oxc refusals and lazy serialization failure have a separate pinned audit verdict.
+Empty type arguments follow the compiler syntactic profile in JSX and in the non-JSX
+contexts registered under `fdu-lkpz`. The native candidate requires an empty argument
+list in the retained AST and the pinned diagnostic at its closing token.
+SWC emits that diagnostic before splitting combined tokens, so a nested close or a
+following equals sign can share the diagnostic span.
+TSX still distinguishes an adjacent closing-tag token from a comment.
+The focused controls compare the full class-member projection and keep malformed
+surrounding syntax refused.
+The private carrier and member proof is tracked in `fdu-db4f`.
+
+A retained empty declaration parameter list can satisfy the separate pinned diagnostic
+in the compiler profile (`fdu-7t7x`). A 1,138-case replay brings 445 controls into exact
+agreement and preserves the 308 exact projections and 357 agreed refusals.
+Empty generic arrows remain refused.
+An eligible empty list can conceal unrelated parser disagreements in the same file.
+Composition controls verify the separate TSX generic-arrow rule (`fdu-eg8k`) and
+computed-key await contexts (`fdu-01f8`) in both compiler-profile projections.
+The candidate validates disjoint source-level key spans as expressions when the pinned
+compiler does not enter an await context.
+Declaration filenames retain that distinction without changing the strict frontend’s
+dialect, and explicit export expressions retain their separate await context.
+The extra parse covers each original key byte at most once, plus a pair of wrapper bytes
+per key. Measure the cost separately before promoting this approach.
+Class role recovery (`fdu-jftg`), U+200B lexer trivia (`fdu-oyrg`), ambient function
+bodies (`fdu-abeq`), and bare generator constructors (`fdu-ixe7`) remain open.
+Public graph delivery has its own acceptance checks.
+[Plain TypeScript class-expression QA](../../guides/scanner-qa-runbook.md#plain-typescript-class-expression-members)
+
 The TypeScript alias-parameter candidate compares an Oxc lexical-scope walk against the
 isolated compiler binding receipt on every authored alias RHS reference.
 The five cohorts contain 1,618 root anchors and 39 alias-parameter uses across 403
@@ -2022,6 +2171,137 @@ refuses expression scopes inside alias bodies that require broader lexical resol
 Project resolution, non-parameter targets and public graph admission remain separate
 work under `fdu-cmer`; this candidate is tracked in `fdu-68tl`.
 [Alias parameter QA](../../guides/scanner-qa-runbook.md#typescript-alias-parameter-identities)
+
+The direct type-target candidate adds independent same-source declaration identities for
+simple unqualified references in direct alias bodies.
+Oxc and a separate TypeScript AST walk determine eligibility from authored structure;
+the existing compiler receipt then checks the target kind, full declaration range and
+written name anchor.
+Forward declarations are included.
+All 1,618 original occurrences remain in the denominator: 1,057 link to unique direct
+interfaces, aliases or enums, and 561 retain explicit exclusions.
+Class links are qualified by held-out controls, with no corpus positives yet.
+Local and type-local scopes, qualified names, imports, merges and conflicting source
+bindings require separate evidence before admission.
+This source-only proof is tracked in `fdu-5pzg`; broader linking and production graph
+admission remain under `fdu-cmer`.
+[Direct type-target QA](../../guides/scanner-qa-runbook.md#typescript-direct-type-declaration-targets)
+
+The named-import target proof joins qualified direct alias uses to actual exported type
+declarations within the captured inventory.
+Oxc derives the source binding, relative target path and direct export independently; a
+closed TypeScript program checks the resulting declaration identity.
+The previously qualified inventory-only Bundler profile supplies path semantics without
+loading project or package configuration.
+All 403 originals and 1,618 references remain visible.
+Five uses add cross-file declaration targets; package imports, a missing captured
+module, indirect exports and unqualified scopes remain explicit exclusions.
+Target module augmentations and merged declarations need broader binding evidence.
+This proof is tracked in `fdu-lpnm`, with production graph admission still separate.
+[Imported type-target QA](../../guides/scanner-qa-runbook.md#typescript-imported-type-declaration-targets)
+
+#### Retained Python Class Graph
+
+The private verification path reads source once and projects declaration and base facts
+from the same native parse.
+A verified commit retains both projections together under the request’s bounded payload
+allowance. The graph reuses report file keys and writes the class and file nodes before
+it emits relationship records.
+A second walk of the same retained index keeps the writer from buffering all edges.
+
+The original FDU and Metabrowser cohorts qualify every base occurrence of a class owned
+by its file. A unique earlier class in that file can be a resolved target.
+The graph records ambiguous and unresolved bases with their original text and range.
+Imported inheritance targets require both verified module resolution and the target
+class in the same capture.
+This work tracks same-file inheritance under `fdu-tagj`. Public export remains subject
+to the graph acceptance gates.
+[Retained Python verification](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
+
+#### Retained Python Imported Bases
+
+The import producer retains authored import witnesses and eligible direct class
+declarations from the same verified parse as declarations and bases.
+This allows the linker to reuse existing source facts.
+Tests compare normalized binding and module names, relative levels, original ranges and
+declared class anchors against CPython.
+Retained byte accounting covers the related rows and owned strings.
+This private handoff is tracked in `fdu-kd6y`.
+
+The cross-file link experiment takes one explicit relative import root in the same
+capture under `fdu-j2d2`. Module choice reads the complete retained metadata beneath
+that root. This preserves package precedence when parser facts for an initializer are
+unavailable. Directories containing only data can still supply namespace paths.
+The private comparison under `fdu-gijs` checks the captured index inventory against a
+pinned Git manifest and compares each module choice with CPython’s source file finder.
+The lookup also retains the ordered source package initializers along its path,
+including initializers encountered before a later refusal.
+A cycle analysis needs those prefixes because importing a nested module can execute an
+ancestor initializer before reaching the named file.
+The source lookup leaves the importer’s activation state to the cycle pass.
+[Captured Python import-root QA](../../guides/scanner-qa-runbook.md#captured-python-import-roots)
+
+A resolved edge also requires an eligible class anchored by a report-joined file node
+under the same producer preparation.
+Refused, capped, stale or unavailable target facts need explicit outcomes.
+
+Keep re-exports and dynamic loaders outside the direct source claim.
+Before counting cross-file targets, qualify import cycles using bounded module
+dependencies, including imports in package initializers.
+An inheritance-only view cannot detect those cycles.
+The private dependency capture supplies written statements and aliases from the same
+verified parse as declarations and bases.
+It includes imports outside inheritance, including nested and conditional imports.
+This qualifies the original occurrences.
+The same captured finder records each plain import name and each from-import base.
+A from-import name can request a package attribute or a child module.
+Preserve the possible child choice separately and keep star and unsupported package
+cases explicit. The prerequisite projection joins each selected source to the captured
+report and preserves the qualified module name alongside its file key.
+Two names can load the same file as distinct logical modules.
+The source projection labels implicit initializer occurrences for a qualified importer’s
+package ancestors and keeps explicit targets and failed-terminal prefixes.
+The linker needs to qualify bounded cycle outcomes and coverage before emitting imported
+class identities. For that qualification (`fdu-ubow`), keep two source adjacency
+relations. The primary relation retains explicit destinations and known initializer
+prerequisites. The possible relation also includes conditional member choices.
+Bound vertex keys, occurrence and edge witnesses, and traversal workspace independently.
+The candidate uses an iterative component walk.
+The independent oracle compares complete components and explicit self-loops via mutual
+reachability. Retain outgoing coverage alongside each module identity so an alternate
+name cannot silently borrow another name’s facts.
+A separate check will evaluate which imported class links can use this topology.
+[Module cycle qualification](../../guides/scanner-qa-runbook.md#python-module-cycles)
+[Module identity qualification](../../guides/scanner-qa-runbook.md#python-module-identity-and-prerequisites)
+[Written import dependency checks](../../guides/scanner-qa-runbook.md#retained-python-declaration-handoff)
+The planned link describes an authored class identity.
+Runtime object identity and dynamic mutation have separate evidence requirements.
+
+#### Outstanding Parity Work
+
+A reproduced disagreement keeps the affected facet open until the independent oracle and
+the candidate agree on admission and every advertised fact.
+Keep the original Git source identity and the smallest control that exhibits the
+disagreement.
+When the candidate and its oracle use a similar adapter, check the compiler
+directly so a shared input or normalization error cannot hide a discrepancy.
+
+| Scope | Disagreement or missing evidence | Tracking |
+| --- | --- | --- |
+| Python alias admission | Class-owned annotation expressions, PEP 263 cookies on physical lines, and compiler binding checks beyond the native syntax tree | `fdu-uabx`, `fdu-lrij`, `fdu-a3b3` |
+| Python production graph | Complete declared entities and attributes, lexical and cross-file edges, and coverage after a native worker refuses a file | `fdu-xhmz`, `fdu-23kl` |
+| JavaScript and JSX | Whole-source admission, declared entity and attribute census, and exact relationship targets per registered dialect | `fdu-4uhi`, `fdu-b1k1` |
+| TypeScript and TSX | Contextual computed keys, class roles, bare single-parameter TSX arrows, lexer trivia, ambient bodies, bare generator constructors, and the full declared entity and edge census | `fdu-cmer`, `fdu-01f8`, `fdu-jftg`, `fdu-eg8k`, `fdu-oyrg`, `fdu-abeq`, `fdu-ixe7` |
+| Rust | Broader declaration kinds and written relationships beyond the exact function-record population | `fdu-qqfp` |
+| Lean | Body declarations, scopes, attributes, relationships, and Mathlib coverage beyond registered headers and declaration witnesses | `fdu-cz6w`, `fdu-p62m`, `fdu-labw` |
+| Graph qualification fixtures | Reconcile root scan and control outcomes with the graph summary. Pin the original refused-control file inventory and sizes, and require complete capture ID and native identity spellings in both export schemas. | `fdu-n2gs`, `fdu-nl17`, `fdu-092a` |
+| Graph consumers | Exact row, JSON, JSONL and installed-surface parity on the same capture, plus downstream opened-root graph serving | `fdu-23kl`, `fdu-77wc` |
+
+The [QA runbook](../../guides/scanner-qa-runbook.md) and the acceptance beads hold the
+pinned corpora, test commands and per-projection receipts.
+The [guided review](https://github.com/jlevy/fdu/pull/365) follows the current stack
+heads. Add new discrepancies to their language or production bead and link the retained
+reproducer before considering a change in supported scope.
 
 #### Native Parser Resource Limits
 
@@ -2045,7 +2325,42 @@ rejected response, and preserve other files when one parser fails.
 Measure any cross-process cost using a reused worker, since launching a parser per file
 changes the workload.
 Track aggregate memory, child heap enforcement, timeout and restart behavior, and
-installation across Rust, CLI and Python under `fdu-rsa1`.
+installation across Rust, CLI and Python under `fdu-rsa1` and `fdu-yjmg`.
+
+The explicit Python declaration replay selects an absolute Ruff probe path.
+On startup the probe flushes a bounded identity frame naming the protocol, producer,
+version and options.
+The parent validates it before sending original source.
+A mismatch stops the handoff so the graph can attribute facts only to a compatible
+producer. The same worker then serves correlated declaration requests without receiving
+filesystem paths to open.
+This verifies protocol compatibility with a caller-selected trusted executable.
+The declaration identity is separate from filesystem isolation, child resource
+enforcement and package distribution.
+
+The Rust adapter takes a caller-selected absolute executable and owns at most one child
+at a time per export.
+It checks a hello before the child receives source, caps message and declaration sizes,
+and allows up to three launch attempts across the export.
+The worker knows the source dialect and bytes.
+It has no source path to reopen.
+This transport assumes a trusted executable that keeps its pipe handles in the direct
+child.
+
+The original-byte and JSON request budgets are separate.
+Escapes and the envelope count toward the wire limit, so a source can fit the byte
+budget and still exceed the frame budget.
+Refusing that file preserves the captured inventory and keeps its graph coverage
+distinct from an empty declaration list.
+
+The next installed Python operation is a full-retained declaration export over one
+prepared capture. It will stream from the Rust writer and accept the retained scope
+directly. Report preview limits apply to the report from a capture, so the export cannot
+accept them as file filters.
+Broader selection and graph views have separate requests in
+[Reports and Extraction](#reports-and-extraction).
+The explicit worker and installed Python runner are tracked in `fdu-etdq` and
+`fdu-f2h0`.
 
 #### Whole-Source Baselines
 
@@ -2059,15 +2374,37 @@ facts, then qualify the other kinds and relationships it exposes.
 
 Hosted qualification now matches all 2,782 Lean import names, command spans and written
 flags on 508 original Init/Data files.
-Import targets and bodies still need evidence.
-Python improved from 2,242 to 5,335 exact declaration records out of 9,646, with 4,311
-missing and zero false or mismatched records.
+Import targets still need evidence.
+The separate Lean body reference agrees with bundled `.ilean` metadata on 90 direct
+names across four originals.
+The bounded FDU body observer stops at `module` in every original, with zero matched
+names and 90 missing.
+The opt-in native syntax candidate matches all 90 ordered records on the four originals.
+A separate 508-file probe confirms 21,545 supported name/kind/span facts across 487
+accepted files with fixed `Init`. Keep imported parser context, command wrappers, and
+written versus normalized identity in separate acceptance rows (`fdu-juy8`, `fdu-6zdq`,
+`fdu-oarl`). The byte-preserving adapter reports CRLF unavailable even when the compiler
+accepts it. Independently check original offsets before qualifying CRLF (`fdu-9ikl`).
+Check scope, performance and production publication before integrating it.
+[Lean declaration QA](../../guides/scanner-qa-runbook.md#lean-native-declaration-candidate)
+
+An earlier Python follow-up improved from 2,242 to 5,335 exact declaration records out
+of 9,646, with 4,311 missing and zero false or mismatched records.
 The standalone Syn candidate matches the rust-analyzer reference on all 5,195 Rust
 function records in 149 original files.
 The comparison covers name, parameters, complete item, body or semicolon, and lexical
-owner ranges.
-Broader Rust declarations, import links and production admission still need
-separate evidence.
+owner ranges. The opt-in Syn alias projection matches the independent rust-analyzer
+reference on all 39 written non-associated type aliases across the same 149 original
+files, including 128 files with zero aliases.
+It compares complete original spans and lexical ownership.
+The reference records 26 associated aliases separately.
+An extern block’s foreign type has no alias right-hand side.
+Track it separately from both ordinary and associated aliases.
+The free-alias syntax profile follows pinned rustc for the position of the where clause
+and retains raw parser differences in its controls.
+Production alias emission, other Rust declaration kinds and resolved relationships still
+need separate evidence.
+[Rust alias QA](../../guides/scanner-qa-runbook.md#rust-written-type-aliases)
 [Hosted follow-up](../../research/evidence/code-structure-corpus-2026-12-04.md#hosted-follow-up-on-python-and-lean)
 
 | Work | Acceptance | Beads |
@@ -2075,11 +2412,11 @@ separate evidence.
 | Exact contract and independent corpus registry | Whole-file census, dialect kinds and fields, missing/duplicate/wrong-parent/wrong-target controls, held-out fixtures | `fdu-aace`, `fdu-b1k1` |
 | Python | Fix header coverage and qualify the full registered census separately from the cap witness. Then finish the declared entities, attributes and edges. | `fdu-h94z`, `fdu-v9cs`, `fdu-xhmz` |
 | JavaScript and TypeScript | Qualify each dialect including JSX and TSX, using original files and independent references | `fdu-4uhi`, `fdu-cmer` |
-| Rust | Preserve exact function names and qualify the remaining kinds, fields and edge projections | `fdu-qqfp` |
-| Lean | Close header omissions first, then qualify bodies, containment and source-declared relationships | `fdu-cz6w`, `fdu-p62m` |
+| Rust | Preserve exact function and non-associated alias records and qualify the remaining kinds, fields and edge projections | `fdu-qqfp`, `fdu-f9st` |
+| Lean | Preserve the exact import header projection. Match the native declaration-body census with an opt-in candidate before expanding containment and source-declared relationships, including a pinned Mathlib cohort. | `fdu-cz6w`, `fdu-y74c`, `fdu-p62m` |
 | Implementation choice | Choose the scanner or parser approach per dialect with identical correctness and performance evidence | `fdu-kako` |
 | Production export | Exact contained nodes, occurrences and targets, same-capture file and report joins, JSON and JSONL parity, cold and warm behavior | `fdu-23kl`, `fdu-ijee`, `fdu-qkpq` |
-| Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-rf5d`, `fdu-o1vs` |
+| Release | Ordinary-path noninferiority, cross-platform build, full stability pass, independent review, immutable artifact and installed smoke checks | `fdu-qxkw`, `fdu-rf5d`, `fdu-o1vs` |
 
 Track these steps under `fdu-l22g`. Register their acceptance cells in the
 [QA runbook](../../guides/scanner-qa-runbook.md), then attach real production evidence
@@ -2131,6 +2468,8 @@ when each choice affects users.
 | --- | --- | --- |
 | Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
 | Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
+| Choose Python whole-file compiler admission. | Prototype an explicit, persistent CPython worker over the same captured bytes as the native projection. Verify the runtime, scope and encoding behavior, failure handling and installed comparison cost. | `fdu-a3b3`, `fdu-lrij` |
+| Qualify the proposed compiler-defined TypeScript syntax profile. | Replay the original inventories and held-out dialect fixtures against the compiler and each candidate. Require whole-file admission, complete records and cross-file edges for the declared facets, then compare candidate resource use. See [Proposed TypeScript Syntax Profile](#proposed-typescript-syntax-profile). | `fdu-fxsj`, `fdu-koba` |
 | Approve the scanner contract for framework implementation. | Finish the content-side Rust type transition, compare an extraction prototype against independent native evidence, write the tier 1 fixture expectations, and qualify ordinary-request performance. If the delivery exposes shared-lexer events, verify code-only performance with the empty token sink. Record the design review separately. | `fdu-7osi`, `fdu-zhcm` |
 | Set per-file caps and choose sidecar granularity. | Measure retained bytes, load time, and the write after a one-file edit on CPython `Lib/`. Check the chosen limits on Mathlib in layer 8. | `fdu-7osi`, `fdu-labw` |
 | Qualify reported entities and set the scanner speed budget. | Run the pinned corpus harness per language and facet. Measure cold scanner CPU and warm reuse against the code-only path. See [Coverage and Accuracy](#coverage-and-accuracy) and [Tier 4](#tier-4-cache-and-speed-on-real-trees). | `fdu-mxr2` |
@@ -2172,9 +2511,19 @@ Rust and Python use the engine’s same normalization rules, and the request ech
 the analyzer units in that normalized set.
 
 The full export is a separate request over the same index.
-`fdu extract` is a candidate spelling.
-Test a directory named `extract` before choosing the command or flag.
+Prefer `--extract=graph` for the prototype.
+The current CLI treats every positional argument as a root, so `fdu extract` already
+means a report on a path named `extract`. An explicit flag lets batch callers choose a
+graph stream while keeping this grammar.
+Test `fdu extract`, `fdu -- extract`, `fdu ./extract`, and
+`fdu --extract=graph ./extract --format=jsonl` against the same fixture before
+committing to the public spelling.
+
+The CLI would pass the same normalized roots and selection to a dedicated export
+request, and the engine would own its admission, work, and serialization.
 Rust and Python can request the same result from a retained index.
+The prototype should validate report-only flags and graph formats before opening a root.
+The design review still needs to settle those combinations and the default format.
 The export uses the inventory’s root-relative file keys and carries the
 [shared capture](#shared-capture-and-file-identity) that supplied its facts.
 Matching report rows and graph files can be joined on those file keys.
@@ -2365,9 +2714,8 @@ Neither freshness nor completeness establishes accuracy against an oracle.
 | Fail the sink before the summary, then separately fail the last write or flush after the summary bytes are visible | The writer returns an error in both cases. A detected early failure leaves no summary. In the late case the reader may verify framing, while the writer still reports failure. |
 
 These decisions set requirements for the final report/extract contract and writer
-(`fdu-nfox`, `fdu-ijee`). The prototype example and verifier below still exercise the
-earlier draft grammar.
-Replay and validate both schemas after adopting the shared capture fields.
+(`fdu-nfox`, `fdu-ijee`). The prototype example below exercises the diagnostic grammar.
+Replay and validate both schema roots when adopting shared capture fields.
 
 #### Bulk Graph Format
 
@@ -2380,6 +2728,41 @@ Use `--profile pure-yaml`, `--status permissive` and `--require structural` for 
 JSON and YAML encode the same document containing `inventory`, `nodes`, `edges`, and
 `summary`. JSON Lines writes one header, then nodes and edges, then one terminal
 summary. A batch reader validates each line and checks the stream as a whole.
+
+The prepared metadata writer identifies its scope with
+`projection: retained-directories-and-regular-files`. That projection requires a
+`snapshot`, normalized metadata scope, and root paths, `report_position`, status,
+provenance and ignore-control evidence in the inventory.
+It requests no content analyzers or producers.
+The schemas type native identities, retained node `attrs`, and summary inventory and
+control completeness, including a nullable `unseen_files` count.
+The metadata writer emits empty unit and link coverage lists.
+Diagnostic receipts keep their earlier required fields.
+
+The prepared Rust Python writer takes an explicit provider and uses the projection
+`retained-directories-and-regular-files-with-python-declarations`. Both projections
+share the same capture, native path keys, and retained attributes.
+The Python projection adds one declaration unit with a producer version, options and
+admission limits. Each file records an outcome, including inapplicable files and
+refusals. A refusal retains the original file node and its evidence and emits zero
+entities.
+
+Entities cover authored classes, functions, direct class methods and `__init__`
+constructors. The `async` flag is explicit.
+The name is the original spelling, and `start`, `end`, `name_start`, `name_end` and
+`header_end` index the verified original byte buffer.
+The parent refers to the nearest enclosing declaration or the file.
+File-local containment needs no separate edge record.
+Import, base and other cross-file relationships have their own coverage and
+qualification.
+
+Structural validation checks each value in isolation.
+Prepared-export replay must also compare the document and stream inventories, `snapshot`
+and `revision`, root identities and report positions, status, provenance and controls,
+node attributes, and summary coverage.
+Only provenance’s `generated_at` is observational between writes of one capture.
+Reference integrity, count equality and complete-evidence conditions require the
+stateful verifier; the schemas do not establish them.
 
 | Data | Meaning |
 | --- | --- |

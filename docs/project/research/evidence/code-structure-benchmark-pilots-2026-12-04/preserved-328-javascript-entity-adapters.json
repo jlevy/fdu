@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "projection": "js-ts-authored-entities-v1",
+  "language": "javascript",
+  "status": "exact",
+  "host": {
+    "os": "darwin",
+    "architecture": "arm64",
+    "release": "25.5.0",
+    "node": "v24.18.0"
+  },
+  "scope": {
+    "workload": "warm-process adapters: original file read, parse and named-entity projection, normalized JSONL serialization into memory",
+    "native": "one persistent native --worker; per-file request JSON encoding, pipe transport, parsing, projection, response JSON serialization and decoding included",
+    "typescript": "one loaded Compiler API; projectEntities includes isolated syntactic diagnostics, parsing, projection and byte offsets",
+    "output": "identical ordered {path,entities} JSONL bytes retained in memory; no output filesystem writes or terminal rendering",
+    "verification": "source bytes, every ordered fact, names, byte anchors and owners checked after every pass outside timers; zero-entity files retained",
+    "exclusions": "initial Node startup, module loading, native process startup before warmup, preflight and postflight hashing, report generation; not parser-core timings",
+    "cache": "one whole-corpus warmup per adapter; no filesystem cache eviction; no host-pressure gate",
+    "memory": "driver RSS sampled after each pass includes TypeScript, retained expected facts and all pass inputs/outputs; excludes native child; not a parser peak or process-tree total",
+    "cpu": "driver CPU only; native child CPU is not measured and must not be compared with TypeScript driver CPU"
+  },
+  "sources": {
+    "commit": "0047ed0abd7037421d2295b3165a7b24de5b912f",
+    "sourceManifestSha256": "8f17fc6ca1b6897258b773af1e62f93307732e3f84f9d7500a6b7f8bd3aa4f41",
+    "files": 538,
+    "zeroEntityFiles": 83,
+    "bytes": 15260935,
+    "entities": 14916
+  },
+  "tools": {
+    "nativeExecutableSha256": "e0987b5cf7e98be75c734e904c493e2399ad4cb91b875d66b65ba11021d3b268",
+    "typescriptVersion": "5.9.3",
+    "typescriptSha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+    "typescriptPackageSha256": "822ef7ca6452205657b6288b066481ecf508bfbf43455d715cf7d3ec457561e6",
+    "benchmarkSha256": "54ef4079f69340211ec479bf051c7427610bfd2ed06d3b1b80ee3bfaf1b34058",
+    "oracleSha256": "f49635c6f720583ee4ccb3d4334872029212a29c8f61eb40ab5d8867acaae5d7"
+  },
+  "qualificationSha256": "2cd2ee1887f0081186fe714020fa2f94f5bbdd2ce075f764c9e2721b9f40a8d2",
+  "inventoryQualificationNativeSha256": "e0987b5cf7e98be75c734e904c493e2399ad4cb91b875d66b65ba11021d3b268",
+  "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540",
+  "warmup": {
+    "typescript": {
+      "inputReadNs": 39885450,
+      "projectAdapterNs": 2045880802,
+      "outputSerializeNs": 7466086,
+      "outputBytes": 1155333,
+      "wallNs": 2094109542,
+      "driverCpuMicroseconds": {
+        "user": 3744261,
+        "system": 163706
+      },
+      "driverRssAfterPassBytes": 564248576,
+      "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+    },
+    "native": {
+      "inputReadNs": 30083623,
+      "projectAdapterNs": 253087169,
+      "outputSerializeNs": 5040253,
+      "outputBytes": 1155333,
+      "wallNs": 288725833,
+      "driverCpuMicroseconds": {
+        "user": 126156,
+        "system": 40309
+      },
+      "driverRssAfterPassBytes": 597704704,
+      "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "native",
+        "typescript"
+      ],
+      "samples": {
+        "native": {
+          "inputReadNs": 29471107,
+          "projectAdapterNs": 241416068,
+          "outputSerializeNs": 4386713,
+          "outputBytes": 1155333,
+          "wallNs": 275816167,
+          "driverCpuMicroseconds": {
+            "user": 97332,
+            "system": 41196
+          },
+          "driverRssAfterPassBytes": 627900416,
+          "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+        },
+        "typescript": {
+          "inputReadNs": 35781035,
+          "projectAdapterNs": 1788992610,
+          "outputSerializeNs": 6602959,
+          "outputBytes": 1155333,
+          "wallNs": 1831871375,
+          "driverCpuMicroseconds": {
+            "user": 2592205,
+            "system": 74241
+          },
+          "driverRssAfterPassBytes": 710574080,
+          "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+        }
+      }
+    },
+    {
+      "order": [
+        "typescript",
+        "native"
+      ],
+      "samples": {
+        "typescript": {
+          "inputReadNs": 55037136,
+          "projectAdapterNs": 1921883579,
+          "outputSerializeNs": 6463091,
+          "outputBytes": 1155333,
+          "wallNs": 1983991250,
+          "driverCpuMicroseconds": {
+            "user": 2463602,
+            "system": 140349
+          },
+          "driverRssAfterPassBytes": 1035157504,
+          "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+        },
+        "native": {
+          "inputReadNs": 29045420,
+          "projectAdapterNs": 239388962,
+          "outputSerializeNs": 4693165,
+          "outputBytes": 1155333,
+          "wallNs": 273487042,
+          "driverCpuMicroseconds": {
+            "user": 105473,
+            "system": 38400
+          },
+          "driverRssAfterPassBytes": 1040187392,
+          "orderedFactsSha256": "7d4f1467185c4c5ac6130ed6bd552a4adade07add68277a10350b812763c7540"
+        }
+      }
+    }
+  ],
+  "mediansWallNs": {
+    "native": 274651604.5,
+    "typescript": 1907931312.5
+  }
+}

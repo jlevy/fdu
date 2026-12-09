@@ -20,6 +20,26 @@ const typescriptPath = resolve(references, "typescript");
 const oxcPath = resolve(references, "oxc-parser");
 const typescript = loadTypeScript(typescriptPath);
 const scripts = fileURLToPath(new URL("../", import.meta.url));
+const interfaceMemberExpectations = {
+  "radix-tsx": {
+    files: 6, exactFiles: 6, filesWithMembers: 3, members: 54, disagreements: 0,
+    byKind: { property: 52, method: 2, call: 0, construct: 0, index: 0 },
+  },
+  "typescript-enums": {
+    files: 2, exactFiles: 2, filesWithMembers: 2, members: 2977, disagreements: 0,
+    byKind: { property: 1831, method: 1139, call: 4, construct: 0, index: 3 },
+  },
+};
+const enumMemberExpectations = {
+  "radix-tsx": {
+    files: 6, exactFiles: 6, filesWithMembers: 0, members: 0, withInitializers: 0, disagreements: 0,
+    byKeyKind: { identifier: 0, string: 0, computed_string: 0, computed_template: 0 },
+  },
+  "typescript-enums": {
+    files: 2, exactFiles: 2, filesWithMembers: 2, members: 1483, withInitializers: 1012, disagreements: 0,
+    byKeyKind: { identifier: 1483, string: 0, computed_string: 0, computed_template: 0 },
+  },
+};
 const heritageExpectations = {
   "radix-tsx": {
     references: 22, withTypeArguments: 3, typeArguments: 6,
@@ -83,6 +103,32 @@ const aliasParameterExpectations = {
   "typescript-enums": { aliasParameters: 31, otherRootOutcomes: { source_import_binding: 2, in_file_declaration: 1445, unavailable: 10 } },
   "vscode-computed-members": { aliasParameters: 0, otherRootOutcomes: {} },
   "typescript-alias-import-types": { aliasParameters: 1, otherRootOutcomes: {} },
+};
+const directTypeExpectations = {
+  "radix-tsx": {
+    linked: 12, excluded: 36, byTargetKind: { type_alias: 7, interface: 5 },
+    exclusions: { alias_parameter: 3, source_import: 3, qualified_reference: 30 },
+  },
+  "typescript-enums": {
+    linked: 1031, excluded: 457, byTargetKind: { type_alias: 155, interface: 874, enum: 2 },
+    exclusions: { type_local_scope: 60, qualified_reference: 374, multiple_source_bindings: 5,
+      no_direct_type_declaration: 10, alias_parameter: 7, source_import: 1 },
+  },
+  "vscode-computed-members": { linked: 0, excluded: 0, byTargetKind: {}, exclusions: {} },
+  "typescript-alias-import-types": { linked: 0, excluded: 1, byTargetKind: {}, exclusions: { type_local_scope: 1 } },
+};
+const importedTypeExpectations = {
+  "radix-tsx": {
+    sourceImports: 3, linked: 0, excluded: 48, byTargetKind: {},
+    exclusions: { alias_parameter: 3, nonrelative: 3, same_file_declaration: 12, qualified_reference: 30 },
+  },
+  "typescript-enums": {
+    sourceImports: 1, linked: 0, excluded: 1488, byTargetKind: {},
+    exclusions: { type_local_scope: 60, qualified_reference: 374, same_file_declaration: 1031,
+      multiple_source_bindings: 5, no_direct_type_declaration: 10, alias_parameter: 7, missing_module: 1 },
+  },
+  "vscode-computed-members": { sourceImports: 0, linked: 0, excluded: 0, byTargetKind: {}, exclusions: {} },
+  "typescript-alias-import-types": { sourceImports: 0, linked: 0, excluded: 1, byTargetKind: {}, exclusions: { type_local_scope: 1 } },
 };
 
 function upstreamBytes(cohort, file) {
@@ -178,6 +224,120 @@ function compareAliasReferences(cohort, root, work) {
     files: cohort.files.length, exactFiles: cohort.files.length, references, roots: references,
     aliasParameters, otherBindings: references - aliasParameters, disagreements: 0, otherRootOutcomes,
   });
+  const directReceipt = resolve(reports, `${cohort.name}-direct-type-targets.json`);
+  assert.ok(replayNode("compare_typescript_direct_type_targets.mjs",
+    [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, directReceipt], work), `${cohort.name}: direct type declaration identities differ`);
+  const direct = JSON.parse(readFileSync(directReceipt));
+  assert.equal(direct.expectation, expectation);
+  assert.deepEqual(direct.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, disagreements: 0,
+    ...directTypeExpectations[cohort.name],
+  });
+  const importedReceipt = resolve(reports, `${cohort.name}-imported-type-targets.json`);
+  assert.ok(replayNode("compare_typescript_imported_type_targets.mjs",
+    [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, importedReceipt], work), `${cohort.name}: imported type declaration identities differ`);
+  const imported = JSON.parse(readFileSync(importedReceipt));
+  assert.equal(imported.expectation, expectation);
+  assert.deepEqual(imported.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, disagreements: 0,
+    ...importedTypeExpectations[cohort.name],
+  });
+}
+
+function compareCompilerProfileCohort(name, root, inventory, work) {
+  const receipt = resolve(reports, name + "-compiler-profile-corpus.json");
+  assert.ok(replayNode("compare_typescript_compiler_profile_corpus.mjs", [
+    typescriptPath, resolve(binaries, "javascript-probe"), root, inventory, receipt,
+  ], work), name + ": compiler-profile comparison could not complete");
+  if (process.env.FDU_SWC_COMPILER_PROFILE_ENTITIES === "1") {
+    const entities = resolve(reports, name + "-swc-compiler-profile-entities.json");
+    assert.ok(replayNode("native-frontends/compiler-profile-entities.mjs", [
+      "originals", typescriptPath, resolve(binaries, "javascript-probe"), entities, root, inventory,
+    ], work), name + ": SWC compiler-profile entity comparison could not complete");
+  }
+}
+
+function compareTypeScriptClassExpressionMembers(cohort, root, work) {
+  assert.ok(replayNode("compare_typescript_class_expression_members.mjs", [
+    typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), cohort.name, root,
+    resolve(reports, `${cohort.name}-class-expression-members.json`),
+  ], work), `${cohort.name}: plain TypeScript class-expression members differ`);
+}
+
+function compareTypeScriptClassExpressionWitnesses(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-class-expression-corpus.json", import.meta.url)));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-class-expressions");
+  assert.equal(cohort.repository, "microsoft/TypeScript");
+  assert.match(cohort.commit, /^[a-f0-9]{40}$/u);
+  assert.equal(cohort.files.length, 15);
+  assert.equal(new Set(cohort.files.map(({ path }) => path)).size, 15);
+  for (const { path } of cohort.files) {
+    assert.match(path, /^tests\/cases\/conformance\/classes\/classExpressions\/[\w.-]+\.ts$/u);
+  }
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  compareTypeScriptClassExpressionMembers(cohort, root, work);
+}
+
+function compareTypeScriptClassRootAudit(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-class-root-audit.json", import.meta.url)));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-class-root");
+  assert.equal(cohort.repository, "microsoft/TypeScript");
+  const fetched = spawnSync("gh", ["api", "--method", "GET",
+    `repos/${cohort.repository}/git/trees/${cohort.directoryTreeSha1}`], { encoding: "utf8", timeout: 30_000 });
+  if (fetched.error) throw fetched.error;
+  assert.equal(fetched.status, 0, fetched.stderr);
+  const tree = JSON.parse(fetched.stdout);
+  assert.equal(tree.sha, cohort.directoryTreeSha1);
+  assert.equal(tree.truncated, false);
+  const members = tree.tree.filter(({ type, path }) => type === "blob" && path.endsWith(".ts"))
+    .map(({ path, sha, size }) => ({ path: `${cohort.directory}/${path}`, gitBlobSha1: sha, bytes: size }));
+  assert.deepEqual(cohort.files.map(({ path, gitBlobSha1, bytes }) => ({ path, gitBlobSha1, bytes })), members,
+    "Class-root audit must include every immediate .ts original in the pinned Git tree");
+  assert.equal(members.length, 16);
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  const receipt = resolve(reports, "typescript-class-root-admission-audit.json");
+  assert.ok(replayNode("audit_typescript_class_expression_members.mjs", [
+    typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), root, receipt,
+  ], work), "TypeScript class-root admission audit changed");
+  assert.ok(replayNode("test_typescript_class_expression_admission_audit.mjs", [receipt], work),
+    "TypeScript class-root audit failure controls failed");
+}
+
+function compareTypeScriptCompilerAdmission(work) {
+  const registry = JSON.parse(readFileSync(new URL("typescript-class-expression-admission-corpus.json", import.meta.url)));
+  assert.equal(registry.schema, 1);
+  assert.equal(registry.cohorts.reduce((count, cohort) => count + cohort.files.length, 0), 622);
+  // The complete 391-file tbd cohort is replayed by compare-corpora.sh. Reuse the
+  // already staged dialect originals and add the entire pinned JSX directory here.
+  for (const cohort of registry.cohorts.filter(({ name }) => name !== "tbd")) {
+    const root = join(work, cohort.name);
+    if (cohort.name === "typescript-jsx-conformance") {
+      assert.equal(cohort.files.length, 191);
+      assert.equal(cohort.selector, "tsx");
+      const fetched = spawnSync("gh", ["api", "--method", "GET",
+        `repos/${cohort.repository}/git/trees/${cohort.directoryTreeSha1}`], { encoding: "utf8", timeout: 30_000 });
+      if (fetched.error) throw fetched.error;
+      assert.equal(fetched.status, 0, fetched.stderr);
+      const tree = JSON.parse(fetched.stdout);
+      assert.equal(tree.sha, cohort.directoryTreeSha1);
+      assert.equal(tree.truncated, false);
+      const members = tree.tree.filter(({ type, path }) => type === "blob" && path.endsWith(".tsx"))
+        .map(({ path, sha, size }) => ({ path: `${cohort.directory}/${path}`, gitBlobSha1: sha, bytes: size }));
+      assert.deepEqual(cohort.files.map(({ path, gitBlobSha1, bytes }) => ({ path, gitBlobSha1, bytes })), members,
+        "TSX admission must include every immediate .tsx original in the pinned Git tree");
+      stageSources(cohort, root);
+    }
+    const receipt = resolve(reports, `${cohort.name}-class-expression-compiler-admission.json`);
+    assert.ok(replayNode("compare_typescript_class_expression_admission.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), cohort.name, root, receipt,
+    ], work), `${cohort.name}: TypeScript compiler admission or pinned Oxc observations changed`);
+    assert.ok(replayNode("test_typescript_class_expression_compiler_audit.mjs", [receipt], work),
+      `${cohort.name}: compiler-admission audit failure controls failed`);
+  }
 }
 
 function compare(cohort, work) {
@@ -202,6 +362,60 @@ function compare(cohort, work) {
   writeFileAtomicSync(resolve(reports, comparisonName), compared);
   const report = JSON.parse(compared);
   assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  let swcExact = true;
+  if (process.env.FDU_SWC_ORIGINAL_ENTITIES === "1" && exact) {
+    const receipt = resolve(reports, `${cohort.name}-swc-entity-parity.json`);
+    swcExact = replayNode("native-frontends/entity-corpus.mjs", [
+      typescriptPath, resolve(binaries, "javascript-probe"), root, comparison,
+      cohort.sourceManifestSha256, receipt,
+    ], work);
+  }
+  if (cohort.name === "preact-jsx") {
+    const arrows = resolve(reports, `${cohort.name}-module-arrows.json`);
+    assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root, arrows,
+    ], work), `${cohort.name}: module-arrow zero witness or excluded binding census differs`);
+    assert.ok(replayNode("compare_javascript_class_expressions.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-class-expressions.json`),
+    ], work), `${cohort.name}: authored class-expression occurrences differ`);
+    assert.ok(replayNode("compare_javascript_class_expression_members.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-class-expression-members.json`),
+    ], work), `${cohort.name}: written class-expression members differ`);
+    assert.ok(replayNode("compare_javascript_class_expression_members.mjs", [
+      "--async", typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-class-expression-async.json`),
+    ], work), `${cohort.name}: authored class-expression method async flags differ`);
+    assert.ok(replayNode("compare_javascript_function_expressions.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"), "preact", root,
+      resolve(reports, `${cohort.name}-function-expressions.json`),
+    ], work), `${cohort.name}: written function-expression occurrences differ`);
+    const demo = {
+      path: "demo/mobx.jsx", bytes: 1373,
+      gitBlobSha1: "035717ebe7888eddc15e1f3ac6328811a053c3c0",
+      sha256: "f91bc036d32958ca26b88542f47d91312b9c6d809fe4d433a0fbb4495ae0ccc5",
+    };
+    const demoRoot = join(work, "preact-module-arrow-demo");
+    const demoFile = join(demoRoot, demo.path);
+    mkdirSync(dirname(demoFile), { recursive: true });
+    writeFileAtomicSync(demoFile, upstreamBytes(cohort, demo));
+    assert.ok(replayNode("compare_javascript_module_arrows.mjs", [
+      typescriptPath, oxcPath, resolve(binaries, "javascript-probe"),
+      "preact-demo", demoRoot, resolve(reports, "preact-demo-module-arrows.json"),
+    ], work), "Preact demo module-arrow positive witness differs");
+    const heritage = resolve(reports, `${cohort.name}-class-extends.json`);
+    assert.ok(replayNode("compare_javascript_class_extends.mjs", [
+      typescriptPath, oxcPath, "jsx", root, cohort.sourceManifestSha256, heritage,
+    ], work), `${cohort.name}: written class extends and same-block targets differ`);
+    const { summary } = JSON.parse(readFileSync(heritage));
+    assert.deepEqual(summary, {
+      files: cohort.files.length, exactFiles: cohort.files.length, filesWithReferences: 12, references: 154, linked: 3,
+      scopes: { nested_declaration: 152, expression: 2 }, shapes: { identifier: 154 },
+      outcomes: { no_class_in_same_scope: 149, outside_class_statement_list: 2, same_file_class: 3 },
+      targetOrder: { earlier: 3 }, failures: {},
+    });
+  }
   if (cohort.name === "radix-tsx") {
     const targets = resolve(reports, "radix-tsx-relative-targets.json");
     assert.ok(replayNode("compare_typescript_relative_targets.mjs", [
@@ -213,6 +427,7 @@ function compare(cohort, work) {
     assert.equal(summary.resolved, 3);
   }
   if (cohort.language === "typescript") {
+    compareCompilerProfileCohort(cohort.name, root, cohort.sourceManifestSha256, work);
     const heritage = resolve(reports, `${cohort.name}-heritage.json`);
     assert.ok(replayNode("compare_typescript_heritage.mjs", [
       typescriptPath, oxcPath, root, cohort.sourceManifestSha256, heritage,
@@ -226,6 +441,26 @@ function compare(cohort, work) {
     assert.deepEqual(summary.byShape, { identifier: references, qualified_name: 0, expression: 0 });
     assert.deepEqual(summary.excluded, { classExpression: 0, anonymousClass: 0 });
     compareAliasReferences(cohort, root, work);
+  }
+  if (interfaceMemberExpectations[cohort.name]) {
+    const receipt = resolve(reports, `${cohort.name}-interface-members.json`);
+    assert.ok(replayNode("compare_typescript_interface_members.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt,
+      "--native-probe", resolve(binaries, "javascript-probe"),
+    ], work), `${cohort.name}: native interface members differ`);
+    const members = JSON.parse(readFileSync(receipt));
+    assert.equal(members.candidate.mode, "native");
+    assert.deepEqual(members.summary, interfaceMemberExpectations[cohort.name]);
+  }
+  if (enumMemberExpectations[cohort.name]) {
+    const receipt = resolve(reports, `${cohort.name}-enum-members.json`);
+    assert.ok(replayNode("compare_typescript_enum_members.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt,
+      "--native-probe", resolve(binaries, "javascript-probe"),
+    ], work), `${cohort.name}: native enum members differ`);
+    const members = JSON.parse(readFileSync(receipt));
+    assert.equal(members.candidate.mode, "native");
+    assert.deepEqual(members.summary, enumMemberExpectations[cohort.name]);
   }
   const jsx = presence.reduce((counts, file) => ({
     element: counts.element + file.element,
@@ -258,7 +493,10 @@ function compare(cohort, work) {
   for (const witness of Object.keys(cohort.additionalWitnesses ?? {})) {
     requireDialectWitness(cohort, witnessCounts[witness], witness);
   }
-  return exact;
+  if (["typescript-enums", "vscode-computed-members"].includes(cohort.name)) {
+    compareTypeScriptClassExpressionMembers(cohort, root, work);
+  }
+  return exact && swcExact;
 }
 
 function compareEsmWitness(work) {
@@ -306,6 +544,32 @@ function compareAliasImportWitness(work) {
   const root = join(work, cohort.name);
   stageSources(cohort, root);
   compareAliasReferences(cohort, root, work);
+  compareCompilerProfileCohort(cohort.name, root, cohort.sourceManifestSha256, work);
+}
+
+function compareInterfaceLibraryWitness(work) {
+  const root = join(work, "typescript-interface-library");
+  mkdirSync(root);
+  assert.equal(typescript.version, "5.9.3");
+  const filename = "lib.es5.d.ts";
+  const raw = readFileSync(resolve(typescriptPath, "lib", filename));
+  assert.equal(raw.length, 218439);
+  assert.equal(createHash("sha256").update(raw).digest("hex"),
+    "c430d44666289dae81f30fa7b2edebf186ecc91a2d4c71266ea6ae76388792e1");
+  writeFileAtomicSync(join(root, filename), raw);
+  const inventory = "dbba838fbb6cc1d8704219f3ae07fb902480aa635449ad6ae50d5a7a815def2e";
+  compareCompilerProfileCohort("typescript-es5", root, inventory, work);
+  const receipt = resolve(reports, "typescript-es5-interface-members.json");
+  assert.ok(replayNode("compare_typescript_interface_members.mjs", [
+    typescriptPath, oxcPath, root, inventory,
+    receipt, "--native-probe", resolve(binaries, "javascript-probe"),
+  ], work), "TypeScript ES5 library interface members differ");
+  const observed = JSON.parse(readFileSync(receipt));
+  assert.equal(observed.candidate.mode, "native");
+  assert.deepEqual(observed.summary, {
+    files: 1, exactFiles: 1, filesWithMembers: 1, members: 827, disagreements: 0,
+    byKind: { property: 230, method: 487, call: 22, construct: 70, index: 18 },
+  });
 }
 
 const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
@@ -321,6 +585,10 @@ try {
     }
   }
   compareAliasImportWitness(work);
+  compareInterfaceLibraryWitness(work);
+  compareTypeScriptClassExpressionWitnesses(work);
+  compareTypeScriptClassRootAudit(work);
+  compareTypeScriptCompilerAdmission(work);
 } finally {
   rmSync(work, { recursive: true });
 }

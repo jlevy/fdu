@@ -24,6 +24,7 @@ import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+from urllib.parse import quote
 
 from benchmarks.atomic_write import write_text_atomic
 from benchmarks.realtree.perf_index import CONTROLLED_REGIMES, QUOTABLE_ROUNDS, score_ratio
@@ -1915,28 +1916,39 @@ METRIC_SCRIPT = """
 
 def render(dataset: Mapping[str, Any]) -> str:
     """The whole page."""
-    body = "".join(
-        [
-            _header(dataset),
-            _section_iterations(dataset),
-            _section_loop(dataset),
-            _section_absolute(dataset),
-            _section_relative(dataset),
-            _section_scale(dataset),
-            _section_platforms(dataset),
-            _section_mechanisms(dataset),
-            _section_reading(dataset),
-            _section_table(dataset),
-            _footer(dataset),
-        ]
-    )
+    native_components = dataset.get("native_components", ())
+    native_section = _section_native_components(native_components)
+    if native_components and not dataset["experiments"]:
+        description = "Controlled exploratory native parser experiments with whole-process timing and memory."
+        body = "<h1>fdu Performance Evidence</h1>" + native_section + _footer(dataset)
+    else:
+        description = (
+            "The fdu performance score by build, with the absolute times and paired effects "
+            "of every fdu performance experiment, including rejected ones."
+        )
+        body = "".join(
+            [
+                _header(dataset),
+                _section_iterations(dataset),
+                _section_loop(dataset),
+                _section_absolute(dataset),
+                _section_relative(dataset),
+                _section_scale(dataset),
+                _section_platforms(dataset),
+                _section_mechanisms(dataset),
+                _section_reading(dataset),
+                native_section,
+                _section_table(dataset),
+                _footer(dataset),
+            ]
+        )
     page = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fdu Performance Evidence</title>
-<meta name="description" content="The fdu performance score by build, with the absolute times and paired effects of every fdu performance experiment, including rejected ones.">
+<meta name="description" content="{esc(description)}">
 <script>{THEME_PREPAINT}</script>
 <style>{STYLE}{THEME_STYLE}</style>
 </head>
@@ -2350,6 +2362,150 @@ def _experiment_detail(record: Mapping[str, Any]) -> str:
     )
 
 
+NATIVE_METRIC_LABELS = {"wall_ns": "Wall time", "cpu_ns": "CPU time", "peak_rss_bytes": "Peak RSS"}
+NATIVE_PARSER_LABELS = {"oxc": "Oxc", "swcNext": "SWC Next"}
+
+
+def _section_native_components(components: Sequence[Mapping[str, Any]]) -> str:
+    if not components:
+        return ""
+    measurements = "".join(_native_component_measurement(record) for record in components)
+    return (
+        '\n<h2 id="native-components">Native Frontend Measurements</h2>\n'
+        "<p>Controlled exploratory measurements of whole native parser processes. "
+        "Each row gives the two medians, the valid pair count and the paired comparison.</p>\n"
+        f"{measurements}"
+    )
+
+
+def _native_component_measurement(record: Mapping[str, Any]) -> str:
+    subject = record["subject"]
+    host = subject["host"]
+    method = record["method"]
+    [result] = record["results"]
+    parsers = []
+    for arm in ("control", "candidate"):
+        parser = method[f"{arm}_parser"]
+        name = NATIVE_PARSER_LABELS.get(parser["name"], parser["name"])
+        parsers.append(f'{esc(name)} {esc(parser["version"])}')
+
+    rows = []
+    for name, label in NATIVE_METRIC_LABELS.items():
+        metric = result["metrics"].get(name) or {}
+        values = []
+        for arm in ("control", "candidate"):
+            median = metric.get(f"{arm}_median")
+            if name == "peak_rss_bytes":
+                values.append(fmt_bytes(median))
+            else:
+                # Millisecond fractions distinguish short-lived frontend invocations.
+                milliseconds = ms(median)
+                values.append("—" if milliseconds is None else f"{milliseconds:,.3f} ms")
+        low, high = metric.get("ci95_low_pct"), metric.get("ci95_high_pct")
+        interval = (
+            f"{fmt_pct(low)} to {fmt_pct(high)}" if low is not None and high is not None else "—"
+        )
+        pairs = metric.get("pairs")
+        cells = (*values, "—" if pairs is None else pairs, fmt_pct(metric.get("change_pct")), interval)
+        rows.append(
+            f'<tr><th scope="row">{esc(label)}</th>'
+            + "".join(f'<td class="n">{esc(value)}</td>' for value in cells)
+            + "</tr>"
+        )
+
+    status = result["cell_status"].capitalize()
+    if result["quarantine"] != "none":
+        status += " · " + result["quarantine"].replace("-", " ")
+    language = {"typescript": "TypeScript", "javascript": "JavaScript"}.get(
+        subject["language"], subject["language"]
+    )
+    fields = [
+        ("Projection", subject["projection"]),
+        ("Corpus", subject["corpus_provenance"]),
+        ("Source manifest SHA-256", subject["source_manifest_sha256"]),
+        ("Probe SHA-256", method["executable_sha256"]),
+        ("Build binding", method["build_binding"]),
+        ("Host CPU", host["cpu_model"]),
+    ]
+    if method["build"] is not None:
+        fields.extend([
+            ("Build revision", method["build"]["source_revision"]),
+            ("Build target", method["build"]["target"]),
+        ])
+    details = "".join(
+        f'<dt>{esc(label)}</dt><dd style="overflow-wrap:anywhere">{esc(value)}</dd>'
+        for label, value in fields
+    )
+    observed_reasons = dict.fromkeys([*result["invalidation_reasons"], *result["sample_reasons"]])
+    reasons = "".join(f"<li>{esc(reason)}</li>" for reason in observed_reasons)
+    if reasons:
+        reasons = f"<ul>{reasons}</ul>"
+    artifact = quote(record["path"], safe="")
+    return f"""
+<h3>{esc(record["id"])} · {esc(record["title"])}</h3>
+<p>{esc(status)}. {esc(language)} · {subject["files"]:,} source files ·
+{subject["source_bytes"]:,} source bytes · {subject["entities"]:,} entities ·
+{subject["zero_entity_files"]:,} files with zero projected entities.</p>
+<p>{esc(host["system"])} {esc(host["release"])} · {esc(host["arch"])} ·
+{esc(method["host_regime"])} host · {esc(method["os_cache"])} cache ·
+{method["trials"]} planned paired rounds · {method["warmups"]} warmup rounds ·
+{method["inner_rounds"]} timed passes per child.</p>
+<p>{esc(method["resource_scope"])}. Recorded {result["observed_samples"]} of
+{result["scheduled_samples"]} planned observations, including {result["invalid_samples"]} invalid
+timed observations and {result["invalid_warmups"]} invalid warmup observations.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Metric</th><th scope="col" class="n">{parsers[0]} median</th>
+<th scope="col" class="n">{parsers[1]} median</th><th scope="col" class="n">Valid pairs</th>
+<th scope="col" class="n">Paired change</th><th scope="col" class="n">95% interval</th></tr></thead>
+<tbody>{"".join(rows)}</tbody>
+</table></div>
+{_native_stage_measurements(record)}{reasons}
+<p>{esc(record["verdict"]["reason"])}</p>
+<details><summary>Build and workload evidence</summary><dl class="detail">{details}</dl>
+<p class="source"><a href="../../experiments/{artifact}">{esc(record["path"])}</a></p></details>
+"""
+
+
+def _native_stage_measurements(record: Mapping[str, Any]) -> str:
+    evidence = record.get("stage_evidence")
+    if evidence is None:
+        return ""
+    from benchmarks.realtree.native_experiment import STAGE_LABELS
+
+    rows = []
+    for name, label in STAGE_LABELS.items():
+        stage = evidence["stages"][name]
+        wall, rates = stage["wall_ns"], stage["throughput_mib_s"]
+        values = []
+        for arm in ("control", "candidate"):
+            value = wall[f"{arm}_median"]
+            values.append(f"{value / 1e6:,.6f} ms" if value is not None else "—")
+        for arm in ("control", "candidate"):
+            value = rates[f"{arm}_median"]
+            values.append(f"{value:,.3f}" if value is not None else "—")
+        low, high = wall["ci95_low_pct"], wall["ci95_high_pct"]
+        values.extend((str(wall["pairs"]), fmt_pct(wall["change_pct"]),
+            f"{fmt_pct(low)} to {fmt_pct(high)}" if low is not None and high is not None else "—"))
+        rows.append(f'<tr><th scope="row">{esc(label)}</th>'
+            + "".join(f'<td class="n">{esc(value)}</td>' for value in values) + "</tr>")
+    return f"""
+<h4>Native stage wall and throughput</h4>
+<p>Cell {esc(evidence["cell_status"])}. Each sample is one valid child ordinal:
+the serial total over {evidence["inner_rounds"]} timed passes, each processing the same
+{evidence["source_bytes_per_round"]:,} preloaded original source bytes. Inner passes are repeated work
+within a sample. Paired changes and 95% intervals describe stage wall; rates are medians
+of each child's {evidence["source_bytes_per_child"]:,} bytes divided by that child's stage wall.</p>
+<p>{esc(evidence["wall_scope"])}. {esc(evidence["resource_scope"])}.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Cumulative stage</th><th scope="col" class="n">Control wall</th>
+<th scope="col" class="n">Candidate wall</th><th scope="col" class="n">Control MiB/s</th>
+<th scope="col" class="n">Candidate MiB/s</th><th scope="col" class="n">Valid pairs</th>
+<th scope="col" class="n">Paired wall change</th><th scope="col" class="n">95% wall interval</th></tr></thead>
+<tbody>{"".join(rows)}</tbody>
+</table></div>
+"""
+
+
 def _section_table(dataset: Mapping[str, Any]) -> str:
     rows = []
     for record in dataset["experiments"]:
@@ -2384,7 +2540,7 @@ def _section_table(dataset: Mapping[str, Any]) -> str:
             f"</tr>"
         )
     return f"""
-<h2 id="every">Every Experiment</h2>
+<h2 id="every">{"FDU Engine Experiments" if dataset.get("native_components") else "Every Experiment"}</h2>
 <p>Each row opens to show what was compared, how it was built, its cost to carry, and its
 verdict. Before and after are that experiment's own two arms on its own subject, so they
 are comparable across a row but not down a column. The change and interval are
@@ -2399,7 +2555,7 @@ paired.</p>
 
 
 def _footer(dataset: Mapping[str, Any]) -> str:
-    totals = dataset["totals"]
+    count = dataset["totals"]["experiments"] + len(dataset.get("native_components", ()))
     # The one date worth printing. Passed in through the dataset rather than read from the
     # clock here, so regenerating the page without changing an artifact does not change
     # the page.
@@ -2407,7 +2563,7 @@ def _footer(dataset: Mapping[str, Any]) -> str:
     return f"""
 <footer>
 <p>Prepared {esc(prepared)} by <span class="mono">make perf-report</span> from
-{totals['experiments']} validated experiment records in
+{count} validated experiment records in
 <span class="mono">docs/project/experiments/</span>. Every number is read from those
 records, never retyped, and <span class="mono">make perf-report-check</span> fails when the
 page differs from what they produce, so regenerate it rather than editing it.</p>
@@ -2567,6 +2723,10 @@ def _header(dataset: Mapping[str, Any]) -> str:
     headlines = _history_figure(dataset) + _standing_figure(dataset) + _headline_figure(
         _flagship(dataset), "cold-scan-index", "macOS cold scan, campaign 1"
     )
+    native_link = (
+        ' See the <a href="#native-components">native frontend measurements</a>.'
+        if dataset.get("native_components") else ""
+    )
     return f"""
 <h1>Making fdu Faster, One Measured Experiment at a Time</h1>
 <p class="lede"><a href="https://github.com/jlevy/fdu">fdu</a> is a disk-usage and file
@@ -2587,7 +2747,7 @@ including {decisions.get('rejected', 0)} rejected changes.</p>
 <a href="../report-2026-08-14-performance-campaign-status.md">the loop history</a>; fdu
 against other tools is in the comparisons
 <a href="../report-2026-09-26-fdu-live-tool-comparison.md">on macOS</a> and
-<a href="../report-2026-09-27-fdu-linux-tool-comparison.md">on Linux</a>.</p>
+<a href="../report-2026-09-27-fdu-linux-tool-comparison.md">on Linux</a>.{native_link}</p>
 """
 
 

@@ -6,8 +6,17 @@ use crate::{Observation, Op, ScanConfig};
 
 use super::*;
 
+mod explicit_python_corpus;
+#[cfg(any(unix, windows))]
+mod retained_python_authored_targets;
 #[cfg(any(unix, windows))]
 mod retained_python_corpus;
+#[cfg(any(unix, windows))]
+mod retained_python_module_cycles;
+#[cfg(any(unix, windows))]
+mod retained_python_modules;
+#[cfg(any(unix, windows))]
+mod retained_python_prerequisites;
 mod retained_python_tests;
 mod verified_parser_client;
 mod verified_source_replay;
@@ -177,7 +186,8 @@ fn capture_refuses_a_descriptor_changed_while_reading() {
 
 #[test]
 fn capture_requires_eof_at_the_verified_length() {
-    let fixture = Fixture::new(b"def f(): pass\n");
+    let source_bytes = b"def f(): pass\n";
+    let fixture = Fixture::new(source_bytes);
     let mut first = true;
     let (short, read, source) = fixture.capture_from(
         |file, buf| {
@@ -189,15 +199,22 @@ fn capture_requires_eof_at_the_verified_length() {
     assert_eq!(read, 1);
     assert!(source.is_none());
 
-    let mut extra = true;
+    let mut calls = 0;
     let (long, read, source) = fixture.capture_from(
-        |file, buf| {
-            let count = file.read(buf)?;
-            if count == 0 && std::mem::take(&mut extra) {
-                buf[0] = b'\n';
-                Ok(1)
-            } else {
-                Ok(count)
+        |_, buf| {
+            calls += 1;
+            match calls {
+                1 => {
+                    assert_eq!(buf.len(), source_bytes.len() + 1);
+                    buf[..source_bytes.len()].copy_from_slice(source_bytes);
+                    Ok(source_bytes.len())
+                }
+                2 => {
+                    assert_eq!(buf.len(), 1);
+                    buf[0] = b'\n';
+                    Ok(1)
+                }
+                _ => panic!("capturing a growing source must stop after the first excess byte"),
             }
         },
         None,

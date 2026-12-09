@@ -1,5 +1,5 @@
 //! Native JavaScript and TypeScript candidate for the frozen corpus projections.
-//! Parse complete original bytes and emit no facts if the parser reports a diagnostic.
+//! Parse complete original bytes and emit facts only after whole-file admission.
 
 use std::{
     env,
@@ -30,8 +30,29 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+#[path = "javascript/admission.rs"]
+mod admission;
+#[path = "javascript/class_expression_members.rs"]
+mod class_expression_members;
+#[path = "javascript/class_expressions.rs"]
+mod class_expressions;
 #[path = "javascript/commonjs.rs"]
 mod commonjs;
+#[path = "javascript/enum_members.rs"]
+mod enum_members;
+#[path = "javascript/function_expressions.rs"]
+mod function_expressions;
+#[path = "javascript/interface_members.rs"]
+mod interface_members;
+#[cfg(feature = "swc-next-benchmark")]
+#[path = "javascript/parser_pair.rs"]
+mod parser_pair;
+#[cfg(feature = "swc-next-benchmark")]
+#[path = "javascript/swc_entities.rs"]
+mod swc_entities;
+
+#[path = "javascript/module_arrows.rs"]
+mod module_arrows;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -842,11 +863,21 @@ fn benchmark_source_error(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+fn run_benchmark(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let (rounds, inputs) = benchmark_inputs(arguments, "--benchmark")?;
+    let report = benchmark(&inputs, rounds)?;
+    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{json}")
+}
+
+fn benchmark_inputs(
+    mut arguments: impl Iterator<Item = OsString>,
+    mode: &str,
+) -> io::Result<(NonZeroUsize, Vec<BenchmarkInput>)> {
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: javascript-probe --benchmark ROUNDS [--] FILE...",
+            format!("usage: javascript-probe {mode} ROUNDS [--] FILE..."),
         )
     };
     let rounds = arguments
@@ -868,17 +899,30 @@ fn run_benchmark(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()
     if inputs.is_empty() {
         return Err(usage());
     }
-    let report = benchmark(&inputs, rounds)?;
-    let json = serde_json::to_string(&report).map_err(io::Error::other)?;
-    writeln!(io::stdout().lock(), "{json}")
+    Ok((rounds, inputs))
 }
 
 enum ProbeProjection {
     Original,
     Entities,
-    Members { include_computed: bool },
+    #[cfg(feature = "swc-next-benchmark")]
+    SwcEntities,
+    #[cfg(feature = "swc-next-benchmark")]
+    SwcCompilerProfileEntities,
+    Members {
+        include_computed: bool,
+    },
     ParameterProperties,
+    InterfaceMembers,
+    EnumMembers,
     CommonJsRequires,
+    ModuleArrows,
+    ClassExpressions,
+    ClassExpressionMembers,
+    ClassExpressionAsync,
+    #[cfg(feature = "swc-next-benchmark")]
+    TypeScriptClassExpressionMembers,
+    FunctionExpressions,
 }
 
 fn serve_worker(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -909,8 +953,26 @@ fn run() -> io::Result<()> {
     if first.as_ref().is_some_and(|argument| argument == "--benchmark") {
         return run_benchmark(arguments);
     }
+    #[cfg(feature = "swc-next-benchmark")]
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark-parser-pair") {
+        return parser_pair::run(arguments);
+    }
+    #[cfg(feature = "swc-next-benchmark")]
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark-entity-pair") {
+        return parser_pair::projected::run(arguments);
+    }
+    #[cfg(feature = "swc-next-benchmark")]
+    if first.as_ref().is_some_and(|argument| argument == "--benchmark-entity-arm") {
+        return parser_pair::projected::run_arm(arguments);
+    }
     let (projection, first) = match first.as_deref().and_then(|argument| argument.to_str()) {
         Some("--entities") => (ProbeProjection::Entities, arguments.next()),
+        #[cfg(feature = "swc-next-benchmark")]
+        Some("--swc-entities") => (ProbeProjection::SwcEntities, arguments.next()),
+        #[cfg(feature = "swc-next-benchmark")]
+        Some("--swc-compiler-profile-entities") => {
+            (ProbeProjection::SwcCompilerProfileEntities, arguments.next())
+        }
         Some("--members") => {
             (ProbeProjection::Members { include_computed: false }, arguments.next())
         }
@@ -918,7 +980,22 @@ fn run() -> io::Result<()> {
             (ProbeProjection::Members { include_computed: true }, arguments.next())
         }
         Some("--parameter-properties") => (ProbeProjection::ParameterProperties, arguments.next()),
+        Some("--interface-members") => (ProbeProjection::InterfaceMembers, arguments.next()),
+        Some("--enum-members") => (ProbeProjection::EnumMembers, arguments.next()),
         Some("--commonjs-requires") => (ProbeProjection::CommonJsRequires, arguments.next()),
+        Some("--module-arrows") => (ProbeProjection::ModuleArrows, arguments.next()),
+        Some("--class-expressions") => (ProbeProjection::ClassExpressions, arguments.next()),
+        Some("--class-expression-members") => {
+            (ProbeProjection::ClassExpressionMembers, arguments.next())
+        }
+        #[cfg(feature = "swc-next-benchmark")]
+        Some("--typescript-class-expression-members") => {
+            (ProbeProjection::TypeScriptClassExpressionMembers, arguments.next())
+        }
+        Some("--class-expression-async") => {
+            (ProbeProjection::ClassExpressionAsync, arguments.next())
+        }
+        Some("--function-expressions") => (ProbeProjection::FunctionExpressions, arguments.next()),
         _ => (ProbeProjection::Original, first),
     };
     let (source_name, source) = match (first, arguments.next(), arguments.next()) {
@@ -936,7 +1013,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --members | --member-keys | --parameter-properties | --commonjs-requires] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --worker",
+                "usage: javascript-probe SOURCE_PATH | javascript-probe [--entities | --swc-entities (optional build) | --swc-compiler-profile-entities (optional build) | --members | --member-keys | --parameter-properties | --interface-members | --enum-members | --commonjs-requires | --module-arrows | --class-expressions | --class-expression-members | --class-expression-async | --typescript-class-expression-members (optional build; TypeScript/TSX) | --function-expressions] --stdin SOURCE_NAME | javascript-probe --benchmark ROUNDS [--] FILE... | javascript-probe --benchmark-entity-pair ROUNDS [--] FILE... (optional build) | javascript-probe --benchmark-entity-arm oxc|swc-next ROUNDS [--] FILE... (optional build) | javascript-probe --worker",
             ));
         }
     };
@@ -946,14 +1023,50 @@ fn run() -> io::Result<()> {
         ProbeProjection::Entities => {
             serde_json::to_writer(&mut output, &project_entities(&source, path)?)
         }
+        #[cfg(feature = "swc-next-benchmark")]
+        ProbeProjection::SwcEntities => {
+            serde_json::to_writer(&mut output, &swc_entities::project(&source, path)?)
+        }
+        #[cfg(feature = "swc-next-benchmark")]
+        ProbeProjection::SwcCompilerProfileEntities => serde_json::to_writer(
+            &mut output,
+            &swc_entities::project_compiler_profile(&source, path)?,
+        ),
         ProbeProjection::Members { include_computed } => {
             serde_json::to_writer(&mut output, &project_members(&source, path, include_computed)?)
         }
         ProbeProjection::ParameterProperties => {
             serde_json::to_writer(&mut output, &project_parameter_properties(&source, path)?)
         }
+        ProbeProjection::InterfaceMembers => {
+            serde_json::to_writer(&mut output, &interface_members::project(&source, path)?)
+        }
+        ProbeProjection::EnumMembers => {
+            serde_json::to_writer(&mut output, &enum_members::project(&source, path)?)
+        }
         ProbeProjection::CommonJsRequires => {
             serde_json::to_writer(&mut output, &commonjs::project(&source, path)?)
+        }
+        ProbeProjection::ModuleArrows => {
+            serde_json::to_writer(&mut output, &module_arrows::project(&source, path)?)
+        }
+        ProbeProjection::ClassExpressions => {
+            serde_json::to_writer(&mut output, &class_expressions::project(&source, path)?)
+        }
+        ProbeProjection::ClassExpressionMembers => {
+            serde_json::to_writer(&mut output, &class_expression_members::project(&source, path)?)
+        }
+        #[cfg(feature = "swc-next-benchmark")]
+        ProbeProjection::TypeScriptClassExpressionMembers => serde_json::to_writer(
+            &mut output,
+            &swc_entities::typescript_class_expression_members::project(&source, path)?,
+        ),
+        ProbeProjection::ClassExpressionAsync => serde_json::to_writer(
+            &mut output,
+            &class_expression_members::project_async(&source, path)?,
+        ),
+        ProbeProjection::FunctionExpressions => {
+            serde_json::to_writer(&mut output, &function_expressions::project(&source, path)?)
         }
         ProbeProjection::Original => serde_json::to_writer(&mut output, &project(&source, path)?),
     }

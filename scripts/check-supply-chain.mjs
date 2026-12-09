@@ -15,14 +15,17 @@ const CARGO_LOCKS = [
   ["explorations", "code-structure", "native-frontends", "Cargo.lock"],
 ];
 
+const FRONTEND_REFERENCE_LOCKS = [
+  ["explorations", "code-structure", "native-frontends", "references", "package-lock.json"],
+  ["explorations", "code-structure", "native-frontends", "aligned-oxc-reference", "package-lock.json"],
+];
+
 //: Every uv lockfile in the repository, relative to ROOT.
 //
 // Auditing one of them is worse than auditing none, because the summary line then
 // reports a clean Python surface while a whole environment goes unchecked. The
 // benchmark environment carries its own cool-off policy in `explorations/benchmarks/uv.toml` and is
 // as much a place a compromised release could land as the Python extension is.
-const FRONTEND_REFERENCE_LOCK = ["explorations", "code-structure", "native-frontends", "references", "package-lock.json"];
-
 const UV_LOCKS = [
   ["crates", "fdu-py", "uv.lock"],
   ["explorations/benchmarks", "uv.lock"],
@@ -1520,10 +1523,10 @@ async function main() {
     exceptions: policy.exceptions,
     firstParty: policy.firstParty ?? [],
   };
-  const [cargoTexts, npmText, frontendReferenceText, packageText, uvTexts, workflows] = await Promise.all([
+  const [cargoTexts, npmText, frontendReferenceTexts, packageText, uvTexts, workflows] = await Promise.all([
     Promise.all(CARGO_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     readFile(path.join(ROOT, "package-lock.json"), "utf8"),
-    readFile(path.join(ROOT, ...FRONTEND_REFERENCE_LOCK), "utf8"),
+    Promise.all(FRONTEND_REFERENCE_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     readFile(path.join(ROOT, "package.json"), "utf8"),
     Promise.all(UV_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     workflowFiles(ROOT),
@@ -1533,7 +1536,7 @@ async function main() {
       `${item.name}@${item.version}:${item.checksum}`, item,
     ]),
   ).values()];
-  const npm = [...parseNpmLock(npmText), ...parseNpmLock(frontendReferenceText)];
+  const npm = [npmText, ...frontendReferenceTexts].flatMap(parseNpmLock);
   // A vendored first-party package is built from its own lockfile, so CI installs that
   // tree too: verify it as strictly as this one. A missing lockfile means the submodule
   // was not checked out, which would otherwise pass as an empty tree.

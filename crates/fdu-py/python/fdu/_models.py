@@ -527,6 +527,52 @@ class AnalysisOptions:
             raise ValueError("workers must be non-negative")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PythonAdmissionLimits:
+    """Explicit per-source and cumulative limits for Python declaration export."""
+
+    #: Original bytes of one source.
+    source_bytes: int
+    #: Declarations returned for one source.
+    declarations: int
+    #: Admitted source, declaration storage, and relative-path bytes across all sources.
+    retained_bytes: int
+    #: Admitted source payloads across all roots.
+    retained_files: int
+    #: Admitted declarations across all roots.
+    retained_declarations: int
+
+    def __post_init__(self) -> None:
+        for name in (
+            "source_bytes",
+            "declarations",
+            "retained_bytes",
+            "retained_files",
+            "retained_declarations",
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class PythonPreparationReport:
+    """Accounting for one graph write, joined to the prepared capture by its snapshot."""
+
+    snapshot: str
+    producer: str
+    producer_version: int
+    options_fingerprint: int
+    files: int
+    prepared: int
+    refused: int
+    inapplicable: int
+    bytes_read: int
+    admitted_bytes: int
+    declarations: int
+    limits: PythonAdmissionLimits
+
+
 class TimeBasis(StrEnum):
     """Which clock a report reads every time from.
 

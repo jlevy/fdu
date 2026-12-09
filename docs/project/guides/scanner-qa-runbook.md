@@ -132,6 +132,111 @@ Supply the existing native tools directly.
 The version checks in the drivers keep a tool upgrade from being mistaken for a scanner
 change. Run from the FDU checkout with the shell variables from step 1 still set.
 
+### Prepared Python Graph Export
+
+Replay both public Rust encodings after changing the prepared writer, capture identity
+or declaration wire contract.
+The fixture pairs every path and captured size with a metadata graph from the same
+prepared capture. It preserves the original BOM and CRLF bytes for a separate comparison
+of every declaration, span and owner with CPython.
+The source-byte cap and unread file controls retain file identities and end with partial
+summaries and no declarations.
+
+```shell
+FDU_PYTHON_GRAPH_QA="$evidence/prepared-python-graph" "$FDU_VERIFIED_SOURCE_TEST" \
+  --ignored --exact graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_prepared_python_graph.py \
+  "$evidence/prepared-python-graph" "$evidence/prepared-python-graph-qualification.json"
+```
+
+Use a fresh output directory for each capture.
+The fixture checks serialization and typed coverage of the public Rust writer.
+The original-repository replay through the selected Ruff provider separately checks
+extraction with a metadata capture and with a ready metric cache.
+It uses the original declaration and build receipts from the
+[Native Frontend Corpus workflow](../../../.github/workflows/native-frontend-corpus.yml).
+Keep the paired graph encodings, metadata graph and writer report for each mode.
+The comparator rederives declarations, owners, original-byte ranges and admission totals
+from the same pinned source files.
+
+Build the reader and the Python probe from the same candidate checkout.
+The reader starts the probe with `--declaration-worker-v1` for the explicit replay.
+Run the handshake check with the reader and the native probe’s declaration worker tests
+before repeating the whole-project replay.
+A protocol, producer or options mismatch must refuse the source before any source frame
+is written. A negotiated worker must still finish a later valid source after a source
+refusal. The older diagnostic commands retain their own wire shapes.
+
+For file destinations, use the prepared graph creation methods and compare the result
+with the stream writer over the same capture.
+The methods publish a synced file under a new name, so a pre-existing file, symlink or
+concurrent writer keeps its destination.
+Prepare the capture before staging the output, even when it is inside the scanned root.
+A complete file can still report partial source coverage.
+Use a directory that supports hard links for atomic creation, or supply your own stream
+writer. Check an existing destination and a staged write failure.
+Neither may publish a truncated graph.
+In a writable directory, verify that the private staging file is also removed.
+Filesystem failures during cleanup can leave a private sibling for later removal.
+
+### Command-Line Graph Export
+
+Prepare a fixture directory named `extract`. The three ordinary invocations still report
+on that directory. Pass the explicit extraction flag to stream a graph.
+The graph stream defaults to JSON Lines.
+Use `--format=json` for a single document.
+
+```shell
+fdu extract
+fdu -- extract
+fdu ./extract
+fdu --extract=graph ./extract > metadata.jsonl
+```
+
+Graph extraction uses every retained directory and regular file within the requested
+scan scope. Report-only selectors and format controls cannot filter the export.
+Choose Python declarations by passing the unit, the absolute trusted worker path, and
+all five admission limits.
+Choose a fresh output path outside the scanned tree when redirecting stdout.
+
+```shell
+fdu --extract=graph --format=jsonl --graph-unit=python-declarations \
+  --graph-python-worker="$PYTHON_DECLARATION_PROBE" \
+  --graph-source-bytes=65536 --graph-declarations=512 \
+  --graph-retained-bytes=1048576 --graph-retained-files=100 \
+  --graph-retained-declarations=4096 ./extract > declarations.jsonl
+```
+
+Join file keys and original byte extents against the ordinary file report.
+Replay both wire encodings and a source cap.
+Check the terminal coverage and the exit status for partial extraction.
+A broken or short export stream must fail.
+Verify the same invocations through the console script from the installed wheel.
+
+### Installed Wheel Graph Export
+
+Install the candidate wheel in a fresh CPython 3.12.13 environment away from the
+checkout. The native frontend workflow’s installed Python graph step builds the wheel,
+selects the exact declaration probe and runs `compare_installed_python_graph_corpus.py`
+against the FDU and Metabrowser Git pins.
+Keep the wheel and both cohorts’ raw graph, metadata graph and ordinary reports.
+The driver checks the installed package against the wheel’s files and verifies that
+report sizes, graph keys and declaration byte ranges refer to the same originals.
+
+The hosted workflow stores the wheel, installed API and CLI receipts, and their raw
+graph and report files in `native-frontend-installed-graph`. Use it with the
+original-file qualification and Rust writer receipts in `native-frontend-corpora`. Check
+the archived file digests before using the results as replay evidence.
+
+Use `fdu.prepare_graph(...)` to keep an immutable inventory.
+Read that capture’s ordinary file report with `report()` and write metadata or Python
+declarations to a new path with `write_metadata` or `write_python`. The latter requires
+an absolute path to the trusted declaration worker and all five `PythonAdmissionLimits`.
+Run both graph encodings, a warm ordinary metric capture and the source cap control.
+After an edit, check the held capture’s refusal and a fresh capture’s new declaration.
+
 ### Retained Python Declaration Handoff
 
 After changes to private producer admission or retained access, run the same original
@@ -157,7 +262,9 @@ for cohort in fdu metabrowser; do
     --cohort "$cohort" --repo "$repo" \
     --qualification "$evidence/python-$cohort-declarations.json" \
     --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$qa/native-target/release/python-probe" \
-    --scratch "$qa" --output "$evidence/retained-python-$cohort.json"
+    --scratch "$qa" --output "$evidence/retained-python-$cohort.json" \
+    --graph-output "$evidence/retained-python-$cohort-graph.jsonl" \
+    --import-facts --import-dependencies
 done
 ```
 
@@ -169,6 +276,174 @@ A third request with a one-byte retention allowance must explicitly refuse admis
 publish no capture. Executable hashes are checked before and after the replay and
 retained in its report.
 
+The writer also streams a `fdu.graph/1` JSON Lines fixture from an owned capture.
+Its scope covers retained classes whose lexical owner is the file and every authored
+base of those classes.
+Each class uses its report file key as both `file` and `parent`. The half-open byte
+ranges are `start` through `end` and `name_start` through `name_end`. `header_end` gives
+the original header boundary.
+
+The writer streams all nodes before it walks the retained inventory again to emit
+`inherits` edges. Each edge carries the original expression text, half-open byte span,
+and zero-based `base_ordinal`. It uses an earlier same-file class as `to` when that
+binding is unique and supported by the source.
+Multiple writes are `ambiguous`. Compound expressions, opaque module bindings, and bases
+without a prior same-file class stay `unresolved`. The `binding_outcome` records the
+specific reason. Imported targets are qualified separately.
+
+Two fresh graph requests must produce identical bytes.
+The comparator checks stream framing, directory ancestry, report membership, class
+nodes, and every inheritance occurrence against CPython and the original bytes.
+A separate one-byte request must leave the graph output unpublished.
+The declaration receipt still covers nested classes and functions.
+The fixture’s fixed revision label identifies its test scope.
+Public capture tokens have a separate design and acceptance gate.
+
+| Original cohort | Class nodes | Base occurrences | Same-file targets |
+| --- | ---: | ---: | ---: |
+| FDU | 483 | 262 | 36 |
+| Metabrowser | 927 | 450 | 113 |
+
+Pass `--import-facts` to qualify the separate import worker.
+In one native parse it supplies the declarations, same-file base decisions, direct
+imported-base witnesses and eligible direct class declarations.
+The witness stores the normalized binding, imported name and module, relative level, and
+original import item range.
+It provides the inputs needed to resolve an authored import without rerunning the parser
+or reopening a source file.
+
+The comparator checks every retained record and charges the original paths, row storage
+and normalized UTF-8 strings against the request allowance.
+A one-byte allowance must refuse the whole result and publish no file.
+Two fresh import-fact captures must produce identical bytes.
+The original corpora include the following retained records.
+The base totals include nested declarations so the standalone capture can account for
+its full source population.
+
+| Original cohort | Base records | Eligible class declarations | Direct import witnesses |
+| --- | ---: | ---: | ---: |
+| FDU | 266 | 479 | 44 |
+| Metabrowser | 450 | 927 | 213 |
+
+Pass `--import-dependencies` to check every written import statement and alias in the
+same retained capture, including imports inside functions, classes, and conditional
+suites.
+The CPython comparison checks the import form, module and relative level, lexical
+owner, normalized names, and original byte ranges.
+In fresh requests, require identical capture bytes and atomic refusal under the one-byte
+limit.
+
+| Original cohort | Import statements | Import aliases |
+| --- | ---: | ---: |
+| FDU | 1,670 | 2,373 |
+| Metabrowser | 3,496 | 6,570 |
+
+These records provide the source occurrences for a bounded module-dependency map.
+Module resolution and cycle detection take the captured inventory as additional input.
+
+Cross-file target resolution must also qualify the import root, metadata inventory and
+target class in the same capture.
+These witness counts describe authored source facts.
+Resolved cross-file graph edges have their own evidence requirement.
+
+### Captured Python Import Roots
+
+Use the captured module comparison when changing path selection, inventory coverage or
+relative import handling.
+Stage the pinned originals with `qualify_captured_python_module_inventory.py stage`,
+then run the same retained Python reader with
+`FDU_RETAINED_PYTHON_FORMAT=import-modules`. Supply the capture-relative import root and
+metadata-entry count from the stage manifest through `FDU_RETAINED_PYTHON_IMPORT_ROOT`
+and `FDU_RETAINED_PYTHON_METADATA_ENTRIES`. The hosted workflow records the full
+invocation.
+
+The manifest keeps all tracked files and directories below the root, including
+directories that contain only non-Python data.
+Source bytes for regular Python files stay exact.
+Regular non-Python placeholders supply names and kinds for this metadata test.
+The module runner writes each captured path and kind, then every source file’s direct
+imported-base lookups, and a terminal count.
+The qualifier checks staged inventory closure and regenerates the original lookup
+requests with CPython.
+It uses the pinned interpreter’s source file finder to check each choice without
+executing imports.
+
+| Original import root | Metadata entries | Python files | Lookups | Source here | External | Initializer occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 8 | 4 | 39 | 1 | 38 | 1 |
+| Metabrowser source | 654 | 269 | 213 | 24 | 189 | 42 |
+
+Each lookup’s `initializers` contains the captured source paths in root-to-leaf order.
+A regular package contributes its initializer, even if a later component is unavailable.
+A namespace contributes no initializer.
+The qualifier requires the complete ordered list for every lookup, including empty
+lists, before totaling the occurrences.
+These paths describe source discovery.
+The cycle analysis separately determines which initializers may already be active for an
+importer.
+
+Relative imports in this slice require ASCII Python identifier spellings for the package
+directory components inferred from the capture.
+Written Unicode module names retain their independently qualified parser spellings.
+
+A complete `pkg/__init__.py` takes precedence over a sibling `pkg.py`. A namespace
+directory can contribute a package path even when it contains only data.
+A matched symlink or compiled-loader file at a candidate location gives an explicit
+refusal. A narrowed or stale root and a metadata-entry budget below the actual count
+refuse the whole result.
+These comparisons establish module choices.
+Joining them to retained class declarations and qualifying cycles remain separate.
+
+### Written Python Import Loads
+
+Use the same staged import roots and retained runner with
+`FDU_RETAINED_PYTHON_FORMAT=import-loads`. Add `--written-imports` to the qualifier.
+Check one module choice per name in an `import` statement and one base module choice per
+`from` statement. Each written from-import alias also gets a record.
+
+| Original import root | Plain import names | From bases | From aliases | Exact records | Initializer occurrences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 6 | 39 | 215 | 260 | 23 |
+| Metabrowser source | 798 | 2,698 | 5,772 | 9,268 | 2,879 |
+
+A regular or namespace package supports a possible child lookup for a single name.
+Python may use an existing package attribute first.
+Keep the child choice conditional, including when the file exists.
+A star import or an unqualified package records the specific exclusion.
+Each record preserves its original statement range and owner, with the written alias and
+range where applicable.
+The qualifier matches the complete ordered records against CPython.
+
+### Python Module Identity and Prerequisites
+
+Use `FDU_RETAINED_PYTHON_FORMAT=import-prerequisites` and qualify with
+`--module-prerequisites`. This mode joins every importer, source destination and
+initializer to a file key from the captured report.
+A namespace has a module name and directory path.
+
+Infer an importer name from its original ASCII Python file path under the chosen root.
+The finder must select the same file for that name.
+A shadowed source keeps its file key and inferred name with `unselected` coverage.
+A path outside the inference grammar records `unsupported_name`. An explicit load can
+select the same file under a second name, such as `pkg` and `pkg.__init__`. Keep their
+module identities distinct.
+
+Each written occurrence keeps its earlier lookup, explicit destination and ordered
+initializer list.
+Mark an implicit initializer as an already introduced ancestor only for
+a qualified importer in that package.
+An explicitly requested package stays a destination even when the same file also appears
+as an ancestor initializer.
+
+| Original import root | Qualified importers | Source destinations | Ancestor initializer occurrences | Other prerequisites |
+| --- | ---: | ---: | ---: | ---: |
+| FDU package | 4 | 17 | 23 | 0 |
+| Metabrowser source | 269 | 1,577 | 2,480 | 399 |
+
+The independent qualifier checks file keys and role order for all 9,528 written lookup
+occurrences. Held-out cases include two names selecting one initializer, a shadowed
+source file and a valid initializer before a missing terminal.
+
 The test allows 2 MiB of source and 32,768 declarations per file, and 8 MiB of charged
 retained payload per request.
 File and total declaration limits equal each pinned cohort’s counts.
@@ -177,6 +452,190 @@ excludes allocation overhead, temporary validation, parser workers and RSS. Thes
 qualification limits, not production defaults.
 Preparation and worker launch remain test-only, with no public graph route.
 Keep production resource and performance qualification separate.
+
+### Python Module Cycles
+
+Set `FDU_RETAINED_PYTHON_FORMAT=import-cycles` for the same captured import roots and
+worker. This test mode keeps the original prerequisite rows and appends a cycle record
+before the summary. Source vertices are ordered by name and file key.
+A namespace has no source vertex.
+A source targeted under another name has its own vertex and receives unavailable
+outgoing coverage unless that exact name and file key have an importer record.
+An importer with no qualified name keeps its source row and contributes no edges.
+
+The primary relation keeps explicit source destinations and known initializer
+prerequisites after excluding implicit ancestor initializers.
+The possible relation also admits conditional source choices for from-import members.
+Both retain self-loops.
+An unsupported choice, a missing local primary choice, or a star exclusion makes that
+importer’s coverage incomplete.
+A conditional member may name an attribute, so an absent child source does not add an
+edge. These are static dependencies from the captured source inventory.
+Runtime loader behavior and imported class links have separate qualification.
+
+Use explicit positive caps for `FDU_RETAINED_PYTHON_CYCLE_VERTICES`,
+`FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES`, `FDU_RETAINED_PYTHON_CYCLE_EDGES`,
+`FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES` and `FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS`.
+The edge cap charges repeated witnesses before deduplication.
+Refusal leaves no published cycle capture.
+
+```shell
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_module_cycles.py \
+  --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --runner-output "$cycles_raw" --output "$cycles_result"
+```
+
+The independent oracle first qualifies the original lookup rows and then computes
+components by intersecting forward and reverse reachability.
+These are the pinned reference totals.
+The native workflow compares every vertex, ordered edge, and component, including
+acyclic singleton vertices.
+
+| Original import root | Vertices | Lookup occurrences | Primary edges | Possible edges | Vertices in primary cycles | Vertices in possible cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FDU package | 4 | 260 | 10 | 10 | 3 | 3 |
+| Metabrowser source | 269 | 9,268 | 1,435 | 1,504 | 48 | 56 |
+
+### Python Authored Base Targets
+
+Set `FDU_RETAINED_PYTHON_FORMAT=authored-base-targets` with the same captured import
+roots and limits as the module-cycle run.
+It adds one `authored_base_targets` record before the cycle record.
+Each observed base keeps its original byte range and ordinal.
+A direct imported base also carries the binding, imported name, module, relative level
+and alias range.
+
+A link requires the matching prior written `from` item, a qualified source module and
+its exact captured file key, and one eligible direct class declaration in that file.
+The target retains the module name, file, file key and class start byte.
+Failed module lookup, unavailable source, unqualified identity and absence of a unique
+direct class remain explicit outcomes.
+
+The linked row’s two vertex indices refer to the adjacent qualified cycle graph.
+Cycle membership and incomplete outgoing coverage describe the source graph.
+They do not establish which imports execute first or what value a class decorator
+returns. The record labels the link `authored_declaration` and runtime availability
+`unassessed`.
+
+```shell
+FDU_RETAINED_PYTHON_FORMAT=authored-base-targets FDU_VERIFIED_SOURCE_OUTPUT="$authored_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+  content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_authored_base_targets.py \
+  qualify --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --runner-output "$authored_raw" --output "$authored_result"
+```
+
+The CPython oracle reads the pinned originals and checks all written import choices,
+cycle rows, base outcomes and target anchors.
+The reference inventory contains 52 bases and one link in the four FDU package files,
+and 450 bases and 21 links in the 269 Metabrowser files.
+Use the `reference` action with no runner output to compute the reference alone.
+The receipt lists every per-base outcome.
+
+### Python Cross-File Edges in the Retained Graph
+
+After the authored-base run, replay its capture as two graph streams.
+The unlinked run is a control.
+It emits the same complete file inventory and the same file-owned classes as the linked
+run. Both use the retained import-dependency producer.
+Files outside the selected Python sources appear as inventory nodes without Python
+coverage.
+
+Use the same capture root, import root, worker, and limits from the authored-base run.
+
+```shell
+test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+FDU_RETAINED_PYTHON_FORMAT=unlinked-authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$unlinked_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+FDU_RETAINED_PYTHON_FORMAT=authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$linked_raw" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+"$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_cross_file_graph.py \
+  --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+  --authored "$authored_result" --baseline "$unlinked_raw" --graph "$linked_raw" \
+  --output "$linked_result"
+```
+
+The test joins a base by source file key, class start byte, base ordinal, and retained
+base span.
+The target must be an emitted class node with the qualified file key and class
+start byte. An undersized cycle budget refuses the capture before it publishes the
+stream.
+
+The independent comparator rechecks the pinned Git originals with CPython and compares
+every node and edge in both streams.
+It requires exactly one cross-file link in FDU and 21 in Metabrowser, within the same 52
+and 450 base records.
+For each qualified stream, the comparator assembles the same ordered nodes, edges,
+inventory and summary into a standalone graph document and runs its integrity verifier.
+The receipt records both the original stream digest and the derived document digest for
+each arm. The public export entry points retain a separate cross-surface qualification.
+A resolved authored import carries `binding_outcome: authored_imported_class` and
+`runtime_availability: unassessed` in the private replay.
+A checked lookup that fails keeps its reason, such as `missing_local`, as the binding
+outcome on an unresolved edge.
+Its source occurrence stays visible and the edge has no target.
+Unchecked occurrences carry their raw result.
+
+### Python Graph Revisions
+
+Replay the private graph across warm reads, one-file replacement, and deletion with the
+pinned Python worker.
+The test uses a three-file package in which `Child` imports `Base`. Replacing `Base`
+with `Replacement` at the same byte offset keeps the class key available and invalidates
+the earlier imported-base proof.
+
+```shell
+test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
+mkdir -p -- "$revision_exports"
+FDU_VERIFIED_SOURCE_OUTPUT="$revision_streams" FDU_VERIFIED_GRAPH_EXPORTS="$revision_exports" \
+  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_captured_python_graph_revisions.py \
+  --runner-output "$revision_streams" --exports-dir "$revision_exports" --output "$revision_report"
+```
+
+| Capture | Sources read | Authored base |
+| --- | ---: | --- |
+| Cold | 3 | Links to the captured `Base` |
+| Warm | 0 | Same link and graph bytes |
+| Replaced | 1 | Unresolved because the target file lacks the written name |
+| Deleted | 0 | Unresolved because the target module is missing locally |
+| Frozen original | 0 | Original link and graph bytes |
+
+The retained reader compares edited and deleted graphs with fresh scans.
+Rust writes both JSON and JSON Lines from the same capture for each phase.
+The independent qualifier checks both schemas and each emitted record against its
+CPython-derived class nodes, file joins, edge ranges and outcomes.
+The receipt records the literal document and stream digests and the source coverage.
+Cold, warm and frozen captures must reproduce the literal bytes for each encoding.
+The stale proof controls try the original positive result against the edited capture and
+the edited refusal against the deleted capture.
+Both require refusal before the first byte.
+A fresh read of each revision retains its own checked outcome in JSON and JSON Lines.
+This verifies reuse of the in-process retained index.
+The public graph paths and disk cache reopening have separate qualification runs.
+
+### Graph and Report Path Identity
+
+Scan reports display paths as text.
+Distinct native paths can have the same display string when their byte or wide-unit
+sequences cannot be represented as Unicode.
+Use the file key and `path_raw` from the same capture to join files.
+A graph parent also refers to its encoded key.
+
+```shell
+cargo test --locked -p fdu-core --lib --no-default-features \
+  report_format::shared_capture_probe::report_and_graph_wire_disambiguate_colliding_native_names \
+  -- --exact
+```
+
+The fixture compares the actual report JSON and private graph stream.
+The Unix case covers invalid UTF-8 names and a literal backslash.
+The Windows case constructs wide names in the index so it does not depend on creating
+those files on disk.
+Both verify distinct file keys, the nested parent key and the completion totals.
 
 ### Python Declarations
 
@@ -219,6 +678,96 @@ missing or different attestation for an explicit limit.
 Leave the option out to reproduce the historical 128-record run.
 The low-cap library fixture checks explicit incomplete behavior separately.
 Incomplete coverage still needs the strict test in step 4.
+
+### Python Written Type Aliases
+
+Use CPython 3.12.13 and the built Ruff 0.0.23 Python probe.
+The independent oracle parses and compiles original bytes, then uses `tokenize` to
+recover the full written RHS, including outer grouping.
+It does not execute a project or infer type aliases from assignments.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_written_type_aliases.py "$python_probe"
+python3.12 -I -B explorations/code-structure/compare_python_native_candidate.py \
+  --candidate "$python_probe" --projection type-aliases --repo "$fdu_repo" \
+  --commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
+  --source-manifest-sha256 4a5006cc3e6ed59936f04be194ef584a4b0d4b7b7af505fac823d2ffae60dbfd \
+  --output "$evidence/python-fdu-type-aliases.json" \
+  crates/fdu-py/python/fdu explorations tests scripts
+```
+
+The native workflow compares both complete registered populations.
+
+| Corpus | Original files | Alias-positive files | Aliases | Zero-alias files |
+| --- | ---: | ---: | ---: | ---: |
+| FDU | 181 | 2 | 8 | 179 |
+| Metabrowser | 269 | 71 | 182 | 198 |
+| CPython positive witnesses | 4 | 4 | 37 | 0 |
+
+The CPython witnesses use commit `3bb231a6a5dc02b95658877318bf61501a7209e9` and manifest
+`2439d219a1874bc1e6b0b583063f11a0de329d53e4b45805bee4bed930165287`:
+`Lib/test/test_type_aliases.py`, `Lib/test/test_type_params.py`,
+`Lib/test/typinganndata/mod_generics_cache.py`, and `Lib/typing.py`. These are actual
+AST statements, including 27 nested class/function owners.
+Syntax inside string fixtures contributes no alias record.
+Async ownership has separate labelled controls.
+
+The full 1,807-file CPython Lib replay uses Git-blob manifest
+`f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9`. Run the same
+comparator with the CPython pin, that manifest, and `Lib` as the selected directory.
+Expect 1,787 exact files with 37 aliases, and 20 matching source refusals.
+Hosted CI also compares every refused path and blob against the
+[CPython refusal inventory](../../../explorations/code-structure/native-frontends/python-cpython-lib-refusals.json).
+
+The controls distinguish the parent scope of a comprehension’s first iterable from its
+implicit body, a synchronous lambda from its enclosing scope, and forbidden assignment
+expressions anywhere in a comprehension iterable.
+CPython refuses lambdas and comprehensions in the RHS, bound or constraint of an alias
+whose nearest lexical body is a class.
+An alias in one of that class’s methods has its own function scope.
+The controls check both outcomes and require a whole-file refusal even when an earlier
+valid alias precedes the error.
+They also check the CPython 3.12 future-import prefix and byte ranges under the
+alternate comparison operator.
+An unrelated module-level `return` is still a compiler-admission disagreement.
+Record additional disagreements with their original source identity.
+
+Classic assignments, `TypeAlias` annotations and annotation reference targets are
+separate projections.
+This proof does not change public producer registration or the declaration worker.
+
+### Python Compiler Admission and Extraction
+
+Add `--compiler-admission` to the pinned Python declaration or written-alias replay to
+record compile-only admission separately from encoding eligibility and raw extraction.
+The reference compiles the original bytes with CPython 3.12.13 in `exec` mode, using
+`flags=0`, `dont_inherit=True`, and `optimize=0`. It discards the code object.
+The replay records whether the bytes fit the UTF-8 projection and retains the
+candidate’s ordered records even when the compiler would prevent them from being
+published. This diagnostic mode does not change the installed provider.
+
+On the 1,807-file CPython `Lib` alias replay, 1,787 files match the combined profile and
+contain all 37 alias records.
+CPython refuses 17 files.
+Three more compile successfully under other encodings and remain outside the UTF-8 byte
+projection. The command returns nonzero for those encoding exclusions.
+CI checks their exact paths and blob identities against the registered refusal
+inventory. An operational candidate error remains visible even when CPython refuses the
+source. [Native corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
+
+On the same inputs, the raw class and function projection accepts eight compiler-refused
+future-directive controls.
+Seven of them emit 14 records in total.
+The combined QA status keeps them compiler-refused even when the raw projection matches
+the AST reference. The declared UTF-8 comparison matches all 75,455 class and function
+records in the 1,787 admitted files.
+These are standalone probe results.
+
+Run the separate byte, no-execution, and profile controls with the pinned interpreter.
+
+```shell
+python3.12 -I -B explorations/code-structure/test_python_compiler_admission.py
+```
 
 ### Rust Function Names and Records
 
@@ -295,6 +844,45 @@ The pinned corpus has 149 original files and 5,195 complete function records.
 The candidate is separate from the FDU engine.
 The comparison grades lexical owner and function envelope fields.
 Project target resolution and run-time performance have their own checks.
+
+### Rust Written Type Aliases
+
+Reuse the pinned rust-analyzer, rustfmt, FDU and eza sources and the `rust_probe` from
+the function comparison.
+The reference traverses rust-analyzer syntax on the original text.
+The independent Syn candidate parses the same bytes through `--type-aliases --stdin`.
+Compare complete byte spans and lexical owners, including zero-result files.
+The driver checks the independently recorded corpus digest and fails if any candidate
+record is missing, extra, or different.
+
+```shell
+python3 -I -B explorations/code-structure/test_rust_type_alias_records.py \
+  --candidate "$rust_probe" --rust-analyzer "$RUST_ANALYZER" --rustfmt "$RUSTFMT" \
+  --self-test --repo "$fdu_repo" --eza-repo "$EZA_REPO" \
+  --output "$evidence/rust-type-alias-candidate.json"
+```
+
+The registered comparison expects 149 original files, 39 complete records in 21 files,
+128 zero-record files, and 26 associated aliases counted separately.
+The fixture controls exercise raw and multibyte names, original ranges, nested owners,
+and malformed-source refusals.
+Check that a right-hand-side-free foreign type yields zero alias rows and preserves a
+neighboring ordinary alias.
+A right-hand side on a foreign type is a separate whole-source refusal under the Rust
+1.100.0 compiler profile.
+The test distinguishes rustc’s diagnostic for the illegal body from the instability
+diagnostic for the foreign type declaration itself.
+
+Use Rust 1.100.0 to check where-clause placement too.
+It refuses a free alias with a post-RHS where clause and accepts an associated
+implementation type with a pre-RHS where clause with a deprecation warning.
+Syn currently refuses the latter file, including its neighboring ordinary aliases
+(`fdu-d7gm`). Record raw rust-analyzer and rustfmt acceptance separately from the
+compiler profile and require whole-file refusals to publish zero records.
+The unchanged default function projection supplies a separate regression check.
+Follow the
+[extraction reference](scanner-extraction-reference.md#written-non-associated-type-aliases)
+for the exact fields and scope.
 
 ### Rust Dependency Targets
 
@@ -545,6 +1133,349 @@ Record these facts as native expectations.
 Grade import recall and target resolution when a corresponding FDU producer emits those
 facets.
 
+#### JavaScript Module Arrow Bindings
+
+The private arrow, class-expression and function-expression comparisons share whole-file
+admission checks. Oxc checks the binding, reference, label, and property-name roles
+before a file can contribute records.
+The existing contextual checks also cover await and yield in formal parameters and class
+static blocks. A nested function body gets its own context, and computed class keys use
+the enclosing context.
+
+The held-out suite checks plain script and module admission independently with Node
+24.18.0. It compares extracted records with TypeScript and the pinned Oxc reference for
+accepted inputs. JSX has separate syntax controls.
+A refused file emits no occurrence rows.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$qa/native-target/release/javascript-probe" \
+  node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
+```
+
+The import-binding controls distinguish local import names from the exported spelling.
+They check module declarations and block `var` declarations that bind in the module.
+Block lexical bindings and declarations inside functions and classes have separate
+scopes.
+
+The separate named-entity and parser timing commands keep their existing workloads.
+Measure the added semantic admission pass explicitly when comparing optional extraction
+costs.
+
+Compare the full arrow census as well as the admitted records.
+An admitted arrow immediately initializes one identifier in a variable statement in the
+source file’s statement list.
+A named export wrapper keeps that statement eligible.
+Parentheses around the initializer keep it outside the projection.
+Parentheses within the arrow body remain in the reported body range.
+
+| Original cohort | Files | Written arrows | Direct identifier bindings | Admitted module bindings |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser | 538 | 16,370 | 1,689 | 318 |
+| ESLint | 392 | 1,010 | 1 | 0 |
+| Preact JSX tests | 12 | 315 | 35 | 0 |
+| Preact JSX demo | 1 | 5 | 1 | 1 |
+| Node | 3 | 51 | 4 | 1 |
+
+Replay with the pinned TypeScript and Oxc packages, the compiled native probe and the
+exact staged cohort root.
+The driver checks the pinned source manifest.
+
+```shell
+node explorations/code-structure/compare_javascript_module_arrows.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/native-target/release/javascript-probe" \
+  metabrowser "$qa/metabrowser-js" "$qa/results/metabrowser-module-arrows.json"
+```
+
+Use the corresponding `eslint`, `preact`, `preact-demo` and `node` cohort names for the
+other roots. The Preact browser tests have 35 identifier-bound arrows inside callbacks
+and zero admitted module bindings.
+The separately pinned Preact demo contributes the module-level `HookView` arrow whose
+body contains JSX inside a nested callback.
+[Preact JSX original](https://github.com/preactjs/preact/blob/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295/demo/mobx.jsx)
+
+#### JavaScript Class Expressions
+
+This comparison checks each written class expression in source order.
+The row carries the expression’s original byte range, the optional internal identifier,
+any immediate identifier binding from `var`, `let`, or `const`, and the nearest
+enclosing named function or class declaration when present.
+A binding does not supply the class’s internal name.
+Parenthesized initializers, destructuring and later assignments stay outside the direct
+binding projection.
+
+Use the same TypeScript and Oxc package pins as the arrow comparison.
+The four pinned cohorts include zero-expression files and total 945 originals.
+The independent parsers agree on 453 expressions, including 41 internal names, 350
+direct bindings, and 48 enclosing declaration anchors.
+Use the native probe to qualify the candidate on those same bytes.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_class_expressions.mjs
+node explorations/code-structure/compare_javascript_class_expressions.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expressions.json"
+```
+
+The full workflow checks Metabrowser, ESLint, Preact, and the pinned Node fixture
+separately. Require `status: exact` on each native receipt.
+The reference-only command accepts `-` as the probe and reports `reference_exact`.
+
+#### JavaScript Class Expression Members
+
+The member projection uses the same four pinned ordinary JavaScript and JSX cohorts.
+Match every immediate authored member against TypeScript 5.9.3 and Oxc 0.95.0, including
+the expression owner, written key and original half-open byte spans.
+The native Oxc 0.159 candidate keeps the surrounding class expression, including
+anonymous carriers and all zero-expression files.
+Static block spans sit alongside member records because a block has no written property
+key.
+
+| Corpus | Original files | Expressions | Written members | Static blocks |
+| --- | ---: | ---: | ---: | ---: |
+| Metabrowser | 538 | 438 | 2,904 | 559 |
+| ESLint | 392 | 12 | 50 | 0 |
+| Preact JSX | 12 | 2 | 6 | 0 |
+| Node | 3 | 1 | 1 | 0 |
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR"   JAVASCRIPT_PROBE="$javascript_probe"   node --test explorations/code-structure/test_javascript_class_expression_members.mjs
+node explorations/code-structure/compare_javascript_class_expression_members.mjs   "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe"   eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expression-members.json"
+```
+
+Require `status: exact` with the actual native probe on each source corpus.
+Preserve diagnostics, original hashes, all 837 zero-expression files, 14 carriers with
+no counted members, and the static block spans.
+A malformed source must not emit a prefix of a class.
+This replay qualifies authored JS and JSX membership.
+Public graph materialization and TSX have their own acceptance work.
+
+#### JavaScript Class Expression Method Async
+
+The `--class-expression-async` probe mode adds the authored `async` boolean to every
+ordinary method in the complete class-expression member projection.
+Other member kinds retain their records without this facet.
+The existing member mode keeps its output unchanged.
+
+| Corpus | Original files | Ordinary methods | Async methods |
+| --- | ---: | ---: | ---: |
+| Metabrowser | 538 | 2,283 | 43 |
+| ESLint | 392 | 38 | 0 |
+| Preact JSX | 12 | 4 | 0 |
+| Node | 3 | 0 | 0 |
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_CLASS_EXPRESSION_ASYNC=1 \
+  node --test explorations/code-structure/test_javascript_class_expression_async.mjs
+node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-class-expression-async.json"
+```
+
+Replay all four pinned cohorts and require `status: exact`, including every zero-result
+file and every false flag.
+Compare complete ordered members, source keys, byte ranges, owners and counters against
+both TypeScript 5.9.3 and Oxc 0.95.0. Retain the raw reports and executable identity.
+Controls distinguish an authored modifier from `async()` names, fields with async
+initializers, nested methods and evaluated computed keys.
+Invalid suffixes and invalid `await` contexts must refuse the entire source, retaining
+the native diagnostic.
+Generator facts have no qualified positive original witnesses in this population; this
+mode does not emit them.
+TS/TSX, runtime behavior and public graph delivery have separate acceptance work.
+
+#### Plain TypeScript Class Expression Members
+
+The private `--typescript-class-expression-members` probe mode uses SWC Next 0.7.0 under
+the existing `typescript-5.9.3-syntactic/1` admission profile.
+Build the qualification probe with its existing `swc-next-benchmark` build feature.
+The profile’s TypeScript 5.9.3 syntactic diagnostics remain normative; Oxc 0.95.0
+provides an independent AST witness without its semantic diagnostic pass.
+Any admission or ordered-record disagreement fails the strict comparison.
+
+The pinned inventory is every immediate `.ts` original in TypeScript’s
+`tests/cases/conformance/classes/classExpressions` directory at commit
+`c63de15a992d37f0d6cec03ac7631872838602cb`. The 15 whole physical files contain 22
+carriers and 19 immediate written members; 14 files have carriers and one has none.
+The 391 tbd originals, two compiler files and one VSCode file add 394 zero-carrier
+witnesses. `typescript-class-expression-corpus.json` pins all positive-cohort paths, Git
+blobs, byte counts and SHA-256 hashes.
+Upstream test directives are source comments, never file-splitting instructions.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_TYPESCRIPT_CLASS_EXPRESSIONS=1 \
+  node --test explorations/code-structure/test_typescript_class_expression_members.mjs
+node explorations/code-structure/compare_typescript_class_expression_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  typescript-class-expressions "$qa/typescript-class-expressions" \
+  "$qa/results/typescript-class-expression-members.json"
+```
+
+Require all 409 originals, including empty carriers and zero-result files.
+Compare every original UTF-8 key range, kind, static/computed flag and immediate owner,
+plus named and anonymous carrier ranges, internal names and counters.
+Overload signatures remain separate written occurrences; constructor parameter
+properties do not become additional body-member records.
+Static blocks have separate spans, and an unsupported body member such as an index
+signature retains its span and prevents a complete-member verdict.
+No async or generator facet, type resolution, runtime behavior or public graph admission
+is qualified here. Existing JavaScript modes retain their output.
+
+A separate admission audit keeps every immediate `.ts` original from the parent
+`tests/cases/conformance/classes` directory at the same commit.
+`typescript-class-root-audit.json` pins the complete 16-file Git tree membership,
+original identities and per-frontend outcomes.
+Fourteen originals match exactly, with 10 carriers and 9 members; seven of those files
+have no carriers. `nestedClassDeclaration.ts` is jointly refused.
+`awaitAndYieldInProperty.ts` is accepted by the normative compiler, which retains one
+carrier and four computed fields.
+Native now matches those records; Oxc still refuses the source.
+The audit receipt retains all three frontend observations, including the compiler’s
+complete records for that disagreement.
+Its compiler totals are 11 carriers and 13 members across 15 admitted originals.
+
+```shell
+node explorations/code-structure/audit_typescript_class_expression_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  "$qa/typescript-class-root" "$qa/results/typescript-class-root-admission-audit.json"
+node explorations/code-structure/test_typescript_class_expression_admission_audit.mjs \
+  "$qa/results/typescript-class-root-admission-audit.json"
+```
+
+The dialect workflow replays this audit separately from the strict 409-file gate.
+`audit_matched` means the pinned exact, refusal and disagreement outcomes were
+reproduced; it is not an exact qualification.
+Each original pins all three ordered projections or diagnostic observations.
+The audit checks both file identity and normalized observation digests.
+Oxc codeframe rendering may vary while its diagnostic messages and byte labels must
+match. Missing refusal evidence and matching record omissions across all frontends fail
+the audit.
+
+Escaped generator keys such as `*\u0063onstructor()` remain ordinary methods under the
+compiler profile, with their original key bytes and nested class ownership.
+Oxc’s refusal of these controls remains visible independently of native/compiler record
+agreement.
+
+The mode accepts `.ts`, `.mts`, `.cts` and `.tsx`, including `.d.ts` names.
+Reference extraction uses explicit `plain` and `tsx` selectors; the 409-file
+three-parser gate remains plain TypeScript.
+
+The separate `typescript-class-expression-admission-corpus.json` registry freezes all
+622 physical originals from seven pinned cohorts: 391 tbd, six Radix TSX, two compiler
+enum files, one VSCode computed-member file, 15 class-expression files, 16 class-root
+files and 191 JSX-directory TSX files.
+The last population is every immediate `.tsx` original in the pinned upstream Git tree,
+including invalid syntax and zero-record files.
+CI verifies that tree membership before staging bytes and checks every original’s path,
+Git blob, size and SHA-256 hash.
+No directives are interpreted and no physical source is split into virtual files.
+
+The strict compiler-admission gate compares native with normative TypeScript 5.9.3
+syntactic diagnostics and complete ordered records.
+Across all 622 originals, it requires 606 exact projections and 16 matching whole-file
+refusals, with 34 carriers and 33 members.
+The 191 TSX originals require 176 projections (175 zero-carrier files and one carrier
+with one member) and 15 refusals.
+The class-root subset now contributes 15 exact projections, with 11 carriers and 13
+members, and one matching refusal.
+These counts describe compiler/native agreement; the existing three-parser class-root
+audit still reports 14 exact files, one refusal and one Oxc admission disagreement.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" \
+  node --test explorations/code-structure/test_typescript_class_expression_tsx.mjs \
+    explorations/code-structure/test_typescript_empty_declaration_parameters.mjs \
+    explorations/code-structure/test_typescript_tsx_generic_arrow_admission.mjs \
+    explorations/code-structure/test_typescript_contextual_computed_keys.mjs
+node explorations/code-structure/compare_typescript_class_expression_admission.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  typescript-jsx-conformance "$qa/typescript-jsx-conformance" \
+  "$qa/results/typescript-jsx-compiler-admission.json"
+node explorations/code-structure/test_typescript_class_expression_compiler_audit.mjs \
+  "$qa/results/typescript-jsx-compiler-admission.json"
+```
+
+Replay each registered cohort using its registry name and staged source root.
+The native workflow runs tbd through `compare-corpora.sh` and the remaining six through
+`compare-dialect-corpora.mjs`. The compiler gate and independent Oxc audit have separate
+verdicts. Each original pins compiler/native observations and a separate normalized Oxc
+digest; only Oxc codeframe presentation is omitted.
+A changed Oxc observation fails the audit even when compiler/native agreement survives.
+`tsxTypeArgumentResolution.tsx` is compiler/native-admitted and Oxc-refused; TypeScript
+diagnostic 1099 for empty JSX type arguments is semantic.
+`unicodeEscapesInJsxtags.tsx` has a matching compiler/native syntax refusal while the
+Oxc JavaScript binding throws during lazy AST serialization.
+That operational failure remains `frontend_error`, never a syntax-refusal vote.
+`jsxParsingError1.tsx` is admitted by both TypeScript and the Oxc JavaScript reference;
+the retained native Oxc scout refusal is a separate frontend observation.
+
+Admission exceptions require the exact pinned SWC diagnostic and its surviving AST
+witness. Raw JSX text containing `>` or `}` is rejected; entities, string attributes,
+comments and expression containers are tested separately.
+Controls cover empty type arguments in JSX and in references, type queries, imports,
+calls, constructors, instantiations, heritage and generic constraints.
+`test_typescript_class_expression_tsx.mjs` compares complete class records under the
+pinned compiler and native probe.
+It includes nested closing tokens, adjacent equals signs, TSX comment boundaries and
+unrelated syntax errors after a valid witness.
+The native entity tests also check that ordinary SWC parsing retains its strict refusal
+and that the explicit compiler profile preserves full entity records.
+Empty declaration type parameters have a distinct diagnostic (`fdu-7t7x`). The focused
+test compares complete entity and class-member records for retained empty declaration
+lists. It covers a closing token shared with an alias equals sign, TSX comment
+boundaries, and refusal of empty generic arrows.
+
+An empty declaration must not make an unrelated invalid construct admissible.
+The composition fixtures place TSX single-parameter arrows and TypeScript computed class
+keys after an otherwise eligible empty list.
+A comma inside a comment does not resolve TSX ambiguity.
+Real commas, constraints, defaults and ordinary TS arrows have independent accepted
+controls. For computed keys, compare the explicit compiler profile in scripts, modules,
+declaration files and export expressions.
+The compiler’s declaration-file basename rule applies only in this profile, including
+bare `.d.ts`, `.d.mts` and `.d.cts`. Preserve byte ranges, valid async and
+ordinary-function neighbors, and refusal of each complete invalid file in both native
+projections.
+
+Missing, duplicated or substituted originals, record changes shared by both agreeing
+frontends, missing refusal diagnostics, timeouts and malformed native output cannot
+qualify. The finite TSX population is the scope of fdu-1f90; it does not establish
+universal syntax admission or a public graph capability.
+
+#### JavaScript Function Expressions
+
+This projection records every explicitly written function expression, including
+anonymous callbacks and named function expressions.
+Keep the expression, body, and `function` keyword byte ranges, the authored `async` and
+generator flags, and any written internal name.
+A direct identifier binding requires the expression to be the immediate initializer in a
+`var`, `let`, or `const` declaration.
+The owner is the nearest enclosing named function or class declaration.
+
+The two independent parsers match 10,806 expressions across 945 original Metabrowser,
+ESLint, Preact, and Node files.
+The 832 zero-occurrence files remain part of the denominator.
+The references separately count 8,862 method functions and 17,746 arrows.
+An authored expression nested inside a method body still counts.
+The originals include 30 async expressions and five generators.
+The tests supply positive async-generator and JSX child witnesses.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_javascript_function_expressions.mjs
+node explorations/code-structure/compare_javascript_function_expressions.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$javascript_probe" \
+  eslint "$qa/eslint/lib" "$qa/results/javascript-eslint-function-expressions.json"
+```
+
+Use `-` for the probe to check reference agreement alone.
+Native qualification requires `status: exact` with the same original bytes and complete
+occurrence records.
+
 #### JavaScript ESM Declaration Targets
 
 A relative import path identifies a file.
@@ -596,6 +1527,205 @@ node --experimental-vm-modules --experimental-import-meta-resolve \
   "$qa/results/metabrowser-js-import-oracle.json" "$qa/results/metabrowser-js-esm-paths.json" \
   "$qa/results/metabrowser-js-esm-declaration-targets.json"
 ```
+
+#### TypeScript Interface Members
+
+The interface and enum references qualify the entire file before emitting members.
+Their held-out controls check decorator and declaration order, quoted external modules
+within ambient scope, and the parser’s await context for resource declarations.
+Oxc 0.159 rejects `declare export` within one statement.
+A real statement separator can leave an ordinary `declare` expression followed by a
+separate export. The references also match Oxc’s statement restrictions at an ambient
+file root and within named ambient namespaces.
+Leading string directives are permitted.
+Direct statements in quoted external modules and global augmentations use their own
+scope. These comparisons qualify the native syntax projection.
+The TypeScript compiler’s whole-project diagnostics are a separate workload.
+A refused file emits no member records.
+
+An internal namespace rejects module imports, module re-exports, export assignments and
+global namespace exports.
+Local aliases and named exports remain valid.
+The filename `.d.ts` alone uses ordinary source initialization rules in the native
+parser. A file such as `package.d.ts` enters ambient context, as does an explicit
+`declare` form where the parser permits it.
+
+Type-only import aliases require an external module reference.
+In an already ambient namespace or module, a redundant direct `declare` is refused.
+The native parser handles export and decorator forms through their own declaration
+rules.
+
+The focused tests put valid member declarations after syntax controls in the same file.
+An invalid declaration elsewhere in the file must prevent the member records from being
+published. Controls cover ambient variable and class field initializers, bodyless
+overloads versus implementations, generators, abstract members, field definite
+assignment, static `prototype`, and trailing commas after rest parameters.
+They also include accepted counterparts such as unannotated ambient `const`
+initializers, auto-accessor initializers, and ordinary generators with bodies.
+Class-member controls distinguish an access modifier from a private identifier and check
+whether a declaration admits `declare`. A constructor can have a parameter property
+followed by a separate rest argument.
+The rest argument itself cannot be a parameter property.
+The suite also exercises constructor modifiers, accessor parameter counts, rest defaults
+and optionality, and variable definite assignments.
+Class and object accessor controls include an explicit `this` parameter.
+Type-signature accessors have a separate rule.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+JAVASCRIPT_PROBE="$qa/native-target/release/javascript-probe" \
+  node --test explorations/code-structure/test_compare_typescript_interface_members.mjs \
+    explorations/code-structure/test_compare_typescript_enum_members.mjs
+```
+
+Run the comparator on the pinned tbd, Radix TSX and TypeScript compiler originals with
+the compiled probe. It matches complete authored signature records and retains the
+expected occurrence count even when the candidate refuses or drops a record.
+
+| Original cohort | Files | Properties | Methods | Call signatures | Construct signatures | Index signatures | Total members |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tbd | 391 | 1,943 | 60 | 0 | 0 | 2 | 2,005 |
+| Radix TSX | 6 | 52 | 2 | 0 | 0 | 0 | 54 |
+| TypeScript compiler | 2 | 1,831 | 1,139 | 4 | 0 | 3 | 2,977 |
+| TypeScript 5.9.3 ES5 declaration library | 1 | 230 | 487 | 22 | 70 | 18 | 827 |
+
+The hosted driver checks the full ES5 declaration library from the installed TypeScript
+5.9.3 package as a separate byte-pinned original.
+
+```shell
+node explorations/code-structure/compare_typescript_interface_members.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-interface-members.json" \
+  --native-probe "$qa/native-target/release/javascript-probe"
+```
+
+The interface identifier and member ordinal distinguish overloads and separately written
+interfaces with the same name.
+Preserve the original half-open byte ranges and the optional and readonly flags.
+Direct accessors are explicitly unsupported.
+Controls check construct signatures, malformed index parameters and modifiers, and
+changes to the record order, owner and ranges.
+
+#### TypeScript Parser Admission Differences
+
+Use the reduced syntax controls to compare the pinned TypeScript, older npm Oxc, and
+native Oxc parser outcomes directly.
+The fixture includes both directions of refusal and examples that parse with only a
+separate checker diagnostic.
+
+```shell
+node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+  --typescript-dir "$TYPESCRIPT_PACKAGE_DIR" --legacy-oxc-dir "$OXC_PACKAGE_DIR" \
+  --native-probe "$qa/native-target/release/javascript-probe"
+```
+
+Add `--aligned-oxc-dir` with the separately audited npm Oxc 0.159.0 package directory to
+evaluate version alignment.
+The report preserves that arm as unmeasured when the package is absent.
+Recheck whole-file members before changing the production qualification scope.
+
+Pass `--compare-swc-next` to include the independent SWC Next result from a probe built
+with the `swc-next-benchmark` build feature.
+Compare each parser’s raw admission and diagnostics before selecting a graph backend.
+For a combined report, pass both options.
+CI retains it as `typescript-parser-admission-aligned-oxc.json`.
+
+The [native replay from PR #405](https://github.com/jlevy/fdu/actions/runs/47470474075)
+covers 20 deliberate agreement and disagreement cases.
+TypeScript 5.9.3 defines the proposed syntax profile.
+
+| Parser | Cases agreeing with the compiler |
+| --- | ---: |
+| SWC Next 0.7.0 | 19 of 20 |
+| Native Oxc 0.159.0 | 10 of 20 |
+| npm Oxc 0.159.0 | 10 of 20 |
+| npm Oxc 0.95.0 | 5 of 20 |
+
+The two Oxc 0.159.0 bindings agree on all 20. Both admit definite-assignment markers in
+two loop bindings and reserved names in four class index parameters that the compiler
+and SWC reject. Both refuse decorated rest parameters in three free functions that the
+compiler and SWC admit under syntactic diagnostics.
+A bare escaped constructor name is the remaining case where SWC admits a file the
+compiler rejects.
+
+These fixtures target parser differences.
+Pass `--fixture-set contexts` with both optional parsers to replay the 365-case grid in
+`typescript-parser-admission-contexts.json`. The grid crosses loop and standalone
+bindings, escaped and ordinary constructor names, and index parameter names in classes,
+class expressions, interfaces and type literals with five TypeScript filename forms.
+The report preserves every source, diagnostic and parser decision.
+Its counts record extra admissions, extra refusals and unmeasured cases against the
+compiler for each family.
+A syntactic refusal must emit zero accepted records.
+
+The expanded comparison registers 170 neighboring syntax cases and all 102 declaration
+files in the TypeScript 5.9.3 package.
+The candidate preserves a separate receipt for each input, including the parser outcome
+and all ordered authored entities.
+After qualifying diagnostic spans against the recovered syntax tree, the SWC Next 0.7.0
+candidate matches 124 accepted neighbors and 45 refusals.
+It matches all 4,741 entities in the declaration package, including all 25 accepted
+zero-entity files.
+
+The remaining neighbor is `index/await-in-async-function/declaration-bom`. TypeScript
+accepts the declaration file under the isolated syntactic profile and retains the
+ambient function body.
+SWC discards that body while parsing.
+Suppressing its diagnostic would still omit nested declarations.
+The unresolved case remains a refusal in the candidate receipt until a frontend
+preserves its complete facts.
+
+To qualify the proposed profile, replay the original TypeScript and TSX files, the
+declaration library and the extension fixtures for `.ts`, `.tsx`, `.mts`, `.cts` and
+declaration files. Retain each original file and its admission even when it produces no
+records. A passing fixture for an admitted file compares complete projected records with
+byte ranges, owners and edges.
+A passing refusal preserves the diagnostic and produces zero records.
+Keep the syntax, checker and projection outcomes in their own fields.
+
+Use the compiler-profile corpus driver to compare the complete ordered interface and
+enum records from the original bytes with their native candidate.
+The hosted workflow uses the pinned tbd sources, Radix TSX, TypeScript enum and alias
+witnesses, a VSCode fixture and the TypeScript ES5 declaration library.
+It publishes each cohort’s report, retaining accepted zero-member files, refusals,
+unsupported facets and the first exact record mismatch.
+
+```shell
+node explorations/code-structure/compare_typescript_compiler_profile_corpus.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$javascript_probe" "$cohort" \
+  "$source_manifest_sha256" "$qa/results/compiler-profile-corpus.json"
+```
+
+A malformed or unavailable native probe fails the comparison.
+Exploratory results retain genuine syntax and member differences.
+Pass `--require-exact` when the cohort is expected to qualify without missing facets.
+
+#### TypeScript Enum Members
+
+The comparison follows every written enum member in original source order and identifies
+its owning enum declaration by identifier start and member ordinal.
+Member ranges leave out commas.
+Keys keep their original byte ranges and text, including quotes or backticks and
+excluding computed-key brackets.
+An initializer carries its written range, including any parentheses.
+
+The pinned TypeScript compiler cohort contains 1,483 members and 1,012 initializer
+ranges. The unchanged tbd and Radix cohorts supply 397 zero-member files.
+Identifiers are the only positive key kind in those originals.
+Held-out fixtures check plain and computed strings and computed templates, nested and
+duplicate declarations, modifier admission, and invalid keys.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  JAVASCRIPT_PROBE="$javascript_probe" FDU_REQUIRE_NATIVE_ENUM_MEMBERS=1 \
+  node --test explorations/code-structure/test_compare_typescript_enum_members.mjs
+```
+
+The native frontend workflow compares the complete original records and checks the
+source manifests even for the zero cohorts.
+This probe keeps written initializers available for a separate comparison of enum values
+and references.
 
 #### TypeScript Heritage References
 
@@ -778,6 +1908,134 @@ names, mixed imports, escaped names, duplicate parameters, byte anchors and tamp
 This is a parameter-identity proof; other binding targets and public graph edges still
 need separate qualification.
 
+#### TypeScript Direct Type Declaration Targets
+
+A written type name needs a declaration identity before it can become a graph link.
+Matching its spelling alone is insufficient: an import, a generic parameter, or a merged
+declaration can use the same name.
+This candidate proves a limited source-only lookup independently of the compiler.
+It supports unqualified type references in direct source-level alias bodies and a unique
+direct class, interface, type alias or enum declaration in that same file.
+Forward declarations and self references are included.
+
+The Oxc candidate builds its binding census, scope exclusions and target identities from
+original bytes and Oxc syntax alone.
+A separate TypeScript AST walk checks those structural facts independently, without a
+type checker. Only then does the comparator require every eligible target to match the
+retained compiler binding receipt.
+Both missing links and wrong links fail; every excluded occurrence remains in the
+original denominator with its compiler observations.
+
+Each written reference adds `directTarget` and retains `compilerBindings` separately:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome: linked` | This eligible occurrence names the recorded same-source declaration |
+| `target.kind` | `class`, `interface`, `type_alias` or `enum` |
+| `target.start`, `target.end` | Complete original declaration range in UTF-8 bytes, including export modifiers and decorators |
+| `target.name` | Original written name range and text, including any identifier escapes |
+| `outcome: excluded`, `reason` | An explicit boundary of this proof, not a missing or invalid type claim |
+| `sourceBindings`, `scopeProblems` on each file | Authored direct bindings and any source-wide scope exclusions |
+
+Qualified names, aliases in nested scopes, alias parameters, and references inside
+conditional, mapped or signature type scopes are excluded.
+Expression scopes inside alias bodies are excluded as well.
+Imports, duplicate declarations and all same-name source bindings stay separate,
+including legal declaration merges and mixed import/local names.
+Top-level control flow or blocks can introduce hoisted bindings; a file containing those
+forms, a global augmentation, or a namespace export needs a broader scope proof.
+Type-local exclusions are intentionally conservative, even where a particular occurrence
+might be safe to link.
+They do not narrow the independently tested alias-parameter candidate above.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_direct_type_targets.mjs
+node explorations/code-structure/compare_typescript_direct_type_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-direct-type-targets.json"
+```
+
+The five pinned cohorts retain all 1,618 occurrences across 403 originals, including the
+separate zero witness, with zero disagreements.
+They qualify 1,057 target occurrences: 14 in tbd, 12 in Radix and 1,031 in the compiler
+originals. These comprise 888 interface, 167 type-alias and two enum links.
+Class targets have held-out controls but no positive occurrence in these corpora.
+The remaining 561 occurrences retain their exclusion reasons and compiler evidence.
+Seven held-out groups cover forward targets, modifiers, decorators, merges, mixed
+imports, shadowing, local and augmented scopes, escaped names, byte anchors, syntax
+refusal and deliberate receipt or candidate corruption.
+This establishes identities within the isolated compiler host; project resolution,
+semantic validity, excluded binding forms and production graph admission need further
+qualification.
+
+#### TypeScript Imported Type Declaration Targets
+
+An import path identifies a source file, but a graph link also needs the declaration
+exported under the requested name.
+This comparison joins a simple reference in a direct alias body to its unique named
+import and then to a unique, directly exported class, interface, type alias or enum.
+It uses the already-qualified inventory-only Bundler lookup: case-sensitive relative
+paths, extension substitution and directory indexes, without package or project
+configuration. The result is evidence for that profile, not a claim about an arbitrary
+project’s configured imports.
+
+The Oxc candidate uses only original syntax, the captured path inventory and the
+independent inventory resolver.
+A separate TypeScript AST walk checks eligibility and asks the compiler’s path resolver
+for the source file.
+Finally, a public `Program` and `TypeChecker` resolve the reference through its import
+alias and compare the actual declaration’s file, kind and original byte anchors.
+The compiler host receives the complete pinned inventory, never files selected by the
+candidate. It cannot read configuration, packages or source outside that inventory.
+
+Every original reference remains in the receipt with its isolated `compilerBindings`.
+The new `importedTarget` records:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome` | `linked` or `excluded` from this import-target projection |
+| `reason` | The exclusion boundary, present for excluded rows |
+| `binding` | The authored named-import declaration, local name, imported name, module literal and type-only flag, using the [binding receipt fields](#typescript-alias-binding-evidence) |
+| `target.source` | The declaration’s path within the pinned inventory |
+| `target.kind` | `class`, `interface`, `type_alias` or `enum` |
+| `target.start`, `target.end`, `target.name` | Complete declaration and written name ranges in original UTF-8 bytes, plus the written name text |
+| `compilerTarget` on a linked reference | The independently resolved compiler declaration, required to match the candidate exactly |
+
+The source scope exclusions from the direct type-target proof still apply.
+Default, namespace and import-equals bindings, qualified uses, package requests, missing
+files and indirect exports do not become declaration links.
+Merged declarations and duplicate export names are excluded.
+A captured string-named module declaration that resolves to the target file excludes
+that file from this proof, because augmentation can add declaration sites elsewhere.
+An explicit direct export takes precedence over star exports.
+The lookup stops at a declaration; it does not expand its type, follow re-exports or
+assert that recursive aliases are semantically valid.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_typescript_imported_type_targets.mjs
+node explorations/code-structure/compare_typescript_imported_type_targets.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/tbd-ts" \
+  4626011e973024cc561afb05f2d7840682d46cc798e548497366c8f77fe6b6c6 \
+  "$qa/results/tbd-typescript-alias-bindings.json" \
+  "$qa/results/tbd-typescript-imported-type-targets.json"
+```
+
+The five original cohorts retain all 1,618 references across 403 files, including the
+separate zero witness, with zero disagreements.
+There are 12 source-import uses within the qualified direct-alias scope.
+Five tbd uses resolve to three interface and two type-alias declarations in other
+captured files. Six package imports and one module absent from the compiler slice remain
+excluded. The other references retain their existing scope boundaries; same-file targets
+and alias parameters have their own proofs above.
+Seven control groups cover all four target kinds, original anchors, import forms,
+resolution precedence, source and target scopes, augmentations, cycles, deliberate
+missing links, wrong compiler identities and corrupted receipts.
+Production graph admission and real project configuration remain separate work.
+
 #### CommonJS Written Calls
 
 Use Node 24.18.0 and the pinned TypeScript 5.9.3 package.
@@ -871,6 +2129,116 @@ node explorations/code-structure/compare_javascript_commonjs_relative_targets.mj
   "$qa/results/eslint-commonjs-relative-targets.json"
 ```
 
+#### CommonJS Export Assignments
+
+Replay the same 392-file ESLint source inventory.
+Node compiles each file in CommonJS wrapper grammar without running the body.
+TypeScript and Oxc then independently compare writes rooted at the authored
+`module.exports` and `exports` spellings.
+[Node CommonJS wrapper](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#the-module-wrapper)
+
+A direct simple assignment such as `module.exports = Handler` or `exports.run = run`
+links the written right-hand identifier when the wrapper scope gives it one authored
+top-level function, class, or variable declaration.
+Competing direct declarations and wrapper-scoped `var` declarations in nested statements
+yield `multiple_declarations` because there is no unique name range.
+A property write on a function or variable preserves its lexical declaration anchor.
+
+An ordinary function declaration in a sloppy block, labelled statement, or conditional
+can also introduce an outer binding through Annex B. The replay retains written
+assignments and marks same-name receivers or values `annex_b_binding_unqualified`. This
+boundary includes potential lexical barriers whose full Annex B behavior the replay does
+not model. Strict-mode blocks and declarations inside other functions or classes leave
+the wrapper’s anchors eligible.
+[ECMAScript Annex B block functions](https://tc39.es/ecma262/multipage/additional-ecmascript-features-for-web-browsers.html#sec-block-level-function-declarations-web-legacy-compatibility-semantics)
+
+An object literal on the right preserves its first-level property, shorthand, method,
+accessor, spread, and prototype-setter occurrences.
+Identifier values may point to a local declaration.
+Dynamic keys keep their written range, and repeated keys keep their separate
+occurrences. The comparison records embedded assignments, compound writes, optional
+receivers, and direct occurrences of wrapper rebinding separately.
+The assignment span retains the written envelope.
+The left range begins at the target inside any enclosing parentheses and preserves its
+interior trivia. The receipt describes authored syntax and lexical anchors.
+The runtime identity of the receiver and the module’s final exports require separate
+analysis. Node initializes `exports` from `module.exports`, and later assignments can
+change either reference independently.
+[Node exports shortcut](https://nodejs.org/download/release/v24.18.0/docs/api/modules.html#exports-shortcut)
+
+The original inventory has 386 whole-value assignments and eight named property writes.
+One file has no assignment in this projection.
+The 342 object literals expose 799 authored members.
+The direct assignments supply 20 unique lexical anchors, and their object members supply
+another 155. The originals contain no wrapper declarations or out-of-scope assignment
+forms in this census.
+Held-out cases cover those forms, shadowing, duplicate declarations, and malformed
+inputs.
+Node and Oxc accept Annex B HTML comment tokens in the controls, while TypeScript
+refuses them.
+Those inputs produce a visible disagreement and fail a whole-corpus gate if
+present in its inventory.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-commonjs-exports.json"
+```
+
+#### JavaScript and JSX Class Heritage
+
+The comparison records every class `extends` expression, including nested declarations
+and named and anonymous class expressions.
+`owner` stores the declaration or expression scope, the opening brace’s byte offset, and
+the owner’s name and range when present.
+`reference` stores the expression shape and original byte range, plus a separate
+identifier name and range for a simple base inside or outside parentheses.
+Member accesses, calls, and other computed bases keep their expression range.
+`extends null` has its own outcome.
+
+TypeScript resolves identifier symbols inside an isolated source file.
+Oxc independently indexes class declarations by their immediate source or block
+statement list, including function bodies and class static blocks.
+The two projections agree on a lexical target when both declarations share that list.
+`target` records the outcome and, for an eligible link, the written declaration name and
+range plus its order of `earlier`, `later`, or `self`. A later or self binding can be in
+the temporal dead zone when evaluated.
+An earlier binding can already have been reassigned.
+An anchor therefore describes lexical binding identity.
+Evaluation, class expression scopes, switch cases, ancestor scope traversal, and
+imported targets have separate qualification boundaries.
+[ECMAScript class definition evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-runtime-semantics-classdefinitionevaluation)
+
+Run the held-out tests and the ESLint original-source gate with the pinned frontends.
+The CommonJS replay compiles the wrapper syntax without running it.
+The JSX replay runs the frontends in module grammar and keeps refused inputs in the
+census.
+
+```shell
+TYPESCRIPT_DIR="$TYPESCRIPT_PACKAGE_DIR" OXC_DIR="$OXC_PACKAGE_DIR" \
+  node --test explorations/code-structure/test_compare_javascript_class_extends.mjs
+node explorations/code-structure/compare_javascript_class_extends.mjs \
+  "$TYPESCRIPT_PACKAGE_DIR" "$OXC_PACKAGE_DIR" commonjs "$qa/eslint/lib" \
+  83a1f0efec9fd923f15de15990801540e3efbec782e968dcd446df737d1e5428 \
+  "$qa/results/eslint-class-extends.json"
+```
+
+The native frontend workflow pins the original population and outcome counts for each
+cohort.
+
+- ESLint `lib` contributes 392 files, 30 occurrences, and six same-file class anchors.
+- The selected Node.js `v24.18.0` sources are `lib/internal/blob.js`,
+  `lib/internal/errors.js`, and `lib/internal/url.js`. They contribute three files and
+  15 occurrences with zero eligible class anchors.
+- The Preact lifecycle JSX cohort contributes 12 files, 154 occurrences, and three
+  same-block anchors. The workflow reuses the existing exact JSX inventory.
+
+The per-file receipts include source hashes and the zero-occurrence files.
+[Native frontend corpus workflow](../../../.github/workflows/native-frontend-corpus.yml)
+
 ### Lean Import Headers
 
 Set `LEAN_BIN` to the absolute path to the official Lean 4.36.0 executable, with bundled
@@ -899,7 +2267,77 @@ If using CI evidence, open the **Lean native syntax** run for the exact tested c
 and download the `lean-header-corpus` artifact.
 A different commit can reproduce an older baseline but cannot verify the landed change.
 
+### Lean Declaration Bodies
+
+The declaration corpus uses four original Init/Data modules with 48 direct definitions
+and 42 direct theorems.
+Lean syntax and the bundled `.ilean` metadata independently supply the authored name
+ranges. The bounded FDU observer receives the same original bytes.
+Its test replays two input schedules and compares ordinary code metrics with and without
+the observer.
+
+Use the test binary from the tested revision and the source directory reported by
+`lean --print-prefix`. The native body report comes from the Lean workflow artifact or a
+local
+`test_lean_native_oracle.py --lean "$LEAN_BIN" --body-corpus-report "$native_report"`
+run. The [Lean workflow](../../../.github/workflows/lean-native.yml) shows how to make
+the FDU test binary available to this comparison.
+
+```shell
+python3 -I -B explorations/code-structure/compare_lean_body_observer.py \
+  --source-root "$("$LEAN_BIN" --print-prefix)/src/lean" \
+  --native-report "$native_report" --fdu-test "$scanner" \
+  --fdu-commit "$scanner_commit" --output-dir "$evidence/lean-body"
+```
+
+Keep `lean-body-observer.json` with the raw replay log and the native body receipt.
+Missing declarations and the first scanner stop are retained even when the legacy
+observer emits no rows.
+The initial replay stops at `module` in all four files and matches zero of 90 names.
+Add `--require-exact` when evaluating a candidate for qualification.
+It requires complete sources and ordered record equality and retains the comparison
+report on failure. The run refuses to publish a comparison if the verified reference,
+test executable or source bytes change during replay.
+
+### Lean Native Declaration Candidate
+
+Use the same verified Lean 4.36.0 distribution as the header and body checks.
+The native candidate projects direct definitions and theorems from each parsed source
+without serializing its full syntax tree.
+It reuses Lean’s parser and keeps the written namespace and name separate from the
+compiler’s own declaration identity.
+
+```shell
+python3 -I -B explorations/code-structure/test_lean_native_oracle.py \
+  --lean "$LEAN_BIN" --body-corpus-report "$evidence/lean-native-declarations.json"
+```
+
+The strict comparison checks complete ordered records on four originals with 90 native
+reference declarations.
+The scope controls independently run the pinned elaborator on small checked fixtures to
+verify namespace endings and source spellings.
+The candidate itself parses each source with the fixed, trusted `Init` environment.
+It does not elaborate the original files or load their imports.
+
+The larger pinned `Init/Data` replay accepted 487 of 508 sources.
+It matched all 21,545 emitted direct names, kinds and byte spans against `.ilean`
+definition references.
+These include 115 zero-record files.
+The remaining 21 sources need additional parser context.
+Keep CRLF separate from those parser-context refusals.
+The current adapter parses the original bytes with line-ending normalization off.
+Lean’s compiler accepts the CRLF control, and the adapter reports it unavailable.
+Qualify a mapping back to original byte spans before including these files (`fdu-9ikl`).
+The comparison tracks 131 declarations inside wrappers or mutual groups separately.
+Use the [extraction reference](scanner-extraction-reference.md#lean-4) for compiler
+identity, source scope and publication boundaries.
+
 ## 4. Decide What the Results Establish
+
+Check the [acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md) for
+the current reference pins and exact results.
+Update the row for each capability after the replay and keep the original comparison
+receipt.
 
 For a qualification run, add `--require-exact` to the Python and JS/TS corpus commands,
 or `--require-exact-headers` to the Lean corpus command.
@@ -1002,6 +2440,31 @@ Retain a short witness for JSON and JSON Lines equivalence on the same capture b
 testing a large export.
 [Draft graph schema and coverage contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
 
+### Native Metadata Graph Writer
+
+Run the public Rust writer and retain both wire encodings and a report from each
+prepared fixture. The complete fixture has two roots in reversed report order and a
+filename shared by both roots.
+The partial fixture refuses an observed ignore file while keeping the retained inventory
+and its regular files available.
+
+```shell
+export FDU_PREPARED_GRAPH_QA="$qa/results/prepared-metadata-graph"
+"$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+  graph::graph_export::tests::emit_prepared_metadata_graph_qa
+UV_PROJECT_ENVIRONMENT="$qa/graph-schema-tools" \
+  uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" \
+  python -I -B explorations/code-structure/qualify_prepared_metadata_graph.py \
+  "$FDU_PREPARED_GRAPH_QA" "$qa/results/prepared-metadata-graph-qualification.json"
+```
+
+The qualifier validates both compiled schema roots and the graph integrity checks.
+It matches each file key and its retained size with the report, checks parent keys and
+controlled fixture facts, and compares both ordered graph encodings.
+Only the generation timestamp varies between serializations of one capture.
+Keep the raw streams and the qualification receipt with the exact native build.
+This fixture exercises the metadata writer before adding language producers.
+
 ### Diagnostic Graph from Qualified Native Facts
 
 Use the diagnostic writer to exercise the graph contract before the engine exposes graph
@@ -1083,6 +2546,7 @@ requests. Collect counters separately from timings.
 Compare to a native frontend only on cases specified in advance that project comparable
 work. Keep the larger correctness run and its partial files in the evidence even when
 they fall outside a registered speed comparison.
+[Language benchmark matrix](scanner-performance-benchmarks.md) ·
 [Performance loop](performance-loop.md)
 
 ## 7. Save the QA Evidence

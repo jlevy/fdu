@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private FDU paired tool observation manifest",
+  "description": "Permissive manifest for byte-exact setup and timed process observations.",
+  "type": "object",
+  "required": [
+    "schema",
+    "retention",
+    "measurement",
+    "records"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fdu.tool-observations/1"
+    },
+    "retention": {
+      "const": "private original process output and environment"
+    },
+    "measurement": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "bytes",
+        "observations"
+      ],
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "observations": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^records/[0-9]{6,}\\.json$"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

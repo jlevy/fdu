@@ -1028,6 +1028,112 @@ class InconclusiveVerdictTests(unittest.TestCase):
 
 
 class HostRegimeTests(unittest.TestCase):
+    def test_cancelled_spawn_reaps_even_when_interrupted_join_reports_stopped(self) -> None:
+        process = mock.Mock(pid=12345, returncode=None)
+        interrupted = KeyboardInterrupt()
+        waiter = mock.Mock()
+        waiter.is_alive.return_value = False
+        waiter.join.side_effect = [interrupted, None]
+        completed = mock.Mock()
+        events = []
+        completed.is_set.side_effect = lambda: "completed" in events
+        completed.set.side_effect = lambda: events.append("completed")
+
+        def reap(pid, flags):
+            events.append("reaped")
+            return pid, 9, None
+
+        native_os = SimpleNamespace(
+            name="posix",
+            wait4=mock.Mock(side_effect=reap),
+            waitstatus_to_exitcode=lambda status: -9,
+        )
+
+        def finish_reaping() -> None:
+            if completed.wait.call_count == 1:
+                raise KeyboardInterrupt()
+            self.assertEqual(events, ["killed"])
+            invocation = thread.call_args.kwargs
+            invocation["target"](*invocation["args"])
+
+        completed.wait.side_effect = finish_reaping
+        with (
+            mock.patch.object(
+                tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext("/unused")
+            ),
+            mock.patch.object(Path, "open", side_effect=lambda *args, **kwargs: io.BytesIO()),
+            mock.patch.object(measure, "os", native_os),
+            mock.patch.object(measure.subprocess, "Popen", return_value=process),
+            mock.patch.object(measure.threading, "Thread", return_value=waiter) as thread,
+            mock.patch.object(measure.threading, "Event", return_value=completed),
+            mock.patch.object(
+                measure, "_kill_group", side_effect=lambda child: events.append("killed")
+            ) as kill,
+        ):
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                measure._spawn(["/fixture-probe"], timeout_seconds=5)
+
+        self.assertIs(raised.exception, interrupted)
+        kill.assert_called_once_with(process)
+        native_os.wait4.assert_called_once_with(process.pid, 0)
+        process.wait.assert_not_called()
+        self.assertEqual(events, ["killed", "reaped", "completed"])
+        self.assertEqual(process.returncode, -9)
+
+    def test_interrupted_wait_state_allocation_precedes_process_launch(self) -> None:
+        native_os = SimpleNamespace(name="posix", wait4=mock.Mock())
+        with (
+            mock.patch.object(measure, "os", native_os),
+            mock.patch.object(measure, "_WaitState", side_effect=KeyboardInterrupt()),
+            mock.patch.object(measure.subprocess, "Popen") as launch,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                measure._spawn(["/fixture-probe"], timeout_seconds=5)
+        launch.assert_not_called()
+
+    def test_failed_waiter_setup_still_reaps_the_launched_child(self) -> None:
+        setups = (
+            ("construct", KeyboardInterrupt()),
+            ("start", RuntimeError("can't start new thread")),
+            ("start", KeyboardInterrupt()),
+        )
+        for phase, error in setups:
+            with self.subTest(phase=phase, error=type(error).__name__):
+                process = mock.Mock(pid=12345, returncode=None)
+                waiter = mock.Mock()
+                waiter.start.side_effect = error
+                native_os = SimpleNamespace(
+                    name="posix",
+                    wait4=mock.Mock(return_value=(process.pid, 9, None)),
+                    waitstatus_to_exitcode=lambda status: -9,
+                )
+                with (
+                    mock.patch.object(
+                        tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext("/unused")
+                    ),
+                    mock.patch.object(Path, "open", side_effect=lambda *args, **kwargs: io.BytesIO()),
+                    mock.patch.object(measure, "os", native_os),
+                    mock.patch.object(measure.subprocess, "Popen", return_value=process),
+                    mock.patch.object(
+                        measure.threading,
+                        "Thread",
+                        return_value=waiter,
+                        side_effect=error if phase == "construct" else None,
+                    ) as thread,
+                    mock.patch.object(measure, "_kill_group") as kill,
+                ):
+                    with self.assertRaises(type(error)) as raised:
+                        measure._spawn(["/fixture-probe"], timeout_seconds=5)
+                    if phase == "start":
+                        # A waiter whose OS thread did start may reach its target late.
+                        invocation = thread.call_args.kwargs
+                        invocation["target"](*invocation["args"])
+
+                self.assertIs(raised.exception, error)
+                kill.assert_called_once_with(process)
+                native_os.wait4.assert_called_once_with(process.pid, 0)
+                self.assertEqual(process.returncode, -9)
+
     def test_spawn_applies_only_explicit_environment_overrides(self) -> None:
         result = measure._spawn(
             [

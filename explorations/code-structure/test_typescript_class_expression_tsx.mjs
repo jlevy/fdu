@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadTypeScript } from "./collect_typescript_declaration_oracle.mjs";
+import { loadOxc } from "./compare_typescript_heritage.mjs";
+import { classExpressionSelectors, projectTypeScriptClassExpressionMembers } from "./collect_typescript_class_expression_members_oracle.mjs";
+import { projectSource, projectOxcTypeScriptClassExpressionMembers, compareOriginals } from "./compare_typescript_class_expression_members.mjs";
+import { classifyNativeRun } from "./compare_javascript_class_expression_members.mjs";
+import { admissionRegistry, compareCompilerProjections, compareAdmissionOriginals } from "./compare_typescript_class_expression_admission.mjs";
+
+const ts = loadTypeScript(process.env.TYPESCRIPT_DIR), oxc = await loadOxc(process.env.OXC_DIR);
+const candidate = process.env.JAVASCRIPT_PROBE;
+assert.equal(process.version, "v24.18.0");
+assert.ok(candidate, "TSX qualification controls require the native candidate");
+const project = (source, filename = "fixture.tsx") => projectSource(ts, oxc, candidate, filename, Buffer.from(source),
+  { selector: filename.endsWith(".tsx") ? "tsx" : "plain" });
+
+const admitted = [
+  "const C=class{field=await value;};", "const C=class{field=yield value;};",
+  "const C=class{field=function(){return await value;};};", "const C=class{field=function(){return yield value;};};",
+  "const C=class{field=()=>await value;};", "const C=class{field=()=>yield value;};",
+  "const C=class{[await value]=class{inside(){}}};", "const C=class{[yield value]=class{inside(){}}};",
+  "const C=class{field=await;};", "const C=class{field=yield;};", "function f(x=await value){return class{m(){}}}",
+  "function* f(x=yield value){return class{m(){}}}",
+  ...["<X<>>hello</X>", "<X</*comment*/>></X>", "<X< /*comment*/ >/>", "<X<>/>", "<X<>></X>",
+    "<X<> value={class{n(){}}}></X>", "<X<> value={class{n(){}}}/>", "<X<T,>/>",
+    "<X>&gt;&#125;</X>", '<X>{">"}{"}"}</X>', '<X label="}>"/>', "<X>{/* }> */}</X>",
+    "<X>{a,b}</X>", "<X value={a,b}/>"]
+    .map((jsx) => `const C=class{m(){return ${jsx}}};`),
+];
+const refused = [
+  "const C=class{field=await value +;};", "const C=class{field=yield value +;};",
+  String.raw`const C=class{field=aw\u0061it value;};`,
+  ...["<X<,>/>", "<X<>>", "<X>></X>", "<X>}</X>", "<X<>>>hello</X>"]
+    .map((jsx) => `const C=class{m(){return ${jsx}}};`),
+  "const C=class{m(){return <X<>/>}}; const =;",
+];
+
+test("the explicit TSX selector preserves the closed plain-TypeScript denominator", () => {
+  assert.deepEqual(classExpressionSelectors, { plain: [".ts", ".mts", ".cts"], tsx: [".tsx"] });
+  const raw = Buffer.from("const C=class{m(){}};");
+  assert.equal(projectTypeScriptClassExpressionMembers(ts, "a.tsx", raw).status, "source_refused");
+  assert.equal(projectTypeScriptClassExpressionMembers(ts, "a.ts", raw, { selector: "tsx" }).status, "source_refused");
+  assert.throws(() => projectTypeScriptClassExpressionMembers(ts, "a.tsx", raw, { selector: "unknown" }), /Unknown/);
+  assert.equal(projectTypeScriptClassExpressionMembers(ts, "a.tsx", raw, { selector: "tsx" }).status, "projected");
+  assert.throws(() => compareOriginals(ts, oxc, candidate, "typescript-class-expressions", [{ path: "a.tsx", raw }]), /No TSX/);
+  assert.equal(admissionRegistry.cohorts.reduce((n, c) => n + c.files.length, 0), 622);
+  const tsx = admissionRegistry.cohorts.find(({ name }) => name === "typescript-jsx-conformance");
+  assert.equal(tsx.files.length, 191); assert.equal(tsx.expectedSummary.zeroExpressionFiles, 175);
+  assert.equal(tsx.expectedSummary.exactFiles, 176); assert.equal(tsx.expectedSummary.refusedFiles, 15);
+  assert.throws(() => compareAdmissionOriginals(ts, oxc, candidate, tsx.name, []), /inventory differs/);
+  assert.throws(() => compareAdmissionOriginals(ts, oxc, candidate, tsx.name, [{ path: "substitute.tsx", raw }]), /inventory differs/);
+});
+
+test("AST-witnessed admission and raw JSX text falsification match the compiler", () => {
+  for (const prefix of ["", "// café 🦀\r\n", "\ufeff// café 🦀\r"]) {
+    for (const [sources, expected] of [[admitted, "exact"], [refused, "source_refused"]]) {
+      for (const source of sources) {
+        const { reference, native } = project(prefix + source);
+        assert.equal(compareCompilerProjections(reference, native), expected, JSON.stringify({ source, reference, native }));
+        if (expected === "source_refused") assert.ok(!("expressions" in native));
+      }
+    }
+  }
+});
+
+test("nested JSX carriers retain Unicode byte ranges, ownership and literal key spelling", () => {
+  const body = String.raw`const C=class \u0049nner<T>{ field=<X<> value={class{child(){return <Y>{class{deep(){}}}</Y>}}}/>; static [await value]=class{leaf(){}}; *construc\u0074or(){return class{last(){}}} }; class Decl{excluded(){}}`;
+  for (const prefix of ["// café 🦀\n", "\ufeff// café 🦀\r\n", "// café 🦀\r"]) {
+    const source = prefix + body, raw = Buffer.from(source), { reference, native, second } = project(source);
+    assert.equal(compareCompilerProjections(reference, native), "exact", JSON.stringify(native));
+    assert.equal(second.status, "source_refused");
+    assert.equal(reference.census.expressions, 5); assert.equal(reference.census.members, 7);
+    assert.equal(reference.expressions[0].internalName.name, "Inner");
+    assert.equal(raw.subarray(...reference.expressions[0].internalName.span).toString(), String.raw`\u0049nner`);
+    for (const expression of reference.expressions) {
+      assert.ok(raw.subarray(...expression.span).toString().startsWith("class"));
+      for (const member of expression.members) {
+        assert.equal(raw.subarray(member.start, member.end).toString(), member.name);
+        assert.equal(member.owner, expression.span[0]);
+      }
+    }
+    assert.equal(reference.expressions[0].members[2].kind, "method");
+  }
+});
+
+test("escaped constructor admission and native grammar remain distinct", () => {
+  for (const suffix of ["ts", "tsx", "mts", "cts"]) for (const key of [String.raw`\u0063onstructor`, String.raw`construc\u0074or`]) {
+    const result = project(`const C=class{*${key}(){return class{child(){}}}}`, `a.${suffix}`);
+    assert.equal(compareCompilerProjections(result.reference, result.native), "exact");
+    assert.equal(result.second.status, "source_refused");
+    assert.equal(result.native.expressions[0].members[0].kind, "method");
+    const ordinary = project(`const C=class{${key}(){}}`, `a.${suffix}`);
+    assert.equal(compareCompilerProjections(ordinary.reference, ordinary.native), "source_refused");
+  }
+});
+
+test("empty non-JSX type arguments preserve complete compiler-profile class records", () => {
+  const prefix = "\ufeff// café 🦀\r\n";
+  const tails = [
+    (args) => `type T=Value${args}; const C=class{tail(){}};`,
+    (args) => `type T=Outer<Value${args}>; const C=class{tail(){}};`,
+    (args) => `type T=Outer<Middle<Value${args}>>; const C=class{tail(){}};`,
+    (args) => `type T=ns.Value${args}; const C=class{tail(){}};`,
+    (args) => `type T=typeof make${args}; const C=class{tail(){}};`,
+    (args) => `type T=import("./mod").Value${args}; const C=class{tail(){}};`,
+    (args) => `const C=class{field=make${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=make?.${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=new Box${args}(class{tail(){}});};`,
+    (args) => `const C=class{field=make${args};tail(){}};`,
+    (args) => `const C=class extends Base${args}{tail(){}};`,
+    (args) => `class Named implements Member${args}{} const C=class{tail(){}};`,
+    (args) => `interface Named extends Member${args}{} const C=class{tail(){}};`,
+    (args) => `function f<T extends Member${args}>(){} const C=class{tail(){}};`,
+  ];
+  for (const extension of ["ts", "tsx"]) {
+    for (const tail of tails) {
+      for (const trivia of ["", " ", "/*x*/", " //x\r\n", "//x\r\n", ",", "string"]) {
+        const source = prefix + tail(`<${trivia}>`);
+        const result = project(source, `a.${extension}`);
+        const refused = trivia === "," || (extension === "tsx" && trivia.startsWith("//"));
+        const expected = refused ? "source_refused" : "exact";
+        assert.equal(compareCompilerProjections(result.reference, result.native), expected,
+          JSON.stringify({ source, extension, reference: result.reference, native: result.native }));
+        if (refused) assert.ok(!("expressions" in result.native));
+        else assert.ok(result.native.census.members > 0);
+      }
+    }
+  }
+});
+
+test("empty argument diagnostics can include the equals sign after nested closers", () => {
+  for (const extension of ["ts", "tsx", "mts", "cts"]) {
+    for (const tail of [
+      "type Alias<T=Value<>>=T;",
+      "type Alias<T=Outer<Value<>>>=T;",
+      "type Alias<T extends Value<>=unknown>=T;",
+    ]) {
+      const source = "\ufeff// café 🦀\r\n" + tail + " const C=class{tail(){}};";
+      const { reference, native } = project(source, `a.${extension}`);
+      assert.equal(compareCompilerProjections(reference, native), "exact", source);
+      assert.equal(native.census.members, 1);
+    }
+  }
+});
+
+test("a JSX opening tag can share the combined token with text beginning in equals", () => {
+  for (const trivia of ["", "/*x*/", " //x\r\n"]) {
+    for (const text of ["=", "={class{inner(){}}}"]) {
+      const source = `const C=class{field=<X<${trivia}>>${text}</X>; tail(){}};`;
+      const { reference, native } = project(source);
+      assert.equal(compareCompilerProjections(reference, native), "exact", source);
+      assert.ok(native.census.members >= 2);
+    }
+  }
+  for (const jsx of ["<X<>>>=</X>", "<X<>>=></X>", "<X<//x\n>>=</X>"]) {
+    const source = `const C=class{field=${jsx}; tail(){}};`;
+    const { reference, native } = project(source);
+    assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+    assert.ok(!("expressions" in native));
+  }
+});
+
+test("empty argument witnesses do not recover unrelated syntax errors", () => {
+  for (const extension of ["ts", "tsx"]) {
+    const filename = `a.${extension}`;
+    for (const tail of ["type T=Outer<Value<,,,>>;", "type T=Value< >; const broken=;",
+      "const C=class{field=f<>(); broken(){return (}};"]) {
+      const source = "const Prior=class{tail(){}};" + tail;
+      const { reference, native } = project(source, filename);
+      assert.equal(compareCompilerProjections(reference, native), "source_refused", source);
+      assert.ok(!("expressions" in native));
+    }
+  }
+});
+
+test("operational failures and missing refusal evidence cannot become matched syntax refusals", () => {
+  const reference = { status: "source_refused", diagnostics: [{ code: 1005 }] };
+  for (const run of [
+    { status: null, signal: "SIGKILL" }, { status: 1, stderr: "worker unavailable" },
+    { status: null, error: new Error("ETIMEDOUT") }, { status: 0, stdout: "not JSON" },
+    { status: 2, stdout: "{}", stderr: "syntax error" }, { status: 2, stderr: "" },
+  ]) assert.equal(compareCompilerProjections(reference, classifyNativeRun(run)), "disagreement");
+  assert.equal(compareCompilerProjections(reference, undefined), "disagreement");
+  assert.equal(compareCompilerProjections({ status: "source_refused", diagnostics: [] }, { status: "source_refused", stderr: "error" }), "disagreement");
+  const raw = Buffer.from("const C=class{};");
+  const parseFailure = projectOxcTypeScriptClassExpressionMembers({ parseSync() { throw new Error("worker unavailable"); } }, "a.tsx", raw, { selector: "tsx" });
+  assert.deepEqual(parseFailure, { status: "frontend_error", stage: "parse", name: "Error", message: "worker unavailable" });
+  const serializationFailure = projectOxcTypeScriptClassExpressionMembers({ parseSync() { return { get program() { throw new SyntaxError("serialization"); }, errors: [] }; } }, "a.tsx", raw, { selector: "tsx" });
+  assert.deepEqual(serializationFailure, { status: "frontend_error", stage: "serialize", name: "SyntaxError", message: "serialization" });
+});
+
+
+test("empty JSX type arguments preserve the compiler's adjacent closing-tag token boundary", () => {
+  const invalid = ["//x\n", "//\r\n", "//x\r", "//x\u2028", "//x\u2029"];
+  const valid = ["", " ", "\n", "\r\n", "/*x*/", "/* //x */", "/*\n//x */",
+    " //x\n", "\n//x\n", "/*x*///x\n", "\ufeff//x\n"];
+  for (const prefix of ["", "\ufeff// café 🦀\r\n"]) for (const tag of ["X", "x", "A.B", "a:b"]) {
+    for (const [spellings, expected] of [[invalid, "source_refused"], [valid, "exact"]]) {
+      for (const trivia of spellings) for (const close of ["/>", `></${tag}>`]) {
+        const source = `${prefix}const C=class{view=<${tag}<${trivia}>${close};tail=class{m(){}}};`;
+        const { reference, native } = project(source);
+        assert.equal(compareCompilerProjections(reference, native), expected, JSON.stringify({ source, reference, native }));
+        if (expected === "source_refused") assert.ok(!("expressions" in native));
+        else {
+          assert.equal(native.census.expressions, 2); assert.equal(native.census.members, 3);
+          const raw = Buffer.from(source);
+          for (const expression of native.expressions) for (const member of expression.members) {
+            assert.equal(member.owner, expression.span[0]);
+            assert.equal(raw.subarray(member.start, member.end).toString(), member.name);
+          }
+        }
+      }
+    }
+  }
+  // A source with no carriers must also be refused instead of qualifying an empty result.
+  const empty = project("<X<//\n>/>");
+  assert.equal(compareCompilerProjections(empty.reference, empty.native), "source_refused");
+});

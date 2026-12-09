@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "case": "warm_accepted_export_validation",
+  "format": "jsonl",
+  "bytes": 9794368,
+  "structural_records": 16766,
+  "coverage_complete": true,
+  "input_sha256": "35120adc526d4f02b54b37f49a822c7ff628cd2f30c9965030e3bb3c0b6b694b",
+  "schema_sha256": "bf79c5087c345bffeed55af53ee117e0735a9e7f4b6653ee664c41bcf0305f35",
+  "graph_verifier_sha256": "f702a2d6d56c1a1c8e49057bea8cbc7857f5f8b84598cfc2c9ce637f28841052",
+  "jsonschema_version": "4.26.0",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "release": "25.5.0"
+  },
+  "session_peak_rss_bytes": 52232192,
+  "median_wall_ns": {
+    "structural": 2366548208.0,
+    "integrity": 87749187.5
+  },
+  "pairs": [
+    {
+      "order": [
+        "structural",
+        "integrity"
+      ],
+      "structural": {
+        "wall_ns": 2300953291,
+        "user_cpu_ns": 2204437000,
+        "system_cpu_ns": 21392000
+      },
+      "integrity": {
+        "wall_ns": 89416666,
+        "user_cpu_ns": 85585000,
+        "system_cpu_ns": 2827000
+      }
+    },
+    {
+      "order": [
+        "integrity",
+        "structural"
+      ],
+      "integrity": {
+        "wall_ns": 87943750,
+        "user_cpu_ns": 84816000,
+        "system_cpu_ns": 2353000
+      },
+      "structural": {
+        "wall_ns": 2432143125,
+        "user_cpu_ns": 2229612000,
+        "system_cpu_ns": 22670000
+      }
+    },
+    {
+      "order": [
+        "structural",
+        "integrity"
+      ],
+      "structural": {
+        "wall_ns": 2240887000,
+        "user_cpu_ns": 2169392000,
+        "system_cpu_ns": 14970000
+      },
+      "integrity": {
+        "wall_ns": 87554625,
+        "user_cpu_ns": 84303000,
+        "system_cpu_ns": 2793000
+      }
+    },
+    {
+      "order": [
+        "integrity",
+        "structural"
+      ],
+      "integrity": {
+        "wall_ns": 87147667,
+        "user_cpu_ns": 84399000,
+        "system_cpu_ns": 2265000
+      },
+      "structural": {
+        "wall_ns": 2734139917,
+        "user_cpu_ns": 2238769000,
+        "system_cpu_ns": 19768000
+      }
+    }
+  ],
+  "driver_note": "The historical pilot preceded the benchmark script digest field. The structural schema and graph integrity verifier digests were recorded."
+}

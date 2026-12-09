@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "projection": "python-source-declarations-v1",
+  "scope": "paired end-to-end worker adapter workloads, not parser-core timings",
+  "timed_boundary": "one process per corpus replay: startup, source UTF-8 decoding and request JSON encoding, framed IPC, parsing and full declaration projection, response JSON encoding and decoding, EOF shutdown and wait",
+  "outside_timed_boundary": "Git reads, source digest validation, independent reference generation, full ordered-record comparison, executable and adapter hashing",
+  "startup_accounting": "worker startup and CPython imports are included in each arm; no startup or transport subtraction",
+  "cache_regime": "preloaded original Git blobs; one whole-corpus warmup per arm; no filesystem cache eviction",
+  "cpu_accounting": "per-arm RUSAGE_SELF and reaped RUSAGE_CHILDREN deltas; user/system totals include driver and worker",
+  "host": {
+    "os": "Darwin",
+    "architecture": "arm64",
+    "release": "25.5.0",
+    "python": "3.12.13"
+  },
+  "oracle": {
+    "name": "CPython AST and tokenize",
+    "version": "3.12.13"
+  },
+  "corpus": {
+    "name": "fdu",
+    "commit": "f400fc843e329301ba5c3e252a4afa2762ec5427",
+    "roots": [
+      "crates/fdu-py/python/fdu",
+      "explorations",
+      "tests",
+      "scripts"
+    ]
+  },
+  "files": 181,
+  "bytes": 3369032,
+  "declarations": 3901,
+  "source_manifest_sha256": "4a5006cc3e6ed59936f04be194ef584a4b0d4b7b7af505fac823d2ffae60dbfd",
+  "input_sha256": "56010aa40ba4c20299782481d72f992efc5cbbeea2cd8d4470f62a7e654920b1",
+  "facts_sha256": "b95278bd390aea2df1eccb24c92dbab9a8d5e544d39cf0fd6f647df127fa592d",
+  "qualification_sha256": "88869dbaa86db5edf547e0ab54909d6bd9e4d809608b21839525de91bf9f387f",
+  "executables_sha256": {
+    "ruff": "f07f91fb9daeb5ae7ffa15baa32ec3a277ebbd50ebfcf790e0f054c5609dbb3a",
+    "cpython": "96793b100c947cdc81a38e8fb8c9c1889abccda9840ce1bef58d372bf3f2c263"
+  },
+  "adapter_sha256": {
+    "benchmark-python-declarations.py": "2b14c181b0653d1d2e1f92ea1ca8f45e8b8f25cd70167299c600a7722db3dffe",
+    "compare_python_corpus.py": "511f7db91f046874f0500a20cbd07bd1cf8f461ba9fb18d975767d8e6917a44f",
+    "supervise-worker.py": "684473791cbb6b85f7b1eabf9206de15ae44067fc0a280e08f5afb0508f45cf0",
+    "benchmark-corpus.py": "81996947af87a7cb49d68effc5d71932e9b99935ec4cdcbdf522f7564c8ea465",
+    "compare_retained_python_corpus.py": "2fd7bc48199c9740ae67444f769d7c7c24b5a405c168193b2e2d5bc1730fc601",
+    "compare_python_native_candidate.py": "ae73f5ec6ee6664d61b75c6014b5f283fb21c63d50f474ed712f332794a5a78f"
+  },
+  "warmups_per_arm": 1,
+  "warmups": {
+    "ruff": {
+      "wall_ns": 85567083,
+      "driver_user_cpu_ns": 23779000,
+      "driver_system_cpu_ns": 6774000,
+      "child_user_cpu_ns": 48177000,
+      "child_system_cpu_ns": 5596000,
+      "user_cpu_ns": 71956000,
+      "system_cpu_ns": 12370000,
+      "request_bytes": 3556931,
+      "response_bytes": 287982
+    },
+    "cpython": {
+      "wall_ns": 1769771333,
+      "driver_user_cpu_ns": 34602000,
+      "driver_system_cpu_ns": 8321000,
+      "child_user_cpu_ns": 1686897000,
+      "child_system_cpu_ns": 25850000,
+      "user_cpu_ns": 1721499000,
+      "system_cpu_ns": 34171000,
+      "request_bytes": 3556931,
+      "response_bytes": 287982
+    }
+  },
+  "pairs": [
+    {
+      "order": [
+        "ruff",
+        "cpython"
+      ],
+      "timings": {
+        "ruff": {
+          "wall_ns": 80347500,
+          "driver_user_cpu_ns": 22667000,
+          "driver_system_cpu_ns": 5800000,
+          "child_user_cpu_ns": 47244000,
+          "child_system_cpu_ns": 4112000,
+          "user_cpu_ns": 69911000,
+          "system_cpu_ns": 9912000,
+          "request_bytes": 3556931,
+          "response_bytes": 287982
+        },
+        "cpython": {
+          "wall_ns": 1765507500,
+          "driver_user_cpu_ns": 34402000,
+          "driver_system_cpu_ns": 8146000,
+          "child_user_cpu_ns": 1683479000,
+          "child_system_cpu_ns": 27014000,
+          "user_cpu_ns": 1717881000,
+          "system_cpu_ns": 35160000,
+          "request_bytes": 3556931,
+          "response_bytes": 287982
+        }
+      }
+    },
+    {
+      "order": [
+        "cpython",
+        "ruff"
+      ],
+      "timings": {
+        "cpython": {
+          "wall_ns": 1790960250,
+          "driver_user_cpu_ns": 34829000,
+          "driver_system_cpu_ns": 8974000,
+          "child_user_cpu_ns": 1702099000,
+          "child_system_cpu_ns": 30427000,
+          "user_cpu_ns": 1736928000,
+          "system_cpu_ns": 39401000,
+          "request_bytes": 3556931,
+          "response_bytes": 287982
+        },
+        "ruff": {
+          "wall_ns": 84552709,
+          "driver_user_cpu_ns": 24558000,
+          "driver_system_cpu_ns": 6215000,
+          "child_user_cpu_ns": 48276000,
+          "child_system_cpu_ns": 4200000,
+          "user_cpu_ns": 72834000,
+          "system_cpu_ns": 10415000,
+          "request_bytes": 3556931,
+          "response_bytes": 287982
+        }
+      }
+    }
+  ]
+}

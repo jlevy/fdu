@@ -45,6 +45,13 @@ pub(crate) enum RetainedState {
     FullIndex,
 }
 
+/// The inventory the one-shot consumer needs after the walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InventoryRequirement {
+    Report,
+    Full,
+}
+
 /// What a folded index ([`RetainedState::Tree`]) keeps of the regular files it walks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct TreeRetention {
@@ -470,6 +477,15 @@ pub fn plan(
     delivery: &Delivery,
     route: Route,
 ) -> std::result::Result<Plan, crate::query::RequestError> {
+    plan_with_inventory(request, delivery, route, InventoryRequirement::Report)
+}
+
+fn plan_with_inventory(
+    request: &Request,
+    delivery: &Delivery,
+    route: Route,
+    inventory: InventoryRequirement,
+) -> std::result::Result<Plan, crate::query::RequestError> {
     request.validate()?;
     let mut normalized = delivery.clone();
     if route == Route::Watch {
@@ -533,8 +549,11 @@ pub fn plan(
             CachePolicy::Auto => stored_state_pays,
             CachePolicy::On => true,
         };
-    let transient = route == Route::OneShot && !policy_requires_index && !analysis_requested;
-    let retained = if !transient {
+    let may_reduce = inventory == InventoryRequirement::Report
+        && route == Route::OneShot
+        && !policy_requires_index
+        && !analysis_requested;
+    let retained = if !may_reduce {
         RetainedState::FullIndex
     } else if summary_is_sufficient {
         RetainedState::Summary
@@ -637,8 +656,14 @@ fn prepare_report_internal(
 ) -> Result<(Report, PendingSave, PerformanceSummary, Option<crate::scan::ScanDiagnostics>)> {
     // A cache directory names this root's snapshot, as it names each root's over several.
     let delivery = delivery.for_root(&request.basis.root)?;
-    let RootRun { state, save, performance, diagnostics, .. } =
-        run_root(request, &delivery, collect_scan_diagnostics, progress, None)?;
+    let RootRun { state, save, performance, diagnostics, .. } = run_root(
+        request,
+        &delivery,
+        InventoryRequirement::Report,
+        collect_scan_diagnostics,
+        progress,
+        None,
+    )?;
     // Started at once, as one root's write always has: the read and the caller's rendering
     // overlap it.
     let pending = save.map_or_else(PendingSave::none, |save| save.spawn(progress));
@@ -688,6 +713,7 @@ struct RootRun {
 fn run_root(
     request: &Request,
     delivery: &Delivery,
+    inventory: InventoryRequirement,
     collect_scan_diagnostics: bool,
     progress: Option<&Progress>,
     aliases: Option<(&RootAliases, usize)>,
@@ -705,7 +731,8 @@ fn run_root(
     };
     let root = request.basis.root.as_path();
     let scan_started_at = SystemTime::now();
-    let plan = plan(request, delivery, Route::OneShot).map_err(Error::InvalidRequest)?;
+    let plan = plan_with_inventory(request, delivery, Route::OneShot, inventory)
+        .map_err(Error::InvalidRequest)?;
     let walked = |scan: &crate::ScanReport| PerformanceSummary {
         walked_files: scan.files_walked,
         walked_bytes: scan.bytes_walked,
@@ -816,6 +843,20 @@ fn run_root(
     }
 }
 
+/// A walk resolves its root again, so refuse state from a different root even after
+/// the path was validated. A symlink can change between validation and the walk.
+fn validate_state_roots(states: &[RootState], validated: &Roots) -> Result<()> {
+    for (state, root) in states.iter().zip(validated) {
+        if state.root() != root.path {
+            return Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch {
+                held: state.root().to_path_buf(),
+                requested: root.path.clone(),
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// Read what every root's run kept into one report, then free it.
 ///
 /// `validated` is the report's roots when they were resolved and named ([`Roots`]): each
@@ -835,14 +876,7 @@ fn read_states(
     progress: Option<&Progress>,
 ) -> Result<Report> {
     if let Some(validated) = validated {
-        for (state, root) in states.iter().zip(validated) {
-            if state.root() != root.path {
-                return Err(Error::InvalidRequest(crate::query::RequestError::RootMismatch {
-                    held: state.root().to_path_buf(),
-                    requested: root.path.clone(),
-                }));
-            }
-        }
+        validate_state_roots(&states, validated)?;
     }
     let roots = validated.filter(|roots| roots.is_several());
     if states.iter().all(|state| matches!(state, RootState::Summary(_))) {
@@ -972,6 +1006,154 @@ fn prepare_roots_internal(
     collect_scan_diagnostics: bool,
     progress: Option<&Progress>,
 ) -> Result<(RootsPrepared, Vec<Option<crate::scan::ScanDiagnostics>>)> {
+    let RootsRun { states, pending, performance, diagnostics } = run_roots(
+        request,
+        delivery,
+        InventoryRequirement::Report,
+        collect_scan_diagnostics,
+        progress,
+    )?;
+    let report = read_states(states, Some(request.roots()), request.request(), progress)?;
+    Ok((RootsPrepared { report, pending, performance }, diagnostics))
+}
+
+/// An immutable full inventory and the report request it was prepared to answer.
+///
+/// The indexes retain the admitted scan scope, content records and provenance at
+/// preparation time. Multiple report reads and other inventory consumers can borrow the
+/// same indexes even after the filesystem changes.
+#[derive(Debug)]
+#[non_exhaustive]
+#[must_use = "join the pending saves before exiting or a snapshot may be abandoned"]
+pub struct PreparedCapture {
+    snapshot: crate::graph::CaptureToken,
+    request: RootsRequest,
+    indexes: Vec<std::sync::Arc<crate::Index>>,
+    pending: PendingSave,
+    performance: Vec<PerformanceSummary>,
+}
+
+impl PreparedCapture {
+    #[cfg(test)]
+    pub(crate) fn from_retained_fixture(
+        request: RootsRequest,
+        indexes: Vec<std::sync::Arc<crate::Index>>,
+    ) -> Self {
+        assert_eq!(request.roots().as_slice().len(), indexes.len());
+        for (root, index) in request.roots().into_iter().zip(&indexes) {
+            assert_eq!(root.path.as_path(), index.root_path());
+        }
+        Self {
+            snapshot: crate::graph::CaptureToken::new().expect("fixture capture identity"),
+            request,
+            indexes,
+            pending: PendingSave::none(),
+            performance: Vec::new(),
+        }
+    }
+
+    /// Opaque identity of the immutable retained facts held by this preparation.
+    ///
+    /// Independent preparations have distinct identities, even at the same metadata
+    /// clock. This token does not cover live volume capacity or report generation time.
+    pub fn snapshot(&self) -> &crate::graph::CaptureToken {
+        &self.snapshot
+    }
+
+    /// The shared request and validated roots, in the caller's order.
+    pub fn request(&self) -> &RootsRequest {
+        &self.request
+    }
+
+    /// The retained indexes, in the same order as the request's roots.
+    pub fn indexes(&self) -> impl ExactSizeIterator<Item = &crate::Index> {
+        self.indexes.iter().map(AsRef::as_ref)
+    }
+
+    /// Borrow a graph inventory over these same captured indexes.
+    ///
+    /// Graph keys identify paths, not capture equivalence. Independently prepared
+    /// captures can reuse keys while holding different facts.
+    pub fn graph_inventory(&self) -> crate::graph::GraphInventory<'_> {
+        crate::graph::GraphInventory::new(self)
+    }
+
+    /// Each root's walk telemetry, in request order.
+    pub fn performance(&self) -> &[PerformanceSummary] {
+        &self.performance
+    }
+
+    /// Take the pending cache writes so the caller can join them without dropping the capture.
+    pub fn take_pending_save(&mut self) -> PendingSave {
+        std::mem::replace(&mut self.pending, PendingSave::none())
+    }
+
+    /// Read the ordinary report from the held indexes and the original request.
+    ///
+    /// The request's reference time stays fixed. The report's generation time and any
+    /// requested live volume capacity are observed when this method runs.
+    ///
+    /// # Errors
+    /// Returns the same read errors as an ordinary report over these indexes.
+    pub fn report(&self) -> Result<Report> {
+        let roots = self.request.roots();
+        let indexes: Vec<_> = self.indexes().collect();
+        read_indexes(
+            &indexes,
+            roots.is_several().then_some(roots),
+            self.request.request(),
+            SystemTime::now(),
+        )
+    }
+}
+
+/// Prepare a full inventory for consumers that share one capture with a report.
+///
+/// Walks and validates the roots as [`prepare_roots_report`] does, retaining each full
+/// index even if the report alone can use a summary or folded tree. The request still
+/// controls scan scope, and the one-shot delivery still controls caching. Call [`PreparedCapture::take_pending_save`]
+/// and join the returned writes before exiting.
+///
+/// # Errors
+/// As [`prepare_roots_report`] during preparation. Returns [`Error::CaptureIdentity`]
+/// if the system cannot mint an identity. Report reads can fail separately.
+pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<PreparedCapture> {
+    let RootsRun { states, pending, performance, .. } =
+        run_roots(request, delivery, InventoryRequirement::Full, false, None)?;
+    validate_state_roots(&states, request.roots())?;
+    let indexes = states
+        .into_iter()
+        .map(|state| {
+            let RootState::Full(index) = state else {
+                unreachable!("capture requires a full inventory");
+            };
+            index
+        })
+        .collect();
+    let snapshot = match crate::graph::CaptureToken::new() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            drop(pending.join_all());
+            return Err(error);
+        }
+    };
+    Ok(PreparedCapture { snapshot, request: request.clone(), indexes, pending, performance })
+}
+
+struct RootsRun {
+    states: Vec<RootState>,
+    pending: PendingSave,
+    performance: Vec<PerformanceSummary>,
+    diagnostics: Vec<Option<crate::scan::ScanDiagnostics>>,
+}
+
+fn run_roots(
+    request: &RootsRequest,
+    delivery: &Delivery,
+    inventory: InventoryRequirement,
+    collect_scan_diagnostics: bool,
+    progress: Option<&Progress>,
+) -> Result<RootsRun> {
     let roots = request.roots();
     let count = roots.as_slice().len();
     // Refused before any root is walked, in the order one root's request is refused.
@@ -982,12 +1164,15 @@ fn prepare_roots_internal(
         // the delivery, and its write started at once.
         let (root, request) = request.per_root().next().expect("a report has a root");
         let delivery = delivery.for_canonical_root(&root.path)?;
-        let run = run_root(&request, &delivery, collect_scan_diagnostics, progress, None)
-            .map_err(|error| for_root(error, root, false))?;
-        let pending = run.save.map_or_else(PendingSave::none, |save| save.spawn(progress));
-        let report = read_states(vec![run.state], Some(roots), &request, progress)?;
-        let prepared = RootsPrepared { report, pending, performance: vec![run.performance] };
-        return Ok((prepared, vec![run.diagnostics]));
+        let run =
+            run_root(&request, &delivery, inventory, collect_scan_diagnostics, progress, None)
+                .map_err(|error| for_root(error, root, false))?;
+        return Ok(RootsRun {
+            states: vec![run.state],
+            pending: run.save.map_or_else(PendingSave::none, |save| save.spawn(progress)),
+            performance: vec![run.performance],
+            diagnostics: vec![run.diagnostics],
+        });
     }
     let aliases = roots.aliases();
     let aliases = (!aliases.is_empty()).then_some(&aliases);
@@ -1003,6 +1188,7 @@ fn prepare_roots_internal(
             run_root(
                 &root_request,
                 &delivery,
+                inventory,
                 collect_scan_diagnostics,
                 progress,
                 aliases.map(|aliases| (aliases, position)),
@@ -1023,8 +1209,7 @@ fn prepare_roots_internal(
     }
     // Every root is walked, so no write can land inside one while it is.
     let pending = crate::spawn_saves(saves, progress);
-    let report = read_states(states, Some(roots), request.request(), progress)?;
-    Ok((RootsPrepared { report, pending, performance }, diagnostics))
+    Ok(RootsRun { states, pending, performance, diagnostics })
 }
 
 /// A run that failed after earlier roots were walked: their snapshots are still written
@@ -4833,6 +5018,93 @@ mod tests {
             assert_eq!(answer_of(&prepared.report), answer_of(&expected), "{label}");
             assert!(prepared.report.roots.is_some() && prepared.report.root.is_none());
         }
+    }
+
+    #[test]
+    fn explicit_capture_keeps_complete_inventory_for_compact_reports() {
+        let (_base, roots) = two_root_tree();
+        let one = Roots::resolve(&[&roots.first().path]).expect("one root");
+        let hidden = Path::new("sub").join("f0.txt");
+        for roots in [one, roots] {
+            for query in
+                [summary_query(), Query { views: vec![ViewSpec::Tree], ..Query::default() }]
+            {
+                let (request, delivery) =
+                    roots_split(&roots, &config(CachePolicy::Off, None), &query);
+                let ordinary = plan(request.request(), &delivery, Route::OneShot).expect("plan");
+                assert!(matches!(
+                    ordinary.retained,
+                    RetainedState::Summary | RetainedState::Tree(_)
+                ));
+                let ordinary = prepare_roots_report(&request, &delivery).expect("ordinary");
+                ordinary.pending.join().expect("no save");
+
+                let mut capture = crate::prepare_capture(&request, &delivery).expect("capture");
+                assert_eq!(capture.indexes().len(), roots.as_slice().len());
+                assert_eq!(capture.performance().len(), roots.as_slice().len());
+                for (index, root) in capture.indexes().zip(capture.request().roots()) {
+                    assert_eq!(index.root_path(), root.path);
+                    assert!(index.lookup(&hidden).is_some(), "the inventory keeps small files");
+                }
+                capture.take_pending_save().join().expect("no save");
+                assert_eq!(
+                    answer_of(&capture.report().expect("captured read")),
+                    answer_of(&ordinary.report),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_shot_capture_preserves_cache_policy_and_frozen_reads() {
+        let (_base, roots) = two_root_tree();
+        let cache = tempfile::tempdir().expect("cache dir");
+        let (request, on) = roots_split(&roots, &config(CachePolicy::On, None), &summary_query());
+        let on = under(cache.path(), &on);
+        let auto = Delivery { cache: CachePolicy::Auto, ..on.clone() };
+        let snapshots: Vec<_> = roots
+            .iter()
+            .map(|root| {
+                crate::default_cache_path_in(&root.path, Some(cache.path()))
+                    .expect("snapshot path")
+                    .expect("a directory names a snapshot")
+            })
+            .collect();
+        let mut transient = prepare_capture(&request, &auto).expect("auto capture");
+        transient.take_pending_save().join().expect("no save");
+        assert!(
+            snapshots.iter().all(|path| !path.exists()),
+            "retaining a capture does not turn on metadata persistence"
+        );
+
+        let mut capture = prepare_capture(&request, &on).expect("cache on capture");
+        capture.take_pending_save().join().expect("save each root");
+        assert!(snapshots.iter().all(|path| path.exists()));
+        let before = capture.report().expect("first read");
+        let replaced = Path::new("big.bin");
+        fs::write(roots.first().path.join(replaced), b"replacement").expect("edit the root");
+        let held = capture.indexes().next().expect("first index");
+        assert_eq!(held.attrs(replaced).expect("frozen file").size, 30_000);
+        assert_eq!(answer_of(&capture.report().expect("frozen read")), answer_of(&before));
+
+        let stale = Delivery { stale_ok: true, ..auto };
+        let mut cached = prepare_capture(&request, &stale).expect("cache-only capture");
+        cached.take_pending_save().join().expect("no save");
+        let cached_report = cached.report().expect("cached read");
+        assert_eq!(cached_report.provenance.source, ReportSource::CacheOnly);
+        assert_eq!(cached_report.provenance.freshness, crate::Freshness::Stale);
+        assert_eq!(answer_of(&cached_report), answer_of(&before));
+
+        let named = cache.path().join("one.fdu");
+        let bad = Delivery { cache_path: Some(named.clone()), cache_dir: None, ..on };
+        assert!(matches!(
+            prepare_capture(&request, &bad),
+            Err(Error::InvalidRequest(crate::query::RequestError::DeliveryUnsupported {
+                route: "several roots",
+                ..
+            }))
+        ));
+        assert!(!named.exists());
     }
 
     /// One root through the roots entry is the one-root report, field for field.

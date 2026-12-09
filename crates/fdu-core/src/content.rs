@@ -27,7 +27,9 @@ mod content_unit_sets_tests;
 mod structure_ownership_probe;
 
 pub use content_analysis::{AnalysisReport, AnalyzerCoverage, analyze_index};
-pub(crate) use content_analysis::{MARKDOWN_EXACT_BYTES, analyze_index_observed};
+pub(crate) use content_analysis::{
+    MARKDOWN_EXACT_BYTES, VerifiedSourceRefusal, analyze_index_observed, read_verified_source,
+};
 pub use content_basic_metrics::{BasicAccumulator, TextAdmission};
 pub use content_cache::{
     ContentCacheLoad, content_cache_path, load_content_cache, save_content_cache,

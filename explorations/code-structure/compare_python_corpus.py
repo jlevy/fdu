@@ -61,6 +61,7 @@ def read_blob(process, blob):
 
 
 def native(source, filename):
+    lines = source.splitlines(keepends=True)
     try:
         module = ast.parse(source, filename=filename)
     except (SyntaxError, ValueError, RecursionError) as error:
@@ -68,7 +69,7 @@ def native(source, filename):
 
     native_count = sum(type(node) in KINDS for node in ast.walk(module))
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+        encoding, _ = tokenize.detect_encoding(iter(lines).__next__)
         if encoding not in {"utf-8", "utf-8-sig"}:
             return (
                 None,
@@ -89,7 +90,6 @@ def native(source, filename):
         )
 
     starts = []
-    lines = source.splitlines(keepends=True)
     byte = 0
     for raw_line in lines:
         starts.append(byte)

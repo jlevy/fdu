@@ -39,6 +39,7 @@ use fdu_core::{CachePolicy, EntryKind, Freshness, IndexHandle, RollUp};
 use std::time::{Duration, SystemTime};
 
 mod opened_binding;
+mod prepared_graph_binding;
 
 fn to_py_err(err: fdu_core::Error) -> PyErr {
     match err {
@@ -1625,6 +1626,7 @@ fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contract, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sort, m)?)?;
     opened_binding::register(m)?;
+    prepared_graph_binding::register(m)?;
 
     Ok(())
 }

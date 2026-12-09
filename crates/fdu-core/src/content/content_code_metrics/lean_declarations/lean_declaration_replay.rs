@@ -162,3 +162,30 @@ fn fixed_bounds_and_explicit_context_loss_keep_only_the_confirmed_prefix() {
     assert_eq!(events.len(), 2);
     assert!(matches!(events[1], Event::Stopped { reason: Stop::ContextLost, .. }));
 }
+
+#[test]
+#[ignore = "requires the validated Lean body corpus"]
+fn lean_body_observer_corpus() {
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(std::env::var_os("FDU_LEAN_BODY_ROOT").expect("source root"));
+    let manifest = std::env::var("FDU_LEAN_BODY_FILES").expect("validated file inventory");
+    for file in manifest.lines() {
+        let raw = std::fs::read(root.join(file)).expect("read Lean source");
+        let (events, complete) = replay(&[&raw], LINE_WINDOW_BYTES);
+        let chunks: Vec<_> = raw.chunks(127).collect();
+        assert_eq!(replay(&chunks, 257), (events.clone(), complete), "{file}");
+        println!("lean-body\tfile\t{file}\t{}\t{complete}", raw.len());
+        for event in events {
+            match event {
+                Event::Declaration { kind, name } => {
+                    println!("lean-body\tdeclaration\t{kind:?}\t{}\t{}", name.start, name.end);
+                }
+                Event::Stopped { offset, reason } => {
+                    println!("lean-body\tstop\t{offset}\t{reason:?}");
+                }
+                Event::Import { .. } => panic!("body observer unexpectedly emitted an import"),
+            }
+        }
+    }
+}

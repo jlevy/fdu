@@ -1,8 +1,9 @@
 //! Qualify record-boundary output against an actual retained index.
 //!
-//! This metadata-only candidate uses a detached snapshot as an explicit copying
-//! baseline. Production capture ownership and content graph admission remain separate.
+//! The metadata fixture uses a detached copying baseline. The Python class corpus
+//! supplies an already owned, report-joined capture.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -10,55 +11,149 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{emit_bool_field, emit_str_field, emit_u64_field, hex_bytes};
-use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink};
+use super::{emit_bool_field, emit_path_fields, emit_str_field, emit_u64_field};
+use crate::content::content_python_declarations::{
+    ClassBaseBinding, PythonClassBase, PythonDeclarationKind, PythonObservation, PythonPreparation,
+    PythonProducer,
+};
+use crate::emit::{Event, Scalar, Shape, Sink};
+pub(crate) use crate::graph::GraphEncoding;
+use crate::graph::graph_writer::{GraphWriter, Record};
+use crate::graph::path_key;
 use crate::{Attrs, EntryId, EntryKind, Index, IndexHandle, Observation, Op, ScanConfig};
 
 #[derive(Default, Debug)]
 struct WalkStats {
     visited: u64,
+    edges: u64,
 }
 
-fn record(out: &mut dyn Write, emit: impl FnOnce(&mut JsonSink<IoFmt<'_>>)) -> io::Result<()> {
-    let mut sink = JsonSink::line_to(out);
-    emit(&mut sink);
-    sink.finish().finish()?;
-    out.write_all(b"\n")
+struct RetainedClasses<'a> {
+    prepared: &'a PythonPreparation,
+    producer: PythonProducer,
+    report_files: BTreeMap<String, usize>,
+    selected: Option<CapturedClassGraph>,
+    pending_targets: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AuthoredBaseLink {
+    pub(crate) span: (u32, u32),
+    pub(crate) resolution: AuthoredBaseResolution,
+}
+
+#[derive(Debug)]
+pub(crate) enum AuthoredBaseResolution {
+    Target { file_key: String, class_start: u32 },
+    Refused(&'static str),
+}
+
+pub(crate) type AuthoredBaseLinks = BTreeMap<String, BTreeMap<(u32, u32), AuthoredBaseLink>>;
+
+pub(super) struct CapturedClassGraph {
+    pub(super) files: BTreeSet<String>,
+    pub(super) links: AuthoredBaseLinks,
+}
+
+impl RetainedClasses<'_> {
+    fn has_classes(&self, file_key: &str) -> bool {
+        self.selected.as_ref().is_none_or(|selected| selected.files.contains(file_key))
+    }
 }
 
 fn write_graph(index: &Index, out: &mut dyn Write, stats: &mut WalkStats) -> io::Result<()> {
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "header");
-        emit_str_field(sink, "schema", "fdu.graph/1");
-        sink.event(Event::Key("inventory"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    write_graph_scope(index, GraphWriter::new(out, GraphEncoding::JsonLines), stats, &mut None)
+}
+
+pub(super) fn write_retained_class_graph(
+    index: &Index,
+    prepared: &PythonPreparation,
+    report_files: BTreeMap<String, usize>,
+    selected: Option<CapturedClassGraph>,
+    encoding: GraphEncoding,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let pending_targets = selected
+        .iter()
+        .flat_map(|capture| capture.links.values())
+        .flat_map(|bases| bases.values())
+        .filter_map(|base| match &base.resolution {
+            AuthoredBaseResolution::Target { file_key, class_start } => {
+                Some(class_key(file_key, *class_start))
+            }
+            AuthoredBaseResolution::Refused(_) => None,
+        })
+        .collect();
+    let mut scope = Some(RetainedClasses {
+        prepared,
+        producer: prepared.producer(),
+        report_files,
+        selected,
+        pending_targets,
+    });
+    write_graph_scope(index, GraphWriter::new(out, encoding), &mut WalkStats::default(), &mut scope)
+}
+
+fn write_graph_scope(
+    index: &Index,
+    mut out: GraphWriter<'_>,
+    stats: &mut WalkStats,
+    classes: &mut Option<RetainedClasses<'_>>,
+) -> io::Result<()> {
+    out.record(Record::Header, |sink| {
         sink.event(Event::Key("roots"));
         sink.event(Event::BeginSeq(Shape::Inline));
         sink.event(Event::BeginMap(Shape::Inline));
         emit_str_field(sink, "key", "r0");
-        emit_str_field(sink, "label", "fixture");
+        emit_str_field(sink, "label", if classes.is_some() { "python-corpus" } else { "fixture" });
         sink.event(Event::EndMap);
         sink.event(Event::EndSeq);
-        emit_str_field(sink, "revision", "sink-proof");
+        emit_str_field(
+            sink,
+            "revision",
+            if classes.is_some() { "retained-class-proof" } else { "sink-proof" },
+        );
         sink.event(Event::Key("scope"));
         sink.event(Event::BeginMap(Shape::Inline));
+        if classes.is_some() {
+            emit_str_field(sink, "selection", "python-file-owned-classes-and-bases");
+        }
         sink.event(Event::EndMap);
         sink.event(Event::Key("producers"));
         sink.event(Event::BeginSeq(Shape::Inline));
+        if let Some(scope) = classes.as_ref() {
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(sink, "id", scope.producer.analyzer.0);
+            emit_u64_field(sink, "version", u64::from(scope.producer.version.0));
+            sink.event(Event::EndMap);
+        }
         sink.event(Event::EndSeq);
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })?;
-    write_node(index, EntryId::ROOT, out, stats)?;
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "summary");
-        sink.event(Event::Key("summary"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.begin_nodes()?;
+    write_node(index, EntryId::ROOT, &mut out, stats, classes)?;
+    if let Some(scope) = classes.as_ref() {
+        if !scope.report_files.is_empty() {
+            return Err(io::Error::other("report contains files with no retained graph coverage"));
+        }
+        if !scope.pending_targets.is_empty() {
+            return Err(io::Error::other("authored graph target is missing its emitted class"));
+        }
+    }
+    out.begin_edges()?;
+    if let Some(scope) = classes.as_mut() {
+        write_edges(index, EntryId::ROOT, &mut out, stats, scope)?;
+        if scope
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.links.values().any(|rows| !rows.is_empty()))
+        {
+            return Err(io::Error::other("authored graph link is missing its emitted base"));
+        }
+    }
+    out.record(Record::Summary, |sink| {
         emit_bool_field(sink, "complete", true);
         emit_u64_field(sink, "nodes", stats.visited);
-        emit_u64_field(sink, "edges", 0);
+        emit_u64_field(sink, "edges", stats.edges);
         sink.event(Event::Key("coverage"));
         sink.event(Event::BeginMap(Shape::Inline));
         for name in [
@@ -71,47 +166,315 @@ fn write_graph(index: &Index, out: &mut dyn Write, stats: &mut WalkStats) -> io:
             emit_u64_field(sink, name, 0);
         }
         sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
     })?;
-    out.flush()
-}
-
-fn key(path: &Path, kind: EntryKind) -> String {
-    let tag = if kind == EntryKind::Dir { "d" } else { "f" };
-    format!("{tag}:r0:u:{}", hex_bytes(path.to_str().expect("ASCII fixture path").bytes()))
+    out.finish()
 }
 
 fn write_node(
     index: &Index,
     id: EntryId,
-    out: &mut dyn Write,
+    out: &mut GraphWriter<'_>,
     stats: &mut WalkStats,
+    classes: &mut Option<RetainedClasses<'_>>,
 ) -> io::Result<()> {
     let path = index.path_of(id).expect("retained path");
     let kind = index.kind(&path).expect("retained kind");
     assert!(matches!(kind, EntryKind::File | EntryKind::Dir));
-    let node_key = key(&path, kind);
-    let parent = path.parent().map(|parent| key(parent, EntryKind::Dir));
+    let node_key = path_key("r0", kind, &path);
+    let parent = path.parent().map(|parent| path_key("r0", EntryKind::Dir, parent));
+    let file_classes = if let Some(scope) = classes.as_mut().filter(|_| kind == EntryKind::File) {
+        if scope.report_files.remove(&node_key) != Some(0) {
+            return Err(io::Error::other(format!("graph file {path:?} has no unique report row")));
+        }
+        if scope.has_classes(&node_key) {
+            let retained = retained_graph_file(index, &path, scope)?;
+            Some((scope.producer, retained, &mut scope.pending_targets))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     stats.visited += 1;
-    record(out, |sink| {
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "record", "node");
-        sink.event(Event::Key("node"));
-        sink.event(Event::BeginMap(Shape::Inline));
+    out.record(Record::Node, |sink| {
         emit_str_field(sink, "key", &node_key);
         emit_str_field(sink, "kind", if kind == EntryKind::Dir { "dir" } else { "file" });
         emit_str_field(sink, "root", "r0");
-        emit_str_field(sink, "path", path.to_str().expect("ASCII fixture path"));
+        emit_path_fields(sink, &path);
         sink.event(Event::Key("parent"));
         sink.event(Event::Scalar(parent.as_deref().map_or(Scalar::Null, Scalar::Str)));
-        sink.event(Event::EndMap);
-        sink.event(Event::EndMap);
+        if let Some((producer, _, _)) = &file_classes {
+            sink.event(Event::Key("coverage"));
+            sink.event(Event::BeginSeq(Shape::Inline));
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(sink, "producer", producer.analyzer.0);
+            emit_str_field(sink, "outcome", "complete");
+            sink.event(Event::EndMap);
+            sink.event(Event::EndSeq);
+        }
     })?;
+    if let Some((producer, retained, pending_targets)) = file_classes {
+        write_file_classes(retained, &node_key, producer, pending_targets, out, stats)?;
+    }
     for (_, child) in index.children_of(id).expect("retained children") {
-        write_node(index, child, out, stats)?;
+        write_node(index, child, out, stats, classes)?;
     }
     Ok(())
+}
+
+fn retained_graph_file<'index>(
+    index: &'index Index,
+    path: &Path,
+    scope: &RetainedClasses<'_>,
+) -> io::Result<&'index PythonObservation> {
+    let retained = index
+        .content()
+        .ok_or_else(|| io::Error::other("missing retained content"))?
+        .python_file(path, scope.prepared)
+        .map_err(|reason| {
+            io::Error::other(format!("{path:?}: retained graph refused: {reason:?}"))
+        })?;
+    if retained.class_bases().is_none() {
+        return Err(io::Error::other(format!("{path:?}: class bases were never admitted")));
+    }
+    Ok(retained)
+}
+
+fn class_key(file_key: &str, start: u32) -> String {
+    format!("e:{file_key}:{start}")
+}
+
+fn write_file_classes(
+    retained: &PythonObservation,
+    file_key: &str,
+    producer: PythonProducer,
+    pending_targets: &mut BTreeSet<String>,
+    out: &mut GraphWriter<'_>,
+    stats: &mut WalkStats,
+) -> io::Result<()> {
+    let source = std::str::from_utf8(retained.source()).map_err(io::Error::other)?;
+    for row in retained
+        .declarations()
+        .iter()
+        .filter(|row| row.owner.is_none() && row.kind == PythonDeclarationKind::Class)
+    {
+        let name = source
+            .get(row.name_start as usize..row.name_end as usize)
+            .ok_or_else(|| io::Error::other("retained class name is outside original bytes"))?;
+        let entity_key = class_key(file_key, row.start);
+        out.record(Record::Node, |sink| {
+            emit_str_field(sink, "key", &entity_key);
+            emit_str_field(sink, "kind", "entity");
+            emit_str_field(sink, "file", file_key);
+            emit_str_field(sink, "parent", file_key);
+            emit_str_field(sink, "entity_kind", "class");
+            emit_str_field(sink, "name", name);
+            emit_str_field(sink, "producer", producer.analyzer.0);
+            for (field, offset) in [
+                ("start", row.start),
+                ("end", row.end),
+                ("name_start", row.name_start),
+                ("name_end", row.name_end),
+                ("header_end", row.header_end),
+            ] {
+                emit_u64_field(sink, field, u64::from(offset));
+            }
+        })?;
+        pending_targets.remove(&entity_key);
+        stats.visited += 1;
+    }
+    Ok(())
+}
+
+fn write_edges(
+    index: &Index,
+    id: EntryId,
+    out: &mut GraphWriter<'_>,
+    stats: &mut WalkStats,
+    scope: &mut RetainedClasses<'_>,
+) -> io::Result<()> {
+    let path = index.path_of(id).expect("retained path");
+    if index.kind(&path) == Some(EntryKind::File) {
+        let file_key = path_key("r0", EntryKind::File, &path);
+        if !scope.has_classes(&file_key) {
+            return Ok(());
+        }
+        let payload = retained_graph_file(index, &path, scope)?;
+        let mut linked =
+            scope.selected.as_mut().and_then(|selected| selected.links.remove(&file_key));
+        let declarations = payload.declarations();
+        let source = std::str::from_utf8(payload.source()).map_err(io::Error::other)?;
+        for base in payload.class_bases().expect("verified graph payload") {
+            let declaration = declarations
+                .binary_search_by_key(&base.class_start, |row| row.start)
+                .map_err(|_| io::Error::other("class base does not name a retained class"))?;
+            if declarations[declaration].owner.is_none() {
+                let imported = linked
+                    .as_mut()
+                    .and_then(|rows| rows.remove(&(base.class_start, base.base_ordinal)));
+                write_class_base(base, source, &file_key, scope.producer, imported, out)?;
+                stats.edges += 1;
+            }
+        }
+        if linked.is_some_and(|rows| !rows.is_empty()) {
+            return Err(io::Error::other("authored graph link is missing its emitted base"));
+        }
+    }
+    for (_, child) in index.children_of(id).expect("retained children") {
+        write_edges(index, child, out, stats, scope)?;
+    }
+    Ok(())
+}
+
+fn write_class_base(
+    base: &PythonClassBase,
+    source: &str,
+    file_key: &str,
+    producer: PythonProducer,
+    imported: Option<AuthoredBaseLink>,
+    out: &mut GraphWriter<'_>,
+) -> io::Result<()> {
+    let from = class_key(file_key, base.class_start);
+    let (start, end) = base.span;
+    let text = source
+        .get(start as usize..end as usize)
+        .ok_or_else(|| io::Error::other("base text is outside original bytes"))?;
+    let checked = imported.is_some();
+    let (outcome, resolution, target) = if let Some(link) = imported {
+        if link.span != base.span || base.binding != ClassBaseBinding::NoPriorClass {
+            return Err(io::Error::other("authored graph link does not match the retained base"));
+        }
+        match link.resolution {
+            AuthoredBaseResolution::Target { file_key: target_file, class_start }
+                if target_file != file_key =>
+            {
+                ("authored_imported_class", "resolved", Some(class_key(&target_file, class_start)))
+            }
+            AuthoredBaseResolution::Target { .. } => {
+                return Err(io::Error::other(
+                    "authored graph link does not match the retained base",
+                ));
+            }
+            // A failed module search can explain the authored lookup, but cannot
+            // establish the class target or its runtime availability.
+            AuthoredBaseResolution::Refused(reason) => (reason, "unresolved", None),
+        }
+    } else {
+        match base.binding {
+            ClassBaseBinding::AuthoredClass { target_class_start } => {
+                ("authored_class", "resolved", Some(class_key(file_key, target_class_start)))
+            }
+            ClassBaseBinding::MultipleWrites => ("multiple_writes", "ambiguous", None),
+            ClassBaseBinding::OutsideScope => ("outside_scope", "unresolved", None),
+            ClassBaseBinding::OpaqueModuleBinding => ("opaque_module_binding", "unresolved", None),
+            ClassBaseBinding::NoPriorClass => ("no_prior_class", "unresolved", None),
+        }
+    };
+    out.record(Record::Edge, |sink| {
+        emit_str_field(sink, "from", &from);
+        if let Some(target) = &target {
+            emit_str_field(sink, "to", target);
+        }
+        emit_str_field(sink, "kind", "inherits");
+        emit_str_field(sink, "text", text);
+        emit_str_field(sink, "resolution", resolution);
+        emit_str_field(sink, "binding_outcome", outcome);
+        if checked {
+            emit_str_field(sink, "runtime_availability", "unassessed");
+        }
+        emit_str_field(sink, "producer", producer.analyzer.0);
+        emit_u64_field(sink, "base_ordinal", u64::from(base.base_ordinal));
+        emit_u64_field(sink, "start", u64::from(start));
+        emit_u64_field(sink, "end", u64::from(end));
+    })
+}
+
+#[test]
+fn imported_base_edge_requires_the_original_span_and_unbound_same_file_base() {
+    use crate::content::AnalyzerId;
+
+    let producer = PythonProducer {
+        analyzer: AnalyzerId("test-graph"),
+        version: crate::content::AnalyzerVersion(1),
+        options: crate::content::OptionsFingerprint(0),
+    };
+    let source_file = "f:r0:u:612e7079";
+    let target_file = "f:r0:u:622e7079";
+    let link = |span, file: &str| AuthoredBaseLink {
+        span,
+        resolution: AuthoredBaseResolution::Target { file_key: file.to_owned(), class_start: 20 },
+    };
+    let base = PythonClassBase {
+        class_start: 5,
+        base_ordinal: 0,
+        span: (0, 4),
+        binding: ClassBaseBinding::NoPriorClass,
+    };
+    let mut output = Vec::new();
+    let refusal = |span| AuthoredBaseLink {
+        span,
+        resolution: AuthoredBaseResolution::Refused("missing_local"),
+    };
+    for (base, link) in [
+        (base, link((1, 4), target_file)),
+        (base, refusal((1, 4))),
+        (PythonClassBase { binding: ClassBaseBinding::MultipleWrites, ..base }, refusal(base.span)),
+        (base, link(base.span, source_file)),
+        (
+            PythonClassBase { binding: ClassBaseBinding::MultipleWrites, ..base },
+            link(base.span, target_file),
+        ),
+    ] {
+        assert!(
+            write_class_base(
+                &base,
+                "Base",
+                source_file,
+                producer,
+                Some(link),
+                &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
+            )
+            .is_err()
+        );
+        assert_eq!(output, [] as [u8; 0]);
+    }
+    write_class_base(
+        &base,
+        "Base",
+        source_file,
+        producer,
+        Some(link(base.span, target_file)),
+        &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
+    )
+    .expect("matching authored base");
+    let rows = records(&output);
+    assert_eq!(rows[0]["edge"]["to"], class_key(target_file, 20));
+    assert_eq!(rows[0]["edge"]["runtime_availability"], "unassessed");
+
+    output.clear();
+    for imported in [None, Some(refusal(base.span))] {
+        write_class_base(
+            &base,
+            "Base",
+            source_file,
+            producer,
+            imported,
+            &mut GraphWriter::new(&mut output, GraphEncoding::JsonLines),
+        )
+        .expect("unresolved authored base");
+    }
+    let rows = records(&output);
+    let raw = &rows[0]["edge"];
+    let checked = &rows[1]["edge"];
+    assert_eq!(raw["binding_outcome"], "no_prior_class");
+    assert!(raw.get("runtime_availability").is_none());
+    assert_eq!(checked["binding_outcome"], "missing_local");
+    assert_eq!(checked["runtime_availability"], "unassessed");
+    assert_eq!(checked["resolution"], "unresolved");
+    assert!(checked.get("to").is_none());
+    for field in ["from", "base_ordinal", "start", "end", "text"] {
+        assert_eq!(checked[field], raw[field]);
+    }
 }
 
 fn fixture() -> (tempfile::TempDir, IndexHandle) {
@@ -126,7 +489,7 @@ fn fixture() -> (tempfile::TempDir, IndexHandle) {
     (root, IndexHandle::new(index))
 }
 
-fn records(bytes: &[u8]) -> Vec<Value> {
+pub(super) fn records(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
         .expect("UTF-8 stream")
         .lines()
@@ -134,8 +497,32 @@ fn records(bytes: &[u8]) -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn assert_document_matches_records(document: &[u8], rows: &[Value]) {
+    let document: Value = serde_json::from_slice(document).expect("complete graph document");
+    let header = &rows[0];
+    let summary = rows.last().expect("terminal summary");
+    assert_eq!(header["record"], "header");
+    assert_eq!(summary["record"], "summary");
+    let values = |kind| {
+        rows.iter().filter(|row| row["record"] == kind).map(|row| &row[kind]).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        document,
+        serde_json::json!({
+            "schema": header["schema"],
+            "inventory": header["inventory"],
+            "nodes": values("node"),
+            "edges": values("edge"),
+            "summary": summary["summary"],
+        }),
+    );
+}
+
 fn assert_complete(bytes: &[u8], nodes: u64) {
-    let rows = records(bytes);
+    assert_complete_records(&records(bytes), nodes);
+}
+
+pub(super) fn assert_complete_records(rows: &[Value], nodes: u64) {
     assert_eq!(rows[0]["record"], "header");
     assert_eq!(rows[0]["schema"], "fdu.graph/1");
     assert_eq!(rows.len(), usize::try_from(nodes).expect("node count") + 2);
@@ -314,6 +701,49 @@ fn short_writes_and_interruptions_preserve_every_record() {
     assert_eq!(sink.bytes, expected);
     assert_eq!(sink.flushes, 1);
     assert_complete(&sink.bytes, 4);
+}
+
+#[test]
+fn document_preserves_record_boundary_write_and_flush_errors() {
+    let (_root, handle) = fixture();
+    let index = handle.snapshot().expect("snapshot");
+    let write_document = |out: &mut dyn Write, stats: &mut WalkStats| {
+        write_graph_scope(&index, GraphWriter::new(out, GraphEncoding::Document), stats, &mut None)
+    };
+    let mut document = Vec::new();
+    write_document(&mut document, &mut WalkStats::default()).expect("baseline document");
+    let mut lines = Vec::new();
+    write_graph(&index, &mut lines, &mut WalkStats::default()).expect("baseline stream");
+    assert_document_matches_records(&document, &records(&lines));
+
+    let before_root = std::str::from_utf8(&document)
+        .expect("JSON text")
+        .find("\"nodes\": [")
+        .expect("node array")
+        + "\"nodes\": [".len();
+    let mut early = ScriptedSink::new(Some(before_root + 2));
+    let mut stats = WalkStats::default();
+    let error = write_document(&mut early, &mut stats).expect_err("first node write failure");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(stats.visited, 1);
+    assert_eq!(early.flushes, 0);
+    assert!(!String::from_utf8_lossy(&early.bytes).contains("summary"));
+
+    let mut late = ScriptedSink::new(Some(document.len() - 1));
+    let error = write_document(&mut late, &mut WalkStats::default())
+        .expect_err("terminal newline write failure");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(late.flushes, 0);
+    assert_document_matches_records(&late.bytes, &records(&lines));
+
+    let mut flush = ScriptedSink::new(None);
+    flush.fail_flush = true;
+    flush.short_writes = true;
+    flush.interrupt_next = true;
+    let error = write_document(&mut flush, &mut WalkStats::default()).expect_err("flush failure");
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(flush.flushes, 1);
+    assert_eq!(flush.bytes, document);
 }
 
 #[cfg(unix)]

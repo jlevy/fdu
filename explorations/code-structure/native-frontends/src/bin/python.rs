@@ -23,6 +23,10 @@ use serde::Serialize;
 
 #[path = "python/class_base_scope.rs"]
 mod class_base_scope;
+#[path = "python/future_directives.rs"]
+mod future_directives;
+#[path = "python/written_type_aliases.rs"]
+mod written_type_aliases;
 
 type Record<'source> = (&'static str, &'source str, Option<u32>, u32, u32, u32, u32, u32);
 
@@ -30,6 +34,8 @@ type ImportAlias = (String, Option<String>, u32, u32);
 type ImportRecord = (&'static str, Option<String>, u32, Option<u32>, u32, u32, Vec<ImportAlias>);
 
 type Span = (u32, u32);
+// kind, written name, lexical parent, statement, name, written RHS.
+type TypeAliasRecord<'source> = (&'static str, &'source str, Option<u32>, Span, Span, Span);
 type Docstring<'source> = (u32, u32, &'source str);
 type AttributeRecord<'source> =
     (&'static str, &'source str, u32, Option<Docstring<'source>>, Vec<Span>, Vec<Span>);
@@ -56,6 +62,7 @@ enum Projection {
     Members,
     Signatures,
     TypeParameters,
+    TypeAliases,
     BaseLookups,
     ModuleClassLinks,
     ImportedClassLinks,
@@ -70,6 +77,7 @@ enum Records<'source> {
     Members(Vec<MemberRecord<'source>>),
     Signatures(Vec<SignatureRecord<'source>>),
     TypeParameters(Vec<TypeParameterRecord<'source>>),
+    TypeAliases(Vec<TypeAliasRecord<'source>>),
     BaseLookups(Vec<class_base_scope::BaseLookup<'source>>),
     ModuleClassLinks(Vec<class_base_scope::ModuleBase>),
     ImportedClassLinks(class_base_scope::ImportedClassEvidence),
@@ -93,11 +101,17 @@ fn encoding_cookie(line: &str) -> Option<&str> {
 fn validate_encoding(source: &str) -> Result<(), &'static str> {
     // A UTF-8 byte sequence alone does not establish that Python reads it as UTF-8.
     // PEP 263 permits a cookie on line two only after a blank line or a comment.
-    let mut lines = source.strip_prefix('\u{feff}').unwrap_or(source).split('\n');
+    let mut lines =
+        source.strip_prefix('\u{feff}').unwrap_or(source).split_inclusive(['\r', '\n']).peekable();
     let first = lines.next().unwrap_or_default();
+    // A CRLF pair terminates one physical line, just like a lone CR or LF.
+    if first.ends_with('\r') && lines.peek() == Some(&"\n") {
+        lines.next();
+    }
+    let first = first.trim_end_matches(['\r', '\n']);
     let cookie = encoding_cookie(first).or_else(|| {
         let first = first.trim_start_matches([' ', '\t', '\x0c']);
-        if first.is_empty() || first.starts_with(['#', '\r']) {
+        if first.is_empty() || first.starts_with('#') {
             lines.next().and_then(encoding_cookie)
         } else {
             None
@@ -221,6 +235,7 @@ struct Collector<'source, 'parsed> {
     source: &'source str,
     tokens: &'parsed [Token],
     parent: Option<u32>,
+    parent_is_class: bool,
     records: Records<'source>,
     error: Option<&'static str>,
 }
@@ -437,6 +452,19 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
         if self.error.is_some() {
             return;
         }
+        if let (Stmt::TypeAlias(alias), Records::TypeAliases(records)) = (stmt, &mut self.records) {
+            match written_type_aliases::record(
+                self.source,
+                alias,
+                self.tokens,
+                self.parent,
+                self.parent_is_class,
+            ) {
+                Ok(record) => records.push(record),
+                Err(error) => self.error = Some(error),
+            }
+            return;
+        }
         if let (Stmt::TypeAlias(alias), Records::TypeParameters(records)) =
             (stmt, &mut self.records)
         {
@@ -553,12 +581,18 @@ impl<'ast> StatementVisitor<'ast> for Collector<'_, '_> {
             }
         }
         let previous = self.parent.replace(prefix.0.to_u32());
+        let previous_is_class = std::mem::replace(&mut self.parent_is_class, kind == "class");
         self.visit_body(body);
         self.parent = previous;
+        self.parent_is_class = previous_is_class;
     }
 }
 
 fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
+    parse_projection_source(source, Projection::Declarations)
+}
+
+fn parse_projection_source(source: &str, projection: Projection) -> Result<Parsed<Mod>, String> {
     validate_encoding(source)?;
     if source.as_bytes().contains(&0) {
         return Err("Python source cannot contain a null byte".into());
@@ -568,7 +602,12 @@ fn parse_source(source: &str) -> Result<Parsed<Mod>, String> {
     }
     let options =
         ParseOptions::from(PySourceType::Python).with_target_version(PythonVersion::PY312);
-    let parsed = parse_unchecked(source, options);
+    let parsed = parse_unchecked(source, options.clone());
+    let parsed = if matches!(projection, Projection::TypeAliases) {
+        future_directives::check_and_apply(source, parsed, options)?
+    } else {
+        parsed
+    };
     if let Some(error) = parsed.errors().first() {
         return Err(error.to_string());
     }
@@ -590,6 +629,7 @@ fn project<'source>(
         source,
         tokens: parsed.tokens(),
         parent: None,
+        parent_is_class: false,
         records: match projection {
             Projection::Declarations => Records::Declarations(Vec::new()),
             Projection::Imports => Records::Imports(Vec::new()),
@@ -597,6 +637,7 @@ fn project<'source>(
             Projection::Members => Records::Members(Vec::new()),
             Projection::Signatures => Records::Signatures(Vec::new()),
             Projection::TypeParameters => Records::TypeParameters(Vec::new()),
+            Projection::TypeAliases => Records::TypeAliases(Vec::new()),
             Projection::BaseLookups => {
                 return class_base_scope::collect(source, &module.body, parsed.tokens())
                     .map(Records::BaseLookups)
@@ -625,6 +666,7 @@ fn project<'source>(
     }
     match &mut collector.records {
         Records::Declarations(records) => records.sort_unstable_by_key(|record| record.3),
+        Records::TypeAliases(records) => records.sort_unstable_by_key(|record| record.3.0),
         Records::Imports(records) => records.sort_unstable_by_key(|record| record.4),
         Records::Attributes(records) => records.sort_unstable_by_key(|record| record.2),
         Records::Members(records) => records.sort_unstable_by_key(|record| record.2),
@@ -640,7 +682,7 @@ fn project<'source>(
 }
 
 fn collect(source: &str, projection: Projection) -> Result<Records<'_>, String> {
-    project(source, &parse_source(source)?, projection)
+    project(source, &parse_projection_source(source, projection)?, projection)
 }
 
 fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
@@ -648,6 +690,98 @@ fn serve_declarations(input: impl Read, output: impl Write) -> io::Result<()> {
         // As with the stdio probe, the supplied bytes establish source identity.
         // The protocol's source name is never used to reopen the file.
         match collect(&request.source, Projection::Declarations) {
+            Ok(records) => response.complete(&records),
+            Err(error) => response.refuse(&error),
+        }
+    })
+}
+
+const DECLARATION_WORKER_HELLO: &[u8] = concat!(
+    r#"{"protocol":"fdu.python-declarations-worker/1","#,
+    r#""producer":"ruff-python-parser-0.0.23/py312/declarations","#,
+    r#""version":1,"options_fingerprint":0}"#,
+)
+.as_bytes();
+
+fn serve_declarations_v1(input: impl Read, mut output: impl Write) -> io::Result<()> {
+    // The caller can verify the selected parser before sending source bytes.
+    let length = u32::try_from(DECLARATION_WORKER_HELLO.len()).map_err(io::Error::other)?;
+    output.write_all(&length.to_be_bytes())?;
+    output.write_all(DECLARATION_WORKER_HELLO)?;
+    output.flush()?;
+    serve_declarations(input, output)
+}
+
+#[derive(Serialize)]
+struct ClassGraphRecords<'source> {
+    declarations: Records<'source>,
+    bases: Vec<class_base_scope::ModuleBase>,
+}
+
+fn project_class_graph(source: &str) -> Result<ClassGraphRecords<'_>, String> {
+    let parsed = parse_source(source)?;
+    let Mod::Module(module) = parsed.syntax() else {
+        return Err("expected a Python module".into());
+    };
+    Ok(ClassGraphRecords {
+        declarations: project(source, &parsed, Projection::Declarations)?,
+        bases: class_base_scope::module_class_links(source, &module.body, parsed.tokens())
+            .map_err(str::to_owned)?,
+    })
+}
+
+fn serve_class_graph(input: impl Read, output: impl Write) -> io::Result<()> {
+    worker_protocol::serve(input, output, |request, response| {
+        match project_class_graph(&request.source) {
+            Ok(records) => response.complete(&records),
+            Err(error) => response.refuse(&error),
+        }
+    })
+}
+
+#[derive(Serialize)]
+struct ImportGraphRecords<'source> {
+    declarations: Records<'source>,
+    bases: Vec<class_base_scope::ModuleBase>,
+    imports: class_base_scope::RetainedImportFacts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Vec<ImportRecord>>,
+}
+
+fn project_import_graph(
+    source: &str,
+    include_dependencies: bool,
+) -> Result<ImportGraphRecords<'_>, String> {
+    let parsed = parse_source(source)?;
+    let Mod::Module(module) = parsed.syntax() else {
+        return Err("expected a Python module".into());
+    };
+    let (bases, imports) =
+        class_base_scope::retained_import_facts(source, &module.body, parsed.tokens())
+            .map_err(str::to_owned)?;
+    let dependencies = if include_dependencies {
+        let Records::Imports(rows) = project(source, &parsed, Projection::Imports)? else {
+            unreachable!("import projection only emits import records");
+        };
+        Some(rows)
+    } else {
+        None
+    };
+    Ok(ImportGraphRecords {
+        declarations: project(source, &parsed, Projection::Declarations)?,
+        bases,
+        imports,
+        dependencies,
+    })
+}
+
+fn serve_import_graph(
+    input: impl Read,
+    output: impl Write,
+    include_dependencies: bool,
+) -> io::Result<()> {
+    worker_protocol::serve(input, output, |request, response| {
+        match project_import_graph(&request.source, include_dependencies) {
             Ok(records) => response.complete(&records),
             Err(error) => response.refuse(&error),
         }
@@ -753,12 +887,38 @@ fn benchmark(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), S
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
-    if args.next_if(|arg| arg == "--worker").is_some() {
+    if let Some(mode) = args.next_if(|arg| {
+        arg == "--worker"
+            || arg == "--declaration-worker-v1"
+            || arg == "--class-graph-worker"
+            || arg == "--import-graph-worker"
+            || arg == "--import-dependency-worker"
+    }) {
         if args.next().is_some() {
-            eprintln!("usage: python-probe --worker");
+            if mode == "--declaration-worker-v1" {
+                eprintln!("usage: python-probe --declaration-worker-v1");
+            } else {
+                eprintln!(
+                    "usage: python-probe --worker | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
+                );
+            }
             return ExitCode::FAILURE;
         }
-        return match serve_declarations(io::stdin().lock(), io::stdout().lock()) {
+        let outcome = match mode.to_str() {
+            Some("--declaration-worker-v1") => {
+                serve_declarations_v1(io::stdin().lock(), io::stdout().lock())
+            }
+            Some("--class-graph-worker") => {
+                serve_class_graph(io::stdin().lock(), io::stdout().lock())
+            }
+            Some("--import-graph-worker" | "--import-dependency-worker") => serve_import_graph(
+                io::stdin().lock(),
+                io::stdout().lock(),
+                mode == "--import-dependency-worker",
+            ),
+            _ => serve_declarations(io::stdin().lock(), io::stdout().lock()),
+        };
+        return match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Python worker: {error}");
@@ -780,6 +940,9 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None) if flag == "--attributes" => (Projection::Attributes, path),
         (Some(flag), Some(path), None) if flag == "--members" => (Projection::Members, path),
         (Some(flag), Some(path), None) if flag == "--signatures" => (Projection::Signatures, path),
+        (Some(flag), Some(path), None) if flag == "--type-aliases" => {
+            (Projection::TypeAliases, path)
+        }
         (Some(flag), Some(path), None) if flag == "--type-parameters" => {
             (Projection::TypeParameters, path)
         }
@@ -798,6 +961,7 @@ fn main() -> ExitCode {
                 && path != "--members"
                 && path != "--signatures"
                 && path != "--type-parameters"
+                && path != "--type-aliases"
                 && path != "--base-lookups"
                 && path != "--module-class-links"
                 && path != "--imported-class-links" =>
@@ -806,10 +970,12 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
+                "usage: python-probe [--imports | --attributes | --members | --signatures | --type-parameters | --type-aliases | --base-lookups | --module-class-links | --imported-class-links] (SOURCE_PATH | --stdin)"
             );
             eprintln!("       python-probe --benchmark ROUNDS [--] SOURCE_PATH...");
-            eprintln!("       python-probe --worker");
+            eprintln!(
+                "       python-probe --worker | --declaration-worker-v1 | --class-graph-worker | --import-graph-worker | --import-dependency-worker"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -853,6 +1019,25 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    fn framed_request(id: u32, source: &str) -> Vec<u8> {
+        let message = serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "sourceName": "not-on-disk/example.py",
+            "source": source,
+        }))
+        .unwrap();
+        let mut frame = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend(message);
+        frame
+    }
+
+    fn single_response(mut frame: &[u8]) -> &[u8] {
+        let mut length = [0; 4];
+        frame.read_exact(&mut length).unwrap();
+        assert_eq!(frame.len(), u32::from_be_bytes(length) as usize);
+        frame
+    }
+
     #[test]
     fn worker_uses_framed_original_sources_and_continues_after_refusal() {
         let valid = "\u{feff}# coding: UTF-8\r\ndef K(): pass\r\n";
@@ -863,14 +1048,7 @@ mod tests {
             (3, "def incomplete("),
             (4, "# no declarations\n"),
         ] {
-            let request = serde_json::to_vec(&serde_json::json!({
-                "id": id,
-                "sourceName": "not-on-disk/example.py",
-                "source": source,
-            }))
-            .unwrap();
-            input.extend_from_slice(&u32::try_from(request.len()).unwrap().to_be_bytes());
-            input.extend(request);
+            input.extend(framed_request(id, source));
         }
 
         let mut output = Vec::new();
@@ -905,6 +1083,107 @@ mod tests {
             output = remaining;
         }
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn versioned_declaration_worker_hello_precedes_the_unchanged_reply_frames() {
+        let request = [
+            framed_request(1, "def declared(): pass\n"),
+            framed_request(2, "def incomplete("),
+            framed_request(3, "# no declarations\n"),
+        ]
+        .concat();
+        let mut legacy = Vec::new();
+        serve_declarations(request.as_slice(), &mut legacy).unwrap();
+        let mut versioned = Vec::new();
+        serve_declarations_v1(request.as_slice(), &mut versioned).unwrap();
+
+        let hello_end = 4 + u32::from_be_bytes(versioned[..4].try_into().unwrap()) as usize;
+        let (hello, replies) = versioned.split_at(hello_end);
+        let hello: serde_json::Value = serde_json::from_slice(single_response(hello)).unwrap();
+        assert_eq!(
+            hello,
+            serde_json::json!({
+                "protocol": "fdu.python-declarations-worker/1",
+                "producer": "ruff-python-parser-0.0.23/py312/declarations",
+                "version": 1,
+                "options_fingerprint": 0,
+            })
+        );
+        assert_eq!(replies, legacy);
+    }
+
+    #[test]
+    fn versioned_declaration_worker_keeps_hello_separate_from_protocol_failure() {
+        let mut output = Vec::new();
+        let error = serve_declarations_v1([0, 0, 0, 0].as_slice(), &mut output).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(single_response(&output), DECLARATION_WORKER_HELLO);
+    }
+
+    #[test]
+    fn dependency_worker_adds_all_written_imports_to_the_retained_graph_frame() {
+        let source = concat!(
+            "\u{feff}# coding: UTF-8 🐍\r\n",
+            "import facts as marker\r\n",
+            "if gate:\r\n",
+            "    from ..pack import witness as seen\r\n",
+            "from bases import Base\r\n",
+            "class Child(Base):\r\n",
+            "    def load(self):\r\n",
+            "        import tools.ext as helper\r\n",
+        );
+        let request = framed_request(7, source);
+        let mut with_dependencies = Vec::new();
+        serve_import_graph(request.as_slice(), &mut with_dependencies, true).unwrap();
+        let mut response: serde_json::Value =
+            serde_json::from_slice(single_response(&with_dependencies)).unwrap();
+        assert_eq!(response["status"], "complete");
+        assert_eq!(response["id"], 7);
+        assert_eq!(
+            response["payload"].as_object_mut().unwrap().remove("dependencies").unwrap(),
+            // Original-byte offsets cross-checked against CPython's AST.
+            serde_json::json!([
+                ["import", null, 0, null, 25, 47, [["facts", "marker", 32, 47]]],
+                ["from_import", "pack", 2, null, 63, 97, [["witness", "seen", 82, 97]]],
+                ["from_import", "bases", 0, null, 99, 121, [["Base", null, 117, 121]]],
+                ["import", null, 0, 147, 172, 198, [["tools.ext", "helper", 179, 198]]],
+            ])
+        );
+        assert_eq!(response["payload"]["imports"]["bases"][0]["outcome"], "import");
+        assert_eq!(
+            response["payload"]["imports"]["bases"][0]["import_span"],
+            serde_json::json!([117, 121])
+        );
+        let mut existing_graph = Vec::new();
+        serve_import_graph(request.as_slice(), &mut existing_graph, false).unwrap();
+        assert_eq!(
+            response,
+            serde_json::from_slice::<serde_json::Value>(single_response(&existing_graph)).unwrap()
+        );
+    }
+
+    #[test]
+    fn worker_modes_keep_distinct_existing_wire_shapes() {
+        let request = framed_request(3, "# no declarations or imports\n");
+        let mut output = Vec::new();
+        serve_declarations(request.as_slice(), &mut output).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":[]}"#);
+
+        output.clear();
+        serve_class_graph(request.as_slice(), &mut output).unwrap();
+        assert_eq!(
+            single_response(&output),
+            br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[]}}"#
+        );
+
+        output.clear();
+        serve_import_graph(request.as_slice(), &mut output, false).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[],"imports":{"classes":[],"bases":[]}}}"#);
+
+        output.clear();
+        serve_import_graph(request.as_slice(), &mut output, true).unwrap();
+        assert_eq!(single_response(&output), br#"{"status":"complete","id":3,"payload":{"declarations":[],"bases":[],"imports":{"classes":[],"bases":[]},"dependencies":[]}}"#);
     }
 
     fn project(source: &str) -> Result<Vec<Record<'_>>, String> {
@@ -1189,6 +1468,34 @@ mod tests {
             ("def f(): pass \\\n ;\n", 18),
         ] {
             assert_eq!(project(source).unwrap(), [("function", "f", None, 0, end, 4, 5, 8)]);
+        }
+    }
+
+    #[test]
+    fn encoding_cookies_use_only_the_first_two_physical_lines() {
+        for ending in ["\n", "\r\n", "\r"] {
+            for bom in ["", "\u{feff}"] {
+                for prefix in [
+                    "# coding: utf-8\n",
+                    "# comment\n# coding: UTF_8\n",
+                    "\n# coding: utf-8\n",
+                    "# comment\ntype A = int\n# coding: latin-1\n",
+                    "# comment\ntype A = int\n# coding: no-such-codec\n",
+                    "value = 1\n# coding: latin-1\n",
+                ] {
+                    let source = format!("{bom}{}", prefix.replace('\n', ending));
+                    assert!(validate_encoding(&source).is_ok(), "{source:?}");
+                }
+                for prefix in [
+                    "# coding: latin-1\n",
+                    "# comment\n# coding: latin-1\n",
+                    "# coding: no-such-codec\n",
+                    "# comment\n# coding: no-such-codec\n",
+                ] {
+                    let source = format!("{bom}{}", prefix.replace('\n', ending));
+                    assert!(validate_encoding(&source).is_err(), "{source:?}");
+                }
+            }
         }
     }
 

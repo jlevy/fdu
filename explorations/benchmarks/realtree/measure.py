@@ -1774,16 +1774,24 @@ def _spawn(
     *,
     timeout_seconds: float,
     environment_overrides: Optional[Mapping[str, str]] = None,
+    include_raw: bool = False,
 ) -> Dict[str, Any]:
-    """Run one command and collect wall time plus that child's own rusage.
+    """Run one command and collect wall time plus its wait4 resource usage.
 
     Output goes to temporary files rather than pipes. Pipes would need a draining
     thread to avoid deadlocking on a chatty reference tool, and that thread's
     scheduling would land inside the measured window. Files cost one write.
 
-    ``os.wait4`` gives the resource usage of exactly this child, which is what a
-    per-trial number has to mean. That is why the child is not reaped by
-    ``subprocess``.
+    ``os.wait4`` waits for this specific child; its usage also includes descendants
+    that it synchronously reaped. Do not add those descendants' CPU a second time.
+    Peak RSS is a process high-water mark, not a simultaneous process-tree peak.
+    That is why the child is not reaped by ``subprocess``.
+
+    ``include_raw`` additionally preserves original stderr bytes, the exact child
+    environment, and native wait4 values before conversion or RSS-floor censoring.
+    It does not turn missing resource evidence into zero or certify its scope. This
+    unredacted payload is for an explicitly supplied local observation sink; callers
+    must not insert it into the redacted comparison document.
     """
     import tempfile
 
@@ -1791,9 +1799,11 @@ def _spawn(
     if environment_overrides is not None:
         environment.update(environment_overrides)
 
+    observation_cwd = os.getcwd() if include_raw else None
     timed_out = False
     exit_code: Optional[int] = None
     usage = None
+    state = _WaitState() if os.name == "posix" and hasattr(os, "wait4") else None
 
     with tempfile.TemporaryDirectory(prefix="fdu-realtree-") as scratch:
         out_path = Path(scratch) / "stdout"
@@ -1808,33 +1818,60 @@ def _spawn(
                 env=environment,
                 start_new_session=os.name == "posix",
             )
-            if os.name == "posix" and hasattr(os, "wait4"):
+            if state is not None:
                 # A blocking wait in a thread, not a poll loop: polling would burn a
                 # core in the parent for the whole measured window and contend with
                 # the very thing being measured.
-                state = _WaitState()
-                waiter = threading.Thread(
-                    target=_wait_for_child,
-                    args=(process.pid, state),
-                    daemon=True,
-                    name="fdu-realtree-wait4",
-                )
-                waiter.start()
-                waiter.join(timeout=timeout_seconds)
-                if waiter.is_alive():
-                    timed_out = True
+                waiter_started = False
+                try:
+                    waiter = threading.Thread(
+                        target=_wait_for_child,
+                        args=(process.pid, state),
+                        daemon=True,
+                        name="fdu-realtree-wait4",
+                    )
+                    waiter.start()
+                    waiter_started = True
+                    waiter.join(timeout=timeout_seconds)
+                    if waiter.is_alive():
+                        timed_out = True
+                        _kill_group(process)
+                        waiter.join(timeout=10)
+                except BaseException:
                     _kill_group(process)
-                    waiter.join(timeout=10)
+                    if not waiter_started:
+                        # Thread.start can fail before launching the reaper or be
+                        # interrupted while that thread is already being launched.
+                        _wait_for_child(process.pid, state)
+                    # An interrupted Thread.join can report a stopped thread while
+                    # wait4 is still running. Only its completion event proves that
+                    # the reaper has finished; another Ctrl-C must not abandon it.
+                    while not state.completed.is_set():
+                        try:
+                            state.completed.wait()
+                        except KeyboardInterrupt:
+                            continue
+                    raise
+                finally:
+                    process.returncode = state.exit_code if state.exit_code is not None else -1
                 exit_code = state.exit_code
                 usage = state.usage
-                process.returncode = exit_code if exit_code is not None else -1
             else:
                 try:
-                    exit_code = process.wait(timeout=timeout_seconds)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                    try:
+                        exit_code = process.wait(timeout=timeout_seconds)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        _kill_group(process)
+                        exit_code = process.wait()
+                except BaseException:
                     _kill_group(process)
-                    exit_code = process.wait()
+                    while process.returncode is None:
+                        try:
+                            process.wait()
+                        except KeyboardInterrupt:
+                            continue
+                    raise
             wall_ns = time.perf_counter_ns() - start
             # Read after the child is reaped, outside the timed window. The child inherits
             # this process's high-water mark as its starting peak at the fork, and Popen
@@ -1842,9 +1879,10 @@ def _spawn(
             # growth. The mark never falls, so this read bounds the inherited value.
             rss_floor = _inherited_rss_floor_bytes()
         stdout = out_path.read_bytes()
-        stderr = err_path.read_bytes().decode("utf-8", errors="replace")
+        stderr_raw = err_path.read_bytes()
+        stderr = stderr_raw.decode("utf-8", errors="replace")
 
-    return {
+    result: Dict[str, Any] = {
         "argv": list(argv),
         "exit_code": exit_code,
         "resources": _resources_from_wait4(usage, rss_floor=rss_floor),
@@ -1854,6 +1892,51 @@ def _spawn(
         "timed_out": timed_out,
         "wall_ns": wall_ns,
     }
+    if include_raw:
+        result["raw_observation"] = {
+            "stderr": stderr_raw,
+            "environment": environment,
+            "cwd": observation_cwd,
+            "pid": process.pid,
+            "wait4": {
+                "available": state is not None,
+                "completed": state.completed.is_set() if state is not None else None,
+                "status": state.status if state is not None else None,
+                "error": state.error if state is not None else None,
+                "platform": sys.platform,
+                "ru_maxrss_unit": (
+                    "bytes"
+                    if sys.platform == "darwin"
+                    else "KiB"
+                    if sys.platform.startswith("linux")
+                    else "platform-native-unvalidated"
+                ),
+                "rusage": {
+                    name: getattr(usage, name, None)
+                    for name in (
+                        "ru_utime",
+                        "ru_stime",
+                        "ru_maxrss",
+                        "ru_ixrss",
+                        "ru_idrss",
+                        "ru_isrss",
+                        "ru_minflt",
+                        "ru_majflt",
+                        "ru_nswap",
+                        "ru_inblock",
+                        "ru_oublock",
+                        "ru_msgsnd",
+                        "ru_msgrcv",
+                        "ru_nsignals",
+                        "ru_nvcsw",
+                        "ru_nivcsw",
+                    )
+                }
+                if usage is not None
+                else None,
+            },
+        }
+    return result
 
 
 class _WaitState:
@@ -1861,17 +1944,33 @@ class _WaitState:
 
     def __init__(self) -> None:
         self.exit_code: Optional[int] = None
+        self.status: Optional[int] = None
         self.usage: Any = None
         self.error: Optional[str] = None
+        self.reaper_claim = threading.Lock()
+        self.completed = threading.Event()
 
 
 def _wait_for_child(pid: int, state: _WaitState) -> None:
+    # One claimant owns wait4 for this child, even if the caller adopts it after
+    # an interrupted thread start and the original waiter arrives later.
+    if not state.reaper_claim.acquire(blocking=False):
+        return
     try:
-        _waited, status, usage = os.wait4(pid, 0)
-        state.exit_code = os.waitstatus_to_exitcode(status)
+        while True:
+            try:
+                _waited, status, usage = os.wait4(pid, 0)
+                break
+            except KeyboardInterrupt:
+                # The calling thread may take over cleanup after Ctrl-C.
+                continue
+        state.status = status
         state.usage = usage
+        state.exit_code = os.waitstatus_to_exitcode(status)
     except (ChildProcessError, OSError, ValueError) as error:
         state.error = f"cannot wait for child process: {error}"
+    finally:
+        state.completed.set()
 
 
 _RESOURCE_FIELDS = (

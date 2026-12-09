@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from . import _native
 from ._models import (
@@ -28,6 +28,8 @@ from ._models import (
     Freshness,
     IgnoredEntries,
     Provenance,
+    PythonAdmissionLimits,
+    PythonPreparationReport,
     Query,
     RefreshResult,
     Report,
@@ -684,6 +686,10 @@ def report(
         analysis_workers=analysis_options.workers,
         **_query_kwargs(selected),
     )
+    return _report_from_handle(handle)
+
+
+def _report_from_handle(handle: _native.OneShot) -> Report:
     wire = _loads_object(_call(handle.render, "json", False))
     parsed = report_from_dict(wire, tuple(_call(handle.notes)))
 
@@ -699,6 +705,94 @@ def report(
         warnings=tuple(_call(handle.warnings)),
         _renderer=renderer,
     )
+
+
+class PreparedGraph:
+    """One native inventory with ordinary reports and explicit graph file writers."""
+
+    __slots__ = ("_inner",)
+
+    def __init__(self, native: _native.PreparedGraph) -> None:
+        self._inner = native
+
+    @property
+    def snapshot(self) -> str:
+        """Opaque identity shared by the capture and every graph it emits."""
+        return self._inner.snapshot
+
+    def report(self) -> Report:
+        """Read ordinary file rows and requested metrics from the complete capture."""
+        return _report_from_handle(_call(self._inner.report_handle))
+
+    def write_metadata(
+        self,
+        destination: str | os.PathLike[str],
+        *,
+        format: Literal["json", "jsonl"] = "jsonl",
+    ) -> None:
+        """Publish a new graph file with the captured directory and regular-file rows."""
+        _call(self._inner.write_metadata, destination, format=format)
+
+    def write_python(
+        self,
+        destination: str | os.PathLike[str],
+        *,
+        worker: str | os.PathLike[str],
+        limits: PythonAdmissionLimits,
+        format: Literal["json", "jsonl"] = "jsonl",
+    ) -> PythonPreparationReport:
+        """Publish metadata and verified Python declarations with per-file coverage.
+
+        Supply an absolute path to a trusted declaration worker. fdu verifies its
+        protocol and identity before sending source. A source that cannot be verified
+        or admitted appears as a refusal in the graph.
+        """
+        values = _call(
+            self._inner.write_python,
+            destination,
+            worker=worker,
+            source_bytes=limits.source_bytes,
+            declarations=limits.declarations,
+            retained_bytes=limits.retained_bytes,
+            retained_files=limits.retained_files,
+            retained_declarations=limits.retained_declarations,
+            format=format,
+        )
+        return PythonPreparationReport(**values, limits=limits)
+
+
+def prepare_graph(
+    root: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
+    cache: CachePolicy = CachePolicy.AUTO,
+    stale_ok: bool = False,
+    cache_dir: str | os.PathLike[str] | None = None,
+    scan: ScanOptions | None = None,
+    analysis: AnalysisOptions | None = None,
+) -> PreparedGraph:
+    """Prepare the full retained inventory of one or several disjoint roots.
+
+    Scope and metric options use the ordinary report's vocabulary. Graph writers
+    produce the full retained inventory within that scope, using a new destination
+    in an existing directory that supports hard links.
+    """
+    scan_options = scan if scan is not None else ScanOptions()
+    analysis_options = analysis if analysis is not None else AnalysisOptions()
+    native = _call(
+        _native.prepare_graph,
+        _roots(root),
+        cache=str(cache),
+        stale_ok=stale_ok,
+        cache_dir=cache_dir,
+        max_depth=scan_options.max_depth,
+        one_filesystem=scan_options.one_filesystem,
+        read_controls=scan_options.read_controls,
+        control_budget=_bound(scan_options.control_budget),
+        control_line_limit=_bound(scan_options.control_line_limit),
+        analyze=str(analysis_options.analyze),
+        analysis_workers=analysis_options.workers,
+    )
+    return PreparedGraph(native)
 
 
 def _roots(root: object) -> list[str | os.PathLike[str]]:

@@ -27,7 +27,8 @@ export function loadTypeScript(packageDirectory) {
   return ts;
 }
 
-function parseSource(ts, filename, raw) {
+/** Parse original bytes through the isolated compiler syntactic diagnostic gate. */
+export function parseSource(ts, filename, raw) {
   assert.ok(extensions.has(extname(filename)), `Unsupported source extension: ${filename}`);
   assert.ok(Buffer.isBuffer(raw), "Pass the original UTF-8 bytes");
   if (!isUtf8(raw)) {
@@ -205,7 +206,7 @@ export function projectEntities(ts, filename, raw) {
   return { status: "accepted", diagnostics: [], entities };
 }
 
-function memberOccurrence(ts, member, sourceFile, owner) {
+export function memberOccurrence(ts, member, sourceFile, owner) {
   const isStatic = ts.getModifiers(member)?.some(({ kind }) => kind === ts.SyntaxKind.StaticKeyword) ?? false;
   let key = member.name;
   let kind;

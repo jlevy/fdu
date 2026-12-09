@@ -5,23 +5,47 @@ on:
     paths:
       - .github/workflows/native-frontend-corpus.yml
       - explorations/code-structure/native-frontends/**
+      - explorations/benchmarks/realtree/native_build.py
+      - explorations/benchmarks/realtree/tests/test_native_build.py
+      - explorations/benchmarks/realtree/provenance.py
+      - explorations/benchmarks/atomic_write.py
       - explorations/code-structure/parser-sdist-proof/**
       - explorations/code-structure/compare_js_ts_corpus.mjs
       - explorations/code-structure/*compare_javascript_esm_relative_targets.mjs
       - explorations/code-structure/*compare_javascript_esm_declaration_targets.mjs
       - explorations/code-structure/*compare_javascript_commonjs_requires.mjs
       - explorations/code-structure/*compare_javascript_commonjs_relative_targets.mjs
+      - explorations/code-structure/*compare_javascript_commonjs_exports.mjs
+      - explorations/code-structure/*compare_javascript_class_extends.mjs
+      - explorations/code-structure/*javascript_class_expression*.mjs
+      - explorations/code-structure/*typescript_class_expression*.mjs
+      - explorations/code-structure/*javascript_function_expression*.mjs
+      - explorations/code-structure/*javascript_module_arrow*.mjs
       - explorations/code-structure/*javascript_commonjs_binding_oracle.mjs
       - explorations/code-structure/*compare_typescript_relative_targets.mjs
       - explorations/code-structure/*compare_typescript_heritage.mjs
+      - explorations/code-structure/*compare_typescript_interface_members.mjs
+      - explorations/code-structure/*compare_typescript_enum_members.mjs
+      - explorations/code-structure/*compare_typescript_syntax_admission.mjs
+      - explorations/code-structure/*compare_typescript_compiler_profile.mjs
+      - explorations/code-structure/*compare_typescript_compiler_profile_corpus.mjs
+      - explorations/code-structure/fixtures/typescript-syntax-admission.json
+      - explorations/code-structure/fixtures/typescript-syntax-contexts.mjs
+      - explorations/code-structure/test_compare_typescript_syntax_contexts.mjs
       - explorations/code-structure/*compare_typescript_alias_references.mjs
       - explorations/code-structure/*compare_typescript_alias_parameters.mjs
+      - explorations/code-structure/*compare_typescript_direct_type_targets.mjs
+      - explorations/code-structure/*compare_typescript_imported_type_targets.mjs
       - explorations/code-structure/*typescript_alias_binding_oracle.mjs
       - explorations/code-structure/collect_js_ts_import_oracle.mjs
       - explorations/code-structure/*typescript_declaration_oracle.mjs
       - explorations/code-structure/compare_python*.py
       - explorations/code-structure/test_python_native_signatures.py
       - explorations/code-structure/test_python_native_type_parameters.py
+      - explorations/code-structure/test_python_written_type_aliases.py
+      - explorations/code-structure/python_compiler_admission.py
+      - explorations/code-structure/test_python_compiler_admission.py
+      - explorations/code-structure/collect_python_type_alias_oracle.py
       - explorations/code-structure/test_python_source_resolution.py
       - explorations/code-structure/collect_python_binding_oracle.py
       - explorations/code-structure/test_python_binding_oracle.py
@@ -35,10 +59,33 @@ on:
       - explorations/code-structure/test_rust_function_records.py
       - explorations/code-structure/test_rust_native_oracle.py
       - explorations/code-structure/test_rust_use_records.py
+      - explorations/code-structure/test_rust_type_alias_records.py
       - explorations/code-structure/fixtures/rust-native/**
       - explorations/code-structure/*replay_native_graph_qa.py
       - explorations/code-structure/*stage_verified_source_corpus.py
       - explorations/code-structure/*compare_retained_python_corpus.py
+      - explorations/code-structure/*explicit_python_graph_corpus.py
+      - explorations/code-structure/*qualify_captured_python_module_inventory.py
+      - explorations/code-structure/*qualify_captured_python_module_cycles.py
+      - explorations/code-structure/*qualify_captured_python_authored_base_targets.py
+      - explorations/code-structure/*qualify_captured_python_cross_file_graph.py
+      - explorations/code-structure/*qualify_captured_python_graph_revisions.py
+      - explorations/code-structure/qualify_retained_python_graph.py
+      - explorations/code-structure/graph_verify.py
+      - explorations/code-structure/graph_schema.py
+      - explorations/code-structure/qualify_prepared_metadata_graph.py
+      - explorations/code-structure/qualify_prepared_python_graph.py
+      - explorations/code-structure/test_qualify_prepared_python_graph.py
+      - explorations/code-structure/compare_explicit_python_graph_wire_corpus.py
+      - explorations/code-structure/compare_installed_python_graph_corpus.py
+      - explorations/code-structure/compare_cli_graph_corpus.py
+      - crates/fdu/**
+      - crates/fdu-py/**
+      - explorations/code-structure/test_graph_schema.py
+      - docs/project/specs/active/schemas/graph-export.schema.json
+      - explorations/benchmarks/pyproject.toml
+      - explorations/benchmarks/uv.lock
+      - explorations/benchmarks/uv.toml
       - crates/fdu-core/**
       - Cargo.toml
       - Cargo.lock
@@ -76,7 +123,8 @@ jobs:
     name: Native parser probes on pinned original corpora
     needs: supply-chain
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Cold corpus replay reached the installed-wheel step after 19 minutes.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -93,6 +141,12 @@ jobs:
         with:
           version: "0.12.1"
           enable-cache: false
+      - name: Audit the Oxc and SWC benchmark dependency graph
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          rust-version: "1.100.0"
+          manifest-path: explorations/code-structure/native-frontends/Cargo.toml
+          arguments: "--no-default-features --features swc-next-benchmark --locked --config deny.toml"
       - name: Build and test the locked candidate and oracle tools
         id: native-tools
         shell: bash
@@ -105,6 +159,7 @@ jobs:
           tools=explorations/code-structure/native-frontends
           npm ci --ignore-scripts --prefix "$tools/references"
           node --test "$tools/record-comparison.test.mjs" "$tools/dialect-manifest.test.mjs"
+          node --test "$tools/benchmark-js-ts-entity-adapters.test.mjs"
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             node --test explorations/code-structure/test_compare_typescript_relative_targets.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
@@ -112,22 +167,106 @@ jobs:
             node --test explorations/code-structure/test_compare_typescript_heritage.mjs \
               explorations/code-structure/test_compare_typescript_alias_references.mjs \
               explorations/code-structure/test_typescript_alias_binding_oracle.mjs \
-              explorations/code-structure/test_compare_typescript_alias_parameters.mjs
+              explorations/code-structure/test_compare_typescript_alias_parameters.mjs \
+              explorations/code-structure/test_compare_typescript_direct_type_targets.mjs \
+              explorations/code-structure/test_compare_typescript_imported_type_targets.mjs
           node --experimental-import-meta-resolve --test explorations/code-structure/test_compare_javascript_esm_relative_targets.mjs
           TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
             OXC_DIR="$tools/references/node_modules/oxc-parser" \
             node --experimental-vm-modules --experimental-import-meta-resolve \
               --test explorations/code-structure/test_compare_javascript_esm_declaration_targets.mjs
           uv run --no-project --python 3.12.13 python -I -B "$tools/test_supervise_worker.py"
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_python_declarations.py"
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_benchmark_corpus.py"
+          uv run --no-project --python 3.12.13 python -I -B explorations/benchmarks/realtree/tests/test_native_build.py
+          uv run --no-project --python 3.12.13 python -I -B "$tools/test_validate_python_declaration_timing.py"
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/parser-sdist-proof/test_backend.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_replay_native_graph_qa.py
           uv run --no-project --python 3.12.13 python -I -B explorations/code-structure/test_compare_rust_native_candidate.py
           cargo fmt --manifest-path "$tools/Cargo.toml" -- --check
           cargo clippy --manifest-path "$tools/Cargo.toml" --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path "$tools/Cargo.toml" --locked --all-features
-          cargo build --manifest-path "$tools/Cargo.toml" --locked --all-features --release
+          native_target="$(rustc -Vv | sed -n 's/^host: //p')"
+          export FDU_NATIVE_RELEASE_DIR="$CARGO_TARGET_DIR/$native_target/release"
+          mkdir -p "$RUNNER_TEMP/fdu-native-frontend/results"
+          native_build_receipt_sha="$(uv run --no-project --python 3.12.13 python -I -B \
+            explorations/benchmarks/realtree/native_build.py build \
+            --source-root "$GITHUB_WORKSPACE" --target-dir "$CARGO_TARGET_DIR" --target "$native_target" \
+            --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --github-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json")"
+          printf 'FDU_NATIVE_RELEASE_DIR=%s\nFDU_NATIVE_BUILD_RECEIPT_SHA256=%s\n' \
+            "$FDU_NATIVE_RELEASE_DIR" "$native_build_receipt_sha" >> "$GITHUB_ENV"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node --test explorations/code-structure/test_javascript_module_arrow_semantic_admission.mjs
+          node --test "$tools/entity-pair.test.mjs" "$tools/entity-corpus.test.mjs"
           node explorations/code-structure/test_typescript_declaration_oracle.mjs \
-            "$tools/references/node_modules/typescript" "$CARGO_TARGET_DIR/release/javascript-probe"
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            --swc-next
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            FDU_REQUIRE_NATIVE_INTERFACE_MEMBERS=1 \
+            node --test explorations/code-structure/test_compare_typescript_interface_members.mjs
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            FDU_REQUIRE_NATIVE_ENUM_MEMBERS=1 \
+            node --test explorations/code-structure/test_compare_typescript_enum_members.mjs
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            OXC_DIR="$tools/references/node_modules/oxc-parser" \
+            JAVASCRIPT_SYNTAX_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs \
+              explorations/code-structure/test_compare_typescript_compiler_profile.mjs
+      - name: Compare held-out TypeScript syntax with SWC Next
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/fdu-native-frontend/results"
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          mkdir -p "$reports"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$tools/references/node_modules/typescript" \
+            --legacy-oxc-dir "$tools/references/node_modules/oxc-parser" \
+            --native-probe "$FDU_NATIVE_RELEASE_DIR/javascript-probe" --compare-swc-next \
+            > "$reports/typescript-parser-admission-swc.json.partial"
+          mv -- "$reports/typescript-parser-admission-swc.json.partial" "$reports/typescript-parser-admission-swc.json"
+      - name: Compare version-aligned npm Oxc syntax
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          NAPI_RS_ENFORCE_VERSION_CHECK: "1"
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/fdu-aligned-oxc-npm
+        run: |
+          set -euo pipefail
+          tools=explorations/code-structure/native-frontends
+          aligned="$tools/aligned-oxc-reference"
+          references="$tools/references/node_modules"
+          native_probe="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          mkdir -p "$results"
+          npm ci --ignore-scripts --no-audit --prefix "$aligned"
+          npm audit --audit-level=moderate --prefix "$aligned"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
+            --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
+            --compare-swc-next > "$results/typescript-parser-admission-aligned-oxc.json.partial"
+          mv -- "$results/typescript-parser-admission-aligned-oxc.json.partial" "$results/typescript-parser-admission-aligned-oxc.json"
+          node explorations/code-structure/compare_typescript_syntax_admission.mjs \
+            --typescript-dir "$references/typescript" --legacy-oxc-dir "$references/oxc-parser" \
+            --native-probe "$native_probe" --aligned-oxc-dir "$aligned/node_modules/oxc-parser" \
+            --compare-swc-next --fixture-set contexts > "$results/typescript-parser-admission-contexts.json.partial"
+          mv -- "$results/typescript-parser-admission-contexts.json.partial" "$results/typescript-parser-admission-contexts.json"
+          node --test explorations/code-structure/test_compare_typescript_syntax_contexts.mjs \
+            explorations/code-structure/test_compare_typescript_compiler_profile_corpus.mjs
+          TYPESCRIPT_DIR="$references/typescript" OXC_DIR="$references/oxc-parser" \
+            JAVASCRIPT_SYNTAX_PROBE="$native_probe" ALIGNED_OXC_DIR="$aligned/node_modules/oxc-parser" \
+            node --test explorations/code-structure/test_compare_typescript_syntax_admission.mjs \
+              explorations/code-structure/test_compare_typescript_compiler_profile.mjs
       - name: Compare the original whole-file inputs
         id: original-corpora
         shell: bash
@@ -135,6 +274,11 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
           UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+          FDU_NATIVE_BENCHMARK_ROUNDS: 2
+          FDU_SWC_PARSER_BENCHMARK: 1
+          FDU_SWC_ENTITY_PAIR_SMOKE: 1
+          FDU_SWC_ORIGINAL_ENTITIES: 1
+          FDU_SWC_COMPILER_PROFILE_ENTITIES: 1
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/fdu-native-frontend"
@@ -149,27 +293,67 @@ jobs:
           PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
           export PYTHON312
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
-          bash "$tools/compare-corpora.sh" "$work" "$work/results" "$CARGO_TARGET_DIR/release" \
+          bash "$tools/compare-corpora.sh" "$work" "$work/results" "$FDU_NATIVE_RELEASE_DIR" \
             "$tools/references/node_modules" "$work/metabrowser.git" "$work/tbd.git"
           git init --bare "$work/cpython.git"
           git -C "$work/cpython.git" fetch --no-tags --depth=1 \
             https://github.com/python/cpython 3bb231a6a5dc02b95658877318bf61501a7209e9
           "$PYTHON312" -I -B explorations/code-structure/test_python_native_type_parameters.py \
-            "$CARGO_TARGET_DIR/release/python-probe" --repo "$work/cpython.git" \
+            "$FDU_NATIVE_RELEASE_DIR/python-probe" --repo "$work/cpython.git" \
             --output "$work/results/python-cpython-type-parameters.json"
           jq -e '.summary == {files: 5, exact_files: 5, native_records: 118, exact_records: 118}' \
             "$work/results/python-cpython-type-parameters.json"
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 2439d219a1874bc1e6b0b583063f11a0de329d53e4b45805bee4bed930165287 \
+            --output "$work/results/python-cpython-type-aliases.json" \
+            Lib/test/test_type_aliases.py Lib/test/test_type_params.py \
+            Lib/test/typinganndata/mod_generics_cache.py Lib/typing.py
+          jq -e '.summary == {files:4,exact_files:4,native_records:37,exact_records:37,
+            files_with_aliases:4,zero_alias_files:0,owned_aliases:27}' \
+            "$work/results/python-cpython-type-aliases.json"
+          # Require exact records or matching refusals on the complete Lib inventory.
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9 \
+            --output "$work/results/python-cpython-type-aliases-full-lib-audit.json" Lib
+          jq -e --slurpfile expected "$tools/python-cpython-lib-refusals.json" '
+            .summary == {files:1807,exact_files:1787,native_records:37,exact_records:37,
+              files_with_aliases:4,zero_alias_files:1783,owned_aliases:27,source_refused_files:20}
+            and ([.files[] | select(.status == "source_refused") | {path,git_blob}] | sort_by(.path)) ==
+              ($expected[0].refusals | map({path,git_blob}) | sort_by(.path))' \
+            "$work/results/python-cpython-type-aliases-full-lib-audit.json"
+          "$PYTHON312" -I -B explorations/code-structure/test_python_compiler_admission.py
+          # The legacy qualification remains unchanged. This separate audit distinguishes
+          # compiler refusals from inputs excluded by the native UTF-8 byte profile.
+          compiler_status=0
+          "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection type-aliases \
+            --compiler-admission --repo "$work/cpython.git" \
+            --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
+            --source-manifest-sha256 f8c75fe4587b81f021225a6fc506a6cee28561e8b5bab0ec58f73843c45b96b9 \
+            --output "$work/results/python-cpython-compiler-admission.json" Lib || compiler_status=$?
+          test "$compiler_status" -eq 1
+          jq -e --slurpfile expected "$tools/python-cpython-lib-refusals.json" '
+            .summary.files == 1807 and .summary.exact_records == 37
+            and .combined_counts == {exact:1787,compiler_refused:17,encoding_unavailable:3}
+            and ([.files[] | select(.combined != "exact") | {path,git_blob,reason:
+              (if .combined == "encoding_unavailable" then "unsupported_encoding" else .combined end)
+            }] | sort_by(.path)) == ($expected[0].refusals | sort_by(.path))' \
+            "$work/results/python-cpython-compiler-admission.json"
           git init --bare "$work/pydantic.git"
           git -C "$work/pydantic.git" fetch --no-tags --depth=1 \
             https://github.com/pydantic/pydantic 5f033e46c54fea1b59b6894d6527daf49475e690
           "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
-            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection signatures \
             --repo "$work/cpython.git" --commit 3bb231a6a5dc02b95658877318bf61501a7209e9 \
             --source-manifest-sha256 270d79435b76d7b2d5159d37f645e831a3f74b076f33964c0b259be26c684992 \
             --output "$work/results/python-cpython-signatures.json" \
             Lib/asyncio Lib/importlib Lib/json Lib/unittest
           "$PYTHON312" -I -B explorations/code-structure/compare_python_native_candidate.py \
-            --candidate "$CARGO_TARGET_DIR/release/python-probe" --projection signatures \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/python-probe" --projection signatures \
             --repo "$work/pydantic.git" --commit 5f033e46c54fea1b59b6894d6527daf49475e690 \
             --source-manifest-sha256 7df3017e8fadb8e737ea766658e2859a7bb06e541915a494306b22ce13bcbcdf \
             --output "$work/results/python-pydantic-signatures.json" pydantic
@@ -219,7 +403,7 @@ jobs:
             --output "$work/results/python-pydantic-base-loads.json"
           jq -e '.summary | .files == 104 and .written_bases == 330 and .outcomes.observed_load == 330' \
             "$work/results/python-pydantic-base-loads.json"
-          python_probe="$CARGO_TARGET_DIR/release/python-probe"
+          python_probe="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$PYTHON312" -I -B explorations/code-structure/test_python_base_lookups.py "$python_probe"
           compare_base_lookups() {
             local name=$1 repo=$2 import_root=$3 prefix=$4 bases=$5 names=$6 attrs=$7 subscriptions=$8
@@ -297,7 +481,7 @@ jobs:
             file_refusals:{compiler_refused:17,unsupported_encoding:3},
             outcomes:{authored_class:2931,multiple_writes:32,no_prior_class:1233,opaque_module_binding:445,outside_scope:7946}
           }' "$stdlib_links"
-      - name: Compare CommonJS calls, bindings, and relative targets on pinned ESLint sources
+      - name: Compare CommonJS calls, bindings, relative targets, and export writes on pinned ESLint sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -316,7 +500,7 @@ jobs:
           git -C "$work/eslint.git" archive "$commit" package.json lib | tar -xf - -C "$work/eslint-originals"
           jq -e '.type == "commonjs"' "$work/eslint-originals/package.json"
           export TYPESCRIPT_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/typescript"
-          export JAVASCRIPT_PROBE="$CARGO_TARGET_DIR/release/javascript-probe"
+          export JAVASCRIPT_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
           node --test explorations/code-structure/test_compare_javascript_commonjs_requires.mjs
           node --test explorations/code-structure/test_javascript_commonjs_binding_oracle.mjs
           receipt="$work/results/javascript-eslint-commonjs-requires.json"
@@ -349,7 +533,88 @@ jobs:
             exclusions:{builtin:39, outside_inventory:14, bare_specifier:99, request_expression:3},
             via:{implicit_extension:633, directory_index:20, exact:11}
           }' "$targets"
-      - name: Compare Rust function and written use records on original files
+          export OXC_DIR="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules/oxc-parser"
+          node explorations/code-structure/compare_javascript_module_arrows.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-module-arrows.json"
+          node explorations/code-structure/compare_javascript_class_expressions.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-class-expressions.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-class-expression-members.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-class-expression-async.json"
+          node explorations/code-structure/compare_javascript_function_expressions.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$JAVASCRIPT_PROBE" eslint "$work/eslint-originals/lib" \
+            "$work/results/javascript-eslint-function-expressions.json"
+          node --test explorations/code-structure/test_compare_javascript_commonjs_exports.mjs
+          exports="$work/results/javascript-eslint-commonjs-exports.json"
+          node explorations/code-structure/compare_javascript_commonjs_exports.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" "$work/eslint-originals/lib" "$source_pin" "$exports"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithAssignments:391, zeroAssignmentFiles:1,
+            assignments:394, wrapperDeclarations:0, objectMembers:799,
+            forms:{module_replacement:386, named_export_property:8},
+            outcomes:{object_literal:342, opaque_value:32, linked:20},
+            memberKinds:{shorthand:152, method:328, property:319},
+            memberOutcomes:{linked:155, opaque_value:316},
+            targetKinds:{variable:43, function:99, class:33}, failures:{}
+          }' "$exports"
+          node --test explorations/code-structure/test_compare_javascript_class_extends.mjs
+          heritage="$work/results/javascript-eslint-class-extends.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$TYPESCRIPT_DIR" "$OXC_DIR" commonjs "$work/eslint-originals/lib" "$source_pin" "$heritage"
+          jq -e '.summary == {
+            files:392, exactFiles:392, filesWithReferences:19, references:30, linked:6,
+            scopes:{direct_declaration:21,expression:9}, shapes:{identifier:30},
+            outcomes:{no_class_in_same_scope:15,same_file_class:6,outside_class_statement_list:9},
+            targetOrder:{earlier:6}, failures:{}
+          }' "$heritage"
+      - name: Compare authored class extends on pinned Node.js files
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          root="$work/node-heritage-originals"
+          references="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends/references/node_modules"
+          commit=20da4aeadabc5b0a01e3fcf520f91df8285c68a2
+          pin=bebfc2f2595cef0a410228d947b847726919d438fc8a9c35504fdc408fb60362
+          mkdir -p "$root/lib/internal" "$work/results"
+          for file in lib/internal/blob.js lib/internal/errors.js lib/internal/url.js; do
+            gh api "repos/nodejs/node/contents/$file?ref=$commit" \
+              --header 'Accept: application/vnd.github.raw+json' > "$root/$file"
+          done
+          heritage="$work/results/javascript-node-class-extends.json"
+          node explorations/code-structure/compare_javascript_module_arrows.mjs \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-module-arrows.json"
+          node explorations/code-structure/compare_javascript_class_expressions.mjs \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-class-expressions.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-class-expression-members.json"
+          node explorations/code-structure/compare_javascript_class_expression_members.mjs --async \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-class-expression-async.json"
+          node explorations/code-structure/compare_javascript_function_expressions.mjs \
+            "$references/typescript" "$references/oxc-parser" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            node "$root" "$work/results/javascript-node-function-expressions.json"
+          node explorations/code-structure/compare_javascript_class_extends.mjs \
+            "$references/typescript" "$references/oxc-parser" commonjs "$root" "$pin" "$heritage"
+          jq -e '.summary == {
+            files:3, exactFiles:3, filesWithReferences:1, references:15, linked:0,
+            scopes:{direct_declaration:10,expression:1,nested_declaration:4}, shapes:{identifier:15},
+            outcomes:{no_class_in_same_scope:14,outside_class_statement_list:1}, targetOrder:{}, failures:{}
+          }' "$heritage"
+      - name: Compare Rust function, use, and type alias records on original files
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
@@ -376,7 +641,7 @@ jobs:
             https://github.com/eza-community/eza 0e544f764cfd8e774f5c602a690d677bc3f15315
           rustfmt="$(rustup which rustfmt)"
           reference="$work/results/rust-function-reference.json"
-          candidate="$CARGO_TARGET_DIR/release/rust-probe"
+          candidate="$FDU_NATIVE_RELEASE_DIR/rust-probe"
           python3 -I -B explorations/code-structure/test_rust_function_records.py \
             --repo "$GITHUB_WORKSPACE" --source-commit f400fc843e329301ba5c3e252a4afa2762ec5427 \
             --eza-repo "$work/eza.git" --eza-commit 0e544f764cfd8e774f5c602a690d677bc3f15315 \
@@ -388,14 +653,26 @@ jobs:
             --candidate "$candidate" --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
             --eza-repo "$work/eza.git" --output "$work/results/rust-function-candidate.json"
           python3 -I -B explorations/code-structure/test_rust_use_records.py \
-            --candidate "$CARGO_TARGET_DIR/release/rust-use-probe" \
+            --candidate "$FDU_NATIVE_RELEASE_DIR/rust-use-probe" \
             --rust-analyzer "$analyzer" --rustfmt "$rustfmt" --self-test \
             --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
             --output "$work/results/rust-use-candidate.json"
+          python3 -I -B explorations/code-structure/test_rust_type_alias_records.py \
+            --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \
+            --self-test --repo "$GITHUB_WORKSPACE" --eza-repo "$work/eza.git" \
+            --output "$work/results/rust-type-alias-candidate.json"
+          benchmark="$work/results/rust-function-adapter-smoke.json"
+          python3 -I -B explorations/code-structure/native-frontends/benchmark-rust-function-records.py \
+            --candidate "$candidate" --rust-analyzer "$analyzer" --rustfmt "$rustfmt" \
+            --native-receipt "$reference" --repo "$GITHUB_WORKSPACE" \
+            --eza-repo "$work/eza.git" --rounds 2 > "$benchmark.partial"
+          mv -- "$benchmark.partial" "$benchmark"
       - name: Compare pinned JSX, TSX, and authored enum sources
         if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
         shell: bash
         env:
+          FDU_SWC_ORIGINAL_ENTITIES: 1
+          FDU_SWC_COMPILER_PROFILE_ENTITIES: 1
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TMPDIR: ${{ runner.temp }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
@@ -405,7 +682,7 @@ jobs:
           mkdir -p "$work"
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           node "$tools/compare-dialect-corpora.mjs" "$work" "$work/results" \
-            "$CARGO_TARGET_DIR/release" "$tools/references/node_modules"
+            "$FDU_NATIVE_RELEASE_DIR" "$tools/references/node_modules"
       - name: Replay original corpora through the verified FDU reader
         if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' }}
         shell: bash
@@ -420,6 +697,15 @@ jobs:
           export PYTHON312
           "$PYTHON312" -I -B explorations/code-structure/test_stage_verified_source_corpus.py
           "$PYTHON312" -I -B explorations/code-structure/test_compare_retained_python_corpus.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_inventory.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_module_cycles.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_authored_base_targets.py
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_captured_python_cross_file_graph.py
+          graph_schema_python=(uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" python -I -B)
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_qualify_captured_python_graph_revisions.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/test_graph_schema.py
           cargo test --locked -p fdu-core --lib --no-default-features --no-run \
             --message-format=json > "$work/verified-reader-build.jsonl"
           FDU_VERIFIED_SOURCE_TEST="$(jq -ser '
@@ -428,12 +714,25 @@ jobs:
             | if length == 1 then .[0] else error("expected one fdu_core test executable") end
           ' "$work/verified-reader-build.jsonl")"
           export FDU_VERIFIED_SOURCE_TEST FDU_VERIFIED_QUALIFICATION_DIR="$work/results"
-          export FDU_VERIFIED_JS_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/javascript-probe"
-          export FDU_VERIFIED_PYTHON_PROBE="$RUNNER_TEMP/fdu-native-frontend-target/release/python-probe"
+          prepared_graph="$work/results/prepared-metadata-graph"
+          FDU_PREPARED_GRAPH_QA="$prepared_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            graph::graph_export::tests::emit_prepared_metadata_graph_qa
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_prepared_metadata_graph.py \
+            "$prepared_graph" "$work/results/prepared-metadata-graph-qualification.json"
+          prepared_python_graph="$work/results/prepared-python-graph"
+          FDU_PYTHON_GRAPH_QA="$prepared_python_graph" "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            graph::graph_python_export::graph_python_export_tests::emit_prepared_python_graph_qa
+          "$PYTHON312" -I -B explorations/code-structure/test_qualify_prepared_python_graph.py
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_prepared_python_graph.py \
+            "$prepared_python_graph" "$work/results/prepared-python-graph-qualification.json"
+          export FDU_VERIFIED_JS_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe"
+          export FDU_VERIFIED_PYTHON_PROBE="$FDU_NATIVE_RELEASE_DIR/python-probe"
           "$FDU_VERIFIED_SOURCE_TEST" verified_parser_client --ignored
           tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
           bash "$tools/compare-corpora.sh" "$work" "$work/results/verified-reader" \
-            "$RUNNER_TEMP/fdu-native-frontend-target/release" "$tools/references/node_modules" \
+            "$FDU_NATIVE_RELEASE_DIR" "$tools/references/node_modules" \
             "$work/metabrowser.git" "$work/tbd.git"
           for cohort in fdu metabrowser; do
             repo="$GITHUB_WORKSPACE"
@@ -442,8 +741,409 @@ jobs:
               --cohort "$cohort" --repo "$repo" \
               --qualification "$work/results/python-$cohort-declarations.json" \
               --reader "$FDU_VERIFIED_SOURCE_TEST" --probe "$FDU_VERIFIED_PYTHON_PROBE" \
-              --scratch "$work" --output "$work/results/retained-python-$cohort.json"
+              --scratch "$work" --output "$work/results/retained-python-$cohort.json" \
+              --graph-output "$work/results/retained-python-$cohort-graph.jsonl" \
+              --import-facts --import-dependencies
+            jq -e --arg cohort "$cohort" '
+              .deterministic_graph_bytes and
+              .class_graph.files == .summary.files and
+              .class_graph.classes == ({fdu:483,metabrowser:927}[$cohort]) and
+              .class_graph.nodes == ({fdu:711,metabrowser:1220}[$cohort]) and
+              .class_graph.edges == ({fdu:262,metabrowser:450}[$cohort]) and
+              .class_graph.resolved_edges == ({fdu:36,metabrowser:113}[$cohort]) and
+              .import_facts.deterministic and
+              .import_facts.summary.files == .summary.files and
+              .import_facts.counts.class_base == ({fdu:266,metabrowser:450}[$cohort]) and
+              .import_facts.counts.import_base == .import_facts.counts.class_base and
+              .import_facts.counts.class_export == ({fdu:479,metabrowser:927}[$cohort]) and
+              .import_facts.counts.direct_imports == ({fdu:44,metabrowser:213}[$cohort]) and
+              .import_dependencies.deterministic and
+              .import_dependencies.summary.files == .summary.files and
+              .import_dependencies.summary.metrics_preserved and
+              .import_dependencies.summary.worker_starts == 1 and
+              .import_dependencies.counts.statement == ({fdu:1670,metabrowser:3496}[$cohort]) and
+              .import_dependencies.counts.alias == ({fdu:2373,metabrowser:6570}[$cohort])' \
+              "$work/results/retained-python-$cohort.json"
           done
+          revisions_raw="$work/results/retained-python-graph-revisions.jsonl"
+          revisions_result="$work/results/retained-python-graph-revisions-qualification.json"
+          revisions_exports="$work/results/retained-python-graph-exports"
+          mkdir -p -- "$revisions_exports"
+          FDU_VERIFIED_SOURCE_OUTPUT="$revisions_raw" FDU_VERIFIED_GRAPH_EXPORTS="$revisions_exports" \
+            "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact \
+            content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_graph_revisions
+          UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_schema_python[@]}" \
+            explorations/code-structure/qualify_captured_python_graph_revisions.py \
+            --runner-output "$revisions_raw" --exports-dir "$revisions_exports" --output "$revisions_result"
+          jq -e '
+            .exact and
+            ([.phases.cold,.phases.warm,.phases.edited,.phases.deleted,.phases.frozen]
+              | map(.source_reads | length)) == [3,0,1,0,0] and
+            .phases.cold.graph_sha256 == .phases.warm.graph_sha256 and
+            .phases.cold.graph_sha256 == .phases.frozen.graph_sha256 and
+            .phases.edited.authored_outcome == "no_unique_source_class" and
+            .phases.deleted.authored_outcome == "missing_local"' "$revisions_result"
+          module_qa=explorations/code-structure/qualify_captured_python_module_inventory.py
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            captured="$work/module-root-$cohort"
+            manifest="$work/results/python-module-$cohort-manifest.json"
+            raw="$work/results/python-module-$cohort-capture.jsonl"
+            result="$work/results/python-module-$cohort-qualification.json"
+            "$PYTHON312" -I -B "$module_qa" stage --cohort "$cohort" --repo "$repo" \
+              --capture-root "$captured" --manifest "$manifest"
+            export FDU_VERIFIED_SOURCE_ROOT="$captured"
+            export FDU_RETAINED_PYTHON_IMPORT_ROOT="$(jq -er .import_root "$manifest")"
+            export FDU_RETAINED_PYTHON_METADATA_ENTRIES="$(jq -er .counts.metadata_entries "$manifest")"
+            export FDU_RETAINED_PYTHON_FILES="$(jq -er .counts.python_files "$manifest")"
+            export FDU_RETAINED_PYTHON_BYTES=8388608 FDU_RETAINED_PYTHON_DECLARATIONS=6000
+            export FDU_RETAINED_PYTHON_FORMAT=import-modules FDU_VERIFIED_SOURCE_OUTPUT="$raw"
+            test_name=content::content_analysis::source_capture_tests::retained_python_corpus::retained_python_corpus
+            "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --cohort "$cohort" --repo "$repo" \
+              --capture-root "$captured" --manifest "$manifest" --runner-output "$raw" --output "$result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:39,metabrowser:213}[$cohort]) and
+              .outcomes.source == ({fdu:1,metabrowser:24}[$cohort]) and
+              .outcomes.external == ({fdu:38,metabrowser:189}[$cohort]) and
+              ([.initializers[]] | add) == ({fdu:1,metabrowser:42}[$cohort])' "$result"
+            written_raw="$work/results/python-written-$cohort-capture.jsonl"
+            written_result="$work/results/python-written-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=import-loads FDU_VERIFIED_SOURCE_OUTPUT="$written_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --written-imports --cohort "$cohort" \
+              --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$written_raw" --output "$written_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .roles.import_alias == ({fdu:6,metabrowser:798}[$cohort]) and
+              .roles.from_module == ({fdu:39,metabrowser:2698}[$cohort]) and
+              .roles.possible_from_member == ({fdu:215,metabrowser:5772}[$cohort]) and
+              .exclusions.unqualified_package == ({fdu:208,metabrowser:5665}[$cohort]) and
+              .outcomes.source == ({fdu:17,metabrowser:1577}[$cohort]) and
+              ([.initializers[]] | add) == ({fdu:23,metabrowser:2879}[$cohort])' "$written_result"
+            prerequisites_raw="$work/results/python-prerequisites-$cohort-capture.jsonl"
+            prerequisites_result="$work/results/python-prerequisites-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=import-prerequisites FDU_VERIFIED_SOURCE_OUTPUT="$prerequisites_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B "$module_qa" qualify --module-prerequisites --cohort "$cohort" \
+              --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$prerequisites_raw" --output "$prerequisites_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.metadata_entries == ({fdu:8,metabrowser:654}[$cohort]) and
+              .summary.lookups == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .importer_coverage == {qualified:({fdu:4,metabrowser:269}[$cohort])} and
+              .destination_identities == {canonical:({fdu:17,metabrowser:1577}[$cohort])} and
+              .initializer_roles.already_introduced_ancestor == ({fdu:23,metabrowser:2480}[$cohort]) and
+              (.initializer_roles.prerequisite // 0) == ({fdu:0,metabrowser:399}[$cohort])' "$prerequisites_result"
+            cycles_raw="$work/results/python-cycles-$cohort-capture.jsonl"
+            cycles_result="$work/results/python-cycles-$cohort-qualification.json"
+            export FDU_RETAINED_PYTHON_CYCLE_VERTICES=1024 FDU_RETAINED_PYTHON_CYCLE_OCCURRENCES=20000
+            export FDU_RETAINED_PYTHON_CYCLE_EDGES=12000 FDU_RETAINED_PYTHON_CYCLE_KEY_BYTES=262144
+            export FDU_RETAINED_PYTHON_CYCLE_TRAVERSAL_WORDS=50000
+            FDU_RETAINED_PYTHON_FORMAT=import-cycles FDU_VERIFIED_SOURCE_OUTPUT="$cycles_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_module_cycles.py \
+              --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --runner-output "$cycles_raw" --output "$cycles_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and
+              (.graph.vertices | length) == ({fdu:4,metabrowser:269}[$cohort]) and
+              .graph.occurrences == ({fdu:260,metabrowser:9268}[$cohort]) and
+              .graph.edge_witnesses == ({fdu:17,metabrowser:1976}[$cohort]) and
+              (.graph.primary.edges | length) == ({fdu:10,metabrowser:1435}[$cohort]) and
+              (.graph.possible.edges | length) == ({fdu:10,metabrowser:1504}[$cohort]) and
+              (.graph.primary.components | length) == ({fdu:2,metabrowser:227}[$cohort]) and
+              (.graph.possible.components | length) == ({fdu:2,metabrowser:219}[$cohort]) and
+              ([.graph.primary.components[] | select(.cyclic) | .members | length] | add) ==
+                ({fdu:3,metabrowser:48}[$cohort]) and
+              ([.graph.possible.components[] | select(.cyclic) | .members | length] | add) ==
+                ({fdu:3,metabrowser:56}[$cohort])' "$cycles_result"
+            authored_raw="$work/results/python-authored-targets-$cohort-capture.jsonl"
+            authored_result="$work/results/python-authored-targets-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=authored-base-targets FDU_VERIFIED_SOURCE_OUTPUT="$authored_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_authored_base_targets.py \
+              qualify --cohort "$cohort" --repo "$repo" --capture-root "$captured" \
+              --manifest "$manifest" --runner-output "$authored_raw" --output "$authored_result"
+            jq -e --arg cohort "$cohort" '
+              .native_exact and
+              .authored_base_targets.semantics == "authored_declaration" and
+              .authored_base_targets.runtime_availability == "unassessed" and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.bases == ({fdu:52,metabrowser:450}[$cohort]) and
+              .summary.declared_targets == ({fdu:180,metabrowser:927}[$cohort]) and
+              .summary.outcomes.linked == ({fdu:1,metabrowser:21}[$cohort])' "$authored_result"
+            unlinked_raw="$work/results/python-class-graph-$cohort-unlinked.jsonl"
+            linked_raw="$work/results/python-class-graph-$cohort-linked.jsonl"
+            linked_result="$work/results/python-class-graph-$cohort-qualification.json"
+            FDU_RETAINED_PYTHON_FORMAT=unlinked-authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$unlinked_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            FDU_RETAINED_PYTHON_FORMAT=authored-graph-jsonl FDU_VERIFIED_SOURCE_OUTPUT="$linked_raw" \
+              "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name"
+            "$PYTHON312" -I -B explorations/code-structure/qualify_captured_python_cross_file_graph.py \
+              --cohort "$cohort" --repo "$repo" --capture-root "$captured" --manifest "$manifest" \
+              --authored "$authored_result" --baseline "$unlinked_raw" --graph "$linked_raw" \
+              --output "$linked_result"
+            jq -e --arg cohort "$cohort" '
+              .exact and .runtime_availability == "unassessed" and
+              .summary.files == ({fdu:4,metabrowser:269}[$cohort]) and
+              .summary.nodes == ({fdu:191,metabrowser:1582}[$cohort]) and
+              .summary.edges == ({fdu:52,metabrowser:450}[$cohort]) and
+              .summary.resolved_edges == ({fdu:10,metabrowser:134}[$cohort]) and
+              .summary.cross_file_edges == ({fdu:1,metabrowser:21}[$cohort])' "$linked_result"
+            if [[ "$cohort" == fdu ]]; then
+              for mode in import-cycles authored-graph-jsonl; do
+                refused_cycle="$work/refused-python-$mode-vertices.jsonl"
+                if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_CYCLE_VERTICES=1 \
+                  FDU_VERIFIED_SOURCE_OUTPUT="$refused_cycle" \
+                  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-$mode.log" 2>&1; then
+                  echo "$mode passed with an undersized vertex budget" >&2
+                  exit 1
+                fi
+                test ! -e "$refused_cycle"
+                grep -Fq 'Python import cycle vertices exceeds limit 1' "$work/refused-python-$mode.log"
+              done
+              for mode in import-modules import-prerequisites; do
+                refused="$work/refused-python-$mode.jsonl"
+                if FDU_RETAINED_PYTHON_FORMAT="$mode" FDU_RETAINED_PYTHON_METADATA_ENTRIES=1 \
+                  FDU_VERIFIED_SOURCE_OUTPUT="$refused" \
+                  "$FDU_VERIFIED_SOURCE_TEST" --ignored --exact "$test_name" > "$work/refused-python-$mode.log" 2>&1; then
+                  echo "$mode unexpectedly passed the undersized Python metadata budget" >&2
+                  exit 1
+                fi
+                test ! -e "$refused"
+                grep -Fq 'Python import root exceeds metadata entry limit' "$work/refused-python-$mode.log"
+              done
+            fi
+          done
+      - name: Replay Python projects through the explicit production provider
+        id: explicit-python-graph
+        if: ${{ !cancelled() && steps.original-corpora.outcome == 'success' && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-verified-reader-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          "$PYTHON312" -I -B explorations/code-structure/test_compare_explicit_python_graph_corpus.py
+          build="$work/results/explicit-python-reader-build.jsonl"
+          cargo test --locked -p fdu-core --lib --no-default-features --no-run \
+            --message-format=json > "$build"
+          reader="$(jq -ser '
+            [.[] | select(.reason == "compiler-artifact" and .target.name == "fdu_core"
+                and .profile.test and .executable != null) | .executable]
+            | if length == 1 then .[0] else error("expected one fdu_core test executable") end
+          ' "$build")"
+          native_build="$work/results/explicit-python-native-build.jsonl"
+          native_target="$(rustc -Vv | sed -n 's/^host: //p')"
+          cargo build --locked --manifest-path explorations/code-structure/native-frontends/Cargo.toml \
+            --all-features --release --target "$native_target" \
+            --target-dir "$RUNNER_TEMP/fdu-native-frontend-target" \
+            --bin python-probe --message-format=json > "$native_build"
+          graph_python=(uv run --project explorations/benchmarks --frozen --only-group dev --python "$PYTHON312" python -I -B)
+          status=0
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$PYTHON312" -I -B explorations/code-structure/compare_explicit_python_graph_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$reader" --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" \
+              --reader-build "$build" --native-build "$native_build" \
+              --scratch "$work" --output "$work/results/explicit-python-$cohort.json" \
+              --raw-dir "$work/results/explicit-python-$cohort" || status=$?
+            UV_PROJECT_ENVIRONMENT="$work/graph-schema-tools" "${graph_python[@]}" \
+              explorations/code-structure/compare_explicit_python_graph_wire_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --reader "$reader" --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" \
+              --reader-build "$build" --native-build "$native_build" \
+              --scratch "$work" --output "$work/results/explicit-python-wire-$cohort.json" \
+              --raw-dir "$work/results/explicit-python-wire-$cohort" || status=$?
+          done
+          exit "$status"
+      - name: Replay the installed Python graph export on original projects
+        id: installed-python-graph
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-installed-python-graph-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          wheel_dir="$work/results/installed-python-wheel"
+          environment="$work/installed-graph"
+          PYTHON312="$(uv run --no-project --python 3.12.13 python -I -B -c 'import sys; print(sys.executable)')"
+          mkdir -p "$wheel_dir"
+          uv run --directory crates/fdu-py --frozen --only-group dev \
+            maturin build --locked --release --interpreter "$PYTHON312" --out "$wheel_dir"
+          wheels=( "$wheel_dir"/*.whl )
+          [[ "${#wheels[@]}" == 1 && -f "${wheels[0]}" ]]
+          UV_PROJECT_ENVIRONMENT="$environment" uv sync --project explorations/benchmarks \
+            --frozen --only-group dev --python "$PYTHON312"
+          uv pip install --python "$environment/bin/python" --no-index --no-deps "${wheels[0]}"
+          status=0
+          for cohort in fdu metabrowser; do
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+            "$environment/bin/python" -I -B explorations/code-structure/compare_installed_python_graph_corpus.py \
+              --cohort "$cohort" --repo "$repo" \
+              --qualification "$work/results/python-$cohort-declarations.json" \
+              --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --wheel "${wheels[0]}" \
+              --scratch "$work" --output "$work/results/installed-python-wire-$cohort.json" \
+              --raw-dir "$work/results/installed-python-wire-$cohort" || status=$?
+          done
+          exit "$status"
+      - name: Replay native and installed command-line graph extraction on original projects
+        if: ${{ !cancelled() && steps.explicit-python-graph.outcome == 'success' && steps.installed-python-graph.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-installed-python-graph-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/fdu-native-frontend"
+          environment="$work/installed-graph"
+          cargo build --locked --release -p fdu --bin fdu
+          status=0
+          for surface in native installed; do
+            executable="$CARGO_TARGET_DIR/release/fdu"
+            if [[ "$surface" == installed ]]; then executable="$environment/bin/fdu"; fi
+            for cohort in fdu metabrowser; do
+              repo="$GITHUB_WORKSPACE"
+              if [[ "$cohort" == metabrowser ]]; then repo="$work/metabrowser.git"; fi
+              label="cli-python-wire-$surface-$cohort"
+              "$environment/bin/python" -I -B explorations/code-structure/compare_cli_graph_corpus.py \
+                --cohort "$cohort" --repo "$repo" \
+                --qualification "$work/results/python-$cohort-declarations.json" \
+                --rust-writer-receipt "$work/results/explicit-python-wire-$cohort/metadata/writer.json" \
+                --probe "$FDU_NATIVE_RELEASE_DIR/python-probe" --executable "$executable" \
+                --scratch "$work" --output "$work/results/$label.json" \
+                --raw-dir "$work/results/$label" || status=$?
+            done
+          done
+          exit "$status"
+      - name: Record benchmark build provenance
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fdu-native-frontend-target
+          UV_CACHE_DIR: ${{ runner.temp }}/fdu-native-frontend-uv
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.12.13 python -I -B \
+            explorations/benchmarks/realtree/native_build.py verify \
+            --receipt "$RUNNER_TEMP/fdu-native-frontend/results/native-javascript-build.json" \
+            --receipt-sha256 "$FDU_NATIVE_BUILD_RECEIPT_SHA256" \
+            --probe "$FDU_NATIVE_RELEASE_DIR/javascript-probe"
+          cd "$RUNNER_TEMP/fdu-native-frontend/results"
+          measurements="$(sha256sum -- \
+            javascript-parser-smoke.json javascript-entity-adapter-smoke.json \
+            typescript-parser-smoke.json typescript-entity-adapter-smoke.json \
+            javascript-swc-parser-pair-smoke.json typescript-swc-parser-pair-smoke.json \
+            javascript-swc-entity-pair-smoke.json typescript-swc-entity-pair-smoke.json \
+            python-fdu-declaration-adapter-smoke.json python-metabrowser-declaration-adapter-smoke.json \
+            rust-function-adapter-smoke.json)"
+          jq -n --arg source "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
+            --arg rustc "$(rustc -Vv)" --arg measurements "$measurements" \
+            --arg build_receipt_sha256 "$FDU_NATIVE_BUILD_RECEIPT_SHA256" \
+            --slurpfile native_build native-javascript-build.json '
+              {schema:1, build_commit:$source, rustc:$rustc, profile:"release",
+               host_regime:"shared GitHub Actions runner; timing smoke only",
+               native_javascript_build_receipt_sha256:$build_receipt_sha256,
+               native_javascript_build_manifest_id:$native_build[0].manifest_id,
+               native_javascript_executable_sha256:$native_build[0].executable.sha256,
+               native_javascript_executable_size_bytes:$native_build[0].executable.size_bytes,
+               native_javascript_target:$native_build[0].build.target,
+               receipt_sha256:($measurements | split("\n") | map(split("  ") |
+                 {key:.[1], value:.[0]}) | from_entries)}
+            ' > native-benchmark-manifest.json
+      - name: Check SWC compiler-profile admission and authored entities
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          references="$tools/references/node_modules"
+          TYPESCRIPT_DIR="$references/typescript" node --test "$tools/compiler-profile-entities.test.mjs"
+          node "$tools/compiler-profile-entities.mjs" contexts \
+            "$references/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            "$results/typescript-contexts-swc-compiler-profile-entities.json"
+          node "$tools/compiler-profile-entities.mjs" check "$results"
+      - name: Observe SWC compiler-profile neighboring syntax
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" neighbors \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Compare the complete pinned TypeScript declaration package
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          node "$tools/compiler-profile-expanded.mjs" package-types \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" "$results"
+      - name: Verify expanded SWC compiler-profile evidence
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+            node --test "$tools/compiler-profile-expanded.test.mjs"
+          node "$tools/compiler-profile-expanded.mjs" check "$results"
+      - name: Qualify the bounded TypeScript ambient compiler candidate
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/explorations/code-structure/native-frontends"
+          results="$RUNNER_TEMP/fdu-native-frontend/results"
+          TYPESCRIPT_DIR="$tools/references/node_modules/typescript" \
+          SWC_COMPILER_PROFILE_PROBE="$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+          TYPESCRIPT_NEIGHBOR_RECEIPT="$results/typescript-neighbors-swc-compiler-profile-entities.json" \
+            node --test "$tools/typescript-ambient-candidate.test.mjs"
+          node "$tools/qualify-typescript-ambient.mjs" \
+            "$tools/references/node_modules/typescript" "$FDU_NATIVE_RELEASE_DIR/javascript-probe" \
+            "$results/typescript-neighbors-swc-compiler-profile-entities.json" "$results"
+      - name: Preserve installed graph replay evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-frontend-installed-graph
+          path: |
+            ${{ runner.temp }}/fdu-native-frontend/results/installed-python-wheel/*.whl
+            ${{ runner.temp }}/fdu-native-frontend/results/installed-python-wire-*.json
+            ${{ runner.temp }}/fdu-native-frontend/results/installed-python-wire-*/*/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/cli-python-wire-*.json
+            ${{ runner.temp }}/fdu-native-frontend/results/cli-python-wire-*/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/cli-python-wire-*/*/*.json*
+          if-no-files-found: ignore
       - name: Preserve original-file comparison reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -451,5 +1151,19 @@ jobs:
           name: native-frontend-corpora
           path: |
             ${{ runner.temp }}/fdu-native-frontend/results/*.json
+            ${{ runner.temp }}/fdu-native-frontend/results/python-module-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-written-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-prerequisites-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-cycles-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-authored-targets-*-capture.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/python-class-graph-*.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-revisions.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*.jsonl
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-*/*
+            ${{ runner.temp }}/fdu-native-frontend/results/explicit-python-wire-*/*/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/retained-python-graph-exports/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-metadata-graph/*/*.json*
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-python-graph/source.py
+            ${{ runner.temp }}/fdu-native-frontend/results/prepared-python-graph/*/*.json*
             ${{ runner.temp }}/fdu-native-frontend/results/verified-reader/*.json
           if-no-files-found: ignore
