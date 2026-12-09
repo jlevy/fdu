@@ -177,6 +177,7 @@ pub(super) struct CompilerWorker {
     process: Option<WorkerProcess>,
     next_id: Option<u32>,
     attempts: usize,
+    launched_once: bool,
     incompatible: bool,
 }
 
@@ -189,7 +190,25 @@ impl CompilerWorker {
         if !runtime.is_file() {
             return Err(invalid("CPython executable path must be a file"));
         }
-        Ok(Self { runtime, process: None, next_id: Some(1), attempts: 0, incompatible: false })
+        Ok(Self {
+            runtime,
+            process: None,
+            next_id: Some(1),
+            attempts: 0,
+            launched_once: false,
+            incompatible: false,
+        })
+    }
+
+    pub(super) fn startup_refusal(&self) -> Option<&'static str> {
+        if self.launched_once || self.attempts == 0 {
+            return None;
+        }
+        Some(if self.incompatible {
+            "Python compiler failed CPython 3.12.13 protocol handshake"
+        } else {
+            "Python compiler failed to start or did not match CPython 3.12.13"
+        })
     }
 
     fn launch(&mut self, started: Instant, timeout: Duration) -> io::Result<()> {
@@ -211,6 +230,7 @@ impl CompilerWorker {
                 matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::FileTooLarge);
             return Err(error);
         }
+        self.launched_once = true;
         self.process = Some(process);
         Ok(())
     }

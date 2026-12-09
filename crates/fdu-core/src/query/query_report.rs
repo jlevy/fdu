@@ -9895,7 +9895,7 @@ mod tests {
         };
         for views in [&[ViewSpec::Summary][..], &[ViewSpec::Largest], &[ViewSpec::Types]] {
             let refused = mixed(views).expect_err("no directory rows");
-            assert!(refused.contains("type_mix"), "{refused}");
+            assert!(refused.contains("invalid type_mix \"all\":"), "{refused}");
             assert!(refused.contains("list, files, or tree"), "{refused}");
         }
         for views in

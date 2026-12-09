@@ -1157,7 +1157,8 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
       continue;
     }
 
-    const args = tokens.slice(i + 1);
+    const args = tokens.slice(i + 1).map((token) => ({ token, maybeSwallowed: false }));
+    const tokenAt = (index) => args[index]?.token;
     let subcommand;
     let isCiInvocation = false;
     let ambiguousBeforeSubcommand = false;
@@ -1167,7 +1168,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
 
     const recordTerminator = (afterIndex) => {
       if (subcommand === undefined && afterIndex < args.length) {
-        const afterToken = args[afterIndex];
+        const afterToken = args[afterIndex].token;
         if (isNpmCiCommand(afterToken)) {
           isCiInvocation = true;
         }
@@ -1178,11 +1179,23 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
     };
 
     for (let j = 0; j < args.length; j += 1) {
-      const token = args[j];
+      const { token, maybeSwallowed } = args[j];
+      const swallowedByUnknown = maybeConsumed || maybeSwallowed;
 
       // In nopt, `/^-{2,}$/` terminates option parsing without terminating positional
       // argument parsing; the next token becomes the subcommand if none was set yet.
+      // When a preceding unrecognized flag may have swallowed this token (directly or via
+      // a spliced `=value`), record the terminator possibility without breaking out of
+      // option scanning.
       if (NPM_TERMINATOR.test(token)) {
+        if (swallowedByUnknown) {
+          if (subcommand === undefined) {
+            ambiguousBeforeSubcommand = true;
+          }
+          recordTerminator(j + 1);
+          maybeConsumed = false;
+          continue;
+        }
         recordTerminator(j + 1);
         break;
       }
@@ -1193,7 +1206,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           if (isNpmCiCommand(token)) {
             isCiInvocation = true;
           }
-          if (!ambiguousBeforeSubcommand) {
+          if (!ambiguousBeforeSubcommand && !swallowedByUnknown) {
             subcommand = token;
           }
         }
@@ -1206,10 +1219,9 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
       const eqValue = hasEq ? token.slice(eqIndex + 1) : undefined;
 
       if (isIgnoreScriptsFamily(flagPart)) {
-        const swallowedByUnknown = maybeConsumed;
         maybeConsumed = false;
         if (!hasEq && token === "--ignore-scripts") {
-          if (args[j + 1] === "false") {
+          if (tokenAt(j + 1) === "false") {
             unsafeScriptsState = true;
             if (!swallowedByUnknown) {
               j += 1;
@@ -1218,7 +1230,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
             if (!swallowedByUnknown) {
               disablesScripts = true;
             }
-            if (!swallowedByUnknown && args[j + 1] === "true") {
+            if (!swallowedByUnknown && tokenAt(j + 1) === "true") {
               j += 1;
             }
           }
@@ -1232,10 +1244,14 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           // nopt by re-queuing a non-boolean `=value` so nested `=`-splicing or
           // `--no-ignore-scripts=--` is processed in order.
           unsafeScriptsState = true;
-          if (!hasEq && !swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
+          if (
+            !hasEq &&
+            !swallowedByUnknown &&
+            (tokenAt(j + 1) === "true" || tokenAt(j + 1) === "false")
+          ) {
             j += 1;
           } else if (hasEq && eqValue !== "true" && eqValue !== "false") {
-            args.splice(j + 1, 0, eqValue);
+            args.splice(j + 1, 0, { token: eqValue, maybeSwallowed: swallowedByUnknown });
           }
         }
         continue;
@@ -1245,23 +1261,33 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
         if (hasEq) {
           maybeConsumed = false;
           // In nopt, `--opt=--` splices into `["--opt", "--"]` and `--` terminates
-          // option parsing without being consumed as `--opt`'s value.
+          // option parsing without being consumed as `--opt`'s value. When a preceding
+          // unrecognized flag may have swallowed this whole token, record the terminator
+          // possibility without breaking out of option scanning.
           if (NPM_TERMINATOR.test(eqValue)) {
-            recordTerminator(j + 1);
-            break;
+            if (swallowedByUnknown) {
+              if (subcommand === undefined) {
+                ambiguousBeforeSubcommand = true;
+              }
+              recordTerminator(j + 1);
+            } else {
+              recordTerminator(j + 1);
+              break;
+            }
           }
           continue;
         }
-        if (maybeConsumed) {
+        if (swallowedByUnknown) {
           // A preceding unrecognized flag may have swallowed this option instead of
           // letting it consume `args[j + 1]`, or it may be active and consume it.
           // Stay fail-closed on both possibilities without skipping `args[j + 1]`.
+          maybeConsumed = true;
           if (subcommand === undefined) {
             ambiguousBeforeSubcommand = true;
           }
           continue;
         }
-        if (j + 1 < args.length && NPM_TERMINATOR.test(args[j + 1])) {
+        if (j + 1 < args.length && NPM_TERMINATOR.test(args[j + 1].token)) {
           recordTerminator(j + 2);
           break;
         }
@@ -1274,7 +1300,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
         // Shorthands like `--silent`/`--quiet`/`--verbose` expand to `["--loglevel", ...]`
         // and never consume a spliced `=value`, even `"true"` or `"false"`.
         if (hasEq) {
-          args.splice(j + 1, 0, eqValue);
+          args.splice(j + 1, 0, { token: eqValue, maybeSwallowed: swallowedByUnknown });
         }
         continue;
       }
@@ -1283,13 +1309,12 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
         if (hasEq) {
           maybeConsumed = false;
           if (eqValue !== "true" && eqValue !== "false") {
-            args.splice(j + 1, 0, eqValue);
+            args.splice(j + 1, 0, { token: eqValue, maybeSwallowed: swallowedByUnknown });
           }
           continue;
         }
-        const swallowedByUnknown = maybeConsumed;
         maybeConsumed = false;
-        if (!swallowedByUnknown && (args[j + 1] === "true" || args[j + 1] === "false")) {
+        if (!swallowedByUnknown && (tokenAt(j + 1) === "true" || tokenAt(j + 1) === "false")) {
           j += 1;
         }
         continue;
@@ -1309,7 +1334,7 @@ function checkNpmCiSegment(workflowPath, { tokens, unclosedQuote, raw }) {
           maybeConsumed = false;
         } else {
           maybeConsumed = true;
-          args.splice(j + 1, 0, eqValue);
+          args.splice(j + 1, 0, { token: eqValue, maybeSwallowed: true });
         }
         continue;
       }

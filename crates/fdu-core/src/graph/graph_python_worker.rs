@@ -65,6 +65,7 @@ pub struct PythonDeclarationWorker {
     process: Option<WorkerProcess>,
     next_id: u32,
     attempts: usize,
+    launched_once: bool,
     incompatible: bool,
     #[cfg(test)]
     starts: usize,
@@ -113,9 +114,23 @@ impl PythonDeclarationWorker {
             process: None,
             next_id: 1,
             attempts: 0,
+            launched_once: false,
             incompatible: false,
             #[cfg(test)]
             starts: 0,
+        })
+    }
+
+    /// Concise diagnostic if the worker never completed its startup handshake.
+    #[must_use]
+    pub fn startup_refusal(&self) -> Option<&'static str> {
+        if self.launched_once || self.attempts == 0 {
+            return None;
+        }
+        Some(if self.incompatible {
+            "Python declaration worker failed protocol/identity handshake"
+        } else {
+            "Python declaration worker failed to start or complete handshake"
         })
     }
 
@@ -144,6 +159,7 @@ impl PythonDeclarationWorker {
         let hello = process.receive(remaining(started)?);
         match hello {
             Ok(bytes) if check_hello(&bytes, self.typed_encoding).is_ok() => {
+                self.launched_once = true;
                 self.process = Some(process);
             }
             Ok(_) => {
@@ -257,6 +273,13 @@ impl PythonCompilerDeclarationWorker {
             declaration: PythonDeclarationWorker::with_mode(declaration_executable, true)?,
             compiler: CompilerWorker::new(cpython_executable)?,
         })
+    }
+
+    /// Concise diagnostic if either the compiler or declaration worker never completed its
+    /// startup handshake.
+    #[must_use]
+    pub fn startup_refusal(&self) -> Option<&'static str> {
+        self.compiler.startup_refusal().or_else(|| self.declaration.startup_refusal())
     }
 }
 

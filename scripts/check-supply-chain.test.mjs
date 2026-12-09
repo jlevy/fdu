@@ -529,6 +529,18 @@ test("npm ci policy fails closed on value-swallowing and pre-subcommand unrecogn
     "npm ci --ignore-scripts --no-audit=--no-audit=--no-ignore-scripts",
     "npm ci --cafile=--ignore-scripts",
     "npm ci --ignore-scripts --cafile=--no-ignore-scripts",
+    "npm ci --ignore-scripts --registry --prefix=-- --no-ignore-scripts",
+    "npm ci --ignore-scripts --registry -C=-- --no-ignore-scripts",
+    "npm ci --ignore-scripts --registry --no-audit=-- --no-ignore-scripts",
+    "npm ci --ignore-scripts --registry --silent=-- --no-ignore-scripts",
+    "npm --registry -C=-- --silent=ci",
+    "npm ci --ignore-scripts --json=--prefix --prefix=-- --no-ignore-scripts",
+    "npm --registry --silent=--prefix ci",
+    "npm --registry --no-audit=--prefix ci",
+    "npm ci --ignore-scripts --registry --no-audit=--prefix --no-ignore-scripts",
+    "npm ci --ignore-scripts --registry --no-audit=--no-audit=-- --no-ignore-scripts",
+    "npm ci --registry --no-audit=--ignore-scripts",
+    "npm ci --registry --silent=--prefix --ignore-scripts",
   ]) {
     assert.throws(
       checkNpmCommand(command),

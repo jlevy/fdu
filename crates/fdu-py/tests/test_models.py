@@ -1244,3 +1244,20 @@ def test_a_stream_upsert_carries_both_raw_clocks_and_renders_them() -> None:
     line = timed.render(fdu.Format.JSONL)
     assert '"mtime_ns": 10, "changed_ns": 20' in line, line
     assert "changed_ns" not in blind.render(fdu.Format.JSONL)
+
+
+def test_type_mix_on_non_directory_view_names_requested_bound(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    for bound, expected in [(2, '"2"'), (fdu.Bound.ALL, '"all"')]:
+        with pytest.raises(
+            fdu.InvalidArgumentError,
+            match=f"invalid type_mix {expected}: requires a view with directory rows: list, files, or tree",
+        ):
+            fdu.report(
+                tmp_path,
+                fdu.Query(
+                    views=(fdu.View.SUMMARY,),
+                    selection=fdu.Selection(type_mix=bound),
+                ),
+                cache=fdu.CachePolicy.OFF,
+            )

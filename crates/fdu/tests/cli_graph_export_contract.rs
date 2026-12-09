@@ -356,6 +356,61 @@ fn compiler_selection_requires_python_unit_and_absolute_existing_path() {
     assert!(body.contains("\"outcome\": \"capped\""), "{body}");
     assert!(body.contains("\"reason\": \"source_bytes\""), "{body}");
     assert!(body.contains("\"complete\": false"), "{body}");
+    assert!(output.stderr.is_empty(), "never-launched worker/compiler must stay silent");
+}
+
+#[cfg(unix)]
+#[test]
+fn incompatible_worker_or_compiler_handshake_emits_concise_stderr_warning() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    fs::write(fixture.path().join("sample.py"), b"def hello():\n    return 1\n").expect("source");
+
+    let write_exec = |name: &str, script: &str| {
+        let path = fixture.path().join(name);
+        fs::write(&path, script).expect("write script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+        path
+    };
+
+    // (1) Incompatible declaration worker that prints non-protocol text on stdout.
+    let bad_worker = write_exec("bad-worker", "#!/bin/sh\necho 'not a valid worker'\n");
+    let mut args = python_args(&bad_worker);
+    args[2] = "--graph-source-bytes=4096".into();
+    args.push("--format=json".into());
+    args.push("--quiet".into());
+    let output = run(fixture.path(), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let body = text(&output);
+    assert!(body.contains("\"complete\": false"), "{body}");
+    assert!(body.contains("\"reason\": \"failed\""), "{body}");
+    assert!(!output.stdout.contains(&0x1b), "stdout must remain ANSI-free");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+    assert_eq!(
+        stderr, "warn: Python declaration worker failed protocol/identity handshake\n",
+        "unexpected worker handshake stderr: {stderr:?}"
+    );
+
+    // (2) Incompatible compiler executable (exits without hello, like wrong CPython version).
+    let wrong_compiler = write_exec("wrong-compiler", "#!/bin/sh\nexit 2\n");
+    let mut compiled_args = python_args(&bad_worker);
+    compiled_args[2] = "--graph-source-bytes=4096".into();
+    compiled_args.push("--graph-python-compiler".into());
+    compiled_args.push(wrong_compiler.into_os_string());
+    compiled_args.push("--format=jsonl".into());
+    let output =
+        run(fixture.path(), &compiled_args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let body = text(&output);
+    assert!(body.contains("\"complete\": false"), "{body}");
+    assert!(body.contains("\"reason\": \"failed\""), "{body}");
+    assert!(!output.stdout.contains(&0x1b), "stdout must remain ANSI-free");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+    assert_eq!(
+        stderr, "warn: Python compiler failed to start or did not match CPython 3.12.13\n",
+        "unexpected compiler handshake stderr: {stderr:?}"
+    );
 }
 
 #[test]

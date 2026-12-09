@@ -468,6 +468,40 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertTrue(planted.exists())
             self.assertEqual(planted.read_bytes(), b"atomic-foreign")
 
+        # Failure in os.fstat before staged is set must remove the temporary before
+        # closing descriptor, leaving no leaked temp file behind.
+        with self.subTest("fstat_failure_cleans_up_temporary_before_closing_descriptor"):
+            subdir = self.directory / "fstat_cleanup"
+            subdir.mkdir()
+            directory_fd = os.open(subdir, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, directory_fd)
+            events: list[str] = []
+            real_unlink = os.unlink
+            real_close = os.close
+
+            def record_unlink(path: str, **kwargs: object) -> None:
+                events.append("unlink")
+                real_unlink(path, **kwargs)
+
+            def record_close(fd: int) -> None:
+                events.append("close")
+                real_close(fd)
+
+            with (
+                mock.patch.object(
+                    atomic_write.os, "fstat", side_effect=OSError(errno.EIO, "fstat failed")
+                ),
+                mock.patch.object(atomic_write.os, "unlink", side_effect=record_unlink),
+                mock.patch.object(atomic_write.os, "close", side_effect=record_close),
+                self.assertRaises(OSError) as ctx,
+                open_private_atomic_at(directory_fd, "fstat-fail.bin"),
+            ):
+                pass
+            self.assertEqual(ctx.exception.errno, errno.EIO)
+            self.assertEqual(events, ["unlink", "close"])
+            self.assertEqual(leftovers(subdir), [])
+            self.assertFalse((subdir / "fstat-fail.bin").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

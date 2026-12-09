@@ -41,6 +41,27 @@ const ALLOWED: &[&str] = &[
     "quiet",
 ];
 
+enum GraphPythonProvider {
+    Declaration(PythonDeclarationWorker),
+    Compiled(PythonCompilerDeclarationWorker),
+}
+
+impl GraphPythonProvider {
+    fn as_provider_mut(&mut self) -> &mut dyn PythonSourceProvider {
+        match self {
+            Self::Declaration(worker) => worker,
+            Self::Compiled(worker) => worker,
+        }
+    }
+
+    fn startup_refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Declaration(worker) => worker.startup_refusal(),
+            Self::Compiled(worker) => worker.startup_refusal(),
+        }
+    }
+}
+
 fn graph_encoding(format: &str) -> Option<GraphEncoding> {
     match report_format::Format::parse(format)? {
         report_format::Format::Json => Some(GraphEncoding::Document),
@@ -154,20 +175,24 @@ impl Cli {
         // Select the trusted worker without launching it, before capturing roots.
         let mut provider = projection
             .as_ref()
-            .map(|(path, _)| -> fdu_core::Result<Box<dyn PythonSourceProvider>> {
+            .map(|(path, _)| -> fdu_core::Result<GraphPythonProvider> {
                 match self.graph_python_compiler.as_deref() {
                     Some(compiler) => {
                         let _ = PythonDeclarationWorker::new(path)
                             .map_err(|source| fdu_core::Error::Io { path: path.clone(), source })?;
-                        Ok(Box::new(PythonCompilerDeclarationWorker::new(path, compiler).map_err(
-                            |source| fdu_core::Error::Io { path: compiler.to_path_buf(), source },
-                        )?))
+                        Ok(GraphPythonProvider::Compiled(
+                            PythonCompilerDeclarationWorker::new(path, compiler).map_err(
+                                |source| fdu_core::Error::Io {
+                                    path: compiler.to_path_buf(),
+                                    source,
+                                },
+                            )?,
+                        ))
                     }
-                    None => {
-                        Ok(Box::new(PythonDeclarationWorker::new(path).map_err(|source| {
-                            fdu_core::Error::Io { path: path.clone(), source }
-                        })?))
-                    }
+                    None => Ok(GraphPythonProvider::Declaration(
+                        PythonDeclarationWorker::new(path)
+                            .map_err(|source| fdu_core::Error::Io { path: path.clone(), source })?,
+                    )),
                 }
             })
             .transpose()?;
@@ -175,7 +200,7 @@ impl Cli {
         let written = if let Some((_, limits)) = projection {
             capture
                 .write_python_graph_with_status(
-                    provider.as_deref_mut().expect("explicit provider"),
+                    provider.as_mut().expect("explicit provider").as_provider_mut(),
                     limits,
                     encoding,
                     out,
@@ -208,6 +233,10 @@ impl Cli {
                  drop {} for a fresh answer",
                 AxisNames::FLAGS.stale_ok
             );
+            writeln!(diagnostic, "{}", paint(&warning, STYLE_WARNING, diagnostic_color))?;
+        }
+        if let Some(reason) = provider.as_ref().and_then(GraphPythonProvider::startup_refusal) {
+            let warning = format!("warn: {reason}");
             writeln!(diagnostic, "{}", paint(&warning, STYLE_WARNING, diagnostic_color))?;
         }
         for warning in &save_warnings {

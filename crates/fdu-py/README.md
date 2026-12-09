@@ -242,14 +242,20 @@ population cannot widen its answer.
 defaults to, whose overview includes selected source lines, language shares,
 ignored/non-ignored contributions, and coverage.
 `SortKey.CODE_LINES` ranks files or directories when code analysis was requested.
-File rows carry nullable `sort_value` and `classification` evidence; unavailable counts
-remain distinct from zero.
+File and directory rows carry `metrics`, `estimates`, `type_mix`, and `classification`
+evidence (`FileRow` and `TreeNode`): content analysis populates `metrics` and
+`estimates` per row, `Selection(type_mix=...)` (an integer bound or `Bound.ALL`) breaks
+directory rows down by leading file types plus an exact remainder on `list`, `files`,
+and `tree` views, and `FileRow.sort_value` remains nullable so unavailable counts stay
+distinct from zero.
 
 `cache_dir` on open/report and cache lifecycle calls names the exact destination and
 wins over `FDU_CACHE_DIR`. Otherwise `XDG_CACHE_HOME/fdu` wins over the platform
 default: `~/.cache/fdu` on macOS and Linux, `%LOCALAPPDATA%/fdu` on Windows.
 `list_caches` and `clear_all_caches` take a keyword cache directory, independently of a
 scan root. `cache_directory(cache_dir=...)` resolves that destination without a root.
+`clear_snapshot(root, cache_dir=...)` removes one root’s snapshot and returns a
+`SnapshotClear(removed, left)` identifying any unreadable sidecar left in place.
 `cache_path(root, cache_dir=...)` identifies the root’s `.metadata.bin` file; a matching
 `.<unit>.analysis.bin` per analyzer unit (`lines`, `code`, `words`) stores derived
 metrics without source bodies, and `CacheStatus.content` lists one `ContentStatus` for
@@ -403,6 +409,16 @@ Machine reports use `fdu.report/14`. Machine List output is complete unless expl
 limited. Details and exact fields are in the
 [usage guide](https://github.com/jlevy/fdu/blob/main/docs/usage.md) and
 [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md).
+
+## Graph Extraction
+
+`fdu.prepare_graph()` prepares one immutable retained inventory (`PreparedGraph`) over
+one or several disjoint roots, sharing a single `snapshot` identity across ordinary
+reports (`PreparedGraph.report()`) and streaming graph exports
+(`PreparedGraph.write_metadata()` and `PreparedGraph.write_python()`, writing `json` or
+`jsonl`). Python declaration export requires an explicit trusted worker executable and
+`PythonAdmissionLimits`, and optionally accepts a pinned CPython 3.12.13 `compiler` for
+compile-only admission.
 
 ## Long-Lived Roots
 

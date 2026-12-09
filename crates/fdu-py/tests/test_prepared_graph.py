@@ -410,3 +410,38 @@ def test_explicit_compiler_withholds_whole_refused_file_and_preserves_original_p
         if node["kind"] == "file"
         for coverage in node["coverage"]
     ] == [("unreliable", "provider", "failed")] * 3
+
+
+def test_prepared_graph_accepts_format_enum_for_metadata_and_python(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "sample.py").write_bytes(b"def f(): pass\n")
+    worker = tmp_path / "stub-worker"
+    worker.write_bytes(b"not launched")
+    prepared = fdu.prepare_graph(root, cache=fdu.CachePolicy.OFF)
+
+    meta_json = tmp_path / "meta.json"
+    meta_jsonl = tmp_path / "meta.jsonl"
+    prepared.write_metadata(meta_json, format=fdu.Format.JSON)
+    prepared.write_metadata(meta_jsonl, format=fdu.Format.JSONL)
+    assert _document(meta_json)["inventory"]["snapshot"] == prepared.snapshot
+    assert json.loads(meta_jsonl.read_text(encoding="utf-8").splitlines()[0])["record"] == "header"
+
+    zero_limits = fdu.PythonAdmissionLimits(
+        source_bytes=0,
+        declarations=8,
+        retained_bytes=1024,
+        retained_files=8,
+        retained_declarations=16,
+    )
+    py_json = tmp_path / "py.json"
+    py_jsonl = tmp_path / "py.jsonl"
+    report_json = prepared.write_python(
+        py_json, worker=worker, limits=zero_limits, format=fdu.Format.JSON
+    )
+    report_jsonl = prepared.write_python(
+        py_jsonl, worker=worker, limits=zero_limits, format=fdu.Format.JSONL
+    )
+    assert report_json == report_jsonl
+    assert _document(py_json)["summary"]["complete"] is False
+    assert json.loads(py_jsonl.read_text(encoding="utf-8").splitlines()[0])["record"] == "header"

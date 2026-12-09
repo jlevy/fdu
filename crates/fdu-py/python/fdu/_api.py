@@ -728,10 +728,10 @@ class PreparedGraph:
         self,
         destination: str | os.PathLike[str],
         *,
-        format: Literal["json", "jsonl"] = "jsonl",
+        format: Literal["json", "jsonl"] | Format = "jsonl",
     ) -> None:
         """Publish a new graph file with the captured directory and regular-file rows."""
-        _call(self._inner.write_metadata, destination, format=format)
+        _call(self._inner.write_metadata, destination, format=str(format))
 
     def write_python(
         self,
@@ -739,7 +739,7 @@ class PreparedGraph:
         *,
         worker: str | os.PathLike[str],
         limits: PythonAdmissionLimits,
-        format: Literal["json", "jsonl"] = "jsonl",
+        format: Literal["json", "jsonl"] | Format = "jsonl",
         compiler: str | os.PathLike[str] | None = None,
     ) -> PythonPreparationReport:
         """Publish metadata and verified Python declarations with per-file coverage.
@@ -760,7 +760,7 @@ class PreparedGraph:
             retained_bytes=limits.retained_bytes,
             retained_files=limits.retained_files,
             retained_declarations=limits.retained_declarations,
-            format=format,
+            format=str(format),
             compiler=compiler,
         )
         return PythonPreparationReport(**values, limits=limits)

@@ -179,7 +179,9 @@ def open_private_atomic_at(directory_fd: int, name: str) -> Iterator[IO[bytes]]:
             # Before yield the staged file is empty and mode 0600; requiring those
             # invariants avoids unlinking a replacement that recycled the freed inode
             # on filesystems like ext4 when fdopen closed descriptor before failing.
-            if is_staged_file(temporary, max_links=1, empty_only=True):
+            # If fstat failed before fdopen ran, descriptor is still open so our inode
+            # cannot have been recycled; unlink before closing it.
+            if staged is None or is_staged_file(temporary, max_links=1, empty_only=True):
                 _discard(temporary, directory_fd=directory_fd)
         finally:
             try:

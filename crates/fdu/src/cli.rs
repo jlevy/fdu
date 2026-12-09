@@ -664,48 +664,6 @@ pub struct Cli {
     )]
     pub paths: Vec<PathBuf>,
 
-    /// Stream the retained path graph instead of a report: graph.
-    #[arg(long, value_name = "KIND", value_parser = ["graph"], help_heading = "EXTRACTION")]
-    pub extract: Option<String>,
-
-    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
-    #[arg(long, value_name = "UNIT", value_parser = ["python-declarations"], requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_unit: Option<String>,
-
-    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
-    #[arg(long, value_name = "PATH", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_python_worker: Option<PathBuf>,
-
-    /// Optional compiler admission before Python declaration projection.
-    #[arg(
-        long,
-        value_name = "PATH",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION",
-        help = "Also require compilation by this trusted absolute CPython 3.12.13 executable"
-    )]
-    pub graph_python_compiler: Option<PathBuf>,
-
-    /// Maximum original source bytes per Python file; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_source_bytes: Option<usize>,
-
-    /// Maximum declarations per Python file; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_declarations: Option<usize>,
-
-    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_bytes: Option<usize>,
-
-    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_files: Option<usize>,
-
-    /// Maximum cumulative admitted declarations; required for Python declarations.
-    #[arg(long, value_name = "N", requires = "graph_unit", help_heading = "EXTRACTION")]
-    pub graph_retained_declarations: Option<usize>,
-
     /// Limit scanning and retention to N entry levels.
     #[arg(long, value_name = "N", help_heading = "SCOPE")]
     pub scan_depth: Option<usize>,
@@ -958,6 +916,90 @@ pub struct Cli {
     /// With --install-skill, write DIR/skills/fdu/SKILL.md instead: one agent's user scope, such as ~/.claude.
     #[arg(long, value_name = "DIR", requires = "install_skill", help_heading = "OTHER")]
     pub agent_base: Option<PathBuf>,
+
+    // ---- experimental extraction: retained graph export ----
+    /// Stream the retained path graph instead of a report: graph.
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_parser = ["graph"],
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub extract: Option<String>,
+
+    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
+    #[arg(
+        long,
+        value_name = "UNIT",
+        value_parser = ["python-declarations"],
+        requires = "extract",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_unit: Option<String>,
+
+    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_python_worker: Option<PathBuf>,
+
+    /// Optional compiler admission before Python declaration projection.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)",
+        help = "Also require compilation by this trusted absolute CPython 3.12.13 executable"
+    )]
+    pub graph_python_compiler: Option<PathBuf>,
+
+    /// Maximum original source bytes per Python file; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_source_bytes: Option<usize>,
+
+    /// Maximum declarations per Python file; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_declarations: Option<usize>,
+
+    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_bytes: Option<usize>,
+
+    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_files: Option<usize>,
+
+    /// Maximum cumulative admitted declarations; required for Python declarations.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "graph_unit",
+        help_heading = "EXTRACTION (EXPERIMENTAL)"
+    )]
+    pub graph_retained_declarations: Option<usize>,
 }
 
 /// Parse the scope a lifecycle flag applies to.
@@ -4256,7 +4298,7 @@ mod tests {
             .filter(|line| {
                 !line.is_empty()
                     && !line.starts_with(char::is_whitespace)
-                    && line.chars().all(|c| c.is_uppercase() || c == ' ' || c == ':')
+                    && line.chars().all(|c| c.is_uppercase() || matches!(c, ' ' | ':' | '(' | ')'))
                     && line.chars().any(char::is_alphabetic)
             })
             .collect();

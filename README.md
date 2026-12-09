@@ -238,7 +238,7 @@ On stderr, before the `perf:` line:
 
 ```text
 note: percentages are shares of code lines (CODE), document words (DOCUMENTS)
-note: 15 languages analyzed
+note: 16 languages analyzed
 note: not analyzed: 3 unsupported
 note: 49 files with unclassified type
 ```
