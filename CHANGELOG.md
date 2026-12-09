@@ -7,7 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
+content sidecars, and experimental batch graph extraction.
+See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details.
+
 ### Added
+
+- `--analyze=metrics` is an alias for `--analyze=all`, requesting the `lines`, `code`,
+  and `words` analyzer units together.
 
 - `fdu --extract=graph`, Python’s `fdu.prepare_graph()`, and the Rust prepared capture
   API export metadata and Python declarations in JSON or JSON Lines.
@@ -182,9 +191,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nothing replaces, gets the warning any failed cache write gets.
   Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
   `unreadable`. A clear removes everything else, names each file it left (Rust
-  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
-  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
-  is its own.
+  `clear_snapshot` and Python `fdu.clear_snapshot` / `SnapshotClear` return them;
+  `clear_cache` still returns whether the snapshot went), and a status then lists it as
+  unrecognized, because fdu cannot tell an unreadable file is its own.
 
 ## [0.7.0] - 2026-12-01
 

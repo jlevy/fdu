@@ -245,8 +245,8 @@ Both default to `all`, except that `largest` and `recent` show 20 rows.
 `--type-mix N` breaks every directory row of a list or tree into its N leading file
 types and an exact remainder, in machine output only.
 Type mix is off by default.
-[Row Measures](machine-output.md#row-measures) `--depth all` expands all levels and
-`--min-share 0%` admits all sizes.
+See [Row Measures](machine-output.md#row-measures).
+`--depth all` expands all levels and `--min-share 0%` admits all sizes.
 Display bounds compose and leave aggregate measurements unchanged.
 On a partial scan, verified small files and complete subtrees still obey the share
 threshold against the observed root total.
