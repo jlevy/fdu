@@ -3,9 +3,9 @@ type: is
 id: is-01m93ywgrv7tvt1px4ae30xfn0
 title: Record Python compiler admission separately from native extraction
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10.local
 labels: []
@@ -18,9 +18,14 @@ child_order_hints:
   - is-01m940cnn4m5cpxbx02xqhv94f
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-05T20:38:46.810Z
-updated_at: 2026-12-05T21:05:04.675Z
+updated_at: 2026-12-09T00:12:05.186Z
 started_at: 2026-12-05T20:48:32.244Z
+closed_at: 2026-12-09T00:12:05.186Z
+close_reason: "Delivered and verified on Stack #458 in ready PR #454 (dda71a4c1, 23/23 CI green, Reviews A/C/E + dispositions) and PR #461 (c18846db6)."
+resolution: null
+duplicate_of: null
 ---
 Add an explicit QA-only profile for CPython 3.12.13 compile(original_bytes, flags=0, dont_inherit=True, optimize=0). Preserve reference compiler refusal, UTF-8 projection eligibility, raw native projection outcome and operational failure as distinct observations while retaining zero-record files and prior comparator defaults. Replay original inventories and focused BOM, CR/LF, encoding, binding, malformed, and no-execution controls. Use as a prerequisite for the tentative isolated production provider design.
 
