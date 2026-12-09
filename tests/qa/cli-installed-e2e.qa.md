@@ -304,6 +304,7 @@ Same tree. Sequential.
 ### 3.1 Cache Disabled
 
 ```bash
+unset FDU_CACHE_DIR   # it would take precedence over XDG_CACHE_HOME
 export XDG_CACHE_HOME=/tmp/fdu-qa-cache-off
 fdu "$FDU_QA_SMALL" --analyze=code --cache=off
 fdu "$FDU_QA_SMALL" --analyze=code --cache=off
@@ -327,6 +328,7 @@ fdu "$FDU_QA_SMALL" --cache-status
 ### 3.2 Cache Enabled
 
 ```bash
+unset FDU_CACHE_DIR
 export XDG_CACHE_HOME=/tmp/fdu-qa-cache-on   # empty
 fdu "$FDU_QA_SMALL" --analyze=code --cache=auto
 fdu "$FDU_QA_SMALL" --analyze=code --cache=auto
@@ -340,13 +342,16 @@ fdu "$FDU_QA_SMALL" --cache-status
 - First run: `cold scan`, non-zero `fresh`, `0 cached`
 - Second run: `warm revalidation`, non-zero `cached`, content bytes read at or near 0
 - Second run materially faster on an unchanged tree
+- The first `--analyze=lines` run may already be warm (`0 fresh`): content records are
+  cached per unit, and the `code` runs stored the lines records they read.
+  Then there is no speedup to judge, and the harness notes that instead of warning.
 - `--cache-status` lists a snapshot under the isolated dir
 
 **Verify**:
 
 - [ ] Footer `cached` count rose on the second auto run
 - [ ] If the second auto run is not materially faster, record that as a finding (not a
-  silent pass)
+  silent pass), unless the first was already warm as described above
 
 **Check for ERROR conditions**:
 
