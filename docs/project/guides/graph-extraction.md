@@ -1,4 +1,4 @@
-# Graph Extraction in the Scanner Draft
+# Experimental Graph Extraction
 
 A filesystem report answers how much is under a directory.
 Graph extraction gives a batch consumer the file identities, containment, and available

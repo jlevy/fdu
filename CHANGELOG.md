@@ -191,9 +191,9 @@ See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details
   nothing replaces, gets the warning any failed cache write gets.
   Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
   `unreadable`. A clear removes everything else, names each file it left (Rust
-  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
-  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
-  is its own.
+  `clear_snapshot` and Python `fdu.clear_snapshot` / `SnapshotClear` return them;
+  `clear_cache` still returns whether the snapshot went), and a status then lists it as
+  unrecognized, because fdu cannot tell an unreadable file is its own.
 
 ## [0.7.0] - 2026-12-01
 
