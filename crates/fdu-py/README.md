@@ -192,7 +192,9 @@ waits release it. Content analysis itself remains one-shot: refresh reanalyzes a
 metadata reconciliation, while a watch feed reports metadata changes.
 
 `Analysis` names the same analyzers as the command line’s `--analyze`: `lines`, `code`,
-and `words`, with `none` and `all` as totals.
+and `words`. `ALL` and `METRICS` each select those three units, sharing default views
+and reusable analysis records.
+These and `NONE` stand alone.
 `AnalysisOptions` takes one of them or a comma-separated set such as `"code,words"`,
 plus a worker count.
 A content view requests the analysis it shows, as `--view code` does on the command
@@ -249,7 +251,9 @@ default: `~/.cache/fdu` on macOS and Linux, `%LOCALAPPDATA%/fdu` on Windows.
 `list_caches` and `clear_all_caches` take a keyword cache directory, independently of a
 scan root. `cache_directory(cache_dir=...)` resolves that destination without a root.
 `cache_path(root, cache_dir=...)` identifies the root’s `.metadata.bin` file; a matching
-`.analysis.bin` stores derived metrics without source bodies.
+`.<unit>.analysis.bin` per analyzer unit (`lines`, `code`, `words`) stores derived
+metrics without source bodies, and `CacheStatus.content` lists one `ContentStatus` for
+each, whose `unit` is a `ContentUnit`, or the plain label of a unit a later build added.
 
 ## Directory Inventories and Formats
 
@@ -395,7 +399,7 @@ The terminal gives that remainder one root-level line, such as
 `… and 12,345 more files`, with its combined size and root share in the usual columns.
 Use `report.render(bar_size=20)` for wider bars, or `bar_size=0` (also negative values)
 to hide them; the default is 10. Machine formats are unchanged.
-Machine reports use `fdu.report/13`. Machine List output is complete unless explicitly
+Machine reports use `fdu.report/14`. Machine List output is complete unless explicitly
 limited. Details and exact fields are in the
 [usage guide](https://github.com/jlevy/fdu/blob/main/docs/usage.md) and
 [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md).

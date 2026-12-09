@@ -1178,7 +1178,11 @@ rebuild them from this list and
   fields masked: 54 comparisons, or 171 with the sort, share, depth, breadth, size, and
   view variants a tree-tier change reaches.
 
-**Ids.** Next free are **exp-224** and **H199**; exp-202 is the 0.3.0 release standing.
+**Ids.** Next free are **exp-224** and **H203**; exp-202 is the 0.3.0 release standing.
+Two layers of stack 240 record at once: H199 is registered on
+[#241](https://github.com/jlevy/fdu/pull/241)’s layer, and H200 to H202 and exp-230 to
+exp-239 are reserved for review A of [#239](https://github.com/jlevy/fdu/pull/239), so
+the two layers’ records do not collide when they merge.
 H198 is the 0.5.0 release candidate’s Linux gate: exp-222 is the dense summary against
 the age column’s base (`fdu-4arl`, inconclusive at +3%, not reproduced), and exp-223 is
 the standing against v0.4.0. exp-217–221 and H197 are the 0.5.0 stack’s Linux release

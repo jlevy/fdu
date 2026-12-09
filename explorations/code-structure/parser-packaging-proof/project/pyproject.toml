@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin==1.14.1"]
+build-backend = "maturin"
+
+[project]
+name = "fdu-parser-packaging-probe"
+version = "0.0.0"
+requires-python = ">=3.12"
+
+[project.scripts]
+fdu-packaging-probe = "fdu_packaging_probe:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "fdu_packaging_probe._native"
+include = [
+    { path = "fdu-parser-python", from = "out-dir", to = "fdu_packaging_probe/_bin/" },
+    { path = "fdu-parser-javascript", from = "out-dir", to = "fdu_packaging_probe/_bin/" },
+]

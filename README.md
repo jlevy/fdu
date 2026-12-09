@@ -78,7 +78,7 @@ More on how it was built
   side. Rules apply per directory, as git applies them; `.git/info/exclude` and global
   ignore files are not read.
 - **Code and documents:** `--view=code` counts code, comment, and blank lines for each
-  of 15 languages, over the tree or any directory you name; the Rust API’s
+  of 16 languages, over the tree or any directory you name; the Rust API’s
   `content_rollup` also gives each directory’s totals across languages.
   `--view=documents` counts words, paragraphs, and pages in prose and markup.
   Results are cached, so a repeated run reads only the files that changed.
@@ -444,11 +444,7 @@ use fdu::{CachePolicy, open};
 use std::path::Path;
 
 fn main() -> Result<(), fdu::Error> {
-    let basis = Basis {
-        root: Path::new(".").into(),
-        scope: Scope::default(),
-        content: AnalysisSet::ALL,
-    };
+    let basis = Basis::new(Path::new(".").into(), Scope::default(), AnalysisSet::ALL);
     let delivery = Delivery::new(CachePolicy::Auto, None);
     let (index, _report) = open(&basis, &delivery)?;
     let total = index.total();
@@ -551,7 +547,7 @@ apply:
 | Plain total | ✅ `--view=summary` | ✅ `-s` | ❌ TUI or export | ✅ `-d 0` | ✅ total row | ✅ `-ns` | ✅ `-d 1` | ✅ | ✅ | —² | —² |
 | Tree breakdown and pruning | ✅ depth, breadth, minimum share, row limit | ✅ depth, size floor | TUI browsing | ✅ depth, top N, size floor | depth; TUI browsing | depth, top N files; TUI browsing | ✅ depth, minimum share | ❌ | ❌ | ❌ per language or file | ❌ per language or file |
 | `.gitignore` | ✅ classify; include, exclude, or only ignored | ❌ | ❌ | ❌ | partial: TUI dims ignored entries; `--ignore-from` patterns | ❌¹ | ❌ | ❌ | ❌ | ✅ exclude | ✅ exclude, inside a git repository |
-| Source code analysis² | ✅ 15 languages: code, comment, and blank lines; per directory in the Rust API | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ 366 languages; complexity and cost estimates | ✅ 333 languages; embedded languages |
+| Source code analysis² | ✅ 16 languages: code, comment, and blank lines; per directory in the Rust API | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ 366 languages; complexity and cost estimates | ✅ 333 languages; embedded languages |
 | Text analysis | ✅ lines, words, paragraphs, pages | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | APIs and machine output | ✅ Rust, Python; JSON, JSONL, YAML | tab-separated text; `-0` | JSON export | JSON (`-j`) | Rust library; snapshot files | JSON export; SQLite or Badger | ✅ Rust library; JSON | Rust library | ❌ | ✅ Go package; JSON, CSV, HTML, SQL | ✅ Rust library; JSON |
 | Watch and stream | ✅ `--watch`, JSONL change stream | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -565,7 +561,7 @@ finds build products to remove.
 diskus and dumac answer one total from a small binary, and pdu draws a compact size
 chart.
 For line counts alone, use scc or tokei: they count hundreds of languages to fdu’s
-15, tokei counts embedded code, and scc estimates complexity;
+16, tokei counts embedded code, and scc estimates complexity;
 [source-line counting](docs/performance-measurements.md#source-line-counting) compares
 their run times with fdu’s. Use fdu for a tree you can prune, a `.gitignore`-aware
 answer, content metrics, versioned machine output, a live or cached view, or a Rust or

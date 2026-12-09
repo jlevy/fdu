@@ -68,15 +68,16 @@ use std::path::Path;
 use anstyle::{AnsiColor, Style as AnsiStyle};
 
 use crate::classify::human_language_name;
-use crate::content::{CoverageReason, METRICS};
+use crate::content::{ContentDetection, CoverageReason, METRICS};
 use crate::control::ControlCoverage;
 use crate::emit::{Event, IoFmt, JsonSink, Scalar, Shape, Sink, YamlSink};
 use crate::engine_contract::{Coverage, EntryKind, Freshness, Source, TimeBasis, Times};
 use crate::query::{
-    AgeProfile, AgeTally, CodeOverview, CodeTally, FileRow, IgnoredEntries, IgnoredTally,
-    MONTH_SECONDS, MetricGroup, MetricRow, MetricSummary, Report, ReportSource, Section,
-    ShareMetric, SizeMetric, SummaryRow, TierState, TreeNode, TypeRow, ViewSpec, YEAR_SECONDS,
-    format_rfc3339, format_rfc3339_nanos, pages, with_rfc3339_nanos,
+    AgeProfile, AgeTally, CodeOverview, CodeTally, Estimate, FileRow, IgnoredEntries, IgnoredTally,
+    MONTH_SECONDS, Measure, MetricGroup, MetricRow, MetricSummary, Report, ReportSource,
+    RowEstimates, RowMetrics, Section, ShareMetric, SizeMetric, SummaryRow, TierState, TreeNode,
+    TypeMix, TypeRow, ViewSpec, YEAR_SECONDS, format_rfc3339, format_rfc3339_nanos, pages,
+    with_rfc3339_nanos,
 };
 
 /// The all-caps label naming which view a block of text output belongs to.
@@ -108,8 +109,8 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 
 /// Machine-output schema identity.
 ///
-/// Any change to a field's name, type, or meaning bumps this, and a golden test fails if
-/// the schema moves without it — the versioning is the promise, not the intention.
+/// Goldens expose changes to serialized output. The release guide's schema version
+/// rubric compares those changes with the published contract before choosing an identity.
 ///
 /// `fdu.report/11` gave tree nodes their age (`mtime_ns`, `complete`, `age_ns`, and
 /// `modified_at`), list rows `modified_at`, and the envelope `age_reference_at`.
@@ -121,7 +122,12 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 /// `fdu.report/13` ranks gitignored files last in a bounded `recent` section with no sort
 /// chosen, which then counts the newer gitignored files it left out in `ignored_demoted`,
 /// present only when that is more than zero.
-pub const REPORT_SCHEMA: &str = "fdu.report/13";
+/// `fdu.report/14` gives every list row and tree node the measures a content analysis
+/// or a type mix asks for: `metrics`, a measure object per population, `estimates`
+/// beside it under words, and a directory's `type_mix`, each present only when
+/// requested; every tree node its file `classification`; and the request its
+/// `type_mix` when set.
+pub const REPORT_SCHEMA: &str = "fdu.report/14";
 /// Machine-output schema identity for cache status.
 ///
 /// Its own identity because cache status is its own document: a fact about the cache
@@ -132,7 +138,11 @@ pub const REPORT_SCHEMA: &str = "fdu.report/13";
 /// `fdu.cache/3` adds the identity of every tier a store holds: a current snapshot's
 /// `identity`, and a `content` object for the sidecar beside any snapshot, in place of
 /// `content_bytes`.
-pub const CACHE_SCHEMA: &str = "fdu.cache/3";
+///
+/// `fdu.cache/4` makes `content` a list, one object per analyzer unit's sidecar, each
+/// naming its `unit` (`null` for the single sidecar of an older format), and empty where
+/// `fdu.cache/3` had `null`.
+pub const CACHE_SCHEMA: &str = "fdu.cache/4";
 
 /// How a report is serialized.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -481,7 +491,7 @@ fn render_report_jsonl(report: &Report) -> String {
     out.push('\n');
     for section in &report.sections {
         let mut sink = JsonSink::line();
-        emit_section(&mut sink, section, report.roots.is_some(), report.time);
+        emit_section(&mut sink, section, RowContext::of(report));
         out.push_str(&sink.finish());
         out.push('\n');
     }
@@ -495,7 +505,7 @@ fn write_report_jsonl(report: &Report, out: &mut dyn io::Write) -> io::Result<()
     out.write_all(b"\n")?;
     for section in &report.sections {
         let mut sink = JsonSink::line_to(out);
-        emit_section(&mut sink, section, report.roots.is_some(), report.time);
+        emit_section(&mut sink, section, RowContext::of(report));
         sink.finish().finish()?;
         out.write_all(b"\n")?;
     }
@@ -597,7 +607,7 @@ fn emit_report(sink: &mut impl Sink, report: &Report, with_sections: bool) {
     emit_field(sink, REPORT_FIELDS.reports, with_sections, |sink| {
         sink.event(Event::BeginSeq(Shape::Block));
         for section in &report.sections {
-            emit_section(sink, section, several, report.time);
+            emit_section(sink, section, RowContext::of(report));
         }
         sink.event(Event::EndSeq);
     });
@@ -631,6 +641,11 @@ fn emit_request(sink: &mut impl Sink, report: &Report) {
         Some(name) => emit_scalar(sink, Scalar::Str(name)),
         None => emit_scalar(sink, Scalar::Null),
     });
+    // Only when set, so a request with no type mix keeps its shape; `null` is `all`, as a
+    // tree's unbounded limits are.
+    if let Some(bound) = report.type_mix {
+        emit_bound_value(sink, "type_mix", bound);
+    }
     emit_field(sink, Field::always("views"), true, |sink| {
         sink.event(Event::BeginSeq(Shape::Inline));
         for view in &report.requested_views {
@@ -849,7 +864,8 @@ fn emit_path_fields(sink: &mut impl Sink, path: &Path) {
     emit_raw_identity(sink, "path_raw", path);
 }
 
-fn emit_section(sink: &mut impl Sink, section: &Section, several: bool, time: TimeBasis) {
+fn emit_section(sink: &mut impl Sink, section: &Section, context: RowContext) {
+    let (several, time) = (context.several, context.time);
     sink.event(Event::BeginMap(Shape::Block));
     emit_str_field(sink, "view", section.view().label());
     match section {
@@ -867,7 +883,7 @@ fn emit_section(sink: &mut impl Sink, section: &Section, several: bool, time: Ti
             emit_bound_value(sink, "rows", limits.rows);
             sink.event(Event::EndMap);
             emit_field(sink, Field::always("tree"), true, |sink| match root {
-                Some(root) => emit_tree(sink, root, time),
+                Some(root) => emit_tree(sink, root, context),
                 None => emit_scalar(sink, Scalar::Null),
             });
             // Several roots have no single root node: a total row and a tree per root,
@@ -883,7 +899,7 @@ fn emit_section(sink: &mut impl Sink, section: &Section, several: bool, time: Ti
                         sink.event(Event::BeginMap(Shape::Block));
                         emit_u64_field(sink, "root", tree.root as u64);
                         emit_field(sink, Field::always("tree"), true, |sink| {
-                            emit_tree(sink, &tree.tree, time);
+                            emit_tree(sink, &tree.tree, context);
                         });
                         emit_field(sink, Field::nullable("remainder"), true, |sink| {
                             emit_tree_remainder(
@@ -937,7 +953,7 @@ fn emit_section(sink: &mut impl Sink, section: &Section, several: bool, time: Ti
             emit_field(sink, Field::always("files"), true, |sink| {
                 sink.event(Event::BeginSeq(Shape::Block));
                 for row in rows {
-                    emit_file_row(sink, row, several, time);
+                    emit_file_row(sink, row, context);
                 }
                 sink.event(Event::EndSeq);
             });
@@ -1095,7 +1111,8 @@ fn emit_bound_field(sink: &mut impl Sink, shown: usize, total: usize) {
     });
 }
 
-fn emit_file_row(sink: &mut impl Sink, row: &FileRow, several: bool, time: TimeBasis) {
+fn emit_file_row(sink: &mut impl Sink, row: &FileRow, context: RowContext) {
+    let (several, time) = (context.several, context.time);
     sink.event(Event::BeginMap(Shape::Block));
     emit_root_field(sink, row.root, several);
     emit_path_fields(sink, &row.path);
@@ -1137,7 +1154,46 @@ fn emit_file_row(sink: &mut impl Sink, row: &FileRow, several: bool, time: TimeB
         Some(value) => emit_scalar(sink, Scalar::U64(value)),
         None => emit_scalar(sink, Scalar::Null),
     });
-    emit_field(sink, Field::nullable("classification"), true, |sink| match &row.classification {
+    emit_classification(sink, row.classification.as_ref());
+    emit_row_measures(sink, context, row.metrics(), row.estimates(), row.type_mix());
+    sink.event(Event::EndMap);
+}
+
+/// What every row of a report's sections is emitted with: whether the report has several
+/// roots, its clock, and the row measures it requested, which decide the measure fields
+/// every row has, so rows of one report share one shape.
+#[derive(Clone, Copy)]
+struct RowContext {
+    several: bool,
+    time: TimeBasis,
+    /// The content analyzers the request enabled: every row has `metrics` when any is,
+    /// and `estimates` under words.
+    analysis: crate::content::AnalysisSet,
+    /// Whether the request asked for a type mix: every row then has `type_mix`.
+    type_mix: bool,
+}
+
+impl RowContext {
+    fn of(report: &Report) -> Self {
+        Self {
+            several: report.roots.is_some(),
+            time: report.time,
+            analysis: report.requested_analysis,
+            type_mix: report.type_mix.is_some(),
+        }
+    }
+
+    /// A report's rows with no measure requested.
+    #[cfg(test)]
+    const fn plain(several: bool, time: TimeBasis) -> Self {
+        Self { several, time, analysis: crate::content::AnalysisSet::NONE, type_mix: false }
+    }
+}
+
+/// A regular file's type and detection evidence, or null for any other row: the same
+/// object on a list row and a tree node.
+fn emit_classification(sink: &mut impl Sink, classification: Option<&ContentDetection>) {
+    emit_field(sink, Field::nullable("classification"), true, |sink| match classification {
         Some(classification) => {
             sink.event(Event::BeginMap(Shape::Block));
             emit_str_field(sink, "file_type", classification.file_type.as_str());
@@ -1150,6 +1206,134 @@ fn emit_file_row(sink: &mut impl Sink, row: &FileRow, several: bool, time: TimeB
                 emit_bool_field(sink, "vendored", classification.flags.vendored);
                 emit_bool_field(sink, "documentation", classification.flags.documentation);
                 sink.event(Event::EndMap);
+            });
+            sink.event(Event::EndMap);
+        }
+        None => emit_scalar(sink, Scalar::Null),
+    });
+}
+
+/// A row's measures, each present only when the request asked for it, so a metadata
+/// report's rows keep their shape: `metrics` under any content analysis, `estimates` under
+/// words, and `type_mix` when one was requested. A row the request measured but that has
+/// none, such as a symlink, or a file row's type mix, is null.
+fn emit_row_measures(
+    sink: &mut impl Sink,
+    context: RowContext,
+    metrics: Option<&RowMetrics>,
+    estimates: Option<&RowEstimates>,
+    type_mix: Option<&TypeMix>,
+) {
+    use crate::content::AnalysisSet;
+    let metrics_field = Field::when_analyzer("metrics", AnalysisSet::LINES_ONLY);
+    emit_analyzer_field(sink, context.analysis, metrics_field, |sink| match metrics {
+        Some(metrics) => emit_row_metrics(sink, metrics),
+        None => emit_scalar(sink, Scalar::Null),
+    });
+    let estimates_field = Field::when_analyzer("estimates", AnalysisSet::WORDS_ONLY);
+    emit_analyzer_field(sink, context.analysis, estimates_field, |sink| match estimates {
+        Some(estimates) => {
+            sink.event(Event::BeginMap(Shape::Block));
+            emit_field(sink, Field::always("all"), true, |sink| {
+                emit_estimate(sink, &estimates.all);
+            });
+            emit_field(sink, Field::nullable("unignored"), true, |sink| {
+                match &estimates.unignored {
+                    Some(estimate) => emit_estimate(sink, estimate),
+                    None => emit_scalar(sink, Scalar::Null),
+                }
+            });
+            sink.event(Event::EndMap);
+        }
+        None => emit_scalar(sink, Scalar::Null),
+    });
+    emit_field(sink, Field::when_set("type_mix"), context.type_mix, |sink| match type_mix {
+        Some(mix) => emit_type_mix(sink, mix),
+        None => emit_scalar(sink, Scalar::Null),
+    });
+}
+
+/// A measure object per population, as File Rollup Format v0.1 writes one.
+fn emit_row_metrics(sink: &mut impl Sink, metrics: &RowMetrics) {
+    sink.event(Event::BeginMap(Shape::Block));
+    emit_field(sink, Field::always("all"), true, |sink| emit_measure(sink, &metrics.all));
+    emit_field(sink, Field::nullable("unignored"), true, |sink| match &metrics.unignored {
+        Some(measure) => emit_measure(sink, measure),
+        None => emit_scalar(sink, Scalar::Null),
+    });
+    sink.event(Event::EndMap);
+}
+
+/// One population's measure object: its files, bytes, and allocated bytes, then every
+/// additive metric the request's analyzers own, null where no file measured it.
+fn emit_measure(sink: &mut impl Sink, measure: &Measure) {
+    sink.event(Event::BeginMap(Shape::Inline));
+    emit_u64_field(sink, "files", measure.files);
+    emit_u64_field(sink, "bytes", measure.bytes);
+    emit_u64_field(sink, "allocated_bytes", measure.allocated_bytes);
+    if measure.coverages().next().is_some() {
+        emit_field(sink, Field::always("coverage"), true, |sink| {
+            sink.event(Event::BeginMap(Shape::Block));
+            for (unit, coverage) in measure.coverages() {
+                emit_field(sink, Field::always(unit.label()), true, |sink| {
+                    sink.event(Event::BeginMap(Shape::Inline));
+                    emit_u64_field(sink, "measured_files", coverage.measured_files);
+                    emit_u64_field(sink, "missing_records", coverage.missing_records);
+                    emit_field(sink, Field::always("outcomes"), true, |sink| {
+                        sink.event(Event::BeginMap(Shape::Inline));
+                        for (reason, count) in coverage.outcomes() {
+                            emit_u64_field(sink, reason.as_str(), count);
+                        }
+                        sink.event(Event::EndMap);
+                    });
+                    sink.event(Event::EndMap);
+                });
+            }
+            sink.event(Event::EndMap);
+        });
+    }
+    for (metric, value) in measure.metrics() {
+        emit_field(sink, Field::nullable(metric.name), true, |sink| {
+            emit_scalar(sink, value.map_or(Scalar::Null, Scalar::U64));
+        });
+    }
+    sink.event(Event::EndMap);
+}
+
+/// One population's pooled estimates, null where no file measured one.
+fn emit_estimate(sink: &mut impl Sink, estimate: &Estimate) {
+    sink.event(Event::BeginMap(Shape::Inline));
+    for (metric, value) in estimate.metrics() {
+        emit_field(sink, Field::nullable(metric.name), true, |sink| {
+            emit_scalar(sink, value.map_or(Scalar::Null, Scalar::U64));
+        });
+    }
+    sink.event(Event::EndMap);
+}
+
+/// A directory row's files by type: the kept types in rank order, then the exact sum of
+/// the rest, or null when the bound kept every type.
+fn emit_type_mix(sink: &mut impl Sink, mix: &TypeMix) {
+    sink.event(Event::BeginMap(Shape::Block));
+    emit_field(sink, Field::always("types"), true, |sink| {
+        sink.event(Event::BeginSeq(Shape::Block));
+        for share in &mix.types {
+            sink.event(Event::BeginMap(Shape::Block));
+            emit_str_field(sink, "file_type", share.file_type.as_str());
+            emit_str_field(sink, "family", share.family.as_str());
+            emit_field(sink, Field::always("metrics"), true, |sink| {
+                emit_row_metrics(sink, &share.metrics);
+            });
+            sink.event(Event::EndMap);
+        }
+        sink.event(Event::EndSeq);
+    });
+    emit_field(sink, Field::nullable("others"), true, |sink| match &mix.others {
+        Some(others) => {
+            sink.event(Event::BeginMap(Shape::Block));
+            emit_u64_field(sink, "omitted_distinct_values", others.omitted_distinct_values);
+            emit_field(sink, Field::always("metrics"), true, |sink| {
+                emit_row_metrics(sink, &others.metrics);
             });
             sink.event(Event::EndMap);
         }
@@ -1373,7 +1557,7 @@ fn emit_coverage_map(
 ) {
     sink.event(Event::BeginMap(Shape::Inline));
     for (reason, count) in coverage {
-        emit_u64_field(sink, coverage_label(*reason), *count);
+        emit_u64_field(sink, reason.as_str(), *count);
     }
     sink.event(Event::EndMap);
 }
@@ -1404,13 +1588,14 @@ fn emit_detection(sink: &mut impl Sink, row: &MetricRow) {
     sink.event(Event::EndMap);
 }
 
-fn emit_tree(sink: &mut impl Sink, root: &TreeNode, time: TimeBasis) {
+fn emit_tree(sink: &mut impl Sink, root: &TreeNode, context: RowContext) {
     enum Step<'a> {
         Node(&'a TreeNode),
         Children(std::slice::Iter<'a, TreeNode>),
         EndMap,
         EndSeq,
     }
+    let time = context.time;
     let mut stack = vec![Step::Node(root)];
     while let Some(step) = stack.pop() {
         match step {
@@ -1445,6 +1630,8 @@ fn emit_tree(sink: &mut impl Sink, root: &TreeNode, time: TimeBasis) {
                 emit_field(sink, Field::nullable("time_at"), true, |sink| {
                     emit_instant(sink, at(node.time).filter(|_| node.complete != Some(false)));
                 });
+                emit_classification(sink, node.classification.as_ref());
+                emit_row_measures(sink, context, node.metrics(), node.estimates(), node.type_mix());
                 emit_field(sink, Field::always("truncated"), true, |sink| {
                     emit_scalar(sink, Scalar::Bool(node.truncated));
                 });
@@ -2847,19 +3034,6 @@ fn metric_group_label(group: MetricGroup) -> &'static str {
     }
 }
 
-fn coverage_label(reason: CoverageReason) -> &'static str {
-    match reason {
-        CoverageReason::Analyzed => "analyzed",
-        CoverageReason::Binary => "binary",
-        CoverageReason::InvalidUtf8 => "invalid_utf8",
-        CoverageReason::UnsupportedEncoding => "unsupported_encoding",
-        CoverageReason::Unsupported => "unsupported",
-        CoverageReason::IoError => "io_error",
-        CoverageReason::ChangedDuringRead => "changed_during_read",
-        CoverageReason::TextOnly => "text_only",
-    }
-}
-
 /// The requested analyzer set, in the vocabulary `--analyze` accepts.
 ///
 /// A list rather than one label because the set is what was requested; the neighbouring
@@ -3334,8 +3508,9 @@ fn cache_row(status: &crate::CacheStatus) -> CacheField {
         CacheState::Unrecognized | CacheState::Absent => {}
     }
     // Every row carries it, whatever the state, so a consumer reads one shape rather than
-    // discovering which keys this row happens to have.
-    fields.push(("content", status.content.as_ref().map_or(CacheField::Null, content_field)));
+    // discovering which keys this row happens to have: one sidecar per analyzer unit that
+    // has a set, and empty when none does.
+    fields.push(("content", CacheField::List(status.content.iter().map(content_field).collect())));
     CacheField::Map(fields)
 }
 
@@ -3347,12 +3522,18 @@ fn stale_fields(reason: crate::StaleReason) -> [(&'static str, CacheField); 2] {
     ]
 }
 
-/// The content sidecar beside a snapshot: its size and state, and a current one's identity
-/// and record count.
+/// One content sidecar beside a snapshot: the analyzer unit whose set it holds, `null` for
+/// the single sidecar of format 8 and earlier, its size and state, and a current one's
+/// identity and record count.
 fn content_field(content: &crate::ContentStatus) -> CacheField {
     use crate::ContentState;
 
+    let unit = content
+        .unit
+        .as_ref()
+        .map_or(CacheField::Null, |unit| CacheField::Text(unit.label().into()));
     let mut fields = vec![
+        ("unit", unit),
         ("bytes", CacheField::Count(content.bytes)),
         ("state", CacheField::Text(content.state.label().to_string())),
     ];
@@ -3455,19 +3636,12 @@ fn render_cache_status_text(
         match &status.state {
             CacheState::Current(info) => {
                 current += 1;
-                // A sidecar this build cannot serve is named, so the bytes are not read as a
-                // usable content cache.
-                let stale_content = status
-                    .content
-                    .as_ref()
-                    .is_some_and(|content| matches!(content.state, crate::ContentState::Stale(_)));
                 lines.push(format!(
-                    "{}  {} entries, {} metadata, {} {}content  {}",
+                    "{}  {} entries, {} metadata, {}  {}",
                     status.path.display(),
                     human_count(info.entries),
                     styled_bytes(status.bytes, 0, color, false),
-                    styled_bytes(content_bytes, 0, color, false),
-                    if stale_content { "stale " } else { "" },
+                    content_sizes(&status.content, color),
                     info.root.display()
                 ));
             }
@@ -3588,9 +3762,40 @@ fn render_cache_status_text(
     lines.join("\n")
 }
 
+/// The content sidecars beside a current snapshot, as one size per state: what this build
+/// serves, and what it cannot, which is named so those bytes are not read as a usable
+/// content cache. `0 B content` when there is none.
+fn content_sizes(content: &[crate::ContentStatus], color: bool) -> String {
+    let (mut current, mut stale) = (None::<u64>, None::<u64>);
+    for sidecar in content {
+        let total = match sidecar.state {
+            crate::ContentState::Current(_) => &mut current,
+            crate::ContentState::Stale(_) => &mut stale,
+        };
+        *total = Some(total.unwrap_or(0).saturating_add(sidecar.bytes));
+    }
+    match (current, stale) {
+        (current, None) => {
+            format!("{} content", styled_bytes(current.unwrap_or(0), 0, color, false))
+        }
+        (None, Some(stale)) => format!("{} stale content", styled_bytes(stale, 0, color, false)),
+        (Some(current), Some(stale)) => format!(
+            "{} content, {} stale content",
+            styled_bytes(current, 0, color, false),
+            styled_bytes(stale, 0, color, false)
+        ),
+    }
+}
+
 fn cache_size_detail(bytes: u64, color: bool) -> String {
     format!("{}{}{}", detail("(", color), styled_bytes(bytes, 0, color, true), detail(")", color))
 }
+
+#[cfg(test)]
+mod graph_sink_probe;
+
+#[cfg(test)]
+pub(crate) mod shared_capture_probe;
 
 #[cfg(test)]
 mod tests {
@@ -3643,11 +3848,15 @@ mod tests {
 
     fn cache_file(name: &str, bytes: u64, state: crate::CacheState) -> crate::CacheStatus {
         // A stale snapshot here keeps the sidecar an older format wrote beside it.
-        let content =
-            matches!(state, crate::CacheState::Stale(_)).then_some(crate::ContentStatus {
+        let content = if matches!(state, crate::CacheState::Stale(_)) {
+            vec![crate::ContentStatus {
+                unit: None,
                 bytes: 5,
                 state: crate::ContentState::Stale(crate::StaleReason::OlderFormat { version: 4 }),
-            });
+            }]
+        } else {
+            Vec::new()
+        };
         crate::CacheStatus { path: PathBuf::from(name), bytes, content, state }
     }
 
@@ -3785,44 +3994,46 @@ mod tests {
                 CacheScope::All,
                 Format::Jsonl
             ),
-            "{\"schema\": \"fdu.cache/3\"}\n\
-             {\"path\": \"a.fdu\", \"bytes\": 10, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 2, \"content\": {\"bytes\": 5, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 4}}\n\
-             {\"path\": \"f.fdu\", \"bytes\": 0, \"state\": \"absent\", \"content\": null}\n\
-             {\"path\": \"notes.txt\", \"bytes\": 14, \"state\": \"unrecognized\", \"content\": null}\n\
-             {\"path\": \".g.fdu.tmp.1.2.3\", \"bytes\": 60, \"state\": \"leftover\", \"leftover_kind\": \"staging_temporary\", \"content\": null}"
+            "{\"schema\": \"fdu.cache/4\"}\n\
+             {\"path\": \"a.fdu\", \"bytes\": 10, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 2, \"content\": [{\"unit\": null, \"bytes\": 5, \"state\": \"stale\", \"stale_reason\": \"older_format\", \"format_version\": 4}]}\n\
+             {\"path\": \"f.fdu\", \"bytes\": 0, \"state\": \"absent\", \"content\": []}\n\
+             {\"path\": \"notes.txt\", \"bytes\": 14, \"state\": \"unrecognized\", \"content\": []}\n\
+             {\"path\": \".g.fdu.tmp.1.2.3\", \"bytes\": 60, \"state\": \"leftover\", \"leftover_kind\": \"staging_temporary\", \"content\": []}"
         );
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Jsonl),
-            "{\"schema\": \"fdu.cache/3\"}"
+            "{\"schema\": \"fdu.cache/4\"}"
         );
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Json),
-            "{\n  \"schema\": \"fdu.cache/3\",\n  \"caches\": []\n}\n"
+            "{\n  \"schema\": \"fdu.cache/4\",\n  \"caches\": []\n}\n"
         );
         // An empty sequence in both formats: a bare `caches:` is YAML null, and a reader
         // of one schema should not have to tell null from a list it can iterate.
         assert_eq!(
             render_cache_status(&[], CacheScope::All, Format::Yaml),
-            "schema: fdu.cache/3\ncaches: []\n"
+            "schema: fdu.cache/4\ncaches: []\n"
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Json)
-                .starts_with("{\n  \"schema\": \"fdu.cache/3\",\n  \"caches\": [\n    {")
+                .starts_with("{\n  \"schema\": \"fdu.cache/4\",\n  \"caches\": [\n    {")
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Yaml)
-                .starts_with("schema: fdu.cache/3\ncaches:\n  -\n    path: c.fdu")
+                .starts_with("schema: fdu.cache/4\ncaches:\n  -\n    path: c.fdu")
         );
         assert!(
             render_cache_status(&stale[2..3], CacheScope::All, Format::Yaml).ends_with(
                 "state: stale\n    stale_reason: other_engine\n    format_version: null\n    \
-                 content:\n      bytes: 5\n      state: stale\n      stale_reason: older_format\n      \
-                 format_version: 4\n"
+                 content:\n      -\n        unit: null\n        bytes: 5\n        state: stale\n        \
+                 stale_reason: older_format\n        format_version: 4\n"
             )
         );
-        assert!(render_cache_status(&leftovers[1..], CacheScope::All, Format::Yaml).ends_with(
-            "state: leftover\n    leftover_kind: orphaned_content\n    content: null\n"
-        ));
+        assert!(
+            render_cache_status(&leftovers[1..], CacheScope::All, Format::Yaml).ends_with(
+                "state: leftover\n    leftover_kind: orphaned_content\n    content: []\n"
+            )
+        );
     }
 
     /// A current snapshot carries the identity of every tier it holds, and the sidecar
@@ -3849,10 +4060,11 @@ mod tests {
         let status = crate::CacheStatus {
             path: PathBuf::from("e.fdu"),
             bytes: 50,
-            content: Some(ContentStatus {
+            content: vec![ContentStatus {
+                unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Lines)),
                 bytes: 9,
                 state: ContentState::Current(ContentInfo { identity: content, records: 2 }),
-            }),
+            }],
             state: CacheState::Current(crate::SnapshotInfo {
                 root: PathBuf::from("/tree"),
                 identity: snapshot,
@@ -3866,13 +4078,13 @@ mod tests {
         assert_eq!(
             render_cache_status(std::slice::from_ref(&status), CacheScope::Root, Format::Jsonl),
             format!(
-                "{{\"schema\": \"fdu.cache/3\"}}\n\
+                "{{\"schema\": \"fdu.cache/4\"}}\n\
                  {{\"path\": \"e.fdu\", \"bytes\": 50, \"state\": \"current\", \"root\": \"/tree\", \
                  \"entries\": 3, \"identity\": {{\"entries\": {entries}, \"ignore_rules\": \
-                 {{\"limits\": {{\"budget\": 10, \"line_limit\": null}}}}}}, \"content\": {{\"bytes\": 9, \
+                 {{\"limits\": {{\"budget\": 10, \"line_limit\": null}}}}}}, \"content\": [{{\"unit\": \"lines\", \"bytes\": 9, \
                  \"state\": \"current\", \"records\": 2, \"identity\": {{\"entries\": {entries}, \
                  \"analyze\": [\"lines\"], \"options_fingerprint\": 5, \
-                 \"analyzers\": [{{\"id\": \"content-basic-v1\", \"version\": 1}}]}}}}}}"
+                 \"analyzers\": [{{\"id\": \"content-basic-v1\", \"version\": 1}}]}}}}]}}"
             )
         );
         let entries = "\n          engine: 1\n          max_depth: null\n          \
@@ -3883,19 +4095,20 @@ mod tests {
         assert_eq!(
             render_cache_status(std::slice::from_ref(&status), CacheScope::Root, Format::Yaml),
             format!(
-                "schema: fdu.cache/3\ncaches:\n  -\n    path: e.fdu\n    bytes: 50\n    state: current\n    \
+                "schema: fdu.cache/4\ncaches:\n  -\n    path: e.fdu\n    bytes: 50\n    state: current\n    \
                  root: /tree\n    entries: 3\n    identity:\n      entries:{}\n      \
                  ignore_rules:\n        limits:\n          budget: 10\n          line_limit: null\n    \
-                 content:\n      bytes: 9\n      state: current\n      records: 2\n      identity:\n        \
-                 entries:{entries}\n        analyze:\n          - lines\n        \
-                 options_fingerprint: 5\n        analyzers:\n          -\n            id: content-basic-v1\n            \
-                 version: 1\n",
-                entries.replace("\n  ", "\n")
+                 content:\n      -\n        unit: lines\n        bytes: 9\n        state: current\n        \
+                 records: 2\n        identity:\n          entries:{}\n          analyze:\n            - lines\n          \
+                 options_fingerprint: 5\n          analyzers:\n            -\n              \
+                 id: content-basic-v1\n              version: 1\n",
+                entries.replace("\n  ", "\n"),
+                entries.replace('\n', "\n  ")
             )
         );
         let mut large = status.clone();
         large.bytes = 60_696_111;
-        large.content.as_mut().expect("fixture has a content sidecar").bytes = 120_783_062;
+        large.content[0].bytes = 120_783_062;
         assert_eq!(
             render_cache_status(std::slice::from_ref(&large), CacheScope::Root, Format::Text),
             "e.fdu  3 entries, 57 MiB metadata, 115 MiB content  /tree"
@@ -3919,7 +4132,7 @@ mod tests {
         assert!(!zero.contains("\x1b["), "positive sub-GiB sizes stay unstyled: {zero:?}");
         let mut zero_and_gib = status.clone();
         zero_and_gib.bytes = 0;
-        zero_and_gib.content.as_mut().expect("fixture has a content sidecar").bytes = 1 << 30;
+        zero_and_gib.content[0].bytes = 1 << 30;
         let colored = render_cache_status_with_options(
             std::slice::from_ref(&zero_and_gib),
             CacheScope::Root,
@@ -3941,16 +4154,34 @@ mod tests {
             );
         }
         // A sidecar this build cannot serve is named in text too.
-        let stale_content = crate::CacheStatus {
-            content: Some(ContentStatus {
-                bytes: 9,
-                state: ContentState::Stale(crate::StaleReason::OtherEngine),
-            }),
-            ..status
+        let stale = ContentStatus {
+            unit: Some(crate::SidecarUnit::Known(crate::content::ContentUnit::Code)),
+            bytes: 9,
+            state: ContentState::Stale(crate::StaleReason::OtherEngine),
         };
+        let stale_content = crate::CacheStatus { content: vec![stale.clone()], ..status.clone() };
         assert_eq!(
             render_cache_status(&[stale_content], CacheScope::Root, Format::Text),
             "e.fdu  3 entries, 50 B metadata, 9 B stale content  /tree"
+        );
+        // Each unit has its own sidecar, so some can be current and some stale: the sizes
+        // are summed per state, and the stale ones still named.
+        let legacy = ContentStatus {
+            unit: None,
+            bytes: 30,
+            state: ContentState::Stale(crate::StaleReason::OlderFormat { version: 8 }),
+        };
+        let mut mixed = status.clone();
+        mixed.content.extend([stale, legacy]);
+        assert_eq!(
+            render_cache_status(&[mixed], CacheScope::Root, Format::Text),
+            "e.fdu  3 entries, 50 B metadata, 9 B content, 39 B stale content  /tree"
+        );
+        let mut two_units = status;
+        two_units.content.push(two_units.content[0].clone());
+        assert_eq!(
+            render_cache_status(&[two_units], CacheScope::Root, Format::Text),
+            "e.fdu  3 entries, 50 B metadata, 18 B content  /tree"
         );
     }
 
@@ -3960,7 +4191,7 @@ mod tests {
     /// for — `recognized` to `state` — cannot happen again without a version to key on.
     #[test]
     fn the_cache_schema_constant_is_the_versioning_promise() {
-        assert_eq!(CACHE_SCHEMA, "fdu.cache/3");
+        assert_eq!(CACHE_SCHEMA, "fdu.cache/4");
         for format in [Format::Json, Format::Jsonl, Format::Yaml] {
             let rendered = render_cache_status(&[], crate::CacheScope::All, format);
             assert!(rendered.contains(CACHE_SCHEMA), "{format:?} carries no schema: {rendered}");
@@ -3977,7 +4208,7 @@ mod tests {
         let status = crate::CacheStatus {
             path: path.clone(),
             bytes: 3,
-            content: None,
+            content: Vec::new(),
             state: crate::CacheState::Unrecognized,
         };
         for format in [Format::Json, Format::Jsonl, Format::Yaml] {
@@ -4615,7 +4846,8 @@ mod tests {
              \"age_reference_at\": \"1970-02-10T00:00:00.000000000Z\"",
             "\"name\": \".\", \"path\": \"\", \"kind\": \"dir\"",
             "\"newest_file_time_ns\": 3455970000000000, \"time_ns\": 3455970000000000, \
-             \"complete\": false, \"age_ns\": null, \"time_at\": null, \"truncated\": true",
+             \"complete\": false, \"age_ns\": null, \"time_at\": null, \
+             \"classification\": null, \"truncated\": true",
             "\"name\": \"old\", \"path\": \"old\", \"kind\": \"dir\"",
             "\"newest_file_time_ns\": 1000000000, \"time_ns\": 1000000000, \"complete\": true, \
              \"age_ns\": 3455999000000000, \"time_at\": \"1970-01-01T00:00:01.000000000Z\"",
@@ -4994,7 +5226,7 @@ mod tests {
     #[test]
     fn machine_output_carries_the_schema_and_provenance() {
         let json = render(&fixture(&[ViewSpec::Summary]), Format::Json, false);
-        assert!(json.contains("\"schema\": \"fdu.report/13\""));
+        assert!(json.contains("\"schema\": \"fdu.report/14\""));
         assert!(json.contains("\"request\": {"));
         assert!(json.contains("\"status\": {"));
         assert!(json.contains("\"provenance\": {"));
@@ -5009,7 +5241,7 @@ mod tests {
     fn the_schema_constant_is_the_versioning_promise() {
         // Fails loudly when the schema string moves, so a field rename cannot ship
         // without a deliberate version bump and a golden update.
-        assert_eq!(REPORT_SCHEMA, "fdu.report/13");
+        assert_eq!(REPORT_SCHEMA, "fdu.report/14");
     }
 
     /// Every format says whether ignore rules were read and which files were refused, and
@@ -5369,11 +5601,11 @@ mod tests {
     #[test]
     fn every_report_uses_one_schema_and_states_nullable_analysis() {
         let metadata = render(&fixture(&[ViewSpec::Tree]), Format::Json, false);
-        assert!(metadata.contains("\"schema\": \"fdu.report/13\""));
+        assert!(metadata.contains("\"schema\": \"fdu.report/14\""));
         assert!(metadata.contains("\"analysis\": null"));
 
         let metrics = render(&fixture(&[ViewSpec::Types]), Format::Json, false);
-        assert!(metrics.contains("\"schema\": \"fdu.report/13\""));
+        assert!(metrics.contains("\"schema\": \"fdu.report/14\""));
         assert!(metrics.contains("\"analysis\": null"));
         assert!(metrics.contains("\"share\": {\"numerator\":"));
     }
@@ -5968,7 +6200,7 @@ mod tests {
                 rows: vec![row],
             }));
             let mut sink = JsonSink::line();
-            emit_section(&mut sink, &section, several, TimeBasis::Changed);
+            emit_section(&mut sink, &section, RowContext::plain(several, TimeBasis::Changed));
             sink.finish()
         };
         let alone = line(row(Vec::new()), false);
@@ -5984,7 +6216,7 @@ mod tests {
         let rows = vec![row(others)];
         let section = Section::Volumes(Box::new(VolumesSection { observed_at_ns: None, rows }));
         let mut sink = YamlSink::new();
-        emit_section(&mut sink, &section, true, TimeBasis::Changed);
+        emit_section(&mut sink, &section, RowContext::plain(true, TimeBasis::Changed));
         let yaml = sink.finish();
         assert!(
             yaml.contains(

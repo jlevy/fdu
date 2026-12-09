@@ -1,0 +1,455 @@
+[
+  {
+    "binary": "perf_probe.profiling",
+    "binary_sha256": "32101c6fd390f050f9daa7d2b69981828a7d0399ffbcac61c904d158e9a484a2",
+    "binary_size_bytes": 4641000,
+    "by_layer": [
+      {
+        "layer": "fdu::content",
+        "percent": 41.46,
+        "samples": 34109
+      },
+      {
+        "layer": "kernel/syscall",
+        "percent": 31.35,
+        "samples": 25787
+      },
+      {
+        "layer": "other",
+        "percent": 24.17,
+        "samples": 19880
+      },
+      {
+        "layer": "allocator",
+        "percent": 1.44,
+        "samples": 1188
+      },
+      {
+        "layer": "fdu::scan",
+        "percent": 0.62,
+        "samples": 508
+      },
+      {
+        "layer": "std::fs",
+        "percent": 0.51,
+        "samples": 422
+      },
+      {
+        "layer": "path",
+        "percent": 0.19,
+        "samples": 157
+      },
+      {
+        "layer": "collections",
+        "percent": 0.15,
+        "samples": 121
+      },
+      {
+        "layer": "fdu::index",
+        "percent": 0.11,
+        "samples": 87
+      },
+      {
+        "layer": "probe/oracle",
+        "percent": 0.0,
+        "samples": 1
+      }
+    ],
+    "command": [
+      "{binary}",
+      "code-sloc",
+      "--root",
+      "{root}",
+      "--no-oracle",
+      "--repeat",
+      "40"
+    ],
+    "counter_report_bytes": 3746,
+    "counter_report_sha256": "cb3a7f75df5b95311f8c234ce8a8c59e3546ee9685292bd8e6382c379bdca041",
+    "counters": {
+      "groups": {
+        "adaptive scan policy": {
+          "calibration chunks": 41999,
+          "calibration entries": 661150,
+          "calibration worker microseconds": 12271090,
+          "reserve expansions": 2,
+          "walks left undecided": 0
+        },
+        "content sidecar timing": {
+          "sidecar apply microseconds": 0,
+          "sidecar candidate-map microseconds": 0,
+          "sidecar image read microseconds": 0,
+          "sidecar parse microseconds": 0
+        },
+        "control state": {
+          "control files read": 5640,
+          "control sources refused": 0,
+          "control sources shared": 2800,
+          "ignore bucket hits": 2200,
+          "ignore bucket probes": 265440,
+          "ignore patterns tested": 2240
+        },
+        "detached builder": {
+          "builds": 40,
+          "entries": 805480,
+          "finish microseconds": 23171,
+          "walk microseconds": 3405768
+        },
+        "filesystem operations": {
+          "bytes read from files": 9596590360,
+          "directory entries enumerated": 805480,
+          "directory enumeration calls": 257400,
+          "directory opens": 128680,
+          "file opens": 676040,
+          "file read calls": 1421920,
+          "metadata stats": 805520
+        },
+        "index": {
+          "index entries allocated": 805480,
+          "maximum repair child reads": 0,
+          "maximum repairs": 0,
+          "parent memo hits": 0,
+          "parent path resolutions": 0,
+          "roll-up merges": 934120,
+          "upserts applied": 805480
+        },
+        "memory": {
+          "allocations": 13968644,
+          "bytes allocated": 58105556071,
+          "frees": 13968391,
+          "reallocations": 5036721
+        },
+        "mutation consequences": {
+          "effective path bytes": 0,
+          "effective paths retained": 0,
+          "impact all-dirty transitions": 0,
+          "impact ancestor visits": 0,
+          "impact candidates": 0,
+          "impact dirty paths retained": 0
+        },
+        "mutation journal": {
+          "commits cloned": 0,
+          "commits retained": 0,
+          "older commits dropped": 0,
+          "oversized commits": 0
+        },
+        "mutation preflight": {
+          "ancestry overlay inserts": 0,
+          "parent chains proved": 0,
+          "same-parent path comparisons": 0
+        },
+        "mutation provenance": {
+          "baseline accepted ops": 811120,
+          "baseline batches": 40,
+          "opened accepted ops": 0,
+          "opened batches": 0,
+          "public accepted ops": 0,
+          "public batches": 0
+        },
+        "mutation timing": {
+          "scanner control projection microseconds": 0,
+          "scanner preparation microseconds": 0,
+          "scanner reduction microseconds": 0
+        },
+        "process (macOS proc_taskinfo)": {
+          "page faults": 10251,
+          "page-ins": 0,
+          "syscalls (total)": 5905083
+        }
+      },
+      "schema": "fdu-counter-report-v1",
+      "unavailable_reason": null
+    },
+    "counters_enabled": true,
+    "label": "239a-base / code-sloc",
+    "oracle_enabled": false,
+    "probe": {
+      "attribution": null,
+      "component_ns": 1173242458,
+      "mode": "code-sloc",
+      "oracle_enabled": false,
+      "scan_diagnostics": null,
+      "schema": "fdu-perf-probe-v1",
+      "source": "scan",
+      "summary": {
+        "allocated_bytes": 345395200,
+        "apparent_bytes": 299651881,
+        "apply": {
+          "inserted": 0,
+          "invalidated": 0,
+          "removed": 0,
+          "stale": 0,
+          "unchanged": 0,
+          "updated": 0
+        },
+        "commit": null,
+        "complete": true,
+        "content": {
+          "analyzed": 16844,
+          "applied": 16921,
+          "binary": 77,
+          "cache_hits": 0,
+          "candidates": 16921,
+          "digest": "d121196297c214294f34015c999bc883ef1153702a2926abdad63ef8bfe878d1",
+          "invalid_utf8": 0,
+          "records": 16921
+        },
+        "counters": null,
+        "dirs": 3217,
+        "dirs_read": 0,
+        "engine_digest": null,
+        "entries": 20138,
+        "errors": 0,
+        "files": 16921,
+        "index_len": 20138,
+        "newest_file_mtime_ns": 1796139179995523229,
+        "other": 0,
+        "query_iterations": 0,
+        "query_observations": 0,
+        "snapshot_bytes": null,
+        "snapshot_written": null,
+        "symlinks": 0
+      }
+    },
+    "repeat": 40,
+    "schema": "fdu-realtree-profile-v1",
+    "seconds": 10,
+    "self_time": [
+      {
+        "percent": 20.97,
+        "samples": 17253,
+        "symbol": "_RNvMs0_NtNtCscTuKNkA2vo2_8fdu_core7content20content_code_metricsNtB5_15CodeAccumulator4scan"
+      },
+      {
+        "percent": 14.27,
+        "samples": 11736,
+        "symbol": "__open"
+      },
+      {
+        "percent": 13.3,
+        "samples": 10938,
+        "symbol": "semaphore_wait_trap"
+      },
+      {
+        "percent": 11.23,
+        "samples": 9240,
+        "symbol": "_RNvMNtNtCscTuKNkA2vo2_8fdu_core7content21content_basic_metricsNtB2_16BasicAccumulator9push_text"
+      },
+      {
+        "percent": 7.56,
+        "samples": 6221,
+        "symbol": "__psynch_mutexwait"
+      },
+      {
+        "percent": 7.12,
+        "samples": 5854,
+        "symbol": "_platform_memcmp"
+      },
+      {
+        "percent": 4.15,
+        "samples": 3414,
+        "symbol": "_RNvMs0_NtNtCscTuKNkA2vo2_8fdu_core7content20content_code_metricsNtB5_15CodeAccumulator4push"
+      },
+      {
+        "percent": 2.35,
+        "samples": 1937,
+        "symbol": "_RNvNtNtCscTuKNkA2vo2_8fdu_core7content20content_code_metrics12heredoc_open"
+      },
+      {
+        "percent": 1.76,
+        "samples": 1448,
+        "symbol": "DYLD-STUB$$memcmp"
+      },
+      {
+        "percent": 1.53,
+        "samples": 1256,
+        "symbol": "_RNvNtCscTuKNkA2vo2_8fdu_core8classify10with_flags"
+      },
+      {
+        "percent": 1.32,
+        "samples": 1084,
+        "symbol": "read"
+      },
+      {
+        "percent": 1.24,
+        "samples": 1021,
+        "symbol": "_RNCNCNvNtNtCscTuKNkA2vo2_8fdu_core7content16content_analysis18analyze_candidates00B9_"
+      },
+      {
+        "percent": 0.8,
+        "samples": 662,
+        "symbol": "_RNvNtNtCsjSAAZcmtVt9_4core3str8converts9from_utf8"
+      },
+      {
+        "percent": 0.7,
+        "samples": 576,
+        "symbol": "__psynch_mutexdrop"
+      },
+      {
+        "percent": 0.65,
+        "samples": 536,
+        "symbol": "getattrlistbulk"
+      },
+      {
+        "percent": 0.59,
+        "samples": 487,
+        "symbol": "fstat"
+      },
+      {
+        "percent": 0.5,
+        "samples": 414,
+        "symbol": "_RNvMs0_NtNtCscTuKNkA2vo2_8fdu_core7content20content_code_metricsNtB5_15CodeAccumulator11finish_line"
+      },
+      {
+        "percent": 0.47,
+        "samples": 389,
+        "symbol": "close"
+      },
+      {
+        "percent": 0.46,
+        "samples": 382,
+        "symbol": "madvise"
+      },
+      {
+        "percent": 0.4,
+        "samples": 333,
+        "symbol": "_RNvNtCscTuKNkA2vo2_8fdu_core8classify13classify_with"
+      },
+      {
+        "percent": 0.38,
+        "samples": 316,
+        "symbol": "_tlv_get_addr"
+      },
+      {
+        "percent": 0.35,
+        "samples": 288,
+        "symbol": "_RNvMNtNtCscTuKNkA2vo2_8fdu_core7content21content_basic_metricsNtB2_16BasicAccumulator4push"
+      },
+      {
+        "percent": 0.32,
+        "samples": 266,
+        "symbol": "__ulock_wait2"
+      },
+      {
+        "percent": 0.3,
+        "samples": 244,
+        "symbol": "_pthread_mutex_firstfit_lock_wait"
+      },
+      {
+        "percent": 0.27,
+        "samples": 224,
+        "symbol": "_pthread_mutex_firstfit_lock_slow"
+      },
+      {
+        "percent": 0.25,
+        "samples": 208,
+        "symbol": "thread_start"
+      },
+      {
+        "percent": 0.24,
+        "samples": 201,
+        "symbol": "semaphore_signal_trap"
+      },
+      {
+        "percent": 0.23,
+        "samples": 190,
+        "symbol": "_platform_memmove"
+      },
+      {
+        "percent": 0.22,
+        "samples": 182,
+        "symbol": "_RNvMsj_NtCsi4LIHK2nfKK_3std2fsNtB5_11OpenOptions5__open"
+      },
+      {
+        "percent": 0.19,
+        "samples": 154,
+        "symbol": "_RNvNtNtCscTuKNkA2vo2_8fdu_core7content16content_analysis19push_analysis_bytes"
+      },
+      {
+        "percent": 0.18,
+        "samples": 151,
+        "symbol": "_RNvMs0_NtNtNtCsi4LIHK2nfKK_3std4sync4mpmc5wakerNtB5_9SyncWaker6notify"
+      },
+      {
+        "percent": 0.18,
+        "samples": 147,
+        "symbol": "xzm_segment_group_alloc_chunk"
+      },
+      {
+        "percent": 0.17,
+        "samples": 137,
+        "symbol": "_RNvNtCscTuKNkA2vo2_8fdu_core4scan20walk_detached_worker"
+      },
+      {
+        "percent": 0.16,
+        "samples": 131,
+        "symbol": "_RNCNvMs_NtNtNtCsi4LIHK2nfKK_3std4sync4mpmc5arrayINtB6_7ChannelINtNtCs6eGy9mWPo3p_5alloc3vec3VecNtNtCscTuKNkA2vo2_8fdu_core15engine_contract13ObservationOpEE4send0B1z_"
+      },
+      {
+        "percent": 0.16,
+        "samples": 129,
+        "symbol": "_RNvMsi_NtNtNtCsi4LIHK2nfKK_3std3sys2fs4unixNtB5_4File6open_c"
+      },
+      {
+        "percent": 0.15,
+        "samples": 127,
+        "symbol": "mach_absolute_time"
+      },
+      {
+        "percent": 0.15,
+        "samples": 126,
+        "symbol": "open"
+      },
+      {
+        "percent": 0.15,
+        "samples": 123,
+        "symbol": "_xzm_free"
+      },
+      {
+        "percent": 0.13,
+        "samples": 111,
+        "symbol": "_RNvMNtNtCscTuKNkA2vo2_8fdu_core4scan10macos_bulkNtB2_6Reader4read"
+      },
+      {
+        "percent": 0.13,
+        "samples": 103,
+        "symbol": "__ulock_wake"
+      }
+    ],
+    "threads": [
+      [
+        "perf_probe.profiling",
+        40018
+      ],
+      [
+        "libsystem_kernel.dylib",
+        33335
+      ],
+      [
+        "libsystem_platform.dylib",
+        6157
+      ],
+      [
+        "libsystem_malloc.dylib",
+        1214
+      ],
+      [
+        "libsystem_pthread.dylib",
+        975
+      ],
+      [
+        "libdyld.dylib",
+        316
+      ],
+      [
+        "libdispatch.dylib",
+        233
+      ],
+      [
+        "libsystem_c.dylib",
+        12
+      ]
+    ],
+    "total_samples": 82260
+  }
+]

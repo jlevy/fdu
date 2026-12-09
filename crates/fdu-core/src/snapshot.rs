@@ -367,7 +367,7 @@ fn publish(path: &Path, mut payload: Vec<u8>) -> Result<()> {
 /// absent, and keeping it would keep every later run cold.
 fn keep_equivalent_image(path: &Path, payload: &[u8]) -> bool {
     const FOOTER_BYTES: usize = CHECKSUM_BYTES + TRAILER.len();
-    let Ok(mut file) = fs::File::open(path) else { return false };
+    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
     let Ok(metadata) = file.metadata() else { return false };
     let image_len = payload.len().checked_add(FOOTER_BYTES).and_then(|len| u64::try_from(len).ok());
     if image_len != Some(metadata.len()) {
@@ -479,8 +479,9 @@ fn load_with_types_and_size_limit(
     types: std::sync::Arc<crate::classify::TypeRegistry>,
     wanted: Option<SnapshotIdentity>,
 ) -> Result<LoadOutcome> {
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
+    let mut file = match open_regular_file(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(LoadOutcome::Absent),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadOutcome::Absent),
         Err(e) => return Err(Error::io(path, e)),
     };
@@ -660,8 +661,9 @@ pub(crate) enum Identity {
 /// Opening follows a symbolic link at `path`, so a caller that must not follow one checks
 /// the path's own metadata first.
 pub(crate) fn identify(path: &Path) -> Result<Option<Identity>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
+    let file = match open_regular_file(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(path, error)),
     };
@@ -1240,13 +1242,38 @@ fn keep_identical(path: &Path, bytes: &[u8]) -> bool {
 /// error -- missing file, short read, a file that grew under the comparison -- reads as
 /// "different", and the caller writes; the comparison can only ever save work.
 fn same_bytes_on_disk(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(mut file) = fs::File::open(path) else { return false };
+    let Ok(Some(mut file)) = open_regular_file(path) else { return false };
     let Ok(metadata) = file.metadata() else { return false };
     if metadata.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
         return false;
     }
     // A file that holds every byte and then more is not the same file.
     reads_as(&mut file, bytes) && matches!(file.read(&mut [0u8; 1]), Ok(0))
+}
+
+/// Open a cache image without waiting for a FIFO writer, then check the opened object.
+/// A path's metadata alone cannot protect the open: another process may replace a
+/// regular file with a FIFO between those operations.
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = nonblocking_options().read(true).open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
+fn nonblocking_options() -> OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = OpenOptions::new();
+        options.custom_flags(libc::O_NONBLOCK);
+        options
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+    }
 }
 
 /// Whether the next bytes `file` yields are exactly `bytes`.
@@ -1273,7 +1300,19 @@ fn reads_as(file: &mut fs::File, bytes: &[u8]) -> bool {
 
 /// Move `path`'s modification time to `when` without touching its contents.
 fn touch(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).open(path)?;
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cache image is not a regular file",
+        ));
+    }
+    let file = nonblocking_options().write(true).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cache image is not a regular file",
+        ));
+    }
     file.set_modified(when)
 }
 
@@ -2612,6 +2651,55 @@ mod tests {
         assert!(!same_bytes_on_disk(&path, b"payload-b-and-mor"));
         assert!(same_bytes_on_disk(&path, b"payload-b-and-more"));
         assert!(!same_bytes_on_disk(&dir.path().join("absent"), b""));
+    }
+
+    /// A nonregular cache name is a miss, and writeback must replace it without waiting
+    /// for another process to open the other end of a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_target_does_not_block_atomic_writeback() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("snap.fdu");
+        assert!(
+            std::process::Command::new("mkfifo").arg(&path).status().expect("mkfifo").success()
+        );
+        let (send, receive) = mpsc::channel();
+        let target = path.clone();
+        let worker = std::thread::spawn(move || {
+            // Exercise the open itself too: a preceding regular-file stat could have
+            // raced this FIFO into place, bypassing the helper's preliminary check.
+            let opened = nonblocking_options().read(true).open(&target).expect("open raced FIFO");
+            assert!(!opened.metadata().expect("opened metadata").is_file());
+            drop(opened);
+            // Zero bytes also must not look identical to a FIFO whose stat reports zero.
+            assert!(!same_bytes_on_disk(&target, b""));
+            assert!(open_regular_file(&target).expect("open FIFO").is_none());
+            assert!(identify(&target).expect("identify FIFO").is_none());
+            assert!(touch(&target, std::time::SystemTime::now()).is_err());
+            write_atomically(&target, b"payload").expect("replace FIFO");
+            send.send(()).expect("send completion");
+        });
+        let completion = receive.recv_timeout(Duration::from_secs(5));
+        // Release a regressed blocking open/read before joining, so a failed assertion
+        // reports the hang rather than leaving a stuck test process behind.
+        let release = completion.is_err().then(|| {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .expect("release FIFO");
+            file.write_all(b"different").expect("release a blocked read");
+            file
+        });
+        worker.join().expect("writeback worker");
+        drop(release);
+        assert!(completion.is_ok(), "FIFO writeback waited for a peer: {completion:?}");
+        assert_eq!(fs::read(&path).expect("replacement"), b"payload");
     }
 
     #[cfg(unix)]

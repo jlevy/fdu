@@ -455,6 +455,17 @@ class Experiment(Strict):
             )
         measured = job.metrics.get(verdict.primary_metric)
         if measured is None:
+            # An all-invalid job has no arm summaries for `from_run` to promote.
+            # Preserve its invalid count with no claimed change, while ordinary
+            # missing metrics and accepted verdicts still require measurements.
+            if (
+                verdict.change_pct is None
+                and verdict.primary_metric in LEDGER_METRICS
+                and not job.metrics
+                and job.invalid_samples
+                and verdict.decision != "accepted"
+            ):
+                return self
             raise ValueError(
                 f"verdict.primary_metric {verdict.primary_metric!r} was not measured for "
                 f"{verdict.primary_job!r}; it holds {', '.join(sorted(job.metrics)) or 'none'}"

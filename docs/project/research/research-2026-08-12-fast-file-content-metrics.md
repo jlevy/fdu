@@ -1,10 +1,19 @@
 # Research: Fast File-Type and Content Metrics
 
-**Date:** 2026-08-12
+**Date:** 2026-08-12 (last updated 2026-11-30)
 
 **Author:** Joshua Levy, with Codex research assistance
 
-**Status:** Complete
+**Status:** Complete; implemented with an fdu-owned code counter instead of the Tokei
+prototype
+([engine decision](../reports/report-2026-08-13-code-sloc-engine-decision.md)). Later
+work on the same line: the
+[codebase analysis brief](research-2026-09-26-codebase-analysis.md) (accuracy and
+ignored populations), the
+[source-line counters survey](research-2026-09-29-sloc-tools-survey.md) (peers, kernel
+accuracy, speed), and
+[code structure, symbols, and semantic indexes](research-2026-11-30-code-structure-and-semantic-indexes.md)
+(the structural tier this document deferred).
 
 ## Overview
 

@@ -1,11 +1,13 @@
 //! Versioned content-analysis contracts shared across the engine and report layers.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::classify::{
     Classification, ClassificationFlags, ContentFamily, DetectionConfidence, DetectionSource,
     FileTypeId,
 };
+use crate::engine_contract::enum_with_declared_variants;
 use crate::query::Rejection;
 use crate::{Attrs, EntryId, Fingerprint};
 
@@ -18,7 +20,11 @@ pub struct AnalyzerId(pub &'static str);
 pub struct AnalyzerVersion(pub u16);
 
 /// Definition of one measured value exposed by content reports.
+///
+/// Non-exhaustive, so a later field, such as an entity metric's kinds, is an additive
+/// change: code outside the engine reads the registry ([`METRICS`]) and never builds one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct MetricDef {
     /// Stable report key.
     pub name: &'static str,
@@ -28,6 +34,29 @@ pub struct MetricDef {
     pub analyzer: AnalyzerId,
     /// Short semantic definition.
     pub doc: &'static str,
+    /// How the value combines across files, which decides where a row reports it.
+    pub rollup: MetricRollup,
+}
+
+/// How a metric's per-file values combine into a directory's or a group's.
+///
+/// The one statement of which metrics partition: a reader that needs to know asks the
+/// registry rather than listing names of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum MetricRollup {
+    /// Values add, so a row's value is the sum of its parts' and the metric partitions by
+    /// population: a measure in a row's measure objects.
+    Sum,
+    /// An estimate derived once from statistics pooled across the files measured, so a
+    /// total over mixed files is not the sum of its parts' estimates
+    /// ([`LogicalWordStats`]): reported beside the measures, never among them.
+    Pooled,
+}
+
+/// The registry entry named `name`, if any.
+pub fn metric_def(name: &str) -> Option<&'static MetricDef> {
+    METRICS.iter().find(|metric| metric.name == name)
 }
 
 /// Fingerprint of semantic analyzer options; operational worker count is excluded.
@@ -50,72 +79,84 @@ pub const METRICS: &[MetricDef] = &[
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Logical physical lines across admitted text files.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "blank_lines",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Whitespace-only physical lines.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "nonblank_lines",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Physical lines containing non-whitespace text.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "raw_words",
         owner: AnalysisSet::LINES_ONLY,
         analyzer: CONTENT_BASIC,
         doc: "Whitespace-delimited words before document projection.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "code_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Code-bearing lines in supported source languages.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "comment_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Comment-only lines in supported source languages.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "code_blank_lines",
         owner: AnalysisSet::CODE_ONLY,
         analyzer: CODE_SLOC,
         doc: "Blank lines under the code analyzer's syntax.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "logical_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Normalized logical word volume.",
+        rollup: MetricRollup::Pooled,
     },
     MetricDef {
         name: "paragraphs",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Plain-text runs or reader-visible Markdown paragraphs.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "visible_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: MARKDOWN_PROSE,
         doc: "Reader-visible Markdown words.",
+        rollup: MetricRollup::Sum,
     },
     MetricDef {
         name: "visible_logical_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: MARKDOWN_PROSE,
         doc: "Normalized reader-visible Markdown words.",
+        rollup: MetricRollup::Pooled,
     },
     MetricDef {
         name: "document_words",
         owner: AnalysisSet::WORDS_ONLY,
         analyzer: TEXT_LOGICAL,
         doc: "Logical words after the document-type projection.",
+        rollup: MetricRollup::Pooled,
     },
 ];
 
@@ -148,8 +189,11 @@ impl AnalysisSet {
     pub const CODE_ONLY: Self = Self(Self::LINES | Self::CODE);
     /// Word unit, including its shared line pass.
     pub const WORDS_ONLY: Self = Self(Self::LINES | Self::WORDS);
-    /// Every registered analyzer.
-    pub const ALL: Self = Self(Self::KNOWN);
+    /// The released metrics preset: lines, code, and words.
+    ///
+    /// Keep this bitset fixed when adding registered analyzers. Existing requests
+    /// using the preset must keep their workload and cache identity.
+    pub const ALL: Self = Self(Self::LINES | Self::CODE | Self::WORDS);
 
     /// Add physical, blank, and nonblank line counts.
     #[must_use]
@@ -248,9 +292,8 @@ impl AnalysisSet {
     /// one surface's flag parsing: the CLI and the Python binding must accept exactly the
     /// same words or the two surfaces disagree about what a request means.
     ///
-    /// `none` and `all` are totals and cannot be combined with anything, including each
-    /// other — `none,code` has no coherent reading, and silently letting one win is how a
-    /// caller ends up with analysis they did not ask for or did not get.
+    /// `metrics` and `all` each name the fixed lines, code, and words preset. These and
+    /// `none` must stand alone so a total cannot hide additional requested work.
     pub fn parse(value: &str) -> Result<Self, String> {
         Self::parse_labeled(value, "analyze")
     }
@@ -281,8 +324,8 @@ impl AnalysisSet {
             seen.push(token.clone());
             match token.as_str() {
                 "none" => total = Some(Self::NONE_LABEL),
-                "all" => {
-                    total = Some("all");
+                "all" | "metrics" => {
+                    total = Some(if token == "all" { "all" } else { "metrics" });
                     set = Self::ALL;
                 }
                 "lines" => set = set.with_lines(),
@@ -291,7 +334,7 @@ impl AnalysisSet {
                 other => {
                     return Err(Rejection::new(
                         other,
-                        "expected one of none, lines, code, words, all",
+                        "expected one of none, lines, code, words, all, metrics",
                     ));
                 }
             }
@@ -310,6 +353,12 @@ impl AnalysisSet {
         Ok(set)
     }
 
+    /// The analyzer units this set requests, in canonical order: `lines` for every
+    /// non-empty set, then `code` and `words` when requested.
+    pub fn units(self) -> impl Iterator<Item = ContentUnit> {
+        ContentUnit::ALL.iter().copied().filter(move |unit| self.0 & unit.bit() != 0)
+    }
+
     /// Requested analyzers in canonical order, as the CLI and reports spell them.
     pub fn labels(self) -> Vec<&'static str> {
         let mut labels = Vec::new();
@@ -323,6 +372,130 @@ impl AnalysisSet {
             labels.push("words");
         }
         labels
+    }
+}
+
+enum_with_declared_variants! {
+    /// One analyzer unit: the outcomes a content record holds for one analyzer of an
+    /// [`AnalysisSet`], and the unit a content sidecar keeps one record set for.
+    ///
+    /// `lines` is the shared pass every other unit runs on top of, so its set also holds what
+    /// every unit shares: a record's apparent bytes and its content detection. A record of a
+    /// request is the composition of one record per unit it requests, joined on path and
+    /// fingerprint.
+    ///
+    /// Non-exhaustive, because the code-structure plan adds units (`structure`, then entity
+    /// metrics), so each is an additive change: a match outside this crate names the units
+    /// it acts on and handles the rest as a group, and labels any with [`Self::label`].
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    #[non_exhaustive]
+    pub enum ContentUnit {
+        /// Physical, blank, and nonblank lines and raw words, with the shared detection.
+        Lines,
+        /// Common-language standard SLOC.
+        Code,
+        /// Logical and reader-visible words.
+        Words,
+    }
+}
+
+impl ContentUnit {
+    /// Every unit, in canonical order: the vocabulary the Python package is held to
+    /// (`contract()["content_units"]`), so a unit added here fails that check until Python
+    /// decodes it, rather than reaching a caller as a later build's plain label.
+    ///
+    /// Built from the enum's own declaration, so a unit added there is listed here. A
+    /// slice, so a later unit changes its length and not its type.
+    pub const ALL: &'static [Self] = &Self::DECLARED;
+
+    /// The label a request, a report, and a sidecar's name give this unit.
+    ///
+    /// Labels are a naming contract with released builds: a build recognizes the sidecar
+    /// of a unit it does not know only by a label of 1 to 32 lowercase ASCII letters, so a
+    /// unit added later keeps that shape, or older builds list its sidecar as a file that
+    /// is not fdu's and never clear it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Code => "code",
+            Self::Words => "words",
+        }
+    }
+
+    /// The unit a label names, or `None` for a label this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|unit| unit.label() == label)
+    }
+
+    /// The analyzer set a run of this unit alone requests: the unit with the shared lines
+    /// pass every unit runs on, so `code` is `lines,code`.
+    pub const fn set(self) -> AnalysisSet {
+        match self {
+            Self::Lines => AnalysisSet::LINES_ONLY,
+            Self::Code => AnalysisSet::CODE_ONLY,
+            Self::Words => AnalysisSet::WORDS_ONLY,
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Lines => AnalysisSet::LINES,
+            Self::Code => AnalysisSet::CODE,
+            Self::Words => AnalysisSet::WORDS,
+        }
+    }
+}
+
+/// A set of analyzer units, as opposed to an [`AnalysisSet`]: `code` here is the code unit
+/// alone, never the lines pass it runs on. Which record sets a run restored, holds stale
+/// records in, or produced afresh, and so which it writes back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) struct ContentUnits(u8);
+
+impl ContentUnits {
+    /// No unit.
+    pub(crate) const NONE: Self = Self(0);
+
+    /// Every unit `set` requests.
+    pub(crate) fn of(set: AnalysisSet) -> Self {
+        set.units().fold(Self::NONE, Self::with)
+    }
+
+    /// This set and `unit`.
+    #[must_use]
+    pub(crate) const fn with(self, unit: ContentUnit) -> Self {
+        Self(self.0 | unit.bit())
+    }
+
+    /// Units in either set.
+    #[must_use]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Units in this set and not in `other`.
+    #[must_use]
+    pub(crate) const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) const fn contains(self, unit: ContentUnit) -> bool {
+        self.0 & unit.bit() != 0
+    }
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The units, in canonical order.
+    pub(crate) fn iter(self) -> impl Iterator<Item = ContentUnit> {
+        ContentUnit::ALL.iter().copied().filter(move |unit| self.contains(*unit))
+    }
+
+    /// The analyzer set a run of these units requests: these units, with the shared lines
+    /// pass every unit runs on. Empty for no unit.
+    pub(crate) const fn run(self) -> AnalysisSet {
+        if self.0 == 0 { AnalysisSet::NONE } else { AnalysisSet(self.0 | AnalysisSet::LINES) }
     }
 }
 
@@ -367,6 +540,7 @@ impl From<ContentDetection> for Classification {
 
 /// Settings for one analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct AnalysisRequest {
     /// Analyzer bundle to run.
     pub profile: AnalysisSet,
@@ -381,6 +555,11 @@ impl Default for AnalysisRequest {
 }
 
 impl AnalysisRequest {
+    /// Set the analyzer bundle and worker limit. Zero workers selects automatic parallelism.
+    pub const fn new(profile: AnalysisSet, workers: usize) -> Self {
+        Self { profile, workers }
+    }
+
     /// Fingerprint only settings that can change a stored answer.
     pub fn options_fingerprint(self) -> OptionsFingerprint {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -394,6 +573,7 @@ impl AnalysisRequest {
 
 /// Analyzer/rule/options identity attached to cached and reported content.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct ContentProvenance {
     /// Compiled file-type rule identity.
     pub type_rules_fingerprint: u64,
@@ -416,7 +596,10 @@ impl ContentProvenance {
             analyzers.push((CONTENT_BASIC, VERSION_ONE));
         }
         if request.profile.includes_code() {
-            analyzers.push((CODE_SLOC, AnalyzerVersion(3)));
+            // 5: preserve Python f-string context in replacement fields (fdu-ti1n).
+            // Version 4 can count nested string text as a comment or expression
+            // comments as literal text.
+            analyzers.push((CODE_SLOC, AnalyzerVersion(6)));
         }
         if request.profile.includes_words() {
             analyzers.push((TEXT_LOGICAL, VERSION_ONE));
@@ -592,6 +775,7 @@ pub struct MetricValues {
 
 /// Why a requested file did or did not produce metrics.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[non_exhaustive]
 pub enum CoverageReason {
     /// Requested analyzers completed.
     Analyzed,
@@ -613,8 +797,25 @@ pub enum CoverageReason {
     TextOnly,
 }
 
+impl CoverageReason {
+    /// The stable label emitted in machine reports.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Analyzed => "analyzed",
+            Self::Binary => "binary",
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::UnsupportedEncoding => "unsupported_encoding",
+            Self::Unsupported => "unsupported",
+            Self::IoError => "io_error",
+            Self::ChangedDuringRead => "changed_during_read",
+            Self::TextOnly => "text_only",
+        }
+    }
+}
+
 /// Sparse analysis record for one regular file.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct FileAnalysis {
     /// Metadata fingerprint this result describes.
     pub fingerprint: Fingerprint,
@@ -666,6 +867,14 @@ impl FileAnalysis {
                 None => true,
             }
     }
+
+    /// The units this record holds an outcome for: `lines` always, and `code` and
+    /// `words` where their slots are filled.
+    pub(crate) const fn units(&self) -> ContentUnits {
+        let units = ContentUnits::NONE.with(ContentUnit::Lines);
+        let units = if self.code.is_some() { units.with(ContentUnit::Code) } else { units };
+        if self.words.is_some() { units.with(ContentUnit::Words) } else { units }
+    }
 }
 
 /// Owned immutable candidate captured before worker execution.
@@ -691,6 +900,10 @@ pub(crate) struct AnalysisCandidate {
     pub attrs: Attrs,
     /// Metadata-only classification.
     pub classification: Classification,
+    /// The outcomes the sidecar already holds for this file under its fingerprint, when
+    /// some but not all of the request's unit sets restored it, so the read runs only the
+    /// units that missed. Always holds the lines unit, which the read verifies.
+    pub cached: Option<FileAnalysis>,
 }
 
 /// Live file identity used to match a sidecar record on cache-only restore.
@@ -708,6 +921,19 @@ pub(crate) struct RestoreCandidate {
     pub relative_path: PathBuf,
     /// Last observed attributes.
     pub attrs: Attrs,
+}
+
+/// The files an analysis may read, as restore matches sidecar records against them
+/// ([`crate::Index::restore_analysis_candidates`]).
+pub(crate) struct RestoreCandidates<T> {
+    /// What the caller made of each file's [`RestoreCandidate`], in walk order.
+    pub slots: Vec<T>,
+    /// The position in `slots` of the file at each relative path. Trailing-separator
+    /// aliases collapse here: the file visited last holds the path, and an earlier one
+    /// stays in `slots`, reachable from no path.
+    pub by_path: HashMap<PathBuf, usize>,
+    /// Files visited, aliases included.
+    pub visited: u64,
 }
 
 /// Worker result submitted to the index's derived-data mutation boundary.
@@ -728,6 +954,9 @@ pub(crate) struct AnalysisObservation {
 pub(crate) enum AnalysisApplyOutcome {
     /// The sparse record and ancestor rollups changed.
     Applied,
+    /// Metrics committed, but the requested producer result is unavailable. No
+    /// earlier declaration result survives that metrics replacement.
+    AppliedWithoutDeclarations(super::content_python_declarations::PythonRefusal),
     /// The result was discarded: metadata changed after candidate capture, or the content
     /// tier holds another identity than the one the result was produced under, which is
     /// the same answer because both mean the result describes something else.
@@ -740,8 +969,34 @@ mod tests {
 
     use super::{
         AnalysisRequest, AnalysisSet, AnalyzerOutcome, AnalyzerVersion, CODE_SLOC,
-        ContentProvenance, CoverageReason, LogicalWordStats, METRICS,
+        ContentProvenance, ContentUnit, CoverageReason, LogicalWordStats, METRICS,
     };
+
+    #[test]
+    fn legacy_all_is_the_fixed_metrics_workload() {
+        assert_eq!(
+            AnalysisSet::parse("all"),
+            Ok(AnalysisSet::LINES_ONLY
+                .union(AnalysisSet::CODE_ONLY)
+                .union(AnalysisSet::WORDS_ONLY)),
+        );
+    }
+
+    /// Every unit's label parses back to it, and the labels are the ones a request, a
+    /// report, and a sidecar's name carry. `ALL` is what the Python package's `ContentUnit`
+    /// is held to, and it lists every unit by construction, since it is the list the enum
+    /// is declared from: a unit added there is in it and fails Python's check until Python
+    /// decodes it.
+    #[test]
+    fn every_content_unit_round_trips_through_its_stable_label() {
+        for &unit in ContentUnit::ALL {
+            assert_eq!(ContentUnit::from_label(unit.label()), Some(unit));
+            assert!(unit.set().units().any(|requested| requested == unit), "{unit:?}");
+        }
+        let labels: Vec<&str> = ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
+        assert_eq!(labels, ["lines", "code", "words"]);
+        assert_eq!(ContentUnit::from_label("structure"), None, "a later build's unit");
+    }
 
     #[test]
     #[should_panic(expected = "an outcome with a value must carry one")]
@@ -765,6 +1020,16 @@ mod tests {
             );
         }
         assert_eq!(names.len(), 12);
+    }
+
+    #[test]
+    fn only_the_logical_word_estimates_are_pooled() {
+        let pooled: Vec<&str> = METRICS
+            .iter()
+            .filter(|metric| metric.rollup == super::MetricRollup::Pooled)
+            .map(|metric| metric.name)
+            .collect();
+        assert_eq!(pooled, ["logical_words", "visible_logical_words", "document_words"]);
     }
 
     #[test]
@@ -800,6 +1065,8 @@ mod tests {
             ("code", AnalysisSet::NONE.with_code()),
             ("words", AnalysisSet::NONE.with_words()),
             ("all", AnalysisSet::ALL),
+            ("metrics", AnalysisSet::ALL),
+            ("  MeTrIcS  ", AnalysisSet::ALL),
             // Order is irrelevant: a set has no order, so neither spelling is preferred.
             ("code,words", AnalysisSet::ALL),
             ("words,code", AnalysisSet::ALL),
@@ -826,6 +1093,9 @@ mod tests {
             ("full", "expected one of"),
             ("none,code", "cannot be combined"),
             ("all,code", "cannot be combined"),
+            ("metrics,code", "cannot be combined"),
+            ("all,metrics", "cannot be combined"),
+            ("metrics,metrics", "more than once"),
             ("none,all", "cannot be combined"),
         ];
         for (input, needle) in cases {
@@ -870,7 +1140,7 @@ mod tests {
     fn code_metrics_use_the_updated_analyzer_version() {
         let request = AnalysisRequest { profile: AnalysisSet::NONE.with_code(), workers: 1 };
         let provenance = ContentProvenance::for_request(request, 42);
-        assert!(provenance.analyzers.contains(&(CODE_SLOC, AnalyzerVersion(3))));
+        assert!(provenance.analyzers.contains(&(CODE_SLOC, AnalyzerVersion(6))));
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! changes a tier's values always does.
 
 use crate::content::{
-    AnalysisSet, AnalyzerId, AnalyzerVersion, ContentProvenance, OptionsFingerprint,
+    AnalysisSet, AnalyzerId, AnalyzerVersion, ContentProvenance, ContentUnit, OptionsFingerprint,
 };
 use crate::control::ControlLimits;
 use crate::engine_contract::ScanScope;
@@ -215,6 +215,7 @@ pub struct ContentTierIdentity {
 /// A record's [`ContentProvenance`] without its type-rules fingerprint, which the content
 /// tier's [`EntryTierIdentity`] holds.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct AnalyzerProvenance {
     /// Identity of the semantic analyzer options.
     pub options_fingerprint: OptionsFingerprint,
@@ -276,6 +277,35 @@ impl ContentTierIdentity {
             .then_some(ContentAdmission { identity: self })
     }
 
+    /// The identity of one analyzer unit of this tier: this tier's entry tier, and that
+    /// unit's own analyzer set, analyzers, and options, as a run of that unit alone holds
+    /// them ([`ContentUnit::set`]).
+    ///
+    /// Every unit's analyzers include `content-basic-v1`, the shared pass whose text
+    /// admission decides what each unit may count, so a change to it is a change to
+    /// every unit.
+    #[must_use]
+    pub fn unit(&self, unit: ContentUnit) -> Self {
+        Self::for_request(self.entries, unit.set())
+    }
+
+    /// Admit a stored record set as the source of `unit`'s outcomes in records of this
+    /// identity.
+    ///
+    /// The relation a request's records are composed under: a record of this identity is
+    /// one outcome per unit it requests, each from a set whose identity equals that unit's
+    /// ([`Self::unit`]), joined on path and fingerprint. Lawful because no unit's outcome
+    /// depends on which other units ran beside it (`every_metric_is_independent_of_other_
+    /// requested_units...` in the analysis tests), so the composition is what one pass of
+    /// the whole request computes. Equality per unit, as [`Self::admit`] is per tier: a
+    /// set of another engine, entry tier, analyzer version, or option misses, and only its
+    /// own unit.
+    #[must_use]
+    pub(crate) fn admit_unit(&self, unit: ContentUnit, stored: &Self) -> Option<UnitAdmission<'_>> {
+        (self.analysis.units().any(|requested| requested == unit) && *stored == self.unit(unit))
+            .then_some(UnitAdmission { identity: self, unit })
+    }
+
     /// Admission for an observation already tied to this entry tier by its candidate.
     /// This compares borrowed components, without allocating provenance per file.
     pub(crate) fn admit_record(
@@ -292,6 +322,38 @@ impl ContentTierIdentity {
             provenance.options_fingerprint,
             &provenance.analyzers,
         )
+    }
+}
+
+/// Proof that one stored unit set may supply its unit's outcomes to records of a request
+/// ([`ContentTierIdentity::admit_unit`]).
+#[must_use = "admission must be applied before consuming stored content"]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UnitAdmission<'a> {
+    identity: &'a ContentTierIdentity,
+    unit: ContentUnit,
+}
+
+impl<'a> UnitAdmission<'a> {
+    /// The unit whose outcomes the admitted set supplies.
+    pub(crate) const fn unit(self) -> ContentUnit {
+        self.unit
+    }
+
+    /// Compose a record of the request from outcomes the `admitted` sets supplied: one
+    /// admission per unit the request names, every one for the same request, and a record
+    /// whose slots are exactly the request's units.
+    pub(crate) fn compose(
+        admitted: &[Self],
+        record: crate::content::FileAnalysis,
+    ) -> Option<AdmittedRecord<'a>> {
+        let identity = admitted.first()?.identity;
+        let covered = admitted.iter().all(|admission| std::ptr::eq(admission.identity, identity))
+            && identity
+                .analysis
+                .units()
+                .all(|unit| admitted.iter().any(|admission| admission.unit == unit));
+        covered.then_some(ContentAdmission { identity })?.record(record)
     }
 }
 
@@ -360,10 +422,6 @@ pub(crate) struct AdmittedRecord<'a> {
 }
 
 impl AdmittedRecord<'_> {
-    pub(crate) fn value(&self) -> &crate::content::FileAnalysis {
-        &self.record
-    }
-
     pub(crate) fn into_record(self) -> crate::content::FileAnalysis {
         self.record
     }

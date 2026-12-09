@@ -70,12 +70,30 @@ fn main() {
             CacheStatus {
                 path: PathBuf::from("current"),
                 bytes: u64::MAX,
-                content: Some(fdu_core::ContentStatus {
-                    bytes: u64::MAX,
-                    state: fdu_core::ContentState::Stale(fdu_core::StaleReason::OlderFormat {
-                        version: 1,
-                    }),
-                }),
+                content: vec![
+                    fdu_core::ContentStatus {
+                        unit: Some(fdu_core::SidecarUnit::Known(
+                            fdu_core::content::ContentUnit::Code,
+                        )),
+                        bytes: u64::MAX,
+                        state: fdu_core::ContentState::Stale(fdu_core::StaleReason::NewerFormat {
+                            version: u32::MAX,
+                        }),
+                    },
+                    // A unit a later build added, which this one names only by its label.
+                    fdu_core::ContentStatus {
+                        unit: Some(fdu_core::SidecarUnit::Unknown("structure".into())),
+                        bytes: u64::MAX,
+                        state: fdu_core::ContentState::Stale(fdu_core::StaleReason::OtherEngine),
+                    },
+                    fdu_core::ContentStatus {
+                        unit: None,
+                        bytes: u64::MAX,
+                        state: fdu_core::ContentState::Stale(fdu_core::StaleReason::OlderFormat {
+                            version: 1,
+                        }),
+                    },
+                ],
                 state: CacheState::Current(fdu_core::SnapshotInfo {
                     root: raw_path(),
                     identity,
@@ -85,22 +103,27 @@ fn main() {
             CacheStatus {
                 path: PathBuf::from("stale"),
                 bytes: 0,
-                content: None,
+                content: Vec::new(),
                 state: CacheState::Stale(fdu_core::StaleReason::NewerFormat { version: u32::MAX }),
             },
             CacheStatus {
                 path: PathBuf::from("leftover"),
                 bytes: 0,
-                content: None,
+                content: Vec::new(),
                 state: CacheState::Leftover(fdu_core::LeftoverKind::OrphanedContent),
             },
             CacheStatus {
                 path: path.clone(),
                 bytes: u64::MAX,
-                content: None,
+                content: Vec::new(),
                 state: CacheState::Unrecognized,
             },
-            CacheStatus { path: raw_path(), bytes: 0, content: None, state: CacheState::Absent },
+            CacheStatus {
+                path: raw_path(),
+                bytes: 0,
+                content: Vec::new(),
+                state: CacheState::Absent,
+            },
         ];
         println!("{}", render_cache_status(&statuses, CacheScope::All, format));
         return;

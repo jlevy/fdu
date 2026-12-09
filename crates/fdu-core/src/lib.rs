@@ -12,11 +12,7 @@
 //! use fdu_core::{open, CachePolicy};
 //!
 //! fn main() -> fdu_core::Result<()> {
-//!     let basis = Basis {
-//!         root: ".".into(),
-//!         scope: Scope::default(),
-//!         content: AnalysisSet::NONE,
-//!     };
+//!     let basis = Basis::new(".".into(), Scope::default(), AnalysisSet::NONE);
 //!     let delivery = Delivery::new(CachePolicy::Auto, None);
 //!     let (index, _) = open(&basis, &delivery)?;
 //!     let total = index.total();
@@ -81,8 +77,8 @@ pub use crate::watch_session as session;
 pub use crate::admission::HiddenPolicy;
 pub use crate::cache::{
     CachePaths, CacheScope, CacheState, CacheStatus, ClearSummary, ContentInfo, ContentState,
-    ContentStatus, LeftoverKind, SnapshotInfo, StaleReason, cache_status, clear_all_caches,
-    clear_cache, list_caches,
+    ContentStatus, LeftoverKind, SidecarUnit, SnapshotClear, SnapshotInfo, StaleReason,
+    cache_status, clear_all_caches, clear_cache, clear_snapshot, list_caches,
 };
 pub use crate::capacity::{CapacityObservation, ObservedVolume, VolumeCapacity, observe_capacity};
 pub use crate::control::{
@@ -508,11 +504,13 @@ pub fn refresh(
     debug_assert_eq!(plan.verify(), Verify::Filesystem, "a refresh plan verifies the tree");
     let report = scan::reconcile(index, &scan, &mut |_| {})?;
     let cached = load_content(index, basis, delivery)?;
-    let analysis = basis.content.is_enabled().then(|| {
-        content::analyze_index(
+    let fresh = basis.content.is_enabled().then(|| {
+        content::analyze_index_observed(
             index,
             content::AnalysisRequest { profile: basis.content, workers: delivery.workers.analysis },
+            None,
         )
+        .1
     });
     if report.apply.mutated() {
         index.set_persistence_owed(true);
@@ -521,9 +519,7 @@ pub fn refresh(
         index,
         &plan,
         index.persistence_owed(),
-        !cached.usable
-            || cached.stale > 0
-            || analysis.as_ref().is_some_and(|report| report.applied > 0),
+        changed_units(&cached, basis.content, fresh),
     )?;
     if written {
         index.set_persistence_owed(false);
@@ -796,30 +792,33 @@ pub(crate) fn execute_deferring(
         let scan_report = reconciled.scan;
         index.establish_baseline();
         let content_cache = load_content(&mut index, basis, delivery)?;
-        let analysis = basis
+        let (analysis, fresh) = basis
             .content
             .is_enabled()
-            .then(|| content::analyze_index_observed(&mut index, analysis_request, progress));
+            .then(|| content::analyze_index_observed(&mut index, analysis_request, progress))
+            .unzip();
         // A reconciliation that mutated nothing leaves an index that serializes to the
         // bytes already on disk, so rewriting it is pure cost: the clone, the encode,
         // and the write all produce a file identical to the one just read. Each artifact
-        // is judged separately because content and metadata are invalidated separately.
+        // is judged separately because content and metadata are invalidated separately,
+        // and so is each analyzer unit's set.
         if reconciled.apply.mutated() {
             index.set_persistence_owed(true);
         }
+        let units = changed_units(&content_cache, basis.content, fresh);
         let facts = run_facts(
             &index,
             basis,
             plan,
             index.persistence_owed(),
-            analysis.as_ref().is_some_and(|report| report.applied > 0) || content_cache.stale > 0,
+            !units.is_empty(),
             projected,
             || stored_entries(delivery, &root),
         );
         // The index is shared read-only from here, so the debt a completed write clears
         // is cleared by the blocking [`open`] once it has joined the write.
         let index = std::sync::Arc::new(index);
-        let save = SaveJob::new(&index, &plan.delivery, plan.writes(facts));
+        let save = SaveJob::new(&index, &plan.delivery, plan.writes(facts), units);
         return Ok((
             index,
             OpenReport {
@@ -843,14 +842,17 @@ pub(crate) fn execute_deferring(
         (index, report, None)
     };
     let content_cache = load_content(&mut index, basis, delivery)?;
-    let analysis = basis
+    let (analysis, fresh) = basis
         .content
         .is_enabled()
-        .then(|| content::analyze_index_observed(&mut index, analysis_request, progress));
-    let facts =
-        run_facts(&index, basis, plan, true, true, false, || stored_entries(delivery, &root));
+        .then(|| content::analyze_index_observed(&mut index, analysis_request, progress))
+        .unzip();
+    let units = changed_units(&content_cache, basis.content, fresh);
+    let facts = run_facts(&index, basis, plan, true, !units.is_empty(), false, || {
+        stored_entries(delivery, &root)
+    });
     let index = std::sync::Arc::new(index);
-    let save = SaveJob::new(&index, &plan.delivery, plan.writes(facts));
+    let save = SaveJob::new(&index, &plan.delivery, plan.writes(facts), units);
     Ok((
         index,
         OpenReport {
@@ -901,18 +903,41 @@ fn run_facts(
     }
 }
 
+/// The analyzer units whose sidecars a run that answered `set` changed: those its load
+/// did not restore or found holding a record no live file matches, and those its analysis
+/// produced records for afresh. Every other unit's sidecar already holds what the run
+/// would write, so it is left alone.
+fn changed_units(
+    cached: &content::ContentCacheLoad,
+    set: content::AnalysisSet,
+    fresh: Option<content::ContentUnits>,
+) -> content::ContentUnits {
+    cached.rewrite(set).union(fresh.unwrap_or(content::ContentUnits::NONE))
+}
+
+/// Every unit the content tier of `index` holds, which a caller that does not track
+/// which units changed writes.
+#[cfg(feature = "watch")]
+fn held_units(index: &Index) -> content::ContentUnits {
+    index
+        .content()
+        .and_then(content::ContentIndex::profile)
+        .map_or(content::ContentUnits::NONE, content::ContentUnits::of)
+}
+
 /// Execute the persistence policy for a live index without retaining a lock while writing.
 #[cfg(feature = "watch")]
 pub(crate) fn persist_index(index: &Index, plan: &Plan) -> Result<bool> {
-    persist_index_changes(index, plan, true, true)
+    persist_index_changes(index, plan, true, held_units(index))
 }
 
 fn persist_index_changes(
     index: &Index,
     plan: &Plan,
     entries_changed: bool,
-    content_changed: bool,
+    content_units: content::ContentUnits,
 ) -> Result<bool> {
+    let content_changed = !content_units.is_empty();
     let basis = query::Basis::held_by(index);
     let delivery = plan.delivery();
     if !plan.persists() || delivery.cache_path.is_none() {
@@ -960,7 +985,7 @@ fn persist_index_changes(
         snapshot::save(index, path)?;
     }
     if writes.content {
-        content::save_content_cache(index, &content::content_cache_path(path))?;
+        content::save_content_units(index, path, content_units)?;
     }
     Ok(writes.metadata)
 }
@@ -975,7 +1000,7 @@ fn load_content(
         return Ok(content::ContentCacheLoad::default());
     };
     let wanted = index.content_identity(basis.content);
-    content::load_content_cache(index, &wanted, &content::content_cache_path(snapshot_path))
+    content::load_content_cache(index, &wanted, snapshot_path)
 }
 
 /// The cache writes a completed open still needs, each tier under its own rule, decided
@@ -984,9 +1009,10 @@ fn load_content(
 /// The snapshot is written only after a complete pass
 /// ([`stored_state::entries_writable`]): a snapshot recording a partial view would be
 /// served as fact on the next run, and the existing complete snapshot is better than that.
-/// The content sidecar keeps the records the pass verified
-/// ([`stored_state::content_tier_writable`]); a partial pass may replace it only beside a
-/// stored snapshot of the same entry tier.
+/// The content sidecars keep the records the pass verified
+/// ([`stored_state::content_tier_writable`]); a partial pass may replace them only beside
+/// a stored snapshot of the same entry tier. Only the sidecars of the units the run
+/// changed are written.
 pub(crate) struct SaveJob {
     /// The index to write, read-only from here, so the writer and the caller's rendering
     /// are two readers of one index rather than of two copies. This used to deep-clone --
@@ -996,6 +1022,8 @@ pub(crate) struct SaveJob {
     index: std::sync::Arc<Index>,
     cache_path: PathBuf,
     writes: SaveTargets,
+    /// The analyzer units whose sidecars the content write replaces.
+    units: content::ContentUnits,
 }
 
 impl SaveJob {
@@ -1005,12 +1033,13 @@ impl SaveJob {
         index: &std::sync::Arc<Index>,
         delivery: &query::Delivery,
         writes: SaveTargets,
+        units: content::ContentUnits,
     ) -> Option<Self> {
         let cache_path = delivery.cache_path.clone().filter(|_| !writes.none())?;
-        Some(Self { index: std::sync::Arc::clone(index), cache_path, writes })
+        Some(Self { index: std::sync::Arc::clone(index), cache_path, writes, units })
     }
 
-    /// Start the writes, the snapshot and its sidecar each on its own thread.
+    /// Start the writes, the snapshot and its sidecars each on its own thread.
     fn spawn(self, progress: Option<&Progress>) -> PendingSave {
         // Entered here, on the caller's thread, rather than by the writers: a run that
         // returns with a pending save is saving from the caller's point of view from this
@@ -1018,7 +1047,7 @@ impl SaveJob {
         if let Some(progress) = progress {
             progress.enter(ProgressPhase::Saving);
         }
-        let Self { index: snapshot_source, cache_path, writes } = self;
+        let Self { index: snapshot_source, cache_path, writes, units } = self;
         let mut workers = Vec::with_capacity(2);
         if writes.metadata {
             let metadata_source = std::sync::Arc::clone(&snapshot_source);
@@ -1036,18 +1065,16 @@ impl SaveJob {
                 workers.push(("metadata", worker));
             }
         }
-        if writes.content {
-            let content_path = content::content_cache_path(&cache_path);
-            if let Ok(worker) =
+        if writes.content
+            && let Ok(worker) =
                 std::thread::Builder::new().name("fdu-content-cache".to_string()).spawn(move || {
                     let _counter_guard = counters::thread_flush_guard();
-                    let saved = content::save_content_cache(&snapshot_source, &content_path);
+                    let saved = content::save_content_units(&snapshot_source, &cache_path, units);
                     release_index(snapshot_source);
                     vec![saved]
                 })
-            {
-                workers.push(("content", worker));
-            }
+        {
+            workers.push(("content", worker));
         }
         // A machine that cannot spawn either thread can still answer; it just answers cold
         // next time.
@@ -1056,16 +1083,13 @@ impl SaveJob {
 
     /// Make the writes on this thread, the snapshot first, and let go of the index.
     fn run(self) -> Vec<Result<()>> {
-        let Self { index, cache_path, writes } = self;
+        let Self { index, cache_path, writes, units } = self;
         let mut outcomes = Vec::with_capacity(2);
         if writes.metadata {
             outcomes.push(snapshot::save(&index, &cache_path));
         }
         if writes.content {
-            outcomes.push(content::save_content_cache(
-                &index,
-                &content::content_cache_path(&cache_path),
-            ));
+            outcomes.push(content::save_content_units(&index, &cache_path, units));
         }
         release_index(index);
         outcomes
@@ -1734,7 +1758,7 @@ mod tests {
             first.content_rollup(Path::new("")).expect("content").total.lines.metrics.raw_words,
             2
         );
-        assert!(content::content_cache_path(&snapshot_path).exists());
+        assert!(content::content_cache_path(&snapshot_path, content::ContentUnit::Lines).exists());
 
         let (_, warm_report) = open_fixture(dir.path(), &auto).expect("warm analyzed open");
         assert_eq!(warm_report.content_cache.hits, 1);
@@ -1778,7 +1802,7 @@ mod tests {
         assert_eq!(report.path_taken, OpenPath::ColdScan);
         assert!(cold.lookup(Path::new("keep.rs")).is_some());
         assert!(cold.lookup(Path::new("debug.log")).is_none());
-        assert!(content::content_cache_path(&snapshot_path).exists());
+        assert!(content::content_cache_path(&snapshot_path, content::ContentUnit::Lines).exists());
 
         let only_cache = OpenFixture { stale_ok: true, ..excluded.clone() };
         let (restored, report) = open_fixture(dir.path(), &only_cache).expect("cache-only exclude");
@@ -1852,8 +1876,9 @@ mod tests {
         };
         assert!(matches!(open_fixture(dir.path(), &only), Err(Error::Snapshot(_))));
 
-        // A sidecar of another analyzer set is not this request's, whether it is wider or
-        // narrower: cache-only fails closed rather than answering with the stored set.
+        // Each unit's set is admitted on its own. A request that names a unit no set holds
+        // fails closed under cache-only rather than answering without it; a request whose
+        // units are all held is served whichever runs wrote them.
         let with_set = |policy, profile| OpenFixture {
             policy,
             stale_ok: false,
@@ -1861,20 +1886,18 @@ mod tests {
             ..only.clone()
         };
         let lines = content::AnalysisSet::NONE.with_lines();
-        for (stored, wanted) in
-            [(content::AnalysisSet::ALL, lines), (lines, content::AnalysisSet::ALL)]
-        {
-            open_fixture(dir.path(), &with_set(CachePolicy::Auto, stored))
-                .expect("write a sidecar");
-            let refused = open_fixture(dir.path(), &stale(with_set(CachePolicy::Auto, wanted)));
-            assert!(
-                matches!(refused, Err(Error::Snapshot(_))),
-                "a {stored:?} sidecar must not serve a cache-only {wanted:?} request"
-            );
-        }
+        open_fixture(dir.path(), &with_set(CachePolicy::Auto, lines)).expect("write the lines set");
+        let refused = open_fixture(
+            dir.path(),
+            &stale(with_set(CachePolicy::Auto, content::AnalysisSet::ALL)),
+        );
+        assert!(
+            matches!(refused, Err(Error::Snapshot(_))),
+            "a lines set must not serve a cache-only request that also names code and words"
+        );
 
-        open_fixture(dir.path(), &with_set(CachePolicy::Auto, lines))
-            .expect("write the lines sidecar");
+        open_fixture(dir.path(), &with_set(CachePolicy::Auto, content::AnalysisSet::ALL))
+            .expect("write the code and words sets");
         let (cached, report) = open_fixture(dir.path(), &only).expect("restore the analyzed state");
         assert!(report.content_cache.usable);
         assert_eq!(report.content_cache.hits, 1, "one record per candidate is complete");
@@ -1883,6 +1906,14 @@ mod tests {
             "completeness uses the count restore already walked"
         );
         assert_eq!(cached.content_set(), lines);
+
+        let (every, report) = open_fixture(
+            dir.path(),
+            &stale(with_set(CachePolicy::Auto, content::AnalysisSet::ALL)),
+        )
+        .expect("every unit's set is now held");
+        assert!(report.content_cache.usable);
+        assert_eq!(every.content_set(), content::AnalysisSet::ALL);
     }
 
     #[test]
@@ -2216,10 +2247,12 @@ mod tests {
         assert!(
             paths.metadata.file_name().expect("name").to_string_lossy().ends_with(".metadata.bin")
         );
-        assert!(
-            paths.analysis.file_name().expect("name").to_string_lossy().ends_with(".analysis.bin")
-        );
-        assert_eq!(paths.analysis.parent(), paths.metadata.parent());
+        for &unit in content::ContentUnit::ALL {
+            let sidecar = paths.analysis(unit);
+            let name = sidecar.file_name().expect("name").to_string_lossy().into_owned();
+            assert!(name.ends_with(&format!(".{}.analysis.bin", unit.label())), "{name}");
+            assert_eq!(sidecar.parent(), paths.metadata.parent());
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -2358,7 +2391,7 @@ mod save_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = tempfile::tempdir().expect("cache dir");
         let snapshot_path = cache.path().join("snap.fdu");
-        let sidecar_path = content::content_cache_path(&snapshot_path);
+        let sidecar_path = content::content_cache_path(&snapshot_path, content::ContentUnit::Lines);
         write_file(&dir.path().join("notes.md"), b"one two\n");
         write_file(&dir.path().join("locked/old.md"), b"three\n");
         let analysis = content::AnalysisRequest {
@@ -2414,7 +2447,8 @@ mod save_tests {
         let (mut fresh, _) =
             scan::scan_into_index(dir.path(), &ScanConfig::default()).expect("scan");
         let wanted = fresh.content_identity(analysis.profile);
-        let loaded = content::load_content_cache(&mut fresh, &wanted, &sidecar_path).expect("load");
+        let loaded =
+            content::load_content_cache(&mut fresh, &wanted, &snapshot_path).expect("load");
         assert_eq!((loaded.usable, loaded.hits, loaded.stale), (true, 1, 0), "{loaded:?}");
         let content = fresh.content().expect("content");
         assert!(content.file(Path::new("locked/old.md")).is_none());
@@ -2444,7 +2478,6 @@ mod save_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = tempfile::tempdir().expect("cache dir");
         let snapshot_path = cache.path().join("snap.fdu");
-        let sidecar_path = content::content_cache_path(&snapshot_path);
         for index in 0..7 {
             write_file(&dir.path().join(format!("f{index}.md")), b"alpha\nbeta\n");
         }
@@ -2464,7 +2497,7 @@ mod save_tests {
             let (mut fresh, _) = scan::scan_into_index(path, &ScanConfig::default()).expect("scan");
             let wanted = fresh.content_identity(analysis.profile);
             let loaded =
-                content::load_content_cache(&mut fresh, &wanted, &sidecar_path).expect("load");
+                content::load_content_cache(&mut fresh, &wanted, &snapshot_path).expect("load");
             assert!(loaded.usable, "the sidecar should still be readable");
             loaded.hits + loaded.stale
         };

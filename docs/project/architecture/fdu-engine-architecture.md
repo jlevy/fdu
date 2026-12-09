@@ -452,18 +452,69 @@ The sparse content index and content roll-ups exist only when an analysis profil
 enabled. Workers submit independently fingerprint-checked analysis results through the
 index’s derived-data boundary; they do not change metadata truth or advance its clock.
 
-The content sidecar holds one analyzer set per root.
-It serves a request whose content tier identity equals its own: the same engine, entry
-tier (which alone holds the type rules), analyzer set, options, and analyzer versions.
-The in-memory tier holds records of that one identity: preparing it for another clears
-it, and `apply_analysis` refuses a record of another as stale.
-Restore inserts sidecar records, then rebuilds roll-ups once; live analyze still applies
-incrementally through `apply_analysis`. Under the caching commitment a wider stored set
-may answer a narrower request only through a projection that reproduces the cold answer,
-and none exists yet, so a different analyzer set reads its files again and replaces the
-sidecar.
-It is not embedded in the metadata snapshot and is never loaded by metadata-only
-work.
+The content sidecar is one record set per analyzer unit, each in a file of its own
+beside the snapshot: `lines`, `code`, and `words` today, and any later unit the same
+way. Each set has its own identity, admitted on its own: the engine, the entry tier
+(which alone holds the type rules), and that unit’s analyzers, versions, and options.
+A `lines` record carries the file’s fingerprint, bytes, detection, and lines outcome; a
+`code` or `words` record carries the fingerprint and that unit’s outcome alone.
+Units are independent: each outcome is a function of the file’s bytes and that unit’s
+analyzers and options, and detection, which every unit shares, lives in `lines`. So a
+request composes its records from the sets of the units it names, whichever runs wrote
+them, and the composition is what a cold run of that request computes.
+
+A request loads only the sets of the units it names.
+A file current in every needed set is restored whole.
+A file current in `lines` but absent or stale in another needed set is read once,
+running only the units that missed; the cached part is joined only when the read agrees
+with it on bytes, fingerprint, detection, and lines outcome, and otherwise the file is
+analyzed again for every unit the request names.
+That comparison is a consistency check on the read, not a guarantee across sets.
+The trust boundary is the fingerprint, as it is for every cached record: a set of a unit
+the request does not name keeps its record under the live fingerprint, and a later
+request composes it whole, so a content change that keeps a file’s size and modification
+time can leave sets that describe two contents, as it can leave one stale record.
+Write-back rewrites only the sets that gained records or held stale ones, so a version
+or option change misses its own unit’s set alone, and `--analyze=code` after
+`--analyze=words` leaves the words set in place.
+A lines change still reads each file again for every unit, because nothing is restored
+or joined without a current lines record.
+Each set has its own bound (512 MiB and 5,000,000 records); a set over it is not
+written, and the warning names that unit.
+The next run reads those files again for that unit, except when the unit is `lines`:
+every other unit’s records are composed onto a lines record, so without a new lines set
+those files are read again for every unit, and the other units’ sets are rewritten.
+The in-memory tier still holds records of one request identity, the composed one:
+preparing it for another clears it, and `apply_analysis` refuses a record of another as
+stale. Restore inserts records, then rebuilds roll-ups once; live analyze still applies
+incrementally through `apply_analysis`. The sidecars are not embedded in the metadata
+snapshot and are never loaded by metadata-only work, and an opened root runs no
+analyzers.
+
+The rejected alternative was one sidecar file holding a section per unit, each admitted
+independently. Every write would rewrite the whole file, copying unchanged sections
+through; two runs of different units would race to replace it, and the later one would
+drop the other’s fresh section; a per-unit bound would become a section limit inside a
+file several bounds large; and loading only the needed units would need a per-section
+offset and checksum to skip the rest.
+Separate files give each unit its own atomic replace, its own bound, and a load that
+opens nothing it does not need, at the price of a few more names in the cache directory.
+Format 8 and earlier wrote one sidecar for the whole analyzer set; this build reports it
+stale and removes it on its first content write, so the first analyzed run after
+upgrading reads every file once.
+That unlabelled name can be another metadata path’s unit sidecar (the legacy name of
+`foo.lines` is the lines set of `foo`), so a file there counts as the legacy sidecar
+only when its format version is 8 or earlier; one of a later format is the other
+snapshot’s, and status, save, and clear leave it alone.
+A sidecar named for a unit this build does not know, which a later build writes when it
+adds one, is still its snapshot’s: status lists it stale under its label, a clear
+removes it with the snapshot, and a save leaves it in place.
+It is taken for one only at format 9 or later, because that name can be a dotted
+sibling’s unlabelled one (that of `tree.backup` is the unit `backup` of `tree`). When
+the snapshot’s directory can be entered but not listed, status and clear find no such
+unit, and report and remove the units this build knows.
+An older build knows only the format-8 name, so it reports every unit’s sidecar as
+unrecognized and never clears it: clear the cache before downgrading.
 
 ### Serving Lifecycles
 

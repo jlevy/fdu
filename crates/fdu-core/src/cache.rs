@@ -33,55 +33,225 @@ const SNAPSHOT_NAME_HEX_DIGITS: usize = 16;
 /// The suffix every snapshot name in the cache directory ends with.
 const SNAPSHOT_NAME_SUFFIX: &str = ".metadata.bin";
 
-/// Suffix of the derived analysis sibling.
+/// Suffix of the derived analysis siblings of a conventionally named snapshot.
 const CONTENT_NAME_SUFFIX: &str = ".analysis.bin";
 
-/// The two files for one canonical root key in an application cache directory.
+/// Suffix of the derived analysis siblings of an arbitrary explicit metadata path.
+const DERIVED_NAME_SUFFIX: &str = ".derived.bin";
+
+/// The longest unit label a sidecar name is recognized with: longer than any unit's, and
+/// short enough that a name the cache gives nothing is not read as one.
+const MAX_UNIT_LABEL_BYTES: usize = 32;
+
+/// The files for one canonical root key in an application cache directory: the metadata
+/// snapshot, and one content sidecar per analyzer unit beside it.
+///
+/// A unit's sidecar is the snapshot's name with the unit's label before the role suffix:
+/// `{key}.metadata.bin` pairs with `{key}.lines.analysis.bin`, `{key}.code.analysis.bin`,
+/// and `{key}.words.analysis.bin`, and an arbitrary explicit path `foo` with
+/// `foo.lines.derived.bin` and so on. Format 8 and earlier kept every unit in one sidecar
+/// named without a label, `{key}.analysis.bin`, which status reports stale and a clear
+/// removes with its snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachePaths {
     /// Filesystem entries and metadata.
     pub metadata: PathBuf,
-    /// Derived analyzer results.
-    pub analysis: PathBuf,
+    /// Every sidecar's name before its unit label.
+    analysis_prefix: PathBuf,
+    /// Every sidecar's name after its unit label.
+    analysis_suffix: &'static str,
 }
 
 impl CachePaths {
     /// Construct the conventional sibling paths for a canonical root hash.
     pub fn for_root_hash(directory: &Path, root_hash: u64) -> Self {
-        let key = format!("{root_hash:016x}");
         Self {
             metadata: directory.join(snapshot_file_name(root_hash)),
-            analysis: directory.join(format!("{key}{CONTENT_NAME_SUFFIX}")),
+            analysis_prefix: directory.join(format!("{root_hash:016x}")),
+            analysis_suffix: CONTENT_NAME_SUFFIX,
         }
     }
 
-    /// Derive the sibling of an explicit metadata path.
+    /// Derive the siblings of an explicit metadata path.
     pub fn from_metadata(metadata: &Path) -> Self {
-        let analysis = metadata
+        let conventional = metadata
             .file_name()
             .and_then(OsStr::to_str)
-            .and_then(|name| name.strip_suffix(SNAPSHOT_NAME_SUFFIX))
-            .map_or_else(
-                || {
-                    // An arbitrary explicit name owns its full spelling. Appending the
-                    // role suffix keeps distinct metadata paths from sharing a sidecar.
-                    let mut name = metadata.as_os_str().to_os_string();
-                    // Keep arbitrary explicit paths in a disjoint namespace from
-                    // conventional metadata names, including `foo` versus
-                    // `foo.metadata.bin`.
-                    name.push(".derived.bin");
-                    PathBuf::from(name)
-                },
-                |stem| metadata.with_file_name(format!("{stem}{CONTENT_NAME_SUFFIX}")),
-            );
-        Self { metadata: metadata.to_path_buf(), analysis }
+            .and_then(|name| name.strip_suffix(SNAPSHOT_NAME_SUFFIX));
+        let (analysis_prefix, analysis_suffix) = match conventional {
+            Some(stem) => (metadata.with_file_name(stem), CONTENT_NAME_SUFFIX),
+            // An arbitrary explicit name owns its full spelling. Appending the role suffix
+            // keeps distinct metadata paths from sharing a sidecar, and keeps arbitrary
+            // explicit paths in a disjoint namespace from conventional metadata names,
+            // including `foo` versus `foo.metadata.bin`. The unit label is always the last
+            // segment before the suffix, and no label holds a dot, so two metadata paths
+            // never name one unit's sidecar. The unlabelled legacy name is the exception:
+            // that of `foo.lines` is the lines set of `foo`, and the format version tells
+            // the two apart (`crate::content::paired_sidecar`).
+            None => (metadata.to_path_buf(), DERIVED_NAME_SUFFIX),
+        };
+        Self { metadata: metadata.to_path_buf(), analysis_prefix, analysis_suffix }
     }
 
-    /// Derive the metadata sibling of an analysis path.
-    fn from_analysis(analysis: &Path) -> Self {
-        Self {
-            metadata: analysis.with_extension("").with_extension("metadata.bin"),
-            analysis: analysis.to_path_buf(),
+    /// The content sidecar holding `unit`'s record set.
+    pub fn analysis(&self, unit: crate::content::ContentUnit) -> PathBuf {
+        self.labelled(unit.label())
+    }
+
+    /// The sidecar named for the unit `label`, which this build may not know.
+    fn labelled(&self, label: &str) -> PathBuf {
+        let mut name = self.analysis_prefix.as_os_str().to_os_string();
+        name.push(".");
+        name.push(label);
+        name.push(self.analysis_suffix);
+        PathBuf::from(name)
+    }
+
+    /// Where format 8 and earlier kept the one sidecar of every unit. Status reports a
+    /// sidecar of such a format there as stale, a clear removes it with its snapshot, and
+    /// the first save of this format removes it.
+    ///
+    /// This name can be another metadata path's unit sidecar: that of `foo.lines` is the
+    /// lines set of `foo`. So a file here is taken for the legacy sidecar only when its
+    /// format version is an earlier format's, which
+    /// `crate::content::paired_sidecar` decides.
+    pub(crate) fn legacy_analysis(&self) -> PathBuf {
+        let mut name = self.analysis_prefix.as_os_str().to_os_string();
+        name.push(self.analysis_suffix);
+        PathBuf::from(name)
+    }
+
+    /// The sidecar `unit` names beside this snapshot, or the legacy one for `None`.
+    fn sidecar(&self, unit: Option<&SidecarUnit>) -> PathBuf {
+        unit.map_or_else(|| self.legacy_analysis(), |unit| self.labelled(unit.label()))
+    }
+
+    /// Every sidecar path a status reports and a clear removes beside the snapshot: one per
+    /// unit this build knows, then one per sibling named for a unit it does not know, by
+    /// label, then the legacy one.
+    ///
+    /// A later build's unit is found by listing the directory, since this build cannot name
+    /// it; `names` is that listing when the caller already holds it.
+    fn sidecars(&self, names: Option<&[std::ffi::OsString]>) -> Result<Vec<SidecarPath>> {
+        let names = names_or_listed(names, self.directory())?;
+        let mut unknown = names
+            .iter()
+            .filter_map(|name| self.unknown_label(name))
+            .map(|label| SidecarUnit::Unknown(label.to_owned()))
+            .collect::<Vec<_>>();
+        unknown.sort();
+        unknown.dedup();
+        Ok(crate::content::ContentUnit::ALL
+            .iter()
+            .copied()
+            .map(SidecarUnit::Known)
+            .chain(unknown)
+            .map(|unit| (self.sidecar(Some(&unit)), Some(unit)))
+            .chain(std::iter::once((self.legacy_analysis(), None)))
+            .collect())
+    }
+
+    /// The directory every sidecar of this snapshot is in.
+    fn directory(&self) -> &Path {
+        self.analysis_prefix
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    }
+
+    /// The label of a unit this build does not know, when `name` is a sidecar of this
+    /// snapshot named for one: the snapshot's prefix, a dot, a label of lowercase letters,
+    /// and the role suffix.
+    fn unknown_label<'a>(&self, name: &'a std::ffi::OsStr) -> Option<&'a str> {
+        let prefix = self.analysis_prefix.file_name()?.as_encoded_bytes();
+        let rest = name.as_encoded_bytes().strip_prefix(prefix)?.strip_prefix(b".")?;
+        let label = rest.strip_suffix(self.analysis_suffix.as_bytes())?;
+        let label = std::str::from_utf8(label).ok()?;
+        (is_unit_label(label.as_bytes())
+            && crate::content::ContentUnit::from_label(label).is_none())
+        .then_some(label)
+    }
+}
+
+/// One sidecar beside a snapshot: its path, and the unit whose set its name says it holds,
+/// or `None` for the legacy one.
+type SidecarPath = (PathBuf, Option<SidecarUnit>);
+
+/// Whether `label` is shaped like a unit's label in a sidecar's name: lowercase letters, and
+/// short enough that a name the cache gives nothing is not read as one.
+fn is_unit_label(label: &[u8]) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_UNIT_LABEL_BYTES
+        && label.iter().all(u8::is_ascii_lowercase)
+}
+
+/// `names`, or the names beside a snapshot in `directory` when the caller listed none.
+///
+/// A directory that can be entered but not listed names none: the listing only finds the
+/// units this build does not know, so status then reports the snapshot and every unit it
+/// knows, and a clear removes those, as both did before later units were looked for.
+fn names_or_listed<'a>(
+    names: Option<&'a [std::ffi::OsString]>,
+    directory: &Path,
+) -> Result<std::borrow::Cow<'a, [std::ffi::OsString]>> {
+    let Some(names) = names else {
+        let listed = match fs::read_dir(directory) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
+            listing => entry_names(present(listing, directory)?, directory)?,
+        };
+        return Ok(std::borrow::Cow::Owned(listed));
+    };
+    Ok(std::borrow::Cow::Borrowed(names))
+}
+
+/// The names in `directory`, or none when it is absent.
+fn directory_names(directory: &Path) -> Result<Vec<std::ffi::OsString>> {
+    entry_names(present(fs::read_dir(directory), directory)?, directory)
+}
+
+/// The names a listing of `directory` yields, or none without one.
+fn entry_names(entries: Option<fs::ReadDir>, directory: &Path) -> Result<Vec<std::ffi::OsString>> {
+    let Some(entries) = entries else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(entry.map_err(|error| Error::io(directory, error))?.file_name());
+    }
+    Ok(names)
+}
+
+/// The analyzer unit whose record set a content sidecar holds, from the label in its name.
+///
+/// Non-exhaustive, because the code-structure plan may change how a sidecar is named: if
+/// writing the structure set whole is too slow, the set splits into shards, each a sidecar
+/// of its own, and a shard is then an additive variant. A unit a later build adds is
+/// [`Self::Known`] in that build. A match outside this crate reads [`Self::label`] and
+/// [`Self::known`], or handles the variants it does not name as a group.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum SidecarUnit {
+    /// A unit this build analyzes.
+    Known(crate::content::ContentUnit),
+    /// A unit this build does not know, by its label: one a later build added. This build
+    /// never reads its set and reports it stale, and a clear removes it with its snapshot.
+    Unknown(String),
+}
+
+impl SidecarUnit {
+    /// The label in the sidecar's name, which machine output carries.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Known(unit) => unit.label(),
+            Self::Unknown(label) => label,
+        }
+    }
+
+    /// The unit, when this build knows it.
+    pub fn known(&self) -> Option<crate::content::ContentUnit> {
+        match self {
+            Self::Known(unit) => Some(*unit),
+            Self::Unknown(_) => None,
         }
     }
 }
@@ -97,9 +267,11 @@ pub struct CacheStatus {
     pub path: PathBuf,
     /// Size on disk, in bytes.
     pub bytes: u64,
-    /// The content sidecar fdu wrote beside this snapshot, current or stale, when there is
-    /// one.
-    pub content: Option<ContentStatus>,
+    /// The content sidecars fdu wrote beside this snapshot, current or stale: one per
+    /// analyzer unit that has a record set, in the order of the units this build knows, then
+    /// any a later build added, by label, then a format-8 sidecar if one is still there.
+    /// Empty when there is none.
+    pub content: Vec<ContentStatus>,
     /// What the file is, as far as this build can tell.
     pub state: CacheState,
 }
@@ -122,21 +294,29 @@ impl CacheStatus {
         matches!(self.state, CacheState::Current(_) | CacheState::Stale(_))
     }
 
-    /// Size of the content sidecar beside this snapshot, current or stale.
+    /// Total size of the content sidecars beside this snapshot, current or stale, or
+    /// `None` when there is none.
     pub fn content_bytes(&self) -> Option<u64> {
-        self.content.as_ref().map(|content| content.bytes)
+        (!self.content.is_empty()).then(|| {
+            self.content.iter().fold(0_u64, |total, content| total.saturating_add(content.bytes))
+        })
     }
 }
 
-/// What is known about the content sidecar beside a snapshot.
+/// What is known about one content sidecar beside a snapshot.
 ///
 /// Whether a sidecar is there is decided by its magic, as for a snapshot, so a sidecar this
-/// build cannot serve is still reported and cleared with its snapshot. Whether it is
-/// current is decided by its own header: its format version and engine fingerprint.
+/// build cannot serve is still reported and cleared with its snapshot; at the unlabelled
+/// name, only one of format 8 or earlier is, and at a unit this build does not know, only
+/// one of format 9 or later (see `paired_sidecar`). Whether it is current is decided
+/// by its own header: its format version and engine fingerprint.
 /// Whether it pairs with the snapshot beside it is a question of identity equality, which
 /// loading asks and status reports by carrying both identities.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentStatus {
+    /// The analyzer unit whose record set the sidecar holds, from its name, or `None` for
+    /// the single sidecar format 8 and earlier kept for every unit.
+    pub unit: Option<SidecarUnit>,
     /// Size on disk, in bytes.
     pub bytes: u64,
     /// What the sidecar is, as far as this build can tell.
@@ -260,7 +440,7 @@ impl LeftoverKind {
 /// would understate what it did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClearSummary {
-    /// Snapshots removed, current or stale, each with its content sidecar.
+    /// Snapshots removed, current or stale, each with its content sidecars.
     pub snapshots: usize,
     /// Leftover files reclaimed.
     pub leftovers: usize,
@@ -289,8 +469,9 @@ pub enum StaleReason {
     /// The format matches but the engine fingerprint does not: another fdu version, or
     /// other classification rules.
     OtherEngine,
-    /// The format and engine match but the header cannot be read: a truncated or corrupt
-    /// file, or one written with another platform's path encoding.
+    /// The header cannot be read: a truncated or corrupt file, one written with another
+    /// platform's path encoding, or, for a content sidecar, a file this process may not
+    /// read at all, whose format and engine nothing can tell.
     Unreadable,
 }
 
@@ -385,13 +566,26 @@ fn is_snapshot_name_bytes(bytes: &[u8]) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Whether a name is the content sidecar of a snapshot name.
+/// Whether a name is a content sidecar of a snapshot name: `{16 hex}.{unit}.analysis.bin`,
+/// or the unlabelled `{16 hex}.analysis.bin` format 8 and earlier wrote.
+///
+/// Any lowercase label is a unit's, not only the units this build knows, so a sidecar a
+/// later build wrote for a unit this one lacks is still fdu's, and is reclaimed by a clear
+/// once its snapshot is gone.
 fn is_sidecar_name_bytes(bytes: &[u8]) -> bool {
-    bytes.len() == SNAPSHOT_NAME_HEX_DIGITS + CONTENT_NAME_SUFFIX.len()
-        && bytes.ends_with(CONTENT_NAME_SUFFIX.as_bytes())
-        && bytes[..SNAPSHOT_NAME_HEX_DIGITS]
+    let Some(rest) = bytes.strip_suffix(CONTENT_NAME_SUFFIX.as_bytes()) else { return false };
+    if rest.len() < SNAPSHOT_NAME_HEX_DIGITS
+        || !rest[..SNAPSHOT_NAME_HEX_DIGITS]
             .iter()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return false;
+    }
+    match &rest[SNAPSHOT_NAME_HEX_DIGITS..] {
+        [] => true,
+        [b'.', label @ ..] => is_unit_label(label),
+        _ => false,
+    }
 }
 
 /// Which of fdu's names a file in the cache directory is shaped like.
@@ -434,11 +628,12 @@ fn name_shape(name: &OsStr) -> NameShape {
 enum NameShape {
     /// `{16 hex}.metadata.bin`: the snapshot of some root.
     Snapshot,
-    /// `{16 hex}.analysis.bin`: the content sidecar of that snapshot.
+    /// `{16 hex}.{unit}.analysis.bin`: a content sidecar of that snapshot, or the
+    /// unlabelled one of format 8 and earlier.
     Sidecar,
     /// `.{16 hex}.metadata.bin.tmp.*`: a snapshot being staged.
     SnapshotTemporary,
-    /// `.{16 hex}.analysis.bin.tmp.*`: a sidecar being staged.
+    /// `.{16 hex}.{unit}.analysis.bin.tmp.*`: a sidecar being staged.
     SidecarTemporary,
     /// A name the cache gives nothing.
     Other,
@@ -458,7 +653,7 @@ pub fn cache_status(path: &Path) -> Result<CacheStatus> {
     Ok(status_at(path)?.unwrap_or_else(|| CacheStatus {
         path: path.to_path_buf(),
         bytes: 0,
-        content: None,
+        content: Vec::new(),
         state: CacheState::Absent,
     }))
 }
@@ -469,6 +664,12 @@ pub fn cache_status(path: &Path) -> Result<CacheStatus> {
 /// from its own metadata, so nothing here follows a link out of the cache directory or
 /// blocks on opening a FIFO.
 fn status_at(path: &Path) -> Result<Option<CacheStatus>> {
+    status_among(path, None)
+}
+
+/// [`status_at`], given the names in `path`'s directory when the caller already listed it,
+/// which is where a snapshot's sidecars for units this build does not know are found.
+fn status_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<Option<CacheStatus>> {
     let Some(metadata) = present(fs::symlink_metadata(path), path)? else {
         return Ok(None);
     };
@@ -514,7 +715,10 @@ fn status_at(path: &Path) -> Result<Option<CacheStatus>> {
         Some(Identity::Current(info)) => CacheState::Current(info),
         Some(Identity::Stale(reason)) => CacheState::Stale(reason),
     };
-    let content = crate::content::identify_sidecar(&crate::content::content_cache_path(path))?;
+    let mut content = Vec::new();
+    for (sidecar, unit) in CachePaths::from_metadata(path).sidecars(names)? {
+        content.extend(crate::content::identify_sidecar(&sidecar, unit)?);
+    }
     Ok(Some(CacheStatus { path: path.to_path_buf(), bytes: metadata.len(), content, state }))
 }
 
@@ -536,13 +740,25 @@ fn is_sidecar_image(path: &Path) -> Result<bool> {
     Ok(crate::content::content_sidecar_bytes(path)?.is_some())
 }
 
-/// The snapshot a content sidecar belongs to: the inverse of `content_cache_path`.
+/// The snapshot a content sidecar in the cache directory belongs to: the snapshot name of
+/// the root key its name begins with, whichever unit's set it holds.
+///
+/// Only a name [`is_sidecar_name_bytes`] accepts reaches this, so the key is there.
 fn sidecar_snapshot_path(path: &Path) -> PathBuf {
-    CachePaths::from_analysis(path).metadata
+    let name = path.file_name().map_or(&[][..], OsStr::as_encoded_bytes);
+    let key = name.get(..SNAPSHOT_NAME_HEX_DIGITS).unwrap_or_default();
+    let mut snapshot = std::ffi::OsString::from(String::from_utf8_lossy(key).as_ref());
+    snapshot.push(SNAPSHOT_NAME_SUFFIX);
+    path.with_file_name(snapshot)
 }
 
 fn unrecognized(path: &Path, bytes: u64) -> CacheStatus {
-    CacheStatus { path: path.to_path_buf(), bytes, content: None, state: CacheState::Unrecognized }
+    CacheStatus {
+        path: path.to_path_buf(),
+        bytes,
+        content: Vec::new(),
+        state: CacheState::Unrecognized,
+    }
 }
 
 /// A file under one of fdu's own leftover names: the leftover when its contents are the
@@ -557,7 +773,7 @@ fn leftover_or_unrecognized(
         CacheStatus {
             path: path.to_path_buf(),
             bytes,
-            content: None,
+            content: Vec::new(),
             state: CacheState::Leftover(kind),
         }
     } else {
@@ -604,14 +820,17 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
         return Ok(Vec::new());
     };
 
+    let entries = entries
+        .map(|entry| entry.map_err(|error| Error::io(cache_dir, error)))
+        .collect::<Result<Vec<_>>>()?;
+    let names = entries.iter().map(fs::DirEntry::file_name).collect::<Vec<_>>();
     let mut found = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| Error::io(cache_dir, error))?;
         let path = entry.path();
         // `DirEntry::file_type` describes the entry itself, never a link's target.
         let Some(file_type) = present(entry.file_type(), &path)? else { continue };
         let status = if file_type.is_file() && name_shape(&entry.file_name()) != NameShape::Other {
-            status_at(&path)?
+            status_among(&path, Some(&names))?
         } else {
             present(fs::symlink_metadata(&path), &path)?
                 .map(|metadata| unrecognized(&path, reportable_bytes(&metadata)))
@@ -620,8 +839,11 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
     }
     let paired_sidecars = found
         .iter()
-        .filter(|status| status.is_fdu_snapshot() && status.content.is_some())
-        .map(|status| crate::content::content_cache_path(&status.path))
+        .filter(|status| status.is_fdu_snapshot())
+        .flat_map(|status| {
+            let paths = CachePaths::from_metadata(&status.path);
+            status.content.iter().map(move |content| paths.sidecar(content.unit.as_ref()))
+        })
         .collect::<std::collections::BTreeSet<_>>();
     found.retain(|status| !paired_sidecars.contains(&status.path));
     // Deterministic order, so two runs of a status command agree.
@@ -629,28 +851,64 @@ pub fn list_caches(cache_dir: &Path) -> Result<Vec<CacheStatus>> {
     Ok(found)
 }
 
-/// Remove one snapshot, current or stale, with its content sidecar.
+/// Remove one snapshot, current or stale, with its content sidecars.
 ///
 /// Returns whether this call removed it. Idempotent: clearing an absent cache succeeds,
 /// and so does clearing one another process removed first. A file that is not one of
 /// fdu's snapshots is left in place and reported as not removed.
 pub fn clear_cache(path: &Path) -> Result<bool> {
-    let Some(status) = status_at(path)? else { return Ok(false) };
+    clear_snapshot(path).map(|clear| clear.removed)
+}
+
+/// What clearing one snapshot did: whether it went, and which files under its sidecars'
+/// names stayed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotClear {
+    /// Whether this call removed the snapshot. Every content sidecar of it that fdu can
+    /// identify as its own goes with it.
+    pub removed: bool,
+    /// Files under the names of the snapshot's content sidecars that this process may not
+    /// read, and so cannot identify as fdu's, left in place. A status lists each as stale
+    /// beside its snapshot, and as unrecognized once the snapshot is gone.
+    pub left: Vec<PathBuf>,
+}
+
+/// [`clear_cache`], saying also which files under the snapshot's sidecar names it left,
+/// because it could not read them to tell they are fdu's.
+pub fn clear_snapshot(path: &Path) -> Result<SnapshotClear> {
+    clear_cache_among(path, None)
+}
+
+/// [`clear_snapshot`], given the names in `path`'s directory when the caller already
+/// listed it. Every sidecar is still identified again immediately before it is removed.
+fn clear_cache_among(path: &Path, names: Option<&[std::ffi::OsString]>) -> Result<SnapshotClear> {
+    let paths = CachePaths::from_metadata(path);
+    let names = names_or_listed(names, paths.directory())?;
+    let Some(status) = status_among(path, Some(&names))? else {
+        return Ok(SnapshotClear::default());
+    };
     if !status.is_fdu_snapshot() {
         // Refusing to delete what this code cannot identify is the whole safety property:
         // the cache directory may hold files fdu did not write.
-        return Ok(false);
+        return Ok(SnapshotClear::default());
     }
     // `remove_file` unlinks a symbolic link rather than its target, so a link swapped in
     // after the check above can cost that link and never the file it points at.
     if !remove_present(path)? {
-        return Ok(false);
+        return Ok(SnapshotClear::default());
     }
-    let content_path = crate::content::content_cache_path(path);
-    if crate::content::content_sidecar_bytes(&content_path)?.is_some() {
-        remove_present(&content_path)?;
+    let mut left = Vec::new();
+    for (content_path, unit) in paths.sidecars(Some(&names))? {
+        match crate::content::paired_sidecar(&content_path, unit.as_ref())? {
+            Some(crate::content::SidecarPrologue::Sidecar { .. }) => {
+                remove_present(&content_path)?;
+            }
+            // Not removed: a file this process may not read cannot be told to be fdu's.
+            Some(crate::content::SidecarPrologue::Denied { .. }) => left.push(content_path),
+            None => {}
+        }
     }
-    Ok(true)
+    Ok(SnapshotClear { removed: true, left })
 }
 
 /// Remove a file, returning whether this call removed it.
@@ -668,9 +926,10 @@ fn remove_present(path: &Path) -> Result<bool> {
 /// against the directory this call leaves rather than the one it found.
 pub fn clear_all_caches(cache_dir: &Path) -> Result<ClearSummary> {
     let listed = list_caches(cache_dir)?;
+    let names = directory_names(cache_dir)?;
     let mut summary = ClearSummary::default();
     for status in &listed {
-        if status.is_fdu_snapshot() && clear_cache(&status.path)? {
+        if status.is_fdu_snapshot() && clear_cache_among(&status.path, Some(&names))?.removed {
             summary.snapshots += 1;
         }
     }
@@ -724,6 +983,7 @@ fn clear_leftover(path: &Path, kind: LeftoverKind) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::ContentUnit;
     use crate::{CachePolicy, OpenFixture, open_fixture as open};
 
     /// Byte offset of the format version: it follows the eight-byte magic.
@@ -737,9 +997,10 @@ mod tests {
         snapshot_file_name(seed)
     }
 
+    /// The name the cache gives the lines unit's sidecar of the snapshot `seed` names.
     fn analysis_name(seed: u64) -> String {
         CachePaths::for_root_hash(Path::new("."), seed)
-            .analysis
+            .analysis(ContentUnit::Lines)
             .file_name()
             .expect("analysis name")
             .to_string_lossy()
@@ -804,7 +1065,10 @@ mod tests {
             panic!("a current snapshot: {listed:?}");
         };
         assert_eq!(snapshot.identity, index.snapshot_identity());
-        let content = listed[0].content.as_ref().expect("its sidecar");
+        let [content] = listed[0].content.as_slice() else {
+            panic!("the lines unit's sidecar alone: {listed:?}");
+        };
+        assert_eq!(content.unit, Some(SidecarUnit::Known(ContentUnit::Lines)));
         assert_eq!(
             content.state,
             ContentState::Current(ContentInfo {
@@ -815,7 +1079,7 @@ mod tests {
         );
         assert!(clear_cache(&path).expect("clear"));
         assert!(!path.exists());
-        assert!(!crate::content::content_cache_path(&path).exists());
+        assert!(!crate::content::content_cache_path(&path, ContentUnit::Lines).exists());
     }
 
     #[test]
@@ -904,9 +1168,9 @@ mod tests {
         let listed = list_caches(cache.path()).expect("list");
         assert_eq!(listed.len(), 1, "a stale snapshot's sidecar is grouped with it");
         assert!(matches!(listed[0].state, CacheState::Stale(StaleReason::OlderFormat { .. })));
-        assert!(listed[0].content.is_some());
+        assert_eq!(listed[0].content.len(), 1, "the lines unit's sidecar");
         assert_eq!(clear_all_caches(cache.path()).expect("clear").snapshots, 1);
-        assert!(!crate::content::content_cache_path(&path).exists());
+        assert!(!crate::content::content_cache_path(&path, ContentUnit::Lines).exists());
     }
 
     /// A sidecar this build cannot serve beside a snapshot it can is still fdu's: status
@@ -928,7 +1192,7 @@ mod tests {
             ..OpenFixture::default()
         };
         open(tree.path(), &config).expect("seed analyzed cache");
-        let sidecar = crate::content::content_cache_path(&path);
+        let sidecar = crate::content::content_cache_path(&path, ContentUnit::Lines);
         let written = std::fs::read(&sidecar).expect("a sidecar");
 
         let mut older = written.clone();
@@ -952,7 +1216,9 @@ mod tests {
             let listed = list_caches(cache.path()).expect("list");
             assert_eq!(listed.len(), 1, "a stale sidecar is still grouped with its snapshot");
             assert!(matches!(listed[0].state, CacheState::Current(_)), "{listed:?}");
-            let content = listed[0].content.as_ref().expect("its sidecar");
+            let [content] = listed[0].content.as_slice() else {
+                panic!("one sidecar: {listed:?}");
+            };
             assert_eq!(content.bytes, u64::try_from(image.len()).expect("small"));
             assert_eq!(content.state, ContentState::Stale(reason), "{reason:?}");
             assert_eq!(cache_status(&path).expect("status").content, listed[0].content);
@@ -961,6 +1227,64 @@ mod tests {
         assert!(clear_cache(&path).expect("clear"));
         assert!(!path.exists());
         assert!(!sidecar.exists(), "the stale sidecar goes with its snapshot");
+    }
+
+    /// A sidecar this process may not read beside a snapshot fails neither a status nor a
+    /// clear: status labels it stale and unreadable, a clear removes everything else and
+    /// names what it left, since what it cannot read it cannot identify as fdu's, and
+    /// afterwards it is listed as a file fdu does not recognize.
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_this_process_may_not_read_is_stale_and_left_by_a_clear() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let path = cache.path().join(layout_name(1));
+        std::fs::write(tree.path().join("notes.md"), b"one two\n").expect("write");
+        let config = OpenFixture {
+            cache_path: Some(path.clone()),
+            policy: CachePolicy::Auto,
+            analysis: crate::content::AnalysisRequest {
+                profile: crate::content::AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+            ..OpenFixture::default()
+        };
+        open(tree.path(), &config).expect("seed analyzed cache");
+        let sidecar = |unit| crate::content::content_cache_path(&path, unit);
+        let denied = sidecar(ContentUnit::Code);
+        let bytes = std::fs::metadata(&denied).expect("a code sidecar").len();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let status = cache_status(&path).expect("status of an unreadable sidecar");
+        assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
+        let code = status
+            .content
+            .iter()
+            .find(|content| content.unit == Some(SidecarUnit::Known(ContentUnit::Code)))
+            .expect("the code sidecar is reported");
+        assert_eq!(
+            (code.bytes, &code.state),
+            (bytes, &ContentState::Stale(StaleReason::Unreadable))
+        );
+        assert_eq!(status.content.len(), 3, "{status:?}");
+        let listed = list_caches(cache.path()).expect("list");
+        assert_eq!(listed, vec![status], "grouped with its snapshot");
+
+        let cleared = clear_snapshot(&path).expect("clear");
+        assert_eq!(cleared, SnapshotClear { removed: true, left: vec![denied.clone()] });
+        assert!(!path.exists());
+        assert!(!sidecar(ContentUnit::Lines).exists() && !sidecar(ContentUnit::Words).exists());
+        assert!(denied.exists(), "what fdu cannot identify stays");
+        let listed = list_caches(cache.path()).expect("list after the clear");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((&listed[0].path, &listed[0].state), (&denied, &CacheState::Unrecognized));
+        assert!(clear_all_caches(cache.path()).expect("clear all").is_empty());
+        assert!(denied.exists());
     }
 
     #[test]
@@ -1184,7 +1508,7 @@ mod tests {
         let cache = tempfile::tempdir().expect("cache");
         let current = cache.path().join(layout_name(1));
         seed(tree.path(), &current);
-        let sidecar = crate::content::content_cache_path(&current);
+        let sidecar = crate::content::content_cache_path(&current, ContentUnit::Lines);
         std::fs::write(&sidecar, b"FDUCTNT\0payload").expect("write");
 
         // Grouped with its snapshot rather than listed as debris.
@@ -1198,6 +1522,147 @@ mod tests {
         assert!(remove_present(&current).expect("remove"));
         assert!(clear_leftover(&sidecar, LeftoverKind::OrphanedContent).expect("clear"));
         assert!(!sidecar.exists());
+    }
+
+    /// A build recognizes a later build's unit sidecar only by a label of this shape, so
+    /// every unit's label must keep it, or an older build lists that unit's sidecar as a
+    /// file that is not fdu's and never clears it.
+    #[test]
+    fn every_unit_label_has_the_shape_older_builds_recognize() {
+        for &unit in ContentUnit::ALL {
+            assert!(is_unit_label(unit.label().as_bytes()), "{unit:?}: {:?}", unit.label());
+            let paths = CachePaths::from_metadata(Path::new(&layout_name(1)));
+            let name = paths.analysis(unit);
+            let name = name.file_name().expect("a file name");
+            assert_eq!(name_shape(name), NameShape::Sidecar, "{unit:?}: {name:?}");
+        }
+    }
+
+    /// A sidecar a later build wrote for a unit this one does not know is still fdu's, and
+    /// still its snapshot's: status lists it with that snapshot, stale, rather than as the
+    /// leftover of an interrupted write, and a clear of the snapshot or of the whole
+    /// directory removes it with the snapshot.
+    #[test]
+    fn a_sidecar_of_a_unit_this_build_does_not_know_goes_with_its_snapshot() {
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let mut image = b"FDUCTNT\0".to_vec();
+        image.extend_from_slice(&10_u32.to_le_bytes());
+        image.extend_from_slice(b"a later build's set");
+        let mut pairs = Vec::new();
+        for (snapshot, later) in [
+            (layout_name(1), "0000000000000001.structure.analysis.bin"),
+            (layout_name(2), "0000000000000002.structure.analysis.bin"),
+            ("explicit".to_owned(), "explicit.structure.derived.bin"),
+        ] {
+            let (snapshot, later) = (cache.path().join(snapshot), cache.path().join(later));
+            seed(tree.path(), &snapshot);
+            std::fs::write(&later, &image).expect("a later build's sidecar");
+            let status = cache_status(&snapshot).expect("status");
+            assert_eq!(status.content.len(), 1, "paired with its snapshot: {status:?}");
+            assert_eq!(status.content[0].unit, Some(SidecarUnit::Unknown("structure".into())));
+            assert_eq!(status.content_bytes(), Some(image.len() as u64));
+            assert_eq!(
+                status.content[0].state,
+                ContentState::Stale(StaleReason::NewerFormat { version: 10 })
+            );
+            pairs.push((snapshot, later));
+        }
+        let listed = list_caches(cache.path()).expect("list");
+        assert!(
+            listed.iter().all(|status| !matches!(status.state, CacheState::Leftover(_))),
+            "{listed:?}"
+        );
+
+        let [(first, first_later), (_, second_later), (explicit, explicit_later)] =
+            <[_; 3]>::try_from(pairs).expect("three pairs");
+        assert!(clear_cache(&first).expect("clear"));
+        assert!(!first_later.exists(), "cleared with its snapshot");
+        assert!(clear_cache(&explicit).expect("clear"));
+        assert!(!explicit_later.exists(), "cleared with its explicit snapshot");
+        assert_eq!(clear_all_caches(cache.path()).expect("clear all").snapshots, 1);
+        assert!(!second_later.exists(), "cleared with its snapshot by a clear of every one");
+    }
+
+    /// The legacy name of `tree.backup` is the name `tree`'s unit `backup` would have, but a
+    /// later build's unit sidecar is never format 8: a format-8 file there is the dotted
+    /// sibling's, which only that sibling lists and clears.
+    #[test]
+    fn a_dotted_siblings_legacy_sidecar_is_not_a_later_builds_unit() {
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let owner = cache.path().join("tree");
+        let sibling = cache.path().join("tree.backup");
+        seed(tree.path(), &owner);
+        seed(tree.path(), &sibling);
+        let legacy = CachePaths::from_metadata(&sibling).legacy_analysis();
+        assert_eq!(legacy, CachePaths::from_metadata(&owner).labelled("backup"), "one name");
+        let mut image = b"FDUCTNT\0".to_vec();
+        image.extend_from_slice(&8_u32.to_le_bytes());
+        image.extend_from_slice(b"an earlier build's sets");
+        std::fs::write(&legacy, &image).expect("the sibling's format-8 sidecar");
+
+        let owner_status = cache_status(&owner).expect("owner");
+        assert!(owner_status.content.is_empty(), "{owner_status:?}");
+        let sibling_status = cache_status(&sibling).expect("sibling");
+        assert_eq!(sibling_status.content.len(), 1, "{sibling_status:?}");
+        assert_eq!(sibling_status.content[0].unit, None, "{sibling_status:?}");
+
+        assert!(clear_cache(&owner).expect("clear the owner"));
+        assert!(legacy.exists(), "the owner's clear leaves the sibling's sidecar");
+        assert!(clear_cache(&sibling).expect("clear the sibling"));
+        assert!(!legacy.exists(), "the sibling's clear removes it");
+    }
+
+    /// A directory that can be entered but not listed names no unit this build does not
+    /// know, so the status of a snapshot there still reports it and every unit it knows,
+    /// and its clear still removes them, as they did before later units were looked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_in_a_directory_that_cannot_be_listed_is_reported_and_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !crate::test_support::require_permission_bits() {
+            return;
+        }
+        let tree = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let sealed = cache.path().join("sealed");
+        std::fs::create_dir(&sealed).expect("directory");
+        let snapshot = sealed.join("tree.fdu");
+        std::fs::write(tree.path().join("notes.md"), b"one two\n").expect("write");
+        let config = OpenFixture {
+            cache_path: Some(snapshot.clone()),
+            policy: CachePolicy::Auto,
+            analysis: crate::content::AnalysisRequest {
+                profile: crate::content::AnalysisSet::ALL,
+                ..crate::content::AnalysisRequest::default()
+            },
+            ..OpenFixture::default()
+        };
+        open(tree.path(), &config).expect("seed analyzed cache");
+        let paths = CachePaths::from_metadata(&snapshot);
+        let sidecars =
+            ContentUnit::ALL.iter().map(|&unit| paths.analysis(unit)).collect::<Vec<_>>();
+        assert!(sidecars.iter().all(|sidecar| sidecar.exists()), "every unit's set");
+
+        let mode = |mode| {
+            std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode))
+                .expect("chmod");
+        };
+        mode(0o311);
+        let status = cache_status(&snapshot);
+        let cleared = clear_cache(&snapshot);
+        mode(0o755);
+
+        let status = status.expect("status");
+        assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
+        let units = status.content.iter().map(|content| content.unit.clone()).collect::<Vec<_>>();
+        let known = ContentUnit::ALL.iter().map(|&unit| Some(SidecarUnit::Known(unit)));
+        assert_eq!(units, known.collect::<Vec<_>>());
+        assert!(cleared.expect("clear"), "removed");
+        assert!(!snapshot.exists());
+        assert!(sidecars.iter().all(|sidecar| !sidecar.exists()), "with every unit's set");
     }
 
     #[cfg(unix)]
@@ -1264,15 +1729,66 @@ mod tests {
     fn explicit_metadata_names_keep_distinct_analysis_siblings() {
         let first = CachePaths::from_metadata(Path::new("cache/root.a.snap"));
         let second = CachePaths::from_metadata(Path::new("cache/root.b.snap"));
-        assert_eq!(first.analysis, Path::new("cache/root.a.snap.derived.bin"));
-        assert_eq!(second.analysis, Path::new("cache/root.b.snap.derived.bin"));
-        assert_ne!(first.analysis, second.analysis);
+        assert_eq!(
+            first.analysis(ContentUnit::Code),
+            Path::new("cache/root.a.snap.code.derived.bin")
+        );
+        assert_eq!(
+            second.analysis(ContentUnit::Code),
+            Path::new("cache/root.b.snap.code.derived.bin")
+        );
+        assert_ne!(first.analysis(ContentUnit::Code), second.analysis(ContentUnit::Code));
         let conventional =
             CachePaths::from_metadata(Path::new("cache/0123456789abcdef.metadata.bin"));
-        assert_eq!(conventional.analysis, Path::new("cache/0123456789abcdef.analysis.bin"));
+        for (unit, name) in [
+            (ContentUnit::Lines, "cache/0123456789abcdef.lines.analysis.bin"),
+            (ContentUnit::Code, "cache/0123456789abcdef.code.analysis.bin"),
+            (ContentUnit::Words, "cache/0123456789abcdef.words.analysis.bin"),
+        ] {
+            assert_eq!(conventional.analysis(unit), Path::new(name));
+        }
+        assert_eq!(
+            conventional.legacy_analysis(),
+            Path::new("cache/0123456789abcdef.analysis.bin")
+        );
+        assert_eq!(
+            CachePaths::for_root_hash(Path::new("cache"), 0x0123_4567_89ab_cdef),
+            conventional,
+            "a root hash and its snapshot name agree on every sibling"
+        );
         let arbitrary = CachePaths::from_metadata(Path::new("cache/foo"));
         let conventional = CachePaths::from_metadata(Path::new("cache/foo.metadata.bin"));
-        assert_ne!(arbitrary.analysis, conventional.analysis);
+        for &unit in ContentUnit::ALL {
+            assert_ne!(arbitrary.analysis(unit), conventional.analysis(unit));
+        }
+        // No two units, of one snapshot or of two, share a sidecar.
+        let mut every = [&first, &second, &arbitrary, &conventional]
+            .into_iter()
+            .flat_map(|paths| ContentUnit::ALL.iter().map(move |&unit| paths.analysis(unit)))
+            .collect::<Vec<_>>();
+        let named = every.len();
+        every.sort();
+        every.dedup();
+        assert_eq!(every.len(), named);
+        // Nor does a legacy name, among these snapshots: each is distinct from every other
+        // legacy name and every unit's sidecar here.
+        let legacy = [&first, &second, &arbitrary, &conventional].map(CachePaths::legacy_analysis);
+        for name in &legacy {
+            assert!(!every.contains(name), "{}", name.display());
+        }
+        assert_eq!(legacy.iter().collect::<std::collections::BTreeSet<_>>().len(), legacy.len());
+        // But a metadata path ending in a unit's label has a legacy name that is another
+        // path's unit sidecar, which only the format version tells apart: see
+        // `a_legacy_name_holding_another_snapshots_set_is_left_alone`.
+        for (owner, other) in [
+            ("cache/foo", "cache/foo.lines"),
+            ("cache/x.metadata.bin", "cache/x.lines.metadata.bin"),
+        ] {
+            assert_eq!(
+                CachePaths::from_metadata(Path::new(other)).legacy_analysis(),
+                CachePaths::from_metadata(Path::new(owner)).analysis(ContentUnit::Lines)
+            );
+        }
     }
 
     #[test]
@@ -1281,22 +1797,37 @@ mod tests {
         // magic before the state that matches it can be reported.
         for (name, shape) in [
             ("0123456789abcdef.metadata.bin", NameShape::Snapshot),
+            ("0123456789abcdef.lines.analysis.bin", NameShape::Sidecar),
+            ("0123456789abcdef.words.analysis.bin", NameShape::Sidecar),
+            // A unit a later build adds is still fdu's sidecar, and so is format 8's one.
+            ("0123456789abcdef.symbols.analysis.bin", NameShape::Sidecar),
             ("0123456789abcdef.analysis.bin", NameShape::Sidecar),
             (
                 ".0123456789abcdef.metadata.bin.tmp.1.0011223344556677.9",
                 NameShape::SnapshotTemporary,
             ),
             (
+                ".0123456789abcdef.code.analysis.bin.tmp.1.0011223344556677.9",
+                NameShape::SidecarTemporary,
+            ),
+            (
                 ".0123456789abcdef.analysis.bin.tmp.1.0011223344556677.9",
                 NameShape::SidecarTemporary,
             ),
             // Near misses: uppercase hex, a missing discriminator, a target that is not a
-            // name the cache gives, and the sidecar of something that is not a snapshot.
+            // name the cache gives, the sidecar of something that is not a snapshot, and
+            // unit labels no unit is given.
             ("0123456789ABCDEF.metadata.bin", NameShape::Other),
             (".0123456789abcdef.metadata.bin.tmp.", NameShape::Other),
             (".notes.txt.tmp.1.0011223344556677.9", NameShape::Other),
             ("notes.txt.analysis.bin", NameShape::Other),
+            ("notes.txt.code.analysis.bin", NameShape::Other),
             ("0123456789abcdef.analysis.bin.analysis.bin", NameShape::Other),
+            ("0123456789abcdef.Code.analysis.bin", NameShape::Other),
+            ("0123456789abcdef..analysis.bin", NameShape::Other),
+            ("0123456789abcdef.code.words.analysis.bin", NameShape::Other),
+            ("0123456789abcdefcode.analysis.bin", NameShape::Other),
+            ("0123456789abcdef.abcdefghijklmnopqrstuvwxyzabcdefg.analysis.bin", NameShape::Other),
             (".metadata.bin.tmp.1", NameShape::Other),
         ] {
             assert_eq!(name_shape(OsStr::new(name)), shape, "{name}");

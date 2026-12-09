@@ -20,11 +20,7 @@ use fdu_core::query::{Basis, Delivery, Scope};
 use fdu_core::{open, CachePolicy};
 
 fn main() -> fdu_core::Result<()> {
-    let basis = Basis {
-        root: ".".into(),
-        scope: Scope::default(),
-        content: AnalysisSet::NONE,
-    };
+    let basis = Basis::new(".".into(), Scope::default(), AnalysisSet::NONE);
     let delivery = Delivery::new(CachePolicy::Auto, None);
     let (index, _) = open(&basis, &delivery)?;
     let total = index.total();
@@ -37,6 +33,7 @@ fn main() -> fdu_core::Result<()> {
 
 Set `Basis::content` to `AnalysisSet::CODE_ONLY` to count code, comment, and blank
 lines, or to `AnalysisSet::WORDS_ONLY` for document metrics.
+Code counts include Lean source files.
 Use `Index::content_rollup` to read the analyzed totals for a directory.
 
 Use `OpenedIndex` to query a tree during discovery and refresh it later.

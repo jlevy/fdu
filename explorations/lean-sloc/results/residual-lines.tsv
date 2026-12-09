@@ -1,0 +1,396 @@
+path	line	fdu_class	tokei_class	text	construct
+Cache/Main.lean	23	code	blank		blank-in-string
+Cache/Main.lean	37	code	blank		blank-in-string
+Cache/Main.lean	43	code	blank		blank-in-string
+Cache/Main.lean	48	code	blank		blank-in-string
+Cache/Main.lean	50	code	comment	  --repo=OWNER/REPO  Override the repository to fetch cache for	marker-in-string
+Cache/Main.lean	51	code	comment	  --staging-dir=<output-directory> Required for 'stage', 'stage!', 'unstage'	marker-in-string
+Cache/Main.lean	53	code	comment	  --cache-from=LIST  Comma-separated, trust-ordered list of containers to read from	marker-in-string
+Cache/Main.lean	56	code	comment	  --scope=REF        The per-commit namespace (any git ref `git rev-parse`	marker-in-string
+Cache/Main.lean	64	code	comment	  --unsafe           (get only) Instead of pinning one --scope, automatically walk	marker-in-string
+Cache/Main.lean	69	code	comment	  --unsafe-window=N  Number of cached fork commits --unsafe will try (default	marker-in-string
+Cache/Main.lean	71	code	blank		blank-in-string
+Cache/Main.lean	75	code	blank		blank-in-string
+Cache/Main.lean	77	code	blank		blank-in-string
+Cache/Main.lean	79	code	blank		blank-in-string
+Cache/Main.lean	81	code	blank		blank-in-string
+Cache/Main.lean	83	code	blank		blank-in-string
+Cache/Main.lean	92	code	blank		blank-in-string
+Cache/Main.lean	94	code	blank		blank-in-string
+Mathlib/Tactic/AdaptationNote.lean	42	code	comment	        (Syntax.node2 .none ``Parser.Command.commentBody (mkAtom "comment ") (mkAtom "-/"))	marker-in-string
+Mathlib/Tactic/HigherOrder.lean	124	code	blank		blank-in-string
+Mathlib/Tactic/Linter/Header.lean	133	code	comment	      output := output.push (toSyntax copyright closeComment, s!"{stdText "-/"}")	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	55	code	comment	    |>.replace "``` " "```  " -- avoid losing an existing space after the triple back-ticks	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	57	code	comment	    |>.replace "`` " "``" -- weird pp ```#eval ``«Nat»``` pretty-prints as ```#eval `` «Nat»```	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	58	code	comment	    |>.replace "notation3(" "notation3 ("	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	59	code	comment	    |>.replace "notation3\"" "notation3 \""	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	60	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	64	code	comment	def polishSource (s : String) : String × Array Nat :=	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	65	code	comment	  let split := s.splitToList (· == '\n')	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	66	code	comment	  let preWS := split.foldl (init := #[]) fun p q =>	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	67	code	comment	    let txt := q.trimAsciiStart.copy.length	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	68	code	comment	    (p.push (q.length - txt)).push txt	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	69	code	comment	  let preWS := preWS.eraseIdxIfInBounds 0	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	70	code	comment	  let s := (split.map String.trimAsciiStart).filter (· != "".toSlice)	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	71	code	comment	  (" ".toSlice.intercalate (s.filter (!·.isEmpty)), preWS)	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	72	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	80	code	comment	def posToShiftedPos (lths : Array Nat) (diff : Nat) : Nat := Id.run do	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	81	code	comment	  let mut (ws, noWS) := (diff, 0)	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	82	code	comment	  for con in [:lths.size / 2] do	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	83	code	comment	    let curr := lths[2 * con]!	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	84	code	comment	    if noWS + curr < diff then	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	85	code	comment	      noWS := noWS + curr	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	86	code	comment	      ws := ws + lths[2 * con + 1]!	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	87	code	comment	    else	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	88	code	comment	      break	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	89	code	comment	  return ws	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	90	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	93	code	comment	def zoomString (str : String) (centre offset : Nat) : Substring.Raw :=	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	94	code	comment	  { str := str, startPos := ⟨centre - offset⟩, stopPos := ⟨centre + offset⟩ }	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	95	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	98	code	comment	def capSourceInfo (s : SourceInfo) (p : Nat) : SourceInfo :=	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	99	code	comment	  match s with	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	100	code	comment	    | .original leading pos trailing endPos =>	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	101	code	comment	      .original leading pos {trailing with stopPos := ⟨min endPos.byteIdx p⟩} ⟨min endPos.byteIdx p⟩	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	102	code	comment	    | .synthetic pos endPos canonical =>	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	103	code	comment	      .synthetic pos ⟨min endPos.byteIdx p⟩ canonical	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	104	code	comment	    | .none => s	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	105	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	112	code	comment	partial	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	113	code	comment	def capSyntax (stx : Syntax) (p : Nat) : Syntax :=	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	114	code	comment	  match stx with	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	115	code	comment	    | .node si k args => .node (capSourceInfo si p) k (args.map (capSyntax · p))	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	116	code	comment	    | .atom si val => .atom (capSourceInfo si p) (val.take p).copy	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	117	code	comment	    | .ident si r v pr =>	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	118	code	comment	      .ident (capSourceInfo si p) { r with stopPos := ⟨min r.stopPos.byteIdx p⟩ } v pr	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	119	code	comment	    | s => s	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	120	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	121	code	comment	namespace PPRoundtrip	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	122	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	123	code	comment	@[inherit_doc Mathlib.Linter.linter.ppRoundtrip]	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	124	code	comment	def ppRoundtrip : Linter where run := withSetOptionIn fun stx ↦ do	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	125	code	comment	    unless getLinterValue linter.ppRoundtrip (← getLinterOptions) do	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	126	code	comment	      return	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	127	code	comment	    if (← MonadState.get).messages.hasErrors then	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	128	code	comment	      return	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	129	code	comment	    let stx := capSyntax stx (stx.getTailPos?.getD default).byteIdx	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	130	code	comment	    let origSubstring := stx.getSubstring?.getD default	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	131	code	comment	    let (real, lths) := polishSource origSubstring.toString	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	132	code	comment	    let fmt ← (liftCoreM do PrettyPrinter.ppCategory `command stx <|> (do	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	133	code	comment	      Linter.logLint linter.ppRoundtrip stx	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	134	code	comment	        m!"The ppRoundtrip linter had some parsing issues: \	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	135	code	comment	           feel free to silence it with `set_option linter.ppRoundtrip false in` \	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	136	code	comment	           and report this error!"	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	137	code	comment	      return real))	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	138	code	comment	    let st := polishPP fmt.pretty	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	139	code	comment	    if st != real then	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	140	code	comment	      let diff := real.firstDiffPos st	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	141	code	comment	      let pos := posToShiftedPos lths diff.byteIdx + origSubstring.startPos.byteIdx	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	142	code	comment	      let f := origSubstring.str.drop (pos)	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	143	code	comment	      let extraLth := (f.takeWhile (· != diff.get st)).copy.length	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	144	code	comment	      let srcCtxt := zoomString real diff.byteIdx 5	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	145	code	comment	      let ppCtxt  := zoomString st diff.byteIdx 5	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	146	code	comment	      Linter.logLint linter.ppRoundtrip (.ofRange ⟨⟨pos⟩, ⟨pos + extraLth + 1⟩⟩)	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	147	code	comment	        m!"source context\n'{srcCtxt}'\n'{ppCtxt}'\npretty-printed context"	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	148	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	149	code	comment	initialize addLinter ppRoundtrip	marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	150	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/PPRoundtrip.lean	151	code	comment	end Mathlib.Linter.PPRoundtrip	marker-in-string
+Mathlib/Tactic/Linter/Style.lean	113	code	comment	          -- comment explaining why this is necessary\n\	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	159	code	comment	    parallelScanAux as newL newM	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	160	code	comment	  else if L.startsWith "--" then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	161	code	comment	    let (pos, diff) := Id.run do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	162	code	comment	      let mut diff := 0	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	163	code	comment	      for ⟨pos, h⟩ in L.positions do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	164	code	comment	        if pos.get h == '\n' then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	165	code	comment	          return (pos, diff)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	166	code	comment	        diff := diff + 1	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	167	code	comment	      return (L.endPos, diff)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	168	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	169	code	comment	    let newL := L.sliceFrom pos	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	174	code	comment	    let newM := M.dropWhile (· != '-') |>.drop diff	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	175	code	comment	    parallelScanAux as newL.trimAsciiStart newM.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	176	code	comment	  else if let some newL := L.dropPrefix? "-/" then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	177	code	comment	    let newL := newL.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	178	code	comment	    let newM := M.drop 2 |>.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	179	code	comment	    parallelScanAux as newL newM	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	180	code	comment	  else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	181	code	comment	    let ls := L.drop 1	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	182	code	comment	    let ms := M.drop 1	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	183	code	comment	    let m := M.front	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	184	code	comment	    match L.front with	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	185	code	comment	    | ' ' =>	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	186	code	comment	      if m.isWhitespace then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	187	code	comment	        parallelScanAux as ls ms.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	188	code	comment	      else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	189	code	comment	        parallelScanAux (pushFormatError as (mkFormatError L.copy M.copy "extra space")) ls M	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	190	code	comment	    | '\n' =>	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	191	code	comment	      if m.isWhitespace then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	192	code	comment	        parallelScanAux as ls.trimAsciiStart ms.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	193	code	comment	      else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	194	code	comment	        parallelScanAux	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	195	code	comment	          (pushFormatError as (mkFormatError L.copy M.copy "remove line break")) ls.trimAsciiStart M	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	196	code	comment	    | l => -- `l` is not whitespace	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	197	code	comment	      if l == m then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	198	code	comment	        parallelScanAux as ls ms	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	199	code	comment	      else if m.isWhitespace then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	200	code	comment	        parallelScanAux	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	201	code	comment	          (pushFormatError as (mkFormatError L.copy M.copy "missing space")) L ms.trimAsciiStart	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	202	code	comment	      else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	205	code	comment	        pushFormatError as (mkFormatError ls.copy ms.copy "Oh no! (Unreachable?)")	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	206	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	207	code	comment	@[inherit_doc parallelScanAux]	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	208	code	comment	def parallelScan (src fmt : String) : Array FormatError :=	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	209	code	comment	  parallelScanAux ∅ src fmt	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	210	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	211	code	comment	namespace Style.Whitespace	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	212	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	220	code	comment	abbrev unlintedNodes := #[	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	222	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	224	code	comment	  ``«term{_:_//_}»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	226	code	comment	  `«term{_}»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	228	code	comment	  ``«term{}»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	230	code	comment	  `Mathlib.Meta.setBuilder,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	231	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	233	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	235	code	comment	  `str,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	236	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	238	code	comment	  ``«term_::_»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	239	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	241	code	comment	  ``«term¬_»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	242	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	244	code	comment	  ``Parser.Command.declId,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	245	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	246	code	comment	  `Mathlib.Tactic.superscriptTerm, `Mathlib.Tactic.subscript,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	247	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	250	code	comment	  `Bundle.termπ__,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	251	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	253	code	comment	  `Finset.«term_#_»,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	254	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	256	code	comment	  ``Parser.Command.docComment,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	257	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	259	code	comment	  ``Parser.Term.doubleQuotedName,	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	260	code	comment	  ]	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	261	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	269	code	comment	def getUnlintedRanges (a : Array SyntaxNodeKind) :	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	270	code	comment	    Std.HashSet Lean.Syntax.Range → Syntax → Std.HashSet Lean.Syntax.Range	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	271	code	comment	  | curr, s@(.node _ kind args) =>	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	272	code	comment	    let new := args.foldl (init := curr) (·.union <| getUnlintedRanges a curr ·)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	273	code	comment	    if a.contains kind then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	274	code	comment	      new.insert (s.getRange?.getD default)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	275	code	comment	    else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	276	code	comment	      new	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	278	code	comment	  | curr, .atom info "where" =>	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	279	code	comment	    if let some trail := info.getRangeWithTrailing? then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	280	code	comment	      curr.insert trail	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	281	code	comment	    else	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	282	code	comment	      curr	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	283	code	comment	  | curr, _ => curr	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	284	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	291	code	comment	def isOutside (rgs : Std.HashSet Lean.Syntax.Range) (rg : Lean.Syntax.Range) : Bool :=	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	292	code	comment	  rgs.all fun {start := a, stop := b} ↦ !(a ≤ rg.start && rg.stop ≤ b)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	293	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	304	code	comment	public def mkWindow (orig : String) (start ctx : Nat) : String :=	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	305	code	comment	  let head := orig.dropEnd (start + 1) -- `orig`, up to one character before the discrepancy	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	306	code	comment	  let middle := orig.takeEnd (start + 1)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	307	code	comment	  let headCtx := head.takeEndWhile (!·.isWhitespace)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	308	code	comment	  let tail := middle.drop ctx |>.takeWhile (!·.isWhitespace)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	309	code	comment	  s!"{headCtx}{middle.take ctx}{tail}"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	310	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	311	code	comment	@[inherit_doc Mathlib.Linter.linter.style.whitespace]	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	312	code	comment	def whitespaceLinter : Linter where run := withSetOptionIn fun stx ↦ do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	313	code	comment	  unless Linter.getLinterValue linter.style.whitespace (← getLinterOptions) do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	314	code	comment	    return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	315	code	comment	  if (← get).messages.hasErrors then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	316	code	comment	    return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	317	code	comment	  if stx.find? (·.isOfKind ``runCmd) |>.isSome then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	318	code	comment	    return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	320	code	comment	  if let some pos := stx.getPos? then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	321	code	comment	    let colStart := ((← getFileMap).toPosition pos).column	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	322	code	comment	    if colStart ≠ 0 then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	323	code	comment	      Linter.logLint linter.style.whitespace stx	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	324	code	comment	        m!"'{stx}' starts on column {colStart}, \	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	325	code	comment	          but all commands should start at the beginning of the line."	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	327	code	comment	  if stx.find? (·.isOfKind `Lean.Parser.Command.macro_rules) |>.isSome then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	328	code	comment	    return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	329	code	comment	  let some upTo := CommandStart.endPos stx | return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	330	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	331	code	comment	  let fmt : Option Format ←	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	332	code	comment	      try	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	333	code	comment	        liftCoreM <| some <$> PrettyPrinter.ppCategory `command stx	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	334	code	comment	      catch _ =>	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	335	code	comment	        Linter.logLintIf linter.style.whitespace.verbose (stx.getHead?.getD stx)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	336	code	comment	          m!"The `whitespace` linter had some parsing issues: \	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	337	code	comment	            feel free to silence it and report this error!"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	338	code	comment	        pure none	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	339	code	comment	  if let some fmt := fmt then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	340	code	comment	    let st := fmt.pretty	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	341	code	comment	    let origSubstring := stx.getSubstring?.getD default	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	342	code	comment	    let orig := origSubstring.toString	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	343	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	344	code	comment	    let scan := parallelScan orig st	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	345	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	346	code	comment	    let docStringEnd := stx.find? (·.isOfKind ``Parser.Command.docComment) |>.getD default	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	347	code	comment	    let docStringEnd := docStringEnd.getTailPos? |>.getD default	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	348	code	comment	    let forbidden := getUnlintedRanges unlintedNodes ∅ stx	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	349	code	comment	    for s in scan do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	350	code	comment	      let center := origSubstring.stopPos.unoffsetBy s.srcEndPos	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	351	code	comment	      let rg : Lean.Syntax.Range :=	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	352	code	comment	        ⟨center, center |>.offsetBy s.srcEndPos |>.unoffsetBy s.srcStartPos |>.increaseBy 1⟩	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	353	code	comment	      if s.msg.startsWith "Oh no" then	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	354	code	comment	        Linter.logLintIf linter.style.whitespace.verbose (.ofRange rg)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	355	code	comment	          m!"This should not have happened: please report this issue!"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	356	code	comment	        Linter.logLintIf linter.style.whitespace.verbose (.ofRange rg)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	357	code	comment	          m!"Formatted string:\n{fmt}\nOriginal string:\n{origSubstring}"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	358	code	comment	        continue	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	359	code	comment	      unless isOutside forbidden rg do	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	360	code	comment	        continue	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	361	code	comment	      unless rg.stop ≤ upTo do return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	362	code	comment	      unless docStringEnd ≤ rg.start do return	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	363	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	364	code	comment	      let ctx := 4 -- the number of characters after the mismatch that linter prints	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	365	code	comment	      let srcWindow := mkWindow orig s.srcNat (ctx + s.length)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	366	code	comment	      let expectedWindow := mkWindow st s.fmtPos (ctx + (1))	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	367	code	comment	      Linter.logLint linter.style.whitespace (.ofRange rg)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	368	code	comment	        m!"{s.msg} in the source\n\n\	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	369	code	comment	          This part of the code\n  '{srcWindow}'\n\	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	370	code	comment	          should be written as\n  '{expectedWindow}'\n"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	371	code	comment	      Linter.logLintIf linter.style.whitespace.verbose (.ofRange rg)	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	372	code	comment	        m!"Formatted string:\n{fmt}\nOriginal string:\n{origSubstring}"	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	373	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	374	code	comment	initialize addLinter whitespaceLinter	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	375	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	376	code	comment	end Style.Whitespace	marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	377	blank	comment		marker-in-string
+Mathlib/Tactic/Linter/Whitespace.lean	378	code	comment	end Mathlib.Linter	marker-in-string
+MathlibTest/Data/Real.lean	20	code	comment	                        (1 : Rat)/16, (1 : Rat)/32, (1 : Rat)/64, (1 : Rat)/128, (1 : Rat)/256, \	marker-in-string
+MathlibTest/Data/Real.lean	21	code	comment	                        (1 : Rat)/512, ... -/)"	marker-in-string
+MathlibTest/Linter/EmptyLine.lean	93	code	comment	-/ abbrev D := 0)	code-after-close
+MathlibTest/Linter/EmptyLine.lean	108	code	comment	-/ abbrev	code-after-close
+MathlibTest/Linter/EmptyLine.lean	148	code	blank		blank-in-string
+MathlibTest/Linter/Header/Basic.lean	76	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	77	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	78	code	comment	Authors: Name LastName, Name LastName,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	79	code	comment	Name LastName,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	80	code	comment	 Name LastName,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	81	code	comment	  Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	82	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	93	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	94	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	95	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	96	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	108	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	109	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	110	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	111	code	comment	-/"	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	123	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	124	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	125	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	126	code	comment		marker-in-string
+MathlibTest/Linter/Header/Basic.lean	127	code	comment	Here comes an implicit docstring which doesn't belong here!	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	128	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	140	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	141	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	142	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	143	code	comment	Here comes an implicit docstring which shouldn't be here!	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	144	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	155	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	156	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	157	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	184	code	comment	Cpyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	185	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	186	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	187	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	198	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserve.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	199	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	200	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	201	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	213	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	214	code	comment	Rleased under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	215	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	216	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	229	code	comment	Copyright (c) 2026 Name. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	230	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	231	code	comment	Authors: Name	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	232	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	239	code	comment	Copyright (c) 2026 Name. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	240	code	comment	Released under the Custom License.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	241	code	comment	Authors: Name	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	242	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	253	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	254	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	255	code	comment	A uthors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	256	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	267	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	268	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	269	code	comment	Authors: Name  LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	270	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	281	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	282	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	283	code	comment	Authors: Name LastName.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	284	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	295	code	comment	Copyright (c) 2024 Damiano Testa. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	296	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	297	code	comment	Authors: Name LastName,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	298	code	comment	   Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	299	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	305	code	comment	Copyright (c) 2019 Reid Barton, Johan Commelin, Jesse Michael Han, Chris Hughes, Robert Y. Lewis,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	306	code	comment	Patrick Massot. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	307	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	308	code	comment	Authors: Reid Barton, Johan Commelin, Jesse Michael Han, Chris Hughes, Robert Y. Lewis,	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	309	code	comment	  Patrick Massot	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	310	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	348	code	comment	Copyright (c) 2024 Damiano Testa	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	349	code	comment	  and many other authors. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	350	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	351	code	comment	Authors: Name LastName	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	352	code	comment	  and others.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	353	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	364	code	comment	Copyright (c) 2024 Damiano Testa, another Name. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	365	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	366	code	comment	Authors:	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	367	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	378	code	comment	Copyright (c) 2024. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	379	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	380	code	comment	Authors: A	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	381	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	392	code	comment	Copyright (c) 2024 . All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	393	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	394	code	comment	Authors: A	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	395	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	403	code	comment	Copyright (c) 2024 nameinalllowercase. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	404	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	405	code	comment	Authors: A	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	406	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	412	code	comment	Copyright (c) 2024 First middle LastName. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	413	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	414	code	comment	Authors: A	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	415	code	comment	-/	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	421	code	comment	Copyright (c) 2024 First Last Name jr.. All rights reserved.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	422	code	comment	Released under Apache 2.0 license as described in the file LICENSE.	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	423	code	comment	Authors: A	marker-in-string
+MathlibTest/Linter/Header/Basic.lean	424	code	comment	-/	marker-in-string
+MathlibTest/Linter/LongDeclaration.lean	159	code	comment	-/skip	code-after-close
+MathlibTest/Linter/LongDeclaration.lean	178	code	comment	-- This is string content.	marker-in-string
+MathlibTest/SlimCheck.lean	58	code	comment	-------------------	marker-in-string
+MathlibTest/SlimCheck.lean	165	code	comment	-------------------	marker-in-string
+MathlibTest/SlimCheck.lean	180	code	comment	-------------------	marker-in-string
+MathlibTest/SlimCheck.lean	194	code	comment	-------------------	marker-in-string
+MathlibTest/Tactic/GCongr/Inequalities.lean	210	code	blank		blank-in-string
+MathlibTest/Tactic/GCongr/Inequalities.lean	220	code	blank		blank-in-string
+MathlibTest/Tactic/SuccessIfFailWithMsg.lean	60	code	blank		blank-in-string
+scripts/autolabel.lean	486	code	blank		blank-in-string
+scripts/check-title-labels.lean	46	code	blank		blank-in-string
+scripts/find_command_range.lean	74	code	comment	             prevTrimmed.startsWith "#adaptation_note" then	marker-in-string
+scripts/find_command_range.lean	75	code	comment	            mergedStart := prevStart	marker-in-string
+scripts/find_command_range.lean	76	code	comment	          else	marker-in-string
+scripts/find_command_range.lean	77	code	comment	            break	marker-in-string
+scripts/find_command_range.lean	78	code	comment	        IO.println s!"{mergedStart} {cmdEnd}"	marker-in-string
+scripts/find_command_range.lean	79	code	comment	        return 0	marker-in-string
+scripts/find_command_range.lean	80	code	comment	    IO.eprintln s!"no command found at {targetLine}:{targetCol}"	marker-in-string
+scripts/find_command_range.lean	81	code	comment	    return 1	marker-in-string
+scripts/find_command_range.lean	82	code	comment	  | _ =>	marker-in-string
+scripts/find_command_range.lean	83	code	comment	    IO.eprintln "usage: find_command_range <file> <line> <col>"	marker-in-string
+scripts/find_command_range.lean	84	code	comment	    return 1	marker-in-string
+scripts/find_command_range.lean	85	blank	comment		marker-in-string
+scripts/find_command_range.lean	86	code	comment	def main (args : List String) : IO UInt32 := findRange args	marker-in-string

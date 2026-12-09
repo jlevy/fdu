@@ -243,6 +243,24 @@ _ORACLES = {
 #: cases. Dropping it on macOS needs root, so a run that does not opt into
 #: ``--purge`` records ``os_cache: "warm-steady"`` and means it.
 PROBE_JOBS: Dict[str, Job] = {
+    "all-units-cache-hit": Job(
+        id="all-units-cache-hit",
+        argv=(
+            "{binary}",
+            "all-units-cache-hit",
+            "--root",
+            "{root}",
+            "--snapshot",
+            "{snapshot}",
+        ),
+        start_state="warm",
+        description=(
+            "Load every unit's metrics, as --analyze all asks, entirely from compatible "
+            "sidecars."
+        ),
+        needs_snapshot=True,
+        snapshot_preparation_mode="all-units-seed",
+    ),
     "code-sloc": Job(
         id="code-sloc",
         argv=("{binary}", "code-sloc", "--root", "{root}"),

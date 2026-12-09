@@ -1,19 +1,24 @@
 //! Parallel streaming file reads and conditional analysis commits.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use crate::Index;
 use crate::classify::{ContentFamily, TypeRegistry, classify_with};
+use crate::{Fingerprint, Index};
 
 use super::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisRequest, AnalyzerOutcome,
-    BasicAccumulator, BasicMetrics, CodeAccumulator, CodeMetrics, ContentProvenance,
+    BasicAccumulator, BasicMetrics, CodeAccumulator, CodeMetrics, ContentProvenance, ContentUnits,
     CoverageReason, FileAnalysis, TextAdmission, WordMetrics,
     content_markdown_metrics::analyze_markdown,
 };
+
+#[cfg(test)]
+mod source_capture_tests;
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const CLASSIFICATION_PREFIX_BYTES: usize = 16 * 1024;
@@ -158,10 +163,12 @@ impl AnalyzerCoverage {
 /// through the index's own apply step, which is crate-private until the request model
 /// decides the public analysis surface.
 pub fn analyze_index(index: &mut Index, request: AnalysisRequest) -> AnalysisReport {
-    analyze_index_observed(index, request, None)
+    analyze_index_observed(index, request, None).0
 }
 
-/// [`analyze_index`], reporting the pass through `progress` when one is attached.
+/// [`analyze_index`], reporting the pass through `progress` when one is attached, and
+/// returning beside its report the analyzer units it committed records for afresh: the
+/// unit sets this pass changed, and so the ones a save writes.
 ///
 /// The candidate total is known before the first file is read, so this is the one
 /// phase with an exact denominator. Each result is counted as it reaches the caller's
@@ -172,14 +179,20 @@ pub(crate) fn analyze_index_observed(
     index: &mut Index,
     request: AnalysisRequest,
     progress: Option<&crate::Progress>,
+) -> (AnalysisReport, ContentUnits) {
+    analyze_pass(index, request, progress, ANALYSIS_BATCH_CANDIDATES, AnalysisLimits::default())
+}
+
+/// [`analyze_index`], walking `batch` candidates at a time under `limits`.
+#[cfg(test)]
+pub(crate) fn analyze_index_in_batches(
+    index: &mut Index,
+    request: AnalysisRequest,
+    progress: Option<&crate::Progress>,
+    batch: usize,
+    limits: AnalysisLimits,
 ) -> AnalysisReport {
-    analyze_index_in_batches(
-        index,
-        request,
-        progress,
-        ANALYSIS_BATCH_CANDIDATES,
-        AnalysisLimits::default(),
-    )
+    analyze_pass(index, request, progress, batch, limits).0
 }
 
 /// [`analyze_index_observed`], walking `batch` candidates at a time.
@@ -190,15 +203,15 @@ pub(crate) fn analyze_index_observed(
 /// denominator is exact before the first read. Every result is still applied
 /// conditionally on the revision and fingerprint its candidate carried, and nothing else
 /// changes ([`analyze_candidates`]).
-pub(crate) fn analyze_index_in_batches(
+fn analyze_pass(
     index: &mut Index,
     request: AnalysisRequest,
     progress: Option<&crate::Progress>,
     batch: usize,
     limits: AnalysisLimits,
-) -> AnalysisReport {
+) -> (AnalysisReport, ContentUnits) {
     if !request.profile.is_enabled() {
-        return AnalysisReport::default();
+        return (AnalysisReport::default(), ContentUnits::NONE);
     }
     let pass_started_at_ns =
         crate::query::system_time_to_nanos(std::time::SystemTime::now()).unwrap_or(0);
@@ -214,9 +227,10 @@ pub(crate) fn analyze_index_in_batches(
         progress.enter(crate::ProgressPhase::Analyzing);
         progress.begin_analysis(report.candidates);
     }
+    let mut fresh = ContentUnits::NONE;
     if report.candidates == 0 {
         finish_content_tier(index, &report, previous_state, pass_started_at_ns);
-        return report;
+        return (report, fresh);
     }
 
     let started = std::time::Instant::now();
@@ -226,10 +240,10 @@ pub(crate) fn analyze_index_in_batches(
     let workers =
         worker_count(request.workers, usize::try_from(report.candidates).unwrap_or(usize::MAX));
     let pass = Pass { request, limits, workers, batch: batch.max(1) };
-    analyze_candidates(index, &types, pass, &mut report, progress);
+    analyze_candidates(index, &types, pass, (&mut report, &mut fresh), progress);
     report.elapsed_ns = elapsed_ns(started);
     finish_content_tier(index, &report, previous_state, pass_started_at_ns);
-    report
+    (report, fresh)
 }
 
 /// What one analysis pass reads under, and how it schedules the reads.
@@ -264,7 +278,7 @@ fn analyze_candidates(
     index: &mut Index,
     types: &Arc<TypeRegistry>,
     pass: Pass,
-    report: &mut AnalysisReport,
+    (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
 ) {
     // The channel allocates its bound up front, so a caller's larger batch is not its size.
@@ -318,14 +332,14 @@ fn analyze_candidates(
                 // The queue is full, so a worker has a candidate: wait for a result. None
                 // arrives only once every worker has stopped, which a panic alone does.
                 let Ok(result) = results.recv() else { break };
-                apply_result(index, report, progress, result);
+                apply_result(index, (report, fresh), progress, result);
             }
         }
         // Closing the queue lets the workers finish what it holds and stop, and the
         // results end when the last of them has.
         drop(work);
         for result in results {
-            apply_result(index, report, progress, result);
+            apply_result(index, (report, fresh), progress, result);
         }
     });
 }
@@ -333,14 +347,17 @@ fn analyze_candidates(
 /// Count one worker result and apply it conditionally, on the caller's thread.
 fn apply_result(
     index: &mut Index,
-    report: &mut AnalysisReport,
+    (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
-    (observation, bytes_read): (AnalysisObservation, u64),
+    (observation, bytes_read, units): (AnalysisObservation, u64, ContentUnits),
 ) {
     report.bytes_read = report.bytes_read.saturating_add(bytes_read);
     count_coverage(report, &observation.analysis);
     match index.apply_analysis(observation) {
-        AnalysisApplyOutcome::Applied => report.applied = report.applied.saturating_add(1),
+        AnalysisApplyOutcome::Applied | AnalysisApplyOutcome::AppliedWithoutDeclarations(_) => {
+            report.applied = report.applied.saturating_add(1);
+            *fresh = fresh.union(units);
+        }
         AnalysisApplyOutcome::Stale => report.stale = report.stale.saturating_add(1),
     }
     // Per result, on this thread, beside the index apply each result already costs: the
@@ -378,6 +395,9 @@ fn finish_content_tier(
         Some(pass_started_at_ns)
     };
     index.set_content_tier_state(source, freshness, observed_at_ns);
+    // Every staged partial record was joined to a read or belongs to a file that left the
+    // pass, and none may outlive the request it was staged for.
+    index.clear_staged_content();
 }
 
 fn elapsed_ns(started: std::time::Instant) -> u64 {
@@ -390,17 +410,76 @@ fn worker_count(requested: usize, candidates: usize) -> usize {
     requested.clamp(1, candidates.max(1))
 }
 
+/// Read one candidate for `request`, and return its observation, the bytes read, and the
+/// units whose outcomes the read produced rather than joined from the unit sets.
+///
+/// A candidate with [`AnalysisCandidate::cached`] outcomes is read for the units that
+/// missed alone, with the lines pass every unit runs on. The read's lines outcome, bytes,
+/// and detection must then equal the cached ones; the record is the read's outcomes joined
+/// with the cached ones. Lawful because no unit's outcome depends on which others ran
+/// beside it. When they differ, the file changed under one fingerprint, and it is read
+/// again for every unit the request names.
+///
+/// That comparison is a consistency check on this read, not a guarantee across sets. The
+/// trust boundary is the fingerprint, as for every cached record: a set of a unit this
+/// request does not name keeps its record under the live fingerprint, and a later request
+/// composes it whole, so a content change that keeps a file's size and modification time
+/// can still leave sets that describe two contents. Equal outcomes also do not prove equal
+/// bytes; they only catch the changes the lines pass and the content probe can see.
 fn analyze_candidate(
     types: &TypeRegistry,
-    candidate: AnalysisCandidate,
+    mut candidate: AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
-) -> (AnalysisObservation, u64) {
-    let (analysis, bytes_read) = if candidate.classification.family == ContentFamily::Binary {
+) -> (AnalysisObservation, u64, ContentUnits) {
+    let requested = ContentUnits::of(request.profile);
+    let cached = candidate.cached.take().filter(|cached| {
+        cached.fingerprint == candidate.attrs.fingerprint()
+            && cached.units().without(requested).is_empty()
+    });
+    let (mut analysis, mut bytes_read, mut fresh) = (None, 0, requested);
+    if let Some(cached) = cached {
+        let missing = requested.without(cached.units());
+        let run = AnalysisRequest { profile: missing.run(), ..request };
+        let (partial, read) = read_candidate(types, &candidate, run, limits);
+        bytes_read = read;
+        match join_cached(partial, &cached, request.profile) {
+            Joined::Record(joined) => {
+                analysis = Some(joined);
+                fresh = missing;
+            }
+            // Not reusable, so no set keeps it; every set the request reads drops the
+            // file, as a read of every unit failing alike would have.
+            Joined::Failed(failed) => analysis = Some(failed),
+            Joined::OtherBytes => {}
+        }
+    }
+    let analysis = analysis.unwrap_or_else(|| {
+        let (analysis, read) = read_candidate(types, &candidate, request, limits);
+        bytes_read = bytes_read.saturating_add(read);
+        analysis
+    });
+    let provenance = ContentProvenance::for_request(request, types.fingerprint());
+    (
+        AnalysisObservation { candidate, profile: request.profile, provenance, analysis },
+        bytes_read,
+        fresh,
+    )
+}
+
+/// Read one candidate's file for `request`'s units, or classify it as binary by name
+/// without reading.
+fn read_candidate(
+    types: &TypeRegistry,
+    candidate: &AnalysisCandidate,
+    request: AnalysisRequest,
+    limits: AnalysisLimits,
+) -> (FileAnalysis, u64) {
+    if candidate.classification.family == ContentFamily::Binary {
         (
             record(
                 types,
-                &candidate,
+                candidate,
                 request,
                 candidate.classification.clone(),
                 CoverageReason::Binary,
@@ -409,31 +488,174 @@ fn analyze_candidate(
             0,
         )
     } else {
-        analyze_open_file(types, &candidate, request, limits)
-    };
-    let provenance = ContentProvenance::for_request(request, types.fingerprint());
-    (AnalysisObservation { candidate, profile: request.profile, provenance, analysis }, bytes_read)
+        analyze_open_file::<false, _>(
+            types,
+            candidate,
+            request,
+            limits,
+            SourceCapture::disabled(&mut None),
+        )
+    }
 }
 
-fn analyze_open_file(
+/// What a read of some units makes of the cached outcomes of the rest.
+enum Joined {
+    /// The read describes the bytes the cached outcomes do, and the record of the request
+    /// joins them.
+    Record(FileAnalysis),
+    /// The read failed, and the record of the request says so for every unit, as a read
+    /// of all of them failing alike does.
+    Failed(FileAnalysis),
+    /// The read's lines outcome, bytes, or detection differ from the cached ones: the
+    /// file changed under one fingerprint, and no cached outcome describes it.
+    OtherBytes,
+}
+
+/// Join a `read` of some of `profile`'s units to the `cached` outcomes of the rest, when
+/// the read is reusable and its lines outcome, bytes, and detection equal the cached ones.
+fn join_cached(
+    mut read: FileAnalysis,
+    cached: &FileAnalysis,
+    profile: crate::content::AnalysisSet,
+) -> Joined {
+    if let Some(failure) = read.operational_failure() {
+        read.code = profile
+            .includes_code()
+            .then(|| read.code.unwrap_or_else(|| AnalyzerOutcome::unavailable(failure)));
+        read.words = profile
+            .includes_words()
+            .then(|| read.words.unwrap_or_else(|| AnalyzerOutcome::unavailable(failure)));
+        return Joined::Failed(read);
+    }
+    let describes_cached = read.error.is_none()
+        && read.is_reusable()
+        && read.fingerprint == cached.fingerprint
+        && read.bytes == cached.bytes
+        && read.detection == cached.detection
+        && read.lines == cached.lines;
+    if !describes_cached {
+        return Joined::OtherBytes;
+    }
+    read.code = read.code.or(cached.code);
+    read.words = read.words.or(cached.words);
+    if read.matches_profile(profile) { Joined::Record(read) } else { Joined::OtherBytes }
+}
+
+/// The handle's own metadata accompanies reads from that same handle.
+trait AnalysisFile: Read {
+    fn observation<const VERIFY_REGULAR: bool>(&self) -> io::Result<(Fingerprint, bool)>;
+}
+
+impl AnalysisFile for File {
+    fn observation<const VERIFY_REGULAR: bool>(&self) -> io::Result<(Fingerprint, bool)> {
+        let metadata = self.metadata()?;
+        let attrs = crate::scan::attrs_from_file(self, &metadata)?;
+        Ok((attrs.fingerprint(), VERIFY_REGULAR && metadata.is_file()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureUnavailable {
+    ByteLimit,
+    AllocationFailed,
+}
+
+/// A receiver for a whole, verified UTF-8 text file, including any original BOM.
+/// The slice lives only for the callback so the raw buffer stays with the worker.
+/// The worker stages the parser output until the index accepts the observation.
+struct SourceCapture<'worker, Parse, Output> {
+    limit: usize,
+    cancelled: Option<&'worker AtomicBool>,
+    parse: Parse,
+    staged: &'worker mut Option<Result<Output, CaptureUnavailable>>,
+}
+
+impl<'worker> SourceCapture<'worker, fn(&[u8]), ()> {
+    const fn disabled(staged: &'worker mut Option<Result<(), CaptureUnavailable>>) -> Self {
+        Self { limit: 0, cancelled: None, parse: |_| {}, staged }
+    }
+}
+
+impl<Output, Parse: FnOnce(&[u8]) -> Output> SourceCapture<'_, Parse, Output> {
+    fn finish(self, source: Result<&[u8], CaptureUnavailable>) {
+        let is_cancelled = || self.cancelled.is_some_and(|cancel| cancel.load(Ordering::Acquire));
+        if !is_cancelled() {
+            let parsed = source.map(self.parse);
+            if !is_cancelled() {
+                *self.staged = Some(parsed);
+            }
+        }
+    }
+}
+
+fn allocate_source(size: u64, limit: usize) -> Result<Vec<u8>, CaptureUnavailable> {
+    let size = usize::try_from(size).map_err(|_| CaptureUnavailable::ByteLimit)?;
+    if size > limit {
+        return Err(CaptureUnavailable::ByteLimit);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| CaptureUnavailable::AllocationFailed)?;
+    Ok(bytes)
+}
+
+fn open_capture_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A path replaced by a symlink or FIFO must not redirect or block this read.
+        File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+        File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        File::open(path)
+    }
+}
+
+fn analyze_open_file<const CAPTURE: bool, Output>(
     types: &TypeRegistry,
     candidate: &AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
 ) -> (FileAnalysis, u64) {
+    if CAPTURE {
+        *capture.staged = None;
+    }
     crate::counters::bump(|c| c.file_opens += 1);
-    let mut file = match File::open(&candidate.absolute_path) {
+    let opened = if CAPTURE {
+        open_capture_file(&candidate.absolute_path)
+    } else {
+        File::open(&candidate.absolute_path)
+    };
+    let mut file = match opened {
         Ok(file) => file,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
     };
-    let before = match file.metadata() {
-        Ok(metadata) => match crate::scan::attrs_from_file(&file, &metadata) {
-            Ok(attrs) => attrs.fingerprint(),
-            Err(error) => return (io_record(types, candidate, request, &error), 0),
-        },
+    analyze_file::<CAPTURE, _>(types, candidate, request, limits, &mut file, capture)
+}
+
+/// CAPTURE is fixed at each call site so the metrics reader has no source buffer,
+/// per-chunk capture, parser call, or extra check on the ordinary path.
+fn analyze_file<const CAPTURE: bool, Output>(
+    types: &TypeRegistry,
+    candidate: &AnalysisCandidate,
+    request: AnalysisRequest,
+    limits: AnalysisLimits,
+    file: &mut impl AnalysisFile,
+    capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
+) -> (FileAnalysis, u64) {
+    let (before, regular) = match file.observation::<CAPTURE>() {
+        Ok(observation) => observation,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
     };
-    if before != candidate.attrs.fingerprint() {
+    if before != candidate.attrs.fingerprint() || (CAPTURE && !regular) {
         return (
             record(
                 types,
@@ -447,11 +669,17 @@ fn analyze_open_file(
         );
     }
 
+    let mut source = CAPTURE.then(|| allocate_source(before.size, capture.limit));
     let mut accumulator = BasicAccumulator::with_logical_metrics(request.profile.includes_words());
     let mut code_accumulator = request
         .profile
         .includes_code()
-        .then(|| CodeAccumulator::for_type(candidate.classification.file_type.as_str()))
+        .then(|| {
+            CodeAccumulator::for_source(
+                candidate.classification.file_type.as_str(),
+                &candidate.absolute_path,
+            )
+        })
         .flatten();
     let mut deferred_code = (request.profile.includes_code()
         && candidate.classification.family == ContentFamily::Unknown)
@@ -481,6 +709,12 @@ fn analyze_open_file(
             Ok(count) => {
                 crate::counters::bump(|c| c.bytes_read += count as u64);
                 bytes_read = bytes_read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+                if CAPTURE
+                    && let Some(Ok(source)) = &mut source
+                    && bytes_read <= before.size
+                {
+                    source.extend_from_slice(&chunk[..count]);
+                }
                 if prefix.len() < CLASSIFICATION_PREFIX_BYTES {
                     let take = count.min(CLASSIFICATION_PREFIX_BYTES - prefix.len());
                     prefix.extend_from_slice(&chunk[..take]);
@@ -511,8 +745,10 @@ fn analyze_open_file(
                     if prefix.len() == CLASSIFICATION_PREFIX_BYTES {
                         if let Some(deferred) = deferred_code.take()
                             && classification.family == ContentFamily::Code
-                            && let Some(mut code) =
-                                CodeAccumulator::for_type(classification.file_type.as_str())
+                            && let Some(mut code) = CodeAccumulator::for_source(
+                                classification.file_type.as_str(),
+                                &candidate.absolute_path,
+                            )
                         {
                             code.push(&deferred);
                             code_accumulator = Some(code);
@@ -560,14 +796,11 @@ fn analyze_open_file(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(candidate.absolute_path.clone(), peak_retained);
 
-    let after = match file.metadata() {
-        Ok(metadata) => match crate::scan::attrs_from_file(&file, &metadata) {
-            Ok(attrs) => attrs.fingerprint(),
-            Err(error) => return (io_record(types, candidate, request, &error), bytes_read),
-        },
+    let (after, regular) = match file.observation::<CAPTURE>() {
+        Ok(observation) => observation,
         Err(error) => return (io_record(types, candidate, request, &error), bytes_read),
     };
-    if before != after {
+    if before != after || (CAPTURE && !regular) {
         return (
             record(
                 types,
@@ -620,6 +853,22 @@ fn analyze_open_file(
     }
     let analysis = match accumulator.finish() {
         TextAdmission::Accepted(mut metrics) => {
+            if CAPTURE && bytes_read != before.size {
+                return (
+                    record(
+                        types,
+                        candidate,
+                        request,
+                        classification,
+                        CoverageReason::ChangedDuringRead,
+                        None,
+                    ),
+                    bytes_read,
+                );
+            }
+            if CAPTURE && let Some(source) = &source {
+                capture.finish(source.as_deref().map_err(|&reason| reason));
+            }
             // Word volume is meaningful for any text, and the accumulator has already
             // counted it during the streaming read — zeroing it outside prose and markup
             // discarded finished work and, with it, the answer to "how much text is in
@@ -631,8 +880,10 @@ fn analyze_open_file(
                 if code_accumulator.is_none()
                     && classification.family == ContentFamily::Code
                     && let Some(deferred) = deferred_code
-                    && let Some(mut code) =
-                        CodeAccumulator::for_type(classification.file_type.as_str())
+                    && let Some(mut code) = CodeAccumulator::for_source(
+                        classification.file_type.as_str(),
+                        &candidate.absolute_path,
+                    )
                 {
                     code.push(&deferred);
                     code_accumulator = Some(code);
@@ -1777,7 +2028,7 @@ mod tests {
         let json =
             crate::report_format::render(&summary, crate::report_format::Format::Json, false)
                 .expect("compatible report format");
-        assert!(json.contains("\"schema\": \"fdu.report/13\""), "{json}");
+        assert!(json.contains("\"schema\": \"fdu.report/14\""), "{json}");
         assert!(json.contains("\"analyze\": [\"lines\"]"), "{json}");
 
         let unsupported = tempfile::tempdir().expect("unsupported tempdir");

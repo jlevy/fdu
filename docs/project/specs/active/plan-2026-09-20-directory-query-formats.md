@@ -7,11 +7,11 @@
 **Status:** Implemented in [PR #117](https://github.com/jlevy/fdu/pull/117). This
 document records the directory-query implementation decisions.
 Its original requirements to preserve depth 2, ten children, directory-only leaves,
-older ignored flags, and report schema `/7` describe that increment, not the current
-interface. The
+older ignored flags, and report schema `fdu.report/7` describe that increment, not the
+current interface. The
 [analysis and presentation plan](../done/plan-2026-09-26-code-analysis-presentation.md)
 owns the current depth-5, 1%-share defaults, significant file leaves, population
-controls, and report schema `/8`. Use the [usage guide](../../../usage.md) and
+controls, and report schema `fdu.report/8`. Use the [usage guide](../../../usage.md) and
 [machine-output reference](../../../machine-output.md) for current commands and schemas.
 
 **Tracking:** Epic `fdu-65x1`; plan publication `fdu-79n0`;
@@ -197,7 +197,7 @@ deliberate:
   The combined unreleased alpha uses `fdu.report/7` for both metadata and content
   reports under the draft-schema rule in
   [the release process](../../guides/release-process.md), since no release has emitted
-  `/7`; the shared typed answer supersedes the earlier split-schema proposal.
+  `fdu.report/7`; the shared typed answer supersedes the earlier split-schema proposal.
 - List rows gain `files`, `dirs`, `complete`, and `age_ns`, and the envelope gains
   `age_reference_ns`; the same schema bump covers them.
 - `summary.newest_mtime_ns` does not change: it remains the newest mtime over admitted

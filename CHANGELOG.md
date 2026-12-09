@@ -7,6 +7,176 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Lean is a code language.
+  `.lean` files, and `.hlean` files from Lean 3’s HoTT library, are the `lean` type, and
+  `--analyze code` counts their code, comment, and blank lines.
+  The counter follows Lean’s own tokenizer for `--` comments; nested `/- -/` comments,
+  whose `/--` and `/-!` documentation forms count as comments; strings that span lines,
+  raw strings such as `r#"…"#`, and character literals such as `'"'`, none of which a
+  comment marker inside can open or close; a prime in an identifier, as in `h'`, which
+  opens no literal; Mathlib’s `''` image notation, one token whose second quote opens no
+  literal; a dotted name such as `x.r`, whose `r` opens no raw string; and `«»` names,
+  which may hold any text.
+  The counter for every other language carries none of Lean’s rules.
+  An interpolated string such as `s!"…{…}…"` is read as a plain string.
+  `lean-toolchain` is not Lean.
+  On Mathlib, fdu and tokei 14.0.0 agree on 8,846 of 9,356 files.
+  The [differential](docs/project/research/evidence/lean-sloc-mathlib-2026-12-01.md)
+  traces the other 510 to three constructs: tokei counts a line on which a comment
+  closes as a comment even with code after it, reads no Lean strings, and counts a blank
+  line inside a string as blank, where fdu, like Mathlib’s own line-count linter, counts
+  it as code. tokei 15.0.0 counts as 14.0.0 does; scc 4.1.0 counts code after a close as
+  fdu does and agrees on 9,341 files.
+
+- Lake’s compiled modules, `.olean` and the `.olean.server` and `.olean.private` parts
+  the module system splits off, are `bytecode`, and its `.ilean` reference indexes are
+  `json`, so the build output under a Lean project’s `.lake/` is named rather than
+  unknown. Lake’s `.trace`, `.hash`, `.ir`, `.ir.sig`, and `.extra` files stay
+  unclassified, because their names do not decide their format.
+
+- Every list row and tree node carries every metric the request asked for, not only the
+  one `sort_value` ranks by.
+  Under content analysis a row has `metrics`, a measure object for each of two
+  populations, `all` and `unignored`, as File Rollup Format v0.1 writes a rollup:
+  `files`, `bytes`, `allocated_bytes`, and every additive metric the analyzers own, such
+  as `code_lines`, null where no file measured it.
+  `unignored` is null where the row’s ignored share is unknown.
+  Under words a row also has `estimates`, the pooled `logical_words`,
+  `visible_logical_words`, and `document_words`, which do not add up across files and so
+  sit beside the measures.
+  A row’s `sort_value` is unchanged and equals its measure.
+  `--type-mix N` (Python `Selection(type_mix=N)`) breaks each directory row of a list,
+  files, or tree view down by file type, ranked by share, with the rest summed exactly
+  in `others`; it is refused without such a view.
+  Text output shows none of this, and a report that asks for neither computes none of
+  it. Each analyzed population carries coverage per enabled unit: measured-file counts,
+  missing records, and sparse outcomes, retained in type shares and their remainder.
+  Partial sums and pooled estimates describe the measured subset.
+  Type mixtures use the same retained detection as file rows; existing grouped type
+  views stay name-based.
+  See [Row Measures](docs/machine-output.md#row-measures).
+
+### Changed
+
+- **Breaking, Rust API.** The content request, coverage, provenance and rollup types
+  planned for extension are non-exhaustive.
+  Use `Basis::new` or `AnalysisRequest::new` to construct a basis or analysis request.
+  Start with `RequestSpec::new` or `ReadSpec::new` and assign the public option fields.
+  Match content `CoverageReason` with a fallback for future outcomes.
+
+- **Breaking:** Machine reports are `fdu.report/14`. Besides the row measures above,
+  every tree node has `classification`, the object a list row carries, null on a
+  directory, and the request echoes `type_mix` when set, null meaning `all`. In Rust,
+  `FileRow` and `TreeNode` gain one `measures` field, an `Option<Box<RowMeasures>>` read
+  through their new `metrics()`, `estimates()`, and `type_mix()` methods, so a row of a
+  report that measures nothing is no larger; `TreeNode` gains `classification`; and the
+  measure types `RowMeasures`, `RowMetrics`, `Measure`, `MeasureCoverage`,
+  `RowEstimates`, `Estimate`, `TypeMix`, `TypeShare`, and `TypeOthers` are new and
+  `#[non_exhaustive]`, so the entity tallies the code-structure plan adds next are
+  additive. `MetricDef` gains `rollup` (`MetricRollup::Sum` or `Pooled`) and is now
+  `#[non_exhaustive]`; `content::metric_def` looks one up by name.
+  `Selection`, `ReadSpec`, `AxisNames`, and `Report` gain `type_mix`; a struct literal
+  of `ReadSpec` or `AxisNames` outside the engine needs the new field.
+  In Python, `FileRow` and `TreeNode` gain the same fields, `TreeNode` gains
+  `classification`, `ReportRequest` gains `type_mix`, and `Measure`, `MeasureCoverage`,
+  `RowMetrics`, `Estimate`, `RowEstimates`, `TypeMix`, `TypeShare`, and `TypeOthers` are
+  new, a measure’s content metrics in its `values` mapping and enabled-unit coverage in
+  its `coverage` mapping.
+
+- `code-sloc-v1` is version 6, and the compiled file-type rules have a new fingerprint.
+  Neither adds to the cost of upgrading from a release: the crate version moves the
+  engine fingerprint, so each cached tree’s first run after upgrading scans cold anyway,
+  and its first analyzed run reads every file again.
+  A build of the same version with the compiled rules, such as one from a branch, pays
+  that cost once too: the new fingerprint refuses the snapshot and every cached content
+  record, line and word records included.
+  Under a supplied registry that already named `.lean`, whose fingerprint did not move
+  and whose version-3 records call Lean unsupported, only code records are counted
+  again, once, in every language.
+  A build with version-4 or version-5 code records also recounts them to pick up the
+  Python fixes below. Machine output names version 6 in `analysis.analyzers`.
+
+- **Breaking:** Content analysis is cached in one sidecar per analyzer unit,
+  `<key>.lines.analysis.bin`, `<key>.code.analysis.bin`, and `<key>.words.analysis.bin`
+  (content format 9), where one sidecar held one analyzer set and any other set replaced
+  it. A request loads only the sets of the units it names, reads a file only for the
+  units whose set has no current record of it, and writes back only the sets it changed.
+  So alternating `--analyze=code` and `--analyze=words` reads each file once per unit
+  rather than once per run, and a code or words analyzer version or option change misses
+  only its own unit’s set.
+  Every unit’s record is composed onto the file’s lines record, so a lines change reads
+  each file again for every unit.
+  Each set has its own bound of 512 MiB and 5,000,000 records, and a run reads the sets
+  it needs one at a time, so it holds one set’s image at most.
+  A set over its bound is not written, and the warning names its unit and says that the
+  next run reads those files again for that unit or, when the set is lines, for every
+  unit. No answer changed: cached and cold reports are identical for every combination of
+  units and history, which the path-independence harness now checks in its `units`
+  phase. The first analyzed run after upgrading reads every file once; it removes the
+  earlier format’s single `<key>.analysis.bin`, which cache status reports as stale
+  until then. An older build knows only that name: it reports each unit’s sidecar as
+  unrecognized and leaves it in place, even under `--cache-clear=all`, so clear the
+  cache before downgrading.
+  Measured over this repository’s tracked files and its `node_modules` (3,200 files, 86
+  MiB read per analyzed run), with release builds of this change and of the one before
+  it, and the binaries, tree, and cache on the internal SSD of an Apple M1 Pro under
+  macOS with a warm page cache: `--analyze=code`, `words`, `code`, `words` in turn
+  opened 3,077 files and read 91,010,653 bytes on every run before (`FDU_COUNTERS=1`);
+  now the third and fourth runs open and read nothing and took 27 ms each instead of 180
+  and 153 ms (medians of 7 runs).
+  A warm `--analyze=all` run opens nothing either way, but now parses three sidecars
+  where it parsed one, which makes it about 10% slower in proportion to the number of
+  files, roughly 1 to 1.3 microseconds per file on this host: 0.6 ms more at 1,265
+  files, 3.4 ms more at 3,200 (32.4 ms instead of 30.5 ms, medians of 21 interleaved
+  pairs), and 6.7 ms more at 5,060. Recovering it is tracked as fdu-j5jh. The three sets
+  take 1.3 MiB where the one set of the last run took 0.7 MiB.
+
+- **Breaking:** Cache status is `fdu.cache/4`. A row’s `content` is a list with one
+  entry per sidecar, each naming its `unit` (`lines`, `code`, `words`, or `null` for the
+  earlier format’s single sidecar), and is empty where `fdu.cache/3` had `null`. A
+  sidecar of a unit only a later build knows is listed under its label as `stale`, and a
+  clear removes it with its snapshot.
+  Text status totals the sidecars, as `2.2 MiB content`, `1.1 MiB stale content`, or
+  both. Python `CacheStatus.content` is a tuple of `ContentStatus`, each with a `unit`
+  (`ContentUnit | str | None`, the `str` a later build’s label), where it was one
+  `ContentStatus` or `None`; `ContentUnit` (`LINES`, `CODE`, `WORDS`) is new.
+  In Rust, `CacheStatus::content` is a `Vec<ContentStatus>`, `ContentStatus` gains
+  `unit: Option<SidecarUnit>`, and `ContentUnit` and `SidecarUnit` are public.
+  Both enums are `#[non_exhaustive]` from this first release, so the code-structure
+  plan’s `structure` unit, and a shard should a unit’s set be split, are additive; a
+  match over either outside the engine needs a wildcard arm, and each variant is still
+  built as written. `ContentUnit::label` is each unit’s stable label, and
+  `ContentUnit::ALL`, a `&'static [ContentUnit]`, lists every unit and is the list
+  Python’s `ContentUnit` is held to.
+  `content_cache_path` takes the unit, `load_content_cache` and `save_content_cache`
+  take the metadata snapshot path where they took the sidecar path, and
+  `CachePaths::analysis` is a method taking the unit; `CachePaths` keeps `metadata` as
+  its one public field.
+
+### Fixed
+
+- A `#` line inside a nested string in a Python f-string counts as code even when the
+  two strings use the same quote delimiter.
+  A comment-only line in a replacement expression still counts as a comment.
+
+- A backslash followed by a physical newline continues a short Python string.
+  A `#` on the following line stays inside the string up to its closing quote.
+  An escaped quote stays inside a triple-quoted string.
+
+- A content sidecar fdu may not read no longer fails an analyzed run, `--cache-status`,
+  or `--cache-clear`, and a directory or other special file at a sidecar’s name no
+  longer fails the run.
+  The run takes either as a miss for that unit alone and analyzes the unit’s files
+  again; the set it then writes replaces an unreadable file, and a directory, which
+  nothing replaces, gets the warning any failed cache write gets.
+  Status lists an unreadable sidecar beside its snapshot as `stale`, with the reason
+  `unreadable`. A clear removes everything else, names each file it left (Rust
+  `clear_snapshot` returns them; `clear_cache` still returns whether the snapshot went),
+  and a status then lists it as unrecognized, because fdu cannot tell an unreadable file
+  is its own.
+
 ## [0.7.0] - 2026-12-01
 
 fdu 0.7.0 improves live inventory recovery, filtered report performance, and recent-file

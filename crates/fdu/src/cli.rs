@@ -25,8 +25,8 @@ use fdu_core::query::IgnoredEntries;
 #[cfg(feature = "watch")]
 use fdu_core::query::parse_when;
 use fdu_core::query::{
-    AxisNames, Delivery, ReadSpec, Report, ReportSource, Request, RequestError, RequestSpec,
-    RootsRequest, SizeMetric, WatchDelivery, parse_cache_policy,
+    AxisNames, Delivery, Report, ReportSource, Request, RequestError, RequestSpec, RootsRequest,
+    SizeMetric, WatchDelivery, parse_cache_policy,
 };
 use fdu_core::report_format;
 use fdu_core::report_format::human_count;
@@ -234,6 +234,7 @@ VIEWS AND ANALYSIS
 
   Naming analyzers alone selects a view that displays them: code selects code,
   words selects documents, code,words selects both, and lines selects families.
+  all and metrics each request lines, code, and words.
   Name --view for a different projection; it always wins. Headers name views;
   columns name measurements: words is an analyzer, and documents is its view of
   prose and markup. --analyze words --view types counts words in every text type.
@@ -358,12 +359,12 @@ HOW FULL THE DISK IS
 SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Scope      PATH..., --scan-depth, --one-filesystem    what is scanned and cached
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
-  Content    --analyze none|lines|code|words|all        which file bodies are read
-                                                        beyond what the views imply
+  Content    --analyze none|lines|code|words|all|metrics
+             which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
              --since, --before, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
-             --size
+             --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
              documents,largest,recent,files,full
   Format     --format text|tree|paths|long|json|jsonl|yaml, --tree, --long
@@ -377,10 +378,11 @@ CONTENT ANALYSIS
   lines      physical, blank, and nonblank lines plus raw word counts
   code       standard SLOC from the versioned common-language analyzer
   words      normalized and reader-visible word volume
-  all        every shipped analyzer
+  all        lines, code, and words
+  metrics    alias for all
 
-  A comma-separated set: code,words runs both. none and all name the whole
-  axis and cannot be combined. code and words already include lines; adding lines
+  A comma-separated set: code,words runs both. none, all, and metrics stand alone
+  and cannot be combined. code and words already include lines; adding lines
   explicitly changes neither measurements nor work. lines alone measures physical
   text volume without language-specific code counting or word normalization.
   languages is metadata-only by default; --view code runs code analysis itself.
@@ -389,8 +391,9 @@ CONTENT ANALYSIS
   Analysis streams every eligible file through EOF; files are never size-truncated.
   --workers bounds content-analysis concurrency; directory scanning uses its own pool.
   --words-per-page changes only report-time page derivation.
-  Unchanged results are restored from a separate sidecar written by the same
-  analyzer set; any other set, wider or narrower, reads the files again.
+  Unchanged results are restored from one sidecar per analyzer unit (lines, code,
+  words), so a request reads only the files a unit it names has no current record
+  for: alternating code and words runs read each file once per unit, not per run.
   --stale-ok never opens source files and fails if requested content is absent.
 
 CACHE BEHAVIOR
@@ -412,8 +415,9 @@ CACHE BEHAVIOR
 
   macOS and Linux default to ~/.cache/fdu; Windows uses %LOCALAPPDATA%/fdu.
   --cache-dir overrides FDU_CACHE_DIR, then XDG_CACHE_HOME/fdu and native defaults.
-  Each root has <key>.metadata.bin and optional <key>.analysis.bin. The latter
-  stores derived metrics, not source bodies. Status and clear use the same directory.
+  Each root has <key>.metadata.bin and an optional <key>.<unit>.analysis.bin per
+  analyzer unit, each storing derived metrics, not source bodies, and each written
+  only when that unit's results change. Status and clear use the same directory.
 
 IGNORE RULES
   Fresh scans read applicable .gitignore files by default; --stale-ok uses retained
@@ -432,7 +436,7 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/13; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -443,7 +447,7 @@ OUTPUT AND AUTOMATION
   when a time bound admitted everything, `note: selected all M files, SIZE`.
   A multi-root report has root: null and roots; its tree section has tree: null,
   a combined total, and trees. Read the machine contract before parsing it.
-  Cache status is its own document in every machine format: fdu.cache/3.
+  Cache status is its own document in every machine format: fdu.cache/4.
   Summary, tree, extension, and file rows carry `ignored`: null under --no-gitignore.
   Text language rows use canonical names; machine formats retain lowercase IDs.
   Metric rows include detection source, confidence, origin flags, and coverage.
@@ -738,6 +742,13 @@ pub struct Cli {
     #[arg(long, value_name = "N", help_heading = "SELECTION")]
     pub breadth: Option<String>,
 
+    /// Break each directory row down by file type, N ranked by share and the rest summed; machine output only. Accepts `all` [default: off].
+    ///
+    /// Shapes rows rather than choosing entries, so it belongs to the selection, as
+    /// `--breadth` does. Text, tree, paths, and long output show rows as they are.
+    #[arg(long, value_name = "N", help_heading = "SELECTION")]
+    pub type_mix: Option<String>,
+
     /// Minimum percentage of the selected root measure [tree default: 1%].
     #[arg(long, value_name = "PERCENT", help_heading = "SELECTION")]
     pub min_share: Option<String>,
@@ -766,7 +777,7 @@ pub struct Cli {
     #[arg(long, value_name = "LIST", help_heading = "VIEWS")]
     pub view: Option<String>,
 
-    /// Analyzers to run beyond what the views imply: none, lines, code, words, or all.
+    /// Analyzers to run beyond what the views imply: none, lines, code, words, all, or metrics.
     ///
     /// Any analyzer, named or implied by a view, reads each eligible file missing from a
     /// compatible content cache.
@@ -1652,10 +1663,11 @@ impl Cli {
                 }
                 (CacheScope::Root, _) => {
                     let path = default_cache_path_in(root, self.cache_dir.as_deref())?;
-                    let removed = match &path {
-                        Some(path) => fdu_core::clear_cache(path)?,
-                        None => false,
+                    let cleared = match &path {
+                        Some(path) => fdu_core::clear_snapshot(path)?,
+                        None => fdu_core::SnapshotClear::default(),
                     };
+                    let removed = cleared.removed;
                     if let Some(path) = &path {
                         writeln!(out, "Cache file: {}", path.display())?;
                     }
@@ -1670,6 +1682,14 @@ impl Cli {
                     };
                     if left == CacheState::Unrecognized {
                         writeln!(out, "Left in place: the file is not an fdu snapshot.")?;
+                    }
+                    // What a clear cannot read it cannot tell is fdu's, so it stays, named.
+                    for sidecar in &cleared.left {
+                        writeln!(
+                            out,
+                            "Left in place: {}, which fdu may not read to tell it is its own.",
+                            sidecar.display()
+                        )?;
                     }
                 }
                 (CacheScope::All, None) => writeln!(out, "Cache already empty.")?,
@@ -1758,37 +1778,35 @@ impl Cli {
         root: &'a Path,
         typed: &'a TypedValues,
     ) -> anyhow::Result<RequestSpec<'a>> {
-        Ok(RequestSpec {
-            root,
-            scan_depth: typed.scan_depth.as_deref(),
-            one_filesystem: self.one_filesystem,
-            // The flag says what it turns off, so only its presence is an instruction; the
-            // default belongs to the model.
-            read_controls: self.no_gitignore.then_some(false),
-            control_budget: self.gitignore_budget.as_deref(),
-            control_line_limit: self.gitignore_line_limit.as_deref(),
-            analyze: Some(&self.analyze),
-            read: ReadSpec {
-                views: self.view.as_deref(),
-                format: Some(self.parse_format()?.label()),
-                words_per_page: Some(&typed.words_per_page),
-                include: &self.include,
-                exclude: &self.exclude,
-                min_size: self.min_size.as_deref(),
-                since: self.since.as_deref(),
-                before: self.before.as_deref(),
-                time: self.time.as_deref(),
-                kinds: self.kind.as_deref(),
-                ignored: self.ignored.as_deref(),
-                depth: self.depth.as_deref().or(self.full.then_some("all")),
-                limit: self.limit.as_deref().or(self.full.then_some("all")),
-                breadth: self.breadth.as_deref().or(self.full.then_some("all")),
-                min_share: self.min_share.as_deref().or(self.full.then_some("0%")),
-                sort: self.sort.as_deref(),
-                reverse: self.reverse,
-                size: Some(&self.size),
-            },
-        })
+        let mut spec = RequestSpec::new(root);
+        spec.scan_depth = typed.scan_depth.as_deref();
+        spec.one_filesystem = self.one_filesystem;
+        // The flag says what it turns off, so only its presence is an instruction; the
+        // default belongs to the model.
+        spec.read_controls = self.no_gitignore.then_some(false);
+        spec.control_budget = self.gitignore_budget.as_deref();
+        spec.control_line_limit = self.gitignore_line_limit.as_deref();
+        spec.analyze = Some(&self.analyze);
+        spec.read.views = self.view.as_deref();
+        spec.read.format = Some(self.parse_format()?.label());
+        spec.read.words_per_page = Some(&typed.words_per_page);
+        spec.read.include = &self.include;
+        spec.read.exclude = &self.exclude;
+        spec.read.min_size = self.min_size.as_deref();
+        spec.read.since = self.since.as_deref();
+        spec.read.before = self.before.as_deref();
+        spec.read.time = self.time.as_deref();
+        spec.read.kinds = self.kind.as_deref();
+        spec.read.ignored = self.ignored.as_deref();
+        spec.read.depth = self.depth.as_deref().or(self.full.then_some("all"));
+        spec.read.limit = self.limit.as_deref().or(self.full.then_some("all"));
+        spec.read.breadth = self.breadth.as_deref().or(self.full.then_some("all"));
+        spec.read.min_share = self.min_share.as_deref().or(self.full.then_some("0%"));
+        spec.read.sort = self.sort.as_deref();
+        spec.read.reverse = self.reverse;
+        spec.read.size = Some(&self.size);
+        spec.read.type_mix = self.type_mix.as_deref();
+        Ok(spec)
     }
 
     /// Whether this run is a watch, and how often it repaints.
@@ -2866,6 +2884,7 @@ mod tests {
             depth: None,
             limit: None,
             breadth: None,
+            type_mix: None,
             min_share: None,
             full: false,
             sort: None,
@@ -3396,7 +3415,7 @@ mod tests {
         let vocabulary = ViewSpec::vocabulary();
         let accepted: Vec<&str> = vocabulary.split(", ").collect();
         assert_eq!(listed, accepted, "the View row should list exactly what --view accepts");
-        for set in ["none", "lines", "code", "words", "all"] {
+        for set in ["none", "lines", "code", "words", "all", "metrics"] {
             assert!(DOCS.contains(set), "the guide should list the {set} analyzer value");
             AnalysisSet::parse(set).unwrap_or_else(|_| panic!("{set} must parse"));
         }
@@ -3663,7 +3682,7 @@ mod tests {
         assert_eq!(request.query.words_per_page, Request::DEFAULTS.words_per_page);
 
         let invalid = query_error(&Cli { analyze: "deep".to_string(), ..cli() });
-        assert!(invalid.contains("none, lines, code, words, all"), "{invalid}");
+        assert!(invalid.contains("none, lines, code, words, all, metrics"), "{invalid}");
         assert!(invalid.contains("--analyze"), "the message names the flag: {invalid}");
         assert!(query_error(&Cli { words_per_page: 0, ..cli() }).contains("positive"));
     }
@@ -3692,7 +3711,7 @@ mod tests {
             .expect("run content report");
         assert_eq!(outcome, RunOutcome::Complete);
         let output = String::from_utf8(output).expect("UTF-8 JSON");
-        assert!(output.contains("\"schema\": \"fdu.report/13\""), "{output}");
+        assert!(output.contains("\"schema\": \"fdu.report/14\""), "{output}");
         assert!(output.contains("\"physical_lines\": 3"), "{output}");
         assert!(output.contains("\"raw_words\": 3"), "{output}");
         assert!(output.contains("\"words_per_page\": 250"), "{output}");
@@ -3815,7 +3834,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&json_diagnostic), "");
         let json = String::from_utf8(json_out).expect("UTF-8 JSON");
         assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
-        assert!(json.contains("\"schema\": \"fdu.report/13\""));
+        assert!(json.contains("\"schema\": \"fdu.report/14\""));
         assert!(json.contains("\"view\": \"summary\""));
     }
 

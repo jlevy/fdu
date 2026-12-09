@@ -12,9 +12,11 @@ use super::content_model::{
     AnalysisSet, AnalyzerOutcome, BasicMetrics, CodeMetrics, ContentProvenance, CoverageReason,
     FileAnalysis, WordMetrics,
 };
+use super::content_python_declarations::{PythonDeclarations, PythonObservation, PythonRefusal};
 
 /// Additive metrics and coverage for one analyzer unit.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct AnalyzerTally<T> {
     /// Files for which this analyzer produced a value.
     pub analyzed_files: u64,
@@ -26,6 +28,7 @@ pub struct AnalyzerTally<T> {
 
 /// Additive tally across records of one content-tier identity.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct MetricTally {
     /// Files represented, including unavailable outcomes.
     pub files: u64,
@@ -194,6 +197,7 @@ fn sub_word_stats(tally: &mut super::LogicalWordStats, value: super::LogicalWord
 
 /// Content totals for one directory subtree.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct ContentRollUp {
     /// All sparse file records beneath this directory.
     pub total: MetricTally,
@@ -293,6 +297,15 @@ pub struct ContentIndex {
     state: Option<ContentTierState>,
     files: BTreeMap<PathKey, FileAnalysis>,
     rollups: HashMap<PathBuf, ContentRollUp>,
+    /// Outcomes a sidecar restored for a file under its fingerprint from some but not all
+    /// of the unit sets the tier's identity needs, each holding the lines unit: not
+    /// records, and never read as an answer. The next analysis pass reads such a file
+    /// for the units that missed alone and joins the rest from here
+    /// ([`crate::content::AnalysisCandidate::cached`]), and empties this when it finishes.
+    staged: HashMap<PathBuf, FileAnalysis>,
+    /// Allocated only by an explicit producer preparation (test-only until worker
+    /// wiring). No per-file metadata slot, public measure, or persisted payload.
+    python: Option<Box<PythonDeclarations>>,
 }
 
 /// Operational provenance of the content tier, separate from its semantic identity.
@@ -360,6 +373,24 @@ impl ContentIndex {
         self.files.iter().map(|(key, analysis)| (key.0.as_path(), analysis))
     }
 
+    /// Stage the outcomes some of the tier's unit sets hold for the file at `path`, for
+    /// the next analysis pass to complete. Only a partial record that holds the lines
+    /// unit is staged; a record of every unit is restored as a record instead.
+    pub(crate) fn stage(&mut self, path: PathBuf, partial: FileAnalysis) {
+        self.staged.insert(path, partial);
+    }
+
+    /// The partial outcomes staged for the file at `path`.
+    pub(crate) fn staged(&self, path: &Path) -> Option<&FileAnalysis> {
+        self.staged.get(path)
+    }
+
+    /// Forget every staged partial record: an analysis pass has used them, or the request
+    /// they were staged for is over.
+    pub(crate) fn clear_staged(&mut self) {
+        self.staged = HashMap::new();
+    }
+
     /// Commit one record, or refuse it when it was produced under another identity than
     /// the one this tier was prepared for.
     ///
@@ -405,6 +436,11 @@ impl ContentIndex {
     }
 
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
+        // A fresh metrics read or sidecar restoration does not prove an old
+        // declaration result describes its bytes, even for the same fingerprint.
+        if let Some(python) = &mut self.python {
+            python.remove_file(&path);
+        }
         let key = PathKey::new(path);
         if let Some(previous) = self.files.remove(key.bytes())
             && update_rollups
@@ -423,6 +459,9 @@ impl ContentIndex {
         // keys that begin with `path` and the separator keys are spelled with. The root
         // (an empty path) has no separator form and owns every record.
         let path = normalized(path);
+        if let Some(python) = &mut self.python {
+            python.invalidate(&path);
+        }
         let mut removed: Vec<(PathBuf, FileAnalysis)> = Vec::new();
         if let Some((key, analysis)) = self.files.get_key_value(path_bytes(&path)) {
             removed.push((key.0.clone(), analysis.clone()));
@@ -461,8 +500,49 @@ impl ContentIndex {
         }
         self.files.clear();
         self.rollups.clear();
+        self.staged.clear();
+        self.python = None;
         self.state = None;
         self.identity = Some(identity);
+    }
+
+    pub(crate) fn commit_python(
+        &mut self,
+        path: PathBuf,
+        observation: Box<PythonObservation>,
+    ) -> Result<(), PythonRefusal> {
+        self.python.as_mut().ok_or(PythonRefusal::NotPrepared)?.commit(path, observation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepare_python(
+        &mut self,
+        producer: super::content_python_declarations::PythonProducer,
+        limits: super::content_python_declarations::PythonAdmissionLimits,
+    ) -> super::content_python_declarations::PythonPreparation {
+        let store = PythonDeclarations::prepare(producer, limits);
+        let prepared = store.preparation();
+        self.python = Some(Box::new(store));
+        prepared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn python_file(
+        &self,
+        path: &Path,
+        prepared: &super::content_python_declarations::PythonPreparation,
+    ) -> Result<&PythonObservation, PythonRefusal> {
+        self.python.as_ref().ok_or(PythonRefusal::NotPrepared)?.file(path, prepared)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_python_store(&self) -> bool {
+        self.python.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn python_usage(&self) -> Option<(usize, usize, usize)> {
+        self.python.as_ref().map(|store| store.usage())
     }
 
     fn merge_ancestors(&mut self, file: &Path, analysis: &FileAnalysis, add: bool) {

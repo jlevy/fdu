@@ -1,0 +1,106 @@
+{
+  "source_commit": "3bb231a6a5dc02b95658877318bf61501a7209e9",
+  "source_manifest_sha256": "7d8db72f5206cc9f4e4e22172afe8f1dc0cf5ce04402a328d1fe31b62548cf44",
+  "refusals": [
+    {
+      "path": "Lib/test/encoded_modules/module_iso_8859_1.py",
+      "git_blob": "8f4a15c905dc127cfa985afd7b59c1ec615cc134",
+      "reason": "unsupported_encoding"
+    },
+    {
+      "path": "Lib/test/encoded_modules/module_koi8_r.py",
+      "git_blob": "9b23a5a218e015571be3eaa379662afe1097f5b0",
+      "reason": "unsupported_encoding"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future10.py",
+      "git_blob": "fa5ab67a98d0ec831df53f8555bf6fc069a8f7c8",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future3.py",
+      "git_blob": "f1c8417edaa297388bf9b243d6556c738a30abc8",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future4.py",
+      "git_blob": "b5f4c98e922ac229ddbdb23bdff85e2ebedfbd15",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future5.py",
+      "git_blob": "8a7e5fcb70ff2e5e237eb77b37583374daba541e",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future6.py",
+      "git_blob": "5a8b55a02c41bf0dd8193ee17de9f57d96c71b60",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future7.py",
+      "git_blob": "131db2c2164cf27164b8a062a9379c87d29ed681",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future8.py",
+      "git_blob": "ca45289e2e5a4fd5c0a23bc3b4f9da23c95bff86",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_future_stmt/badsyntax_future9.py",
+      "git_blob": "916de06ab71e975edbd99cd90a98765a0cedaa05",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_lib2to3/data/bom.py",
+      "git_blob": "9bc3975a42f6018c7167492794e04cb0085792ed",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_lib2to3/data/crlf.py",
+      "git_blob": "a83ca8f0a2068f47ffb56ca08cd8592dd65308e7",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_lib2to3/data/different_encoding.py",
+      "git_blob": "9f32bd04dc28db4eb35dd1b3c605808a2d7cbf78",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_lib2to3/data/false_encoding.py",
+      "git_blob": "f4e59e787da1e59af496aa64b094b378d651b242",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/test_lib2to3/data/py2_test_grammar.py",
+      "git_blob": "1a631510f4dba7df394fb7c9d2f4f4e5ff938c1d",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/tokenizedata/bad_coding.py",
+      "git_blob": "971b0a8f3d62063a3256917f2e3e836e1272f60f",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/tokenizedata/bad_coding2.py",
+      "git_blob": "bb2bb7e1e75e4385e9a3c950b41dffe8a9bfed8e",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/tokenizedata/badsyntax_3131.py",
+      "git_blob": "901d3744ca05fe9f9c6522d183f287a903f8d997",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/tokenizedata/badsyntax_pep3120.py",
+      "git_blob": "d14b4c96ede7ba8e5aae82a3878b8fad6e642449",
+      "reason": "compiler_refused"
+    },
+    {
+      "path": "Lib/test/tokenizedata/coding20731.py",
+      "git_blob": "b0e227ad110e94554194adf031619c7a174e4b4f",
+      "reason": "unsupported_encoding"
+    }
+  ]
+}

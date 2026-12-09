@@ -12,6 +12,7 @@
 
 mod query_ages;
 mod query_glob;
+mod query_measures;
 mod query_report;
 mod query_request;
 mod query_selection;
@@ -23,6 +24,10 @@ mod query_volumes;
 pub use crate::engine_contract::{TimeBasis, Times};
 pub use query_ages::{AgeBand, AgeProfile, AgeTally};
 pub use query_glob::Pattern;
+pub use query_measures::{
+    Estimate, Measure, MeasureCoverage, RowEstimates, RowMeasures, RowMetrics, TypeMix, TypeOthers,
+    TypeShare,
+};
 pub use query_report::{
     AxisNames, CodeLanguageRow, CodeOverview, CodeTally, ContentReportMetadata, EntryTotals,
     FileRow, IgnoredSize, IgnoredTally, MetricGroup, MetricRow, MetricShare, MetricSummary, Pages,

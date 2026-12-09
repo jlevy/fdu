@@ -7,3 +7,14 @@ crates/fdu-core/src/testdata/yaml-scalar-corpus.yaml text eol=lf
 crates/fdu-py/** text eol=lf
 LICENSE text eol=lf
 crates/fdu-core/tests/golden/** text eol=lf
+crates/fdu-core/tests/fixtures/python-*.py text eol=lf
+
+# Native scanner fixtures use original byte coordinates.
+explorations/code-structure/fixtures/rust-native/admission.rs text eol=lf
+explorations/code-structure/fixtures/expectations/Lean*.lean text eol=lf
+explorations/code-structure/fixtures/lean-native/*.lean text eol=lf
+explorations/code-structure/fixtures/expectations/python*.py text eol=lf
+crates/fdu-core/tests/fixtures/javascript-template-rejected.* text eol=lf
+crates/fdu-core/tests/fixtures/javascript-template-root-* text eol=lf
+crates/fdu-core/tests/fixtures/rust-scanner-functions.* text eol=lf
+crates/fdu-core/tests/fixtures/rust-function-envelopes.* text eol=lf

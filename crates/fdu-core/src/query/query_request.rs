@@ -134,6 +134,7 @@ pub struct Workers {
 /// Everything here shapes the stored state itself, so a read can only be answered by a
 /// holder of the same basis: see [`Request::validate_read`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Basis {
     /// The directory the answer is about.
     pub root: PathBuf,
@@ -146,6 +147,11 @@ pub struct Basis {
 }
 
 impl Basis {
+    /// Set the root, scope, and analyzers retained by a holder.
+    pub const fn new(root: PathBuf, scope: Scope, content: AnalysisSet) -> Self {
+        Self { root, scope, content }
+    }
+
     /// The basis a retained index holds, as the index itself can still state it.
     ///
     /// Scope comes back from [`ScanScope`](crate::ScanScope) and the control tier rather
@@ -926,6 +932,7 @@ impl BasisHolder {
 /// `None` and an empty list mean the caller named nothing, and [`Request::DEFAULTS`]
 /// decides; the switches whose only default is off are plain booleans.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RequestSpec<'a> {
     /// The directory the answer is about.
     pub root: &'a Path,
@@ -939,7 +946,7 @@ pub struct RequestSpec<'a> {
     pub control_budget: Option<&'a str>,
     /// The longest `.gitignore` line: a size or `all`.
     pub control_line_limit: Option<&'a str>,
-    /// Analyzers: a comma list of `none`, `lines`, `code`, `words`, or `all`.
+    /// Analyzers: `none`, `lines`, `code`, `words`, or the `all` / `metrics` preset.
     pub analyze: Option<&'a str>,
     /// What this read asks of the basis the axes above describe.
     pub read: ReadSpec<'a>,
@@ -953,6 +960,7 @@ pub struct RequestSpec<'a> {
 /// both halves is a field one of them could silently drop, which is why this is the one
 /// declaration and [`RequestSpec`] contains it.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ReadSpec<'a> {
     /// Views: a comma list, or `full`.
     pub views: Option<&'a str>,
@@ -990,6 +998,8 @@ pub struct ReadSpec<'a> {
     pub reverse: bool,
     /// Size metric: `allocated` or `apparent`.
     pub size: Option<&'a str>,
+    /// File types per directory row's type mix: a whole number or `all`.
+    pub type_mix: Option<&'a str>,
 }
 
 impl ReadSpec<'_> {
@@ -1014,6 +1024,7 @@ impl ReadSpec<'_> {
             sort: None,
             reverse: false,
             size: None,
+            type_mix: None,
         }
     }
 }
@@ -1465,6 +1476,16 @@ impl Request {
         if matches!(self.query.selection.breadth, Some(Bound::Limit(_))) && !hierarchy {
             return Err(invalid(self.query.axes.breadth, "", "requires a hierarchical view"));
         }
+        // A type mix breaks a directory row down, so a report must have directory rows.
+        if self.query.selection.type_mix.is_some()
+            && !self.query.views.iter().any(|view| self.query.mixes_types(*view))
+        {
+            return Err(invalid(
+                self.query.axes.type_mix,
+                "",
+                "requires a view with directory rows: list, files, or tree",
+            ));
+        }
         let additive = self.query.views.iter().any(|view| {
             self.query.tree_for(*view)
                 || matches!(
@@ -1598,6 +1619,7 @@ fn build_query(
             })
             .transpose()?,
         breadth: spec.breadth.map(|value| parse_bound(value, axes.breadth)).transpose()?,
+        type_mix: spec.type_mix.map(|value| parse_bound(value, axes.type_mix)).transpose()?,
         limit: spec.limit.map(|value| parse_bound(value, axes.limit)).transpose()?,
         reverse: spec.reverse,
         size: spec
@@ -3036,6 +3058,7 @@ mod tests {
                 sort: Some("name"),
                 reverse: true,
                 size: Some("apparent"),
+                type_mix: Some("4"),
             },
             ..RequestSpec::new(root())
         };
@@ -3063,6 +3086,7 @@ mod tests {
         assert_eq!(selection.sort, Some(SortKey::Name));
         assert!(selection.reverse);
         assert_eq!(selection.size, SizeMetric::Apparent);
+        assert_eq!(selection.type_mix, Some(Bound::Limit(4)));
     }
 
     /// Every tree, list, and code row carries the time its column shows, on the request's
@@ -3290,6 +3314,49 @@ mod tests {
             ViewSpec::resolve(Some("full,words"), AnalysisSet::NONE, "--view")
                 .expect_err("full is exclusive")
         );
+    }
+
+    #[test]
+    fn metrics_and_all_prepare_the_same_report_and_content_identity() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        std::fs::write(directory.path().join("main.rs"), "fn main() {}\n").expect("fixture source");
+        let (mut index, _) =
+            crate::scan::scan_into_index(directory.path(), &crate::ScanConfig::default())
+                .expect("scan fixture");
+        crate::content::analyze_index(
+            &mut index,
+            crate::content::AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 },
+        );
+        for views in [None, Some("code,documents"), Some("files,types")] {
+            let request = |analyze| {
+                Request::build(
+                    &RequestSpec {
+                        analyze: Some(analyze),
+                        read: ReadSpec { views, ..ReadSpec::new() },
+                        ..RequestSpec::new(index.root_path())
+                    },
+                    instant(),
+                    &AxisNames::FIELDS,
+                )
+                .expect("metrics request")
+            };
+            let all = request("all");
+            let metrics = request("metrics");
+            assert_eq!(all.basis.content, metrics.basis.content);
+            assert_eq!(all.origin, metrics.origin);
+            let entries = crate::EntryTierIdentity::of_scope(index.scope());
+            assert_eq!(
+                crate::ContentTierIdentity::for_request(entries, all.basis.content),
+                crate::ContentTierIdentity::for_request(entries, metrics.basis.content),
+            );
+            let json = |request: &Request| {
+                let report = crate::query::report(&index, request, instant(), None)
+                    .expect("read prepared report");
+                crate::report_format::render(&report, crate::report_format::Format::Json, false)
+                    .expect("render report")
+            };
+            assert_eq!(json(&all), json(&metrics));
+        }
     }
 
     /// A request that builds its own basis enables what its content views imply, in union

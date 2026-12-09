@@ -1,0 +1,110 @@
+{
+  "status": "pending_production_scanner",
+  "source": "rust.rs",
+  "language": "rust",
+  "case": "impl_method_and_nested_named_function",
+  "evidence_source": "handwritten_from_scanner_plan",
+  "syntax_evidence": "rustfmt_1.11.0_toolchain_1.100.0",
+  "entities": [
+    {
+      "id": "boxed",
+      "kind": "struct",
+      "name": "Boxed",
+      "parent": null,
+      "span": [
+        82,
+        124
+      ],
+      "lines": [
+        2,
+        4
+      ],
+      "name_at": [
+        2,
+        11
+      ]
+    },
+    {
+      "id": "value",
+      "kind": "field",
+      "name": "value",
+      "parent": "boxed",
+      "span": [
+        105,
+        122
+      ],
+      "lines": [
+        3,
+        3
+      ],
+      "name_at": [
+        3,
+        8
+      ]
+    },
+    {
+      "id": "implementation",
+      "kind": "impl",
+      "name": "Boxed",
+      "parent": null,
+      "span": [
+        126,
+        284
+      ],
+      "lines": [
+        6,
+        14
+      ],
+      "name_at": [
+        6,
+        5
+      ]
+    },
+    {
+      "id": "size",
+      "kind": "method",
+      "name": "size",
+      "parent": "implementation",
+      "span": [
+        143,
+        282
+      ],
+      "lines": [
+        7,
+        13
+      ],
+      "name_at": [
+        7,
+        11
+      ]
+    },
+    {
+      "id": "helper",
+      "kind": "function",
+      "name": "helper",
+      "parent": "size",
+      "span": [
+        181,
+        227
+      ],
+      "lines": [
+        8,
+        10
+      ],
+      "name_at": [
+        8,
+        11
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "text": "local",
+      "at": [
+        11,
+        12
+      ],
+      "reason": "A local value bound to a closure is outside the entity model."
+    }
+  ]
+}

@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 88 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 94 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -300,6 +300,12 @@ dead end.
 | 221 | [Linux: several roots pay about 0.5 ms a root, 272 small roots five times their parent](#exp-221--linux-several-roots-pay-about-05-ms-a-root-272-small-roots-five-times-their-parent) | H196 | `roots-default-tree` | +425.5% | ❌ rejected |
 | 222 | [Linux: H198, the 0.5.0 candidate’s dense summary is level with the age column’s base, inconclusive at +3%](#exp-222--linux-h198-the-050-candidates-dense-summary-is-level-with-the-age-columns-base-inconclusive-at-3) | H198 | `aggregate-summary` | -0.2% | ❌ rejected |
 | 223 | [Linux: H198, the 0.5.0 candidate against v0.4.0, default tree +7.9% dense, summaries non-inferior](#exp-223--linux-h198-the-050-candidate-against-v040-default-tree-79-dense-summaries-non-inferior) | H198 | `default-tree` | +7.9% | ❌ rejected |
+| 230 | [H200: Lean’s lexer sites compiled out of the other languages’ scan cut code-sloc CPU 3.5% on a tree with no Lean](#exp-230--h200-leans-lexer-sites-compiled-out-of-the-other-languages-scan-cut-code-sloc-cpu-35-on-a-tree-with-no-lean) | H200 | `code-sloc` | -3.5% | ✅ accepted |
+| 231 | [H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line](#exp-231--h201-239s-gate-at-2547851d-code-sloc-6-more-cpu-than-the-base-a-per-byte-stateclone-the-split-left-out-of-line) | H201 | `code-sloc` | +6.0% | ↩︎ superseded |
+| 232 | [H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2%](#exp-232--h202-matching-the-scan-state-in-place-instead-of-cloning-it-per-byte-cut-code-sloc-cpu-72) | H202 | `code-sloc` | -7.2% | ✅ accepted |
+| 233 | [H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive](#exp-233--h201-239s-gate-at-a36ccf9a-code-sloc-level-with-the-base-and-code-off-timing-inconclusive) | H201 | `code-sloc` | +0.4% | ❌ rejected |
+| 234 | [macOS empty token sink comparison invalidated by reference fingerprint drift](#exp-234--macos-empty-token-sink-comparison-invalidated-by-reference-fingerprint-drift) | — | `default-tree-first` | — | ⛔ blocked |
+| 235 | [macOS empty token sink timing inconclusive on the re-registered tree](#exp-235--macos-empty-token-sink-timing-inconclusive-on-the-re-registered-tree) | — | `default-tree-first` | -0.5% | ⛔ blocked |
 
 ## The experiments
 
@@ -7229,6 +7235,203 @@ mean’s intervals reach +3.22% and +3.75%.
 Full record:
 [`exp-223-linux-h198-the-0-5-0-candidate-against-v0-4-0-default-tree-7.md`](../experiments/exp-223-linux-h198-the-0-5-0-candidate-against-v0-4-0-default-tree-7.md)
 
+### exp-230 — H200: Lean’s lexer sites compiled out of the other languages’ scan cut code-sloc CPU 3.5% on a tree with no Lean
+
+✅ accepted · 2026-12-02 · H200 · commit `2547851d`
+
+Control: d08f3713 probe (#239’s head)
+
+Candidate: 2547851d probe (const LEAN split, with review A’s Lean fixes)
+
+**`code-sloc`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 2162.4 | 2334.8 | +3.65% (n.s.) | [-10.28%, +22.40%] |
+| component (ms) | 2015.6 | 2156.8 | +2.63% (n.s.) | [-10.95%, +24.74%] |
+| cpu (ms) | 5466.0 | 5277.5 | -3.54% | [-5.57%, -2.13%] |
+| user (ms) | 4011.6 | 3833.0 | -4.21% | [-4.92%, -3.93%] |
+| system (ms) | 1434.7 | 1415.6 | -2.34% (n.s.) | [-7.78%, +4.14%] |
+| peak rss (MiB) | 30.4 | 30.5 | +0.66% (n.s.) | [-2.94%, +2.50%] |
+
+Wall-time tail: control p95 is 1.52x its median and candidate 1.31x. The verdict above
+is on the median; a reader deciding whether this is faster to *use* should read the tail
+beside it.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** code-sloc cpu -3.54% [-5.57%, -2.13%], user -4.21% [-4.92%, -3.93%], on a
+shared host (load 30 to 87), half the -7% to -10% predicted; the split left State::clone
+out of line, which H202 removes.
+
+Full record:
+[`exp-230-h200-lean-s-lexer-sites-compiled-out-of-the-other-languages-.md`](../experiments/exp-230-h200-lean-s-lexer-sites-compiled-out-of-the-other-languages-.md)
+
+### exp-231 — H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line
+
+↩︎ superseded · 2026-12-02 · H201 · commit `2547851d`
+
+Control: 6f90fac0 probe (#239’s base)
+
+Candidate: 2547851d probe (const LEAN split, with review A’s Lean fixes)
+
+**`code-sloc`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 1572.3 | 1495.5 | -0.82% (n.s.) | [-10.21%, +19.15%] |
+| component (ms) | 1431.5 | 1351.9 | -1.23% (n.s.) | [-11.13%, +20.38%] |
+| cpu (ms) | 5154.4 | 5447.6 | +5.97% (regression) | [+4.52%, +6.98%] |
+| user (ms) | 3581.8 | 3850.3 | +7.58% (regression) | [+6.67%, +8.37%] |
+| system (ms) | 1585.6 | 1612.3 | +3.10% (n.s.) | [-4.78%, +5.82%] |
+| peak rss (MiB) | 30.2 | 30.3 | +0.80% (regression) | [+0.05%, +1.85%] |
+
+Wall-time tail: control p95 is 1.43x its median and candidate 1.72x. The verdict above
+is on the median; a reader deciding whether this is faster to *use* should read the tail
+beside it.
+
+Other jobs, wall time: `content-basic` +5.4% (n.s.), `default-tree` -1.6% (n.s.),
+`text-prose` -7.8%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Superseded:** not a speed decision: #239’s gate; code-sloc cpu +5.97%
+[+4.52%, +6.98%], inferior at +3%; content-basic -1.36% [-4.46%, +2.39%], non-inferior;
+default-tree -0.15% [-5.21%, +14.71%] and text-prose +2.58% [+0.69%, +3.09%],
+inconclusive; the profiling pass found State::clone out of line at 4.75% of samples,
+fixed as H202 and the gate rerun as exp-233.
+
+Full record:
+[`exp-231-h201-239-s-gate-at-2547851d-code-sloc-6-more-cpu-than-the-ba.md`](../experiments/exp-231-h201-239-s-gate-at-2547851d-code-sloc-6-more-cpu-than-the-ba.md)
+
+### exp-232 — H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2%
+
+✅ accepted · 2026-12-02 · H202 · commit `a36ccf9a`
+
+Control: 2547851d probe (const LEAN split, State::clone out of line)
+
+Candidate: a36ccf9a probe (match *state)
+
+**`code-sloc`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 2461.0 | 2248.1 | -11.09% (n.s.) | [-24.33%, +1.91%] |
+| component (ms) | 2264.2 | 2062.5 | -10.95% | [-26.18%, -0.35%] |
+| cpu (ms) | 5240.1 | 4889.8 | -7.18% | [-8.02%, -5.26%] |
+| user (ms) | 3840.0 | 3452.9 | -9.96% | [-10.45%, -9.09%] |
+| system (ms) | 1395.5 | 1371.2 | +0.46% (n.s.) | [-2.03%, +5.26%] |
+| peak rss (MiB) | 30.4 | 30.4 | -1.76% (n.s.) | [-2.02%, +0.36%] |
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** code-sloc cpu -7.18% [-8.02%, -5.26%], user -9.96% [-10.45%, -9.09%], past
+the -2% to -5% predicted; the out-of-line State::clone was 4.75% of samples in H201’s
+profiling pass, and a36ccf9a’s profiling build has no such symbol.
+
+Full record:
+[`exp-232-h202-matching-the-scan-state-in-place-instead-of-cloning-it-.md`](../experiments/exp-232-h202-matching-the-scan-state-in-place-instead-of-cloning-it-.md)
+
+### exp-233 — H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive
+
+❌ rejected · 2026-12-02 · H201 · commit `a36ccf9a`
+
+Control: 6f90fac0 probe (#239’s base)
+
+Candidate: a36ccf9a probe (#239 with review A1)
+
+**`code-sloc`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 1354.2 | 1287.3 | -13.68% (n.s.) | [-33.24%, +16.54%] |
+| component (ms) | 1230.2 | 1160.8 | -15.63% (n.s.) | [-36.67%, +14.39%] |
+| cpu (ms) | 5208.1 | 5139.5 | +0.40% (n.s.) | [-2.06%, +1.50%] |
+| user (ms) | 3585.6 | 3470.4 | -3.30% | [-4.37%, -2.36%] |
+| system (ms) | 1680.4 | 1688.3 | +6.86% (regression) | [+0.52%, +10.48%] |
+| peak rss (MiB) | 30.3 | 30.2 | -0.39% (n.s.) | [-1.72%, +0.51%] |
+
+Wall-time tail: control p95 is 2.12x its median and candidate 1.45x. The verdict above
+is on the median; a reader deciding whether this is faster to *use* should read the tail
+beside it.
+
+Other jobs, wall time: `content-basic` -3.7% (n.s.), `default-tree` +0.5% (n.s.),
+`text-prose` +9.7% (n.s.).
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Rejected:** not a speed decision: #239’s gate rerun on the shipped commit; code-sloc
+cpu +0.40% [-2.06%, +1.50%], non-inferior at +3%, user -3.30% [-4.37%, -2.36%];
+text-prose cpu +1.31% [-2.45%, +1.76%], non-inferior, but wall +9.66% [-4.89%, +24.01%]
+inconclusive; content-basic user +0.00% [-0.58%, +0.30%] and wall non-inferior, but cpu
++6.78% [-1.51%, +14.53%] inconclusive on system time; default-tree cpu -1.46%
+[-14.85%, +7.87%], user +0.43% [-2.84%, +4.84%], and wall +0.47% [-3.35%, +5.51%],
+inconclusive; with code analysis off the head executes the base’s instructions (review B
+on #239), and the rerun of the three code-off jobs on cpu and wall is open as fdu-h6c4.
+
+Full record:
+[`exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md`](../experiments/exp-233-h201-239-s-gate-at-a36ccf9a-code-sloc-level-with-the-base-an.md)
+
+### exp-234 — macOS empty token sink comparison invalidated by reference fingerprint drift
+
+⛔ blocked · 2026-12-04 · no hypothesis id
+
+Control: 6973c3e4 exact parent, release probe SHA-256
+27b8d9bbe0f1463d2414a03797725b5f22d9896ea35c02ec366c913d439f9221
+
+Candidate: 6de5a87e isolated empty token sink, release probe SHA-256
+a773297352de9d465affe62140c3a4f3edc4b25d26a62b33fc54e060ed25d789
+
+**280 samples rejected by the independent oracle.
+Those jobs prove nothing.**
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Blocked:** All 280 timed samples disagree with the registered metadata fingerprint.
+The source payload still matches the Git archive.
+Some observations also exceeded the predeclared quiet-host budget.
+
+Full record:
+[`exp-234-macos-empty-token-sink-comparison-invalidated-by-reference-f.md`](../experiments/exp-234-macos-empty-token-sink-comparison-invalidated-by-reference-f.md)
+
+### exp-235 — macOS empty token sink timing inconclusive on the re-registered tree
+
+⛔ blocked · 2026-12-04 · no hypothesis id
+
+Control: 6973c3e4 exact parent, release probe SHA-256
+27b8d9bbe0f1463d2414a03797725b5f22d9896ea35c02ec366c913d439f9221
+
+Candidate: 6de5a87e isolated empty token sink, release probe SHA-256
+a773297352de9d465affe62140c3a4f3edc4b25d26a62b33fc54e060ed25d789
+
+**`default-tree-first`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 10.2 | 10.2 | -0.49% (n.s.) | [-2.37%, +1.83%] |
+| component (ms) | 5.4 | 5.4 | -1.03% (n.s.) | [-4.22%, +4.10%] |
+| cpu (ms) | 32.0 | 31.8 | +0.05% (n.s.) | [-4.10%, +2.58%] |
+| user (ms) | 3.7 | 3.7 | +1.13% (n.s.) | [-1.18%, +2.08%] |
+| system (ms) | 28.2 | 28.0 | +0.12% (n.s.) | [-4.74%, +2.80%] |
+| peak rss (MiB) | 4.5 | 4.6 | +0.69% (regression) | [+0.34%, +0.87%] |
+
+Other jobs, wall time: `all-units-cache-hit` +1.3% (n.s.), `code-sloc` -2.0% (n.s.),
+`code-sloc-cache-hit` +1.5% (n.s.), `default-tree` +3.7% (n.s.), `markdown-prose` -0.4%
+(n.s.), `text-prose` -0.9% (n.s.).
+
+**81 samples rejected by the independent oracle.
+Those jobs prove nothing.**
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Blocked:** The newly registered metadata fingerprint stayed exact, while 81 of 280
+timed samples exceeded the 25% quiet-host CPU budget.
+Every job lost samples.
+Timing from the remaining results does not decide noninferiority.
+
+Full record:
+[`exp-235-macos-empty-token-sink-timing-inconclusive-on-the-re-registe.md`](../experiments/exp-235-macos-empty-token-sink-timing-inconclusive-on-the-re-registe.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7459,6 +7662,15 @@ state rather than a change.
 | 076 | Correctness fixes preserve the streaming performance baseline | `default-tree` | 60.4 | 60.3 | +0.3% | 📏 baseline |
 | 077 | Select detached consequences once per batch | `default-tree` | 59.7 | 55.6 | -6.6% | ✅ accepted |
 
+### cargo-registry-src-clone (20,138 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 230 | H200: Lean’s lexer sites compiled out of the other languages’ scan cut code-sloc CPU 3.5% on a tree with no Lean | `code-sloc` | 2,162.4 | 2,334.8 | +3.6% | ✅ accepted |
+| 231 | H201: #239’s gate at 2547851d, code-sloc 6% more CPU than the base, a per-byte State::clone the split left out of line | `code-sloc` | 1,572.3 | 1,495.5 | -0.8% | ↩︎ superseded |
+| 232 | H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2% | `code-sloc` | 2,461.0 | 2,248.1 | -11.1% | ✅ accepted |
+| 233 | H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive | `code-sloc` | 1,354.2 | 1,287.3 | -13.7% | ❌ rejected |
+
 ### cargo-registry-src-v2 (11,141 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -7635,6 +7847,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 056 | Bound adaptive scan diagnostics overhead | `cold-scan-index` | 1,856.4 | 1,850.2 | -0.5% | ✅ accepted |
+
+### fdu-6973c3e4 (1,533 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 235 | macOS empty token sink timing inconclusive on the re-registered tree | `default-tree-first` | 10.2 | 10.2 | -0.5% | ⛔ blocked |
 
 ### fdu-content-selfhost-20260813 (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 

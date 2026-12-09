@@ -51,6 +51,7 @@ WARMERS = {
     "W_code": ["--analyze", "code"],
     "W_words": ["--analyze", "words"],
     "W_all": ["--analyze", "all"],
+    "W_metrics": ["--analyze", "metrics"],
     "W_view_code": ["--view", "code"],
     "W_view_documents": ["--view", "documents"],
     "W_view_both": ["--view", "code,documents"],
@@ -60,6 +61,7 @@ ASKS = {
     "a_code": ["--analyze", "code"],
     "a_words": ["--analyze", "words"],
     "a_all": ["--analyze", "all"],
+    "a_metrics": ["--analyze", "metrics"],
     "a_lines_documents": ["--analyze", "lines", "--view", "documents"],
     "a_code_languages": ["--analyze", "code", "--view", "languages"],
     "a_view_code": ["--view", "code"],
@@ -144,14 +146,14 @@ def main():
                     v.append(f"ANALYZE {wantf}->{gotf}")
                 if age_problems(out):
                     v.append("AGE")
-                # A warmer that stored the same analyzer set must serve the ask's content
-                # records. A wider set may not yet (the containment deferral, fdu-7dj6),
-                # so only the matching pairs are held to serving; every pair is held to
+                # Each analyzer unit keeps its own sidecar (fdu-mla0), so a warmer that
+                # stored every unit the ask names must serve the ask's content records,
+                # whether it stored exactly those units or more; every pair is held to
                 # the cold answer. Both sets are the engine's, so a view-implied set and
                 # a named one are compared as what they are: one set.
-                same = bool(asked) and stored == asked
-                held += same
-                if same and content_source_of(out) != "revalidated":
+                covered = bool(asked) and stored is not None and set(asked) <= set(stored)
+                held += covered
+                if covered and content_source_of(out) != "revalidated":
                     v.append(f"NOT-WARM({content_source_of(out)})")
                 if v:
                     bad.append(f"{wname} -> {ask}: {' '.join(v)}")

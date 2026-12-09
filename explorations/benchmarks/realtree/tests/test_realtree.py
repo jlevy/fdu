@@ -467,6 +467,14 @@ class StatisticsTests(unittest.TestCase):
         self.assertTrue(cached.needs_snapshot)
         self.assertEqual(cached.snapshot_preparation_mode, "document-seed")
 
+    def test_the_all_units_job_restores_what_its_seed_wrote(self) -> None:
+        cached = measure.PROBE_JOBS["all-units-cache-hit"]
+
+        self.assertEqual(cached.argv[1], "all-units-cache-hit")
+        self.assertEqual(cached.start_state, "warm")
+        self.assertTrue(cached.needs_snapshot)
+        self.assertEqual(cached.snapshot_preparation_mode, "all-units-seed")
+
     def test_a_parallel_job_reports_no_blocked_time(self) -> None:
         # The failure this guards: getrusage sums CPU across threads, so a parallel walk
         # that keeps four cores busy for 1s reports 4s of CPU against 1s of wall. The

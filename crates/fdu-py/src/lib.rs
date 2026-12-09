@@ -190,6 +190,7 @@ impl PyIndex {
         depth = None,
         limit = None,
         breadth = None,
+        type_mix = None,
         min_share = None,
         sort = None,
         reverse = false,
@@ -213,6 +214,7 @@ impl PyIndex {
         depth: Option<&str>,
         limit: Option<&str>,
         breadth: Option<&str>,
+        type_mix: Option<&str>,
         min_share: Option<&str>,
         sort: Option<&str>,
         reverse: bool,
@@ -234,6 +236,7 @@ impl PyIndex {
             depth,
             limit,
             breadth,
+            type_mix,
             min_share,
             sort,
             reverse,
@@ -263,6 +266,7 @@ impl PyIndex {
         depth = None,
         limit = None,
         breadth = None,
+        type_mix = None,
         min_share = None,
         sort = None,
         reverse = false,
@@ -286,6 +290,7 @@ impl PyIndex {
         depth: Option<&str>,
         limit: Option<&str>,
         breadth: Option<&str>,
+        type_mix: Option<&str>,
         min_share: Option<&str>,
         sort: Option<&str>,
         reverse: bool,
@@ -311,6 +316,7 @@ impl PyIndex {
             depth,
             limit,
             breadth,
+            type_mix,
             min_share,
             sort,
             reverse,
@@ -533,6 +539,7 @@ impl PyIndex {
         depth: Option<&str>,
         limit: Option<&str>,
         breadth: Option<&str>,
+        type_mix: Option<&str>,
         min_share: Option<&str>,
         sort: Option<&str>,
         reverse: bool,
@@ -558,6 +565,7 @@ impl PyIndex {
             depth,
             limit,
             breadth,
+            type_mix,
             min_share,
             sort,
             reverse,
@@ -637,16 +645,14 @@ fn build_basis(
     ignored: Option<&str>,
 ) -> PyResult<Basis> {
     let scan_depth = max_depth.map(|depth| depth.to_string());
-    let spec = RequestSpec {
-        scan_depth: scan_depth.as_deref(),
-        one_filesystem,
-        read_controls: Some(read_controls),
-        control_budget,
-        control_line_limit,
-        analyze: Some(analyze),
-        read: ReadSpec { ignored, ..ReadSpec::new() },
-        ..RequestSpec::new(root)
-    };
+    let mut spec = RequestSpec::new(root);
+    spec.scan_depth = scan_depth.as_deref();
+    spec.one_filesystem = one_filesystem;
+    spec.read_controls = Some(read_controls);
+    spec.control_budget = control_budget;
+    spec.control_line_limit = control_line_limit;
+    spec.analyze = Some(analyze);
+    spec.read.ignored = ignored;
     Basis::build(&spec, &AxisNames::FIELDS).map_err(|error| value_error(&error))
 }
 
@@ -900,6 +906,7 @@ fn build_request(
     depth: Option<&str>,
     limit: Option<&str>,
     breadth: Option<&str>,
+    type_mix: Option<&str>,
     min_share: Option<&str>,
     sort: Option<&str>,
     reverse: bool,
@@ -919,26 +926,26 @@ fn build_request(
     // Typed by this API and read back through `Display`, exactly as the command line's
     // typed flags are, so both doors hand the model the same words.
     let words_per_page = words_per_page.to_string();
-    let spec = ReadSpec {
-        views: views.as_deref(),
-        format,
-        words_per_page: Some(&words_per_page),
-        include: &include,
-        exclude: &exclude,
-        min_size,
-        since,
-        before,
-        time,
-        kinds: kinds.as_deref(),
-        ignored,
-        depth,
-        limit,
-        breadth,
-        min_share,
-        sort,
-        reverse,
-        size,
-    };
+    let mut spec = ReadSpec::new();
+    spec.views = views.as_deref();
+    spec.format = format;
+    spec.words_per_page = Some(&words_per_page);
+    spec.include = &include;
+    spec.exclude = &exclude;
+    spec.min_size = min_size;
+    spec.since = since;
+    spec.before = before;
+    spec.time = time;
+    spec.kinds = kinds.as_deref();
+    spec.ignored = ignored;
+    spec.depth = depth;
+    spec.limit = limit;
+    spec.breadth = breadth;
+    spec.type_mix = type_mix;
+    spec.min_share = min_share;
+    spec.sort = sort;
+    spec.reverse = reverse;
+    spec.size = size;
     match basis {
         RequestBasis::Held(basis) => Request::read(basis.clone(), &spec, now, &AxisNames::FIELDS),
         RequestBasis::Opened => Request::read_opened(&spec, now, &AxisNames::FIELDS),
@@ -1042,6 +1049,7 @@ impl PyOneShot {
     depth = None,
     limit = None,
     breadth = None,
+    type_mix = None,
     min_share = None,
     sort = None,
     reverse = false,
@@ -1079,6 +1087,7 @@ fn report_once(
     depth: Option<&str>,
     limit: Option<&str>,
     breadth: Option<&str>,
+    type_mix: Option<&str>,
     min_share: Option<&str>,
     sort: Option<&str>,
     reverse: bool,
@@ -1092,15 +1101,13 @@ fn report_once(
     // Several roots share one request, built for the first and rooted at each by the
     // engine; an empty list is the engine's refusal, after the request's own.
     let first = roots.first().cloned().unwrap_or_default();
-    let fresh = RequestSpec {
-        scan_depth: scan_depth.as_deref(),
-        one_filesystem,
-        read_controls: Some(read_controls),
-        control_budget,
-        control_line_limit,
-        analyze: Some(analyze),
-        ..RequestSpec::new(&first)
-    };
+    let mut fresh = RequestSpec::new(&first);
+    fresh.scan_depth = scan_depth.as_deref();
+    fresh.one_filesystem = one_filesystem;
+    fresh.read_controls = Some(read_controls);
+    fresh.control_budget = control_budget;
+    fresh.control_line_limit = control_line_limit;
+    fresh.analyze = Some(analyze);
     // Refused before any scan, in the API's own names; the engine refuses the same request
     // with the same typed value for a Rust caller.
     let request = build_request(
@@ -1119,6 +1126,7 @@ fn report_once(
         depth,
         limit,
         breadth,
+        type_mix,
         min_share,
         sort,
         reverse,
@@ -1342,6 +1350,26 @@ fn clear_cache(root: PathBuf, cache_dir: Option<PathBuf>) -> PyResult<bool> {
     }
 }
 
+/// Clear one root's snapshot, reporting sidecars that could not be identified and stayed.
+#[pyfunction]
+#[pyo3(signature = (root, *, cache_dir = None))]
+#[allow(clippy::needless_pass_by_value)]
+fn clear_snapshot(
+    py: Python<'_>,
+    root: PathBuf,
+    cache_dir: Option<PathBuf>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let cleared =
+        match fdu_core::default_cache_path_in(&root, cache_dir.as_deref()).map_err(to_py_err)? {
+            Some(path) => fdu_core::clear_snapshot(&path).map_err(to_py_err)?,
+            None => fdu_core::SnapshotClear::default(),
+        };
+    let dict = PyDict::new(py);
+    dict.set_item("removed", cleared.removed)?;
+    dict.set_item("left", cleared.left)?;
+    Ok(dict)
+}
+
 /// Remove every fdu snapshot, current or stale, and reclaim the files fdu left behind,
 /// leaving unrecognized files alone. Returns the two counts as a dict.
 #[pyfunction]
@@ -1525,7 +1553,7 @@ fn parse_sort(value: &str) -> PyResult<&'static str> {
 fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let contract = PyDict::new(py);
     contract.set_item("cache_policies", ["auto", "on", "off"])?;
-    contract.set_item("analysis", ["none", "lines", "code", "words", "all"])?;
+    contract.set_item("analysis", ["none", "lines", "code", "words", "all", "metrics"])?;
     // Derived, never copied. A hand-written list here is a second definition of a
     // grammar the library owns, and a parity test comparing two copies of the same
     // mistake passes: this list had drifted out of ViewSpec::ALL order and the
@@ -1554,6 +1582,12 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     contract.set_item("cache_scopes", fdu_core::CacheScope::LABELS)?;
     contract.set_item("cache_states", fdu_core::CacheState::LABELS)?;
     contract.set_item("content_states", fdu_core::ContentState::LABELS)?;
+    // Derived like the issue kinds: `fdu.ContentUnit` decodes each label by value, and
+    // reads one it lacks as a later build's plain label, so a unit the engine adds fails
+    // public_smoke until Python lists it, rather than reaching a caller as a `str`.
+    let content_units: Vec<&str> =
+        fdu_core::content::ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
+    contract.set_item("content_units", content_units)?;
     contract.set_item("stale_reasons", fdu_core::StaleReason::LABELS)?;
     contract.set_item("leftover_kinds", fdu_core::LeftoverKind::LABELS)?;
     Ok(contract)
@@ -1584,6 +1618,7 @@ fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOneShot>()?;
     m.add_function(wrap_pyfunction!(list_caches, m)?)?;
     m.add_function(wrap_pyfunction!(clear_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(clear_all_caches, m)?)?;
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
@@ -1634,11 +1669,11 @@ mod tests {
                 py,
                 PyIndex {
                     inner: fdu_core::Index::new("/unused"),
-                    basis: Basis {
-                        root: PathBuf::from("/unused"),
-                        scope: fdu_core::query::Scope::default(),
-                        content: AnalysisSet::NONE,
-                    },
+                    basis: Basis::new(
+                        PathBuf::from("/unused"),
+                        fdu_core::query::Scope::default(),
+                        AnalysisSet::NONE,
+                    ),
                     delivery: Delivery {
                         cache: CachePolicy::Off,
                         stale_ok: false,

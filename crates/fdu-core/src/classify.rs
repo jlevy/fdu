@@ -772,6 +772,7 @@ pub(crate) fn human_language_name(id: &str) -> &str {
         "solidity" => "Solidity",
         "assembly" => "Assembly",
         "sql" => "SQL",
+        "lean" => "Lean",
         "make" => "Make",
         "dockerfile" => "Dockerfile",
         "cmake" => "CMake",
@@ -1771,6 +1772,53 @@ priority = 100
         // An unrecognized type keeps its raw extension, even one File Rollup cannot name.
         assert_eq!(classify_path(Path::new("file.c++")).file_type.as_str(), "unknown:.c++");
         assert_ne!(type_rule_fingerprint(), 0);
+    }
+
+    /// Lean sources are code, as linguist and the File Rollup registry classify them, and
+    /// the Lake outputs Mathlib's cache restores beside them classify only where the name
+    /// alone decides the format (fdu-e1nf). `lean-toolchain` names a toolchain, not a
+    /// source file.
+    #[test]
+    fn lean_sources_and_lake_artifacts_classify_by_name() {
+        for path in ["Mathlib/Order/Basic.lean", "lakefile.lean", "hott/init.hlean"] {
+            let source = classify_path(Path::new(path));
+            assert_eq!(source.file_type.as_str(), "lean", "{path}");
+            assert_eq!(source.family, ContentFamily::Code, "{path}");
+            assert_eq!(source.source, DetectionSource::Extension, "{path}");
+        }
+        assert_eq!(human_language_name("lean"), "Lean");
+        assert_ne!(classify_path(Path::new("lean-toolchain")).file_type.as_str(), "lean");
+
+        let lib = ".lake/build/lib/lean/Mathlib/Order";
+        for (name, kind, family, source) in [
+            ("Basic.olean", "bytecode", ContentFamily::Binary, DetectionSource::Extension),
+            (
+                "Basic.olean.server",
+                "bytecode",
+                ContentFamily::Binary,
+                DetectionSource::CompoundExtension,
+            ),
+            (
+                "Basic.olean.private",
+                "bytecode",
+                ContentFamily::Binary,
+                DetectionSource::CompoundExtension,
+            ),
+            ("Basic.ilean", "json", ContentFamily::Data, DetectionSource::Extension),
+        ] {
+            let artifact = classify_path(&Path::new(lib).join(name));
+            assert_eq!(artifact.file_type.as_str(), kind, "{name}");
+            assert_eq!(artifact.family, family, "{name}");
+            assert_eq!(artifact.source, source, "{name}");
+        }
+        // Names that do not decide a format stay unclassified: Lake's `.trace` is JSON,
+        // but other tools write binary and text traces under the same extension, and a
+        // `.hash` holds sixteen hex digits that the text kind would count as a document.
+        for name in ["Basic.trace", "Basic.olean.hash", "Basic.ilean.hash", "Basic.ir"] {
+            let artifact = classify_path(&Path::new(lib).join(name));
+            assert!(artifact.file_type.as_str().starts_with("unknown:"), "{name}");
+            assert_eq!(artifact.family, ContentFamily::Unknown, "{name}");
+        }
     }
 
     #[test]

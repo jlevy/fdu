@@ -71,6 +71,8 @@ SELECTION
   -n, --limit <N>            Maximum data rows per section. Accepts `all` [default: all;
                              largest/recent: 20]
       --breadth <N>          Maximum children per directory. Accepts `all` [default: all]
+      --type-mix <N>         Break each directory row down by file type, N ranked by share and the
+                             rest summed; machine output only. Accepts `all` [default: off]
       --min-share <PERCENT>  Minimum percentage of the selected root measure [tree default: 1%]
       --full                 Show all rows: --depth=all --breadth=all --limit=all --min-share=0%.
                              Explicit bounds override this shorthand
@@ -87,8 +89,8 @@ VIEWS
       --words-per-page <N>  Logical words per derived document page [default: 250]
 
 CONTENT ANALYSIS
-      --analyze <LIST>  Analyzers to run beyond what the views imply: none, lines, code, words, or
-                        all [default: none]
+      --analyze <LIST>  Analyzers to run beyond what the views imply: none, lines, code, words, all,
+                        or metrics [default: none]
       --workers <N>     Content-analysis workers; zero selects available parallelism [default: 0]
 
 OUTPUT
@@ -400,7 +402,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | Axis | Question | Options |
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
-| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all` |
+| Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
 | Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
@@ -430,7 +432,7 @@ None of them reads regular-file contents.
 One-shot metadata reports under `auto` neither load a snapshot, which cannot avoid the
 current metadata walk, nor write one; `--cache on` writes one.
 Any analyzer, named by `--analyze` or implied by `--view code` or `--view documents`,
-opts into a separate content sidecar.
+opts into content sidecars, one per analyzer unit.
 fdu reads eligible files whose requested result is absent or stale; a compatible
 repeated run reuses unchanged records.
 Coverage is scoped to the analyzers too: an unsupported deeper analyzer leaves byte
@@ -472,7 +474,8 @@ metadata visible but does not retain a separate lower-level metric record for th
   has no header. Machine formats tag every report with `view` either way.
 
 `--analyze` names a set of analyzers, comma-separated, from `lines`, `code`, and
-`words`; `none` and `all` are totals and cannot be combined with anything else.
+`words`. `all` and `metrics` each request those three units.
+These and `none` stand alone.
 It runs in union with what the views imply, so `--analyze none --view code` still runs
 code analysis. Any analyzer may open eligible files and adds content work beyond the
 metadata walk. Compatible cached results prevent unchanged bodies from being reread.
@@ -850,8 +853,8 @@ Use a retained index and reconciliation when maintaining an inventory.
 
 Check the process exit status and these fields:
 
-- `schema` before parsing anything else: reports carry `fdu.report/13`, watch change
-  records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/3`. A Files
+- `schema` before parsing anything else: reports carry `fdu.report/14`, watch change
+  records carry `fdu.stream/3`, and `--cache-status` carries `fdu.cache/4`. A Files
   watch first emits an ordinary report, then change records; aggregate views repaint
   reports. An `invalidate` change requires rebuilding or resynchronizing the inventory.
   Treat unknown schemas as unsupported instead of guessing at fields.
@@ -900,9 +903,11 @@ still writes none, so `--stale-ok` has nothing from that run to answer from.
 
 Content analysis is where ordinary repeated runs benefit most.
 The first compatible run reads eligible bodies; a later run restores unchanged records
-from the content sidecar and reads only changed or newly eligible files.
-A stored analyzer set answers only the same set: a different one, wider or narrower,
-reads the files again and replaces it.
+from the content sidecars and reads only changed or newly eligible files.
+Each analyzer unit (lines, code, words) keeps its own sidecar, so a request reads a file
+only for the units it names that hold no current record of it: alternating
+`--analyze code` and `--analyze words` runs read each file once per unit, and neither
+replaces the other’s results.
 The performance footer reports fresh and cached analysis separately.
 
 `--stale-ok` is a distinct contract: it never verifies the source tree, labels the
@@ -915,17 +920,19 @@ wins. Otherwise `XDG_CACHE_HOME/fdu` overrides the platform default.
 Status and clear use the same destination.
 
 Each root has a `<16-hex-key>.metadata.bin` filesystem snapshot and, when analyzed, a
-matching `<16-hex-key>.analysis.bin` file of derived metrics.
-The key identifies the canonical root.
+matching `<16-hex-key>.<unit>.analysis.bin` file of derived metrics for each analyzer
+unit run. The key identifies the canonical root.
 Analysis files store counts and classifications, not copies of source bodies.
 These binary files are disposable; use cache status to inspect them.
 `--cache-status` maps a hash-named file back to the tree it describes, and
 `--cache-clear` removes it; both run without scanning.
-Cache status is its own document, carrying the `fdu.cache/3` schema in every machine
+Cache status is its own document, carrying the `fdu.cache/4` schema in every machine
 format rather than a report schema.
 A current snapshot’s row carries the `identity` of the entry and `.gitignore` tiers it
-holds, and every row a `content` object for the sidecar beside it, with its own `state`
-and a current sidecar’s `identity`, or `null` when there is none.
+holds, and every row a `content` list with one object per sidecar beside it, naming its
+`unit` (`null` for one an older format wrote; a unit only a later build knows keeps its
+label and is `stale`) with its own `state` and a current sidecar’s `identity`; the list
+is empty when there is none.
 Each status row carries a `state`: `current`, `stale` for a snapshot another fdu version
 wrote or one this build cannot read, `leftover` for a file fdu left behind, with a
 `leftover_kind`, `unrecognized` for a file that is not fdu’s, or `absent`. Clearing
@@ -1077,6 +1084,7 @@ VIEWS AND ANALYSIS
 
   Naming analyzers alone selects a view that displays them: code selects code,
   words selects documents, code,words selects both, and lines selects families.
+  all and metrics each request lines, code, and words.
   Name --view for a different projection; it always wins. Headers name views;
   columns name measurements: words is an analyzer, and documents is its view of
   prose and markup. --analyze words --view types counts words in every text type.
@@ -1204,12 +1212,12 @@ HOW FULL THE DISK IS
 SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Scope      PATH..., --scan-depth, --one-filesystem    what is scanned and cached
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
-  Content    --analyze none|lines|code|words|all        which file bodies are read
-                                                        beyond what the views imply
+  Content    --analyze none|lines|code|words|all|metrics
+             which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
              --since, --before, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
-             --size
+             --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
              documents,largest,recent,files,full
   Format     --format text|tree|paths|long|json|jsonl|yaml, --tree, --long
@@ -1221,10 +1229,11 @@ CONTENT ANALYSIS
   lines      physical, blank, and nonblank lines plus raw word counts
   code       standard SLOC from the versioned common-language analyzer
   words      normalized and reader-visible word volume
-  all        every shipped analyzer
+  all        lines, code, and words
+  metrics    alias for all
 
-  A comma-separated set: code,words runs both. none and all name the whole
-  axis and cannot be combined. code and words already include lines; adding lines
+  A comma-separated set: code,words runs both. none, all, and metrics stand alone
+  and cannot be combined. code and words already include lines; adding lines
   explicitly changes neither measurements nor work. lines alone measures physical
   text volume without language-specific code counting or word normalization.
   languages is metadata-only by default; --view code runs code analysis itself.
@@ -1233,8 +1242,9 @@ CONTENT ANALYSIS
   Analysis streams every eligible file through EOF; files are never size-truncated.
   --workers bounds content-analysis concurrency; directory scanning uses its own pool.
   --words-per-page changes only report-time page derivation.
-  Unchanged results are restored from a separate sidecar written by the same
-  analyzer set; any other set, wider or narrower, reads the files again.
+  Unchanged results are restored from one sidecar per analyzer unit (lines, code,
+  words), so a request reads only the files a unit it names has no current record
+  for: alternating code and words runs read each file once per unit, not per run.
   --stale-ok never opens source files and fails if requested content is absent.
 
 CACHE BEHAVIOR
@@ -1256,8 +1266,9 @@ CACHE BEHAVIOR
 
   macOS and Linux default to ~/.cache/fdu; Windows uses %LOCALAPPDATA%/fdu.
   --cache-dir overrides FDU_CACHE_DIR, then XDG_CACHE_HOME/fdu and native defaults.
-  Each root has <key>.metadata.bin and optional <key>.analysis.bin. The latter
-  stores derived metrics, not source bodies. Status and clear use the same directory.
+  Each root has <key>.metadata.bin and an optional <key>.<unit>.analysis.bin per
+  analyzer unit, each storing derived metrics, not source bodies, and each written
+  only when that unit's results change. Status and clear use the same directory.
 
 IGNORE RULES
   Fresh scans read applicable .gitignore files by default; --stale-ok uses retained
@@ -1276,7 +1287,7 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/13; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -1287,7 +1298,7 @@ OUTPUT AND AUTOMATION
   when a time bound admitted everything, `note: selected all M files, SIZE`.
   A multi-root report has root: null and roots; its tree section has tree: null,
   a combined total, and trees. Read the machine contract before parsing it.
-  Cache status is its own document in every machine format: fdu.cache/3.
+  Cache status is its own document in every machine format: fdu.cache/4.
   Summary, tree, extension, and file rows carry `ignored`: null under --no-gitignore.
   Text language rows use canonical names; machine formats retain lowercase IDs.
   Metric rows include detection source, confidence, origin flags, and coverage.

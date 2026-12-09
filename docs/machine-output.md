@@ -1,10 +1,11 @@
 # Machine Output and Directory Inventories
 
-All reports use `fdu.report/13`, including metadata-only and content-analyzed reports.
-Cache status uses `fdu.cache/3`, and raw watch changes use `fdu.stream/3`. Check the
+All reports use `fdu.report/14`, including metadata-only and content-analyzed reports.
+Cache status uses `fdu.cache/4`, and raw watch changes use `fdu.stream/3`. Check the
 schema before decoding.
-The [schema rule](project/guides/release-process.md) requires a new version when a
-published shape changes.
+See the
+[schema version rubric](project/guides/release-process.md#machine-output-schema-versions)
+for compatibility and version decisions.
 Content analysis does not select another schema.
 `request.analyze` lists the analyzers the request enabled, whether `--analyze` named
 them or a content view implied them, so `--view=code` and `--analyze=code` serialize one
@@ -86,6 +87,9 @@ projection as a `tree` object, so inspect the payload key as well as `view`.
 | `ignored` | Boolean classification, or null when rules were unobserved or governing classification is unknown |
 | `sort_value` | Value of the requested content sort metric, or null when absent/unavailable |
 | `classification` | For a regular file: stable file type, family, detection source/confidence, and generated/vendor/documentation flags; null for other kinds |
+| `metrics` | Present when the request enabled content analysis: a measure object per population ([below](#row-measures)); null for a symlink or other entry |
+| `estimates` | Present under words analysis: the pooled word estimates per population ([below](#row-measures)); null where `metrics` is |
+| `type_mix` | Present when the request set a type mix: a directory row’s files by file type ([below](#row-measures)); null for every other row |
 
 The request’s nullable `sort_metric` identifies the content metric used to rank rows.
 Unavailable values sort last in either direction, with deterministic path ties.
@@ -148,6 +152,8 @@ section’s sort order.
 | `complete` | Whether a directory’s subtree was listed in full; false makes its tallies and `time_ns` lower bounds; null for a file |
 | `age_ns` | Signed age of `time_ns` at `age_reference_ns`; null when the row counts nothing, its subtree is incomplete, or the reference cannot be represented |
 | `time_at` | `time_ns` as an RFC 3339 UTC instant to the nanosecond; null when `time_ns` is null or only a lower bound |
+| `classification` | For a file node, the object a list row carries; null for a directory |
+| `metrics`, `estimates`, `type_mix` | As on a list row, present on the same requests ([below](#row-measures)) |
 | `truncated` | Whether display bounds withheld any child |
 | `omissions` | First-exclusion records for the children display bounds withheld ([below](#tree-bounds)) |
 | `children` | The rows displayed beneath this one |
@@ -163,6 +169,74 @@ its list row’s, so `--long` and the tree agree; under a filter each follows it
 row’s population. `newest_file_time_ns` keeps its files-only meaning, which a summary
 reports too. `--sort time` orders tree rows by `time_ns`, the age the text column shows.
 An omission or remainder carries no time.
+
+## Row Measures
+
+```shell
+fdu ~/projects --analyze code --view tree --type-mix 5 --format json
+```
+
+A list row and a tree node carry every metric the request asked for, in the shape
+[File Rollup Format v0.1](https://github.com/jlevy/metabrowser/blob/main/docs/project/architecture/file-rollup-format/file-rollup-format.md)
+gives a rollup. `metrics` maps two populations to a measure object each: `all`, every
+regular file the row counts under the selection, and `unignored`, the part no
+`.gitignore` rule ignores.
+`unignored` is null where the row’s ignored share is unknown: when control state was not
+observed, or when a file it counts has an unknown classification.
+An empty directory keeps that null when controls were not observed.
+On a tree node it is null exactly where `ignored` is.
+
+A measure object holds `files`, `bytes`, and `allocated_bytes`, then every additive
+content metric the requested analyzers own, by its registry name: `physical_lines`,
+`blank_lines`, `nonblank_lines`, and `raw_words` under lines; `code_lines`,
+`comment_lines`, and `code_blank_lines` under code; and `paragraphs` and `visible_words`
+under words. A metric no file of the population measured is null, never zero, so a
+directory of prose has null `code_lines`. Measures add up: a directory’s `all` is the
+sum of its files’, and its `unignored` the sum of its unignored files’.
+
+Under content analysis, each measure also holds `coverage`, keyed by enabled analyzer
+unit (`lines`, `code`, and `words` as requested).
+Each unit has `measured_files`, `missing_records`, and `outcomes`, a sparse map of known
+reasons such as `analyzed`, `text_only`, `invalid_utf8`, `binary`, and `unsupported`.
+Outcomes plus missing records account for every regular file in that population;
+measured files include `analyzed` and `text_only`. A file with no current record counts
+as missing for each enabled unit.
+For example, two source files, only one valid UTF-8, can have `code_lines: 7` with
+`coverage.code: {measured_files: 1, missing_records: 0, outcomes: {analyzed: 1, invalid_utf8: 1}}`.
+The sum remains useful, and its coverage shows the omitted contribution even when
+display bounds hide that file.
+Metadata-only type mixes omit `coverage`.
+
+`estimates` maps the same populations to `logical_words`, `visible_logical_words`, and
+`document_words`. They come from pooled statistics, which do not add up across files, so
+they are kept apart from the measures.
+They describe the subset identified by that population’s `metrics` words coverage, not
+necessarily a numerical lower bound on the whole population’s estimate.
+A grouped row’s `pages` is `document_words` over `words_per_page`; rows do not repeat
+it.
+
+A list row’s `sort_value` is unchanged by these fields and equal to them: under an
+additive `--sort` metric it is `metrics.all`’s value of it, and under a pooled one
+`estimates.all`’s.
+
+`--type-mix N` (`Selection(type_mix=N)` in Python) breaks every directory row of a list,
+files, or tree view down by the file type its files are classified as, over every file
+the row counts, and the request echoes it as `type_mix`, null for `all`. It is off by
+default and refused without such a view.
+The type and family match the file row’s retained content detection, falling back to
+name rules when no record is held.
+Existing grouped type views and document-word projection retain their name-based
+semantics. `type_mix.types` lists `{file_type, family, metrics}`, ranked by the greatest
+file or byte share in any population, then by byte share, then file share, then type.
+Past N, `others` holds the exact sum of the rest and their number as
+`omitted_distinct_values`; it is null when nothing was left out.
+The types and `others` add up to the row.
+Their measures carry the same per-population coverage, including missing records, so the
+remainder preserves analyzer omissions as well as partial sums.
+
+Text, tree, paths, and long output show none of these fields.
+A report that enables no content analysis and no type mix computes none of them, and its
+rows have none of these keys.
 
 ## Tree Bounds
 
@@ -342,7 +416,7 @@ require one compatible list section.
 Largest/recent retain their file ranking and support Paths and Long.
 Cache-status human aliases render its table.
 A List watch repaints snapshots.
-A Files watch first writes an ordinary report (`fdu.report/13` in machine formats), then
+A Files watch first writes an ordinary report (`fdu.report/14` in machine formats), then
 streams raw changes (`fdu.stream/3`) in Text or machine formats; explicit Tree, Paths,
 and Long repaint snapshots instead.
 Aggregate views also repaint reports.

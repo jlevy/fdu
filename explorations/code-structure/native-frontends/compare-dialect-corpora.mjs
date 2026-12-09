@@ -1,0 +1,326 @@
+// Strict replay of pinned JSX, TSX, enum, class member key and parameter property witnesses.
+import assert from "node:assert/strict";
+import { isUtf8 } from "node:buffer";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeFileAtomicSync } from "../../../scripts/atomic-write.mjs";
+import { loadTypeScript } from "../collect_typescript_declaration_oracle.mjs";
+import { requireDialectWitness, validateDialectManifest } from "./dialect-manifest.mjs";
+
+const [scratch, reports, binaries, references, ...extra] = process.argv.slice(2);
+assert.ok(scratch && reports && binaries && references && !extra.length,
+  "Usage: node compare-dialect-corpora.mjs SCRATCH REPORTS BIN_DIR REFERENCE_NODE_MODULES");
+
+const manifest = JSON.parse(readFileSync(new URL("dialect-corpora.json", import.meta.url), "utf8"));
+validateDialectManifest(manifest);
+const typescriptPath = resolve(references, "typescript");
+const oxcPath = resolve(references, "oxc-parser");
+const typescript = loadTypeScript(typescriptPath);
+const scripts = fileURLToPath(new URL("../", import.meta.url));
+const heritageExpectations = {
+  "radix-tsx": {
+    references: 22, withTypeArguments: 3, typeArguments: 6,
+    byKind: { class_extends: 0, class_implements: 0, interface_extends: 22 },
+  },
+  "typescript-enums": {
+    references: 550, withTypeArguments: 12, typeArguments: 14,
+    byKind: { class_extends: 0, class_implements: 0, interface_extends: 550 },
+  },
+  "vscode-computed-members": {
+    references: 1, withTypeArguments: 1, typeArguments: 1,
+    byKind: { class_extends: 0, class_implements: 1, interface_extends: 0 },
+  },
+};
+const aliasExpectations = {
+  "radix-tsx": {
+    filesWithReferences: 3, aliases: 49, references: 48, qualified: 30, withArguments: 30, argumentItems: 30,
+    excluded: { typeQuery: 38, importType: 0, typeofImportType: 0 },
+  },
+  "typescript-enums": {
+    filesWithReferences: 2, aliases: 275, references: 1488, qualified: 374, withArguments: 63, argumentItems: 73,
+    excluded: { typeQuery: 0, importType: 0, typeofImportType: 0 },
+  },
+  "vscode-computed-members": {
+    filesWithReferences: 0, aliases: 0, references: 0, qualified: 0, withArguments: 0, argumentItems: 0,
+    excluded: { typeQuery: 0, importType: 0, typeofImportType: 0 },
+  },
+  "typescript-alias-import-types": {
+    filesWithReferences: 1, aliases: 5, references: 1, qualified: 0, withArguments: 0, argumentItems: 0,
+    excluded: { typeQuery: 0, importType: 2, typeofImportType: 2 },
+  },
+};
+const aliasBindingExpectations = {
+  "radix-tsx": {
+    segments: 78,
+    bindings: { in_file_declaration: 12, alias_type_parameter: 3, source_import_binding: 3, unavailable: 30 },
+    segmentBindings: { in_file_declaration: 12, alias_type_parameter: 3, source_import_binding: 33, unavailable: 30 },
+    unavailableReasons: { qualified_import_target_out_of_scope: 30 },
+  },
+  "typescript-enums": {
+    segments: 1862,
+    bindings: { in_file_declaration: 1445, alias_type_parameter: 31, source_import_binding: 2, unavailable: 10 },
+    segmentBindings: { in_file_declaration: 1819, alias_type_parameter: 31, source_import_binding: 2, unavailable: 10 },
+    unavailableReasons: { no_authored_symbol: 10 },
+  },
+  "vscode-computed-members": {
+    segments: 0,
+    bindings: { in_file_declaration: 0, alias_type_parameter: 0, source_import_binding: 0, unavailable: 0 },
+    segmentBindings: { in_file_declaration: 0, alias_type_parameter: 0, source_import_binding: 0, unavailable: 0 },
+    unavailableReasons: {},
+  },
+  "typescript-alias-import-types": {
+    segments: 1,
+    bindings: { in_file_declaration: 0, alias_type_parameter: 1, source_import_binding: 0, unavailable: 0 },
+    segmentBindings: { in_file_declaration: 0, alias_type_parameter: 1, source_import_binding: 0, unavailable: 0 },
+    unavailableReasons: {},
+  },
+};
+const aliasParameterExpectations = {
+  "radix-tsx": { aliasParameters: 3, otherRootOutcomes: { source_import_binding: 33, in_file_declaration: 12 } },
+  "typescript-enums": { aliasParameters: 31, otherRootOutcomes: { source_import_binding: 2, in_file_declaration: 1445, unavailable: 10 } },
+  "vscode-computed-members": { aliasParameters: 0, otherRootOutcomes: {} },
+  "typescript-alias-import-types": { aliasParameters: 1, otherRootOutcomes: {} },
+};
+
+function upstreamBytes(cohort, file) {
+  const path = file.path.split("/").map(encodeURIComponent).join("/");
+  const endpoint = `repos/${cohort.repository}/contents/${path}?ref=${cohort.commit}`;
+  const fetched = spawnSync("gh", ["api", "--method", "GET", endpoint], {
+    encoding: "utf8", maxBuffer: 2 * 1024 * 1024, timeout: 30_000,
+  });
+  if (fetched.error) throw fetched.error;
+  assert.equal(fetched.status, 0, `${endpoint}: ${fetched.stderr || fetched.signal}`);
+  const entry = JSON.parse(fetched.stdout);
+  assert.equal(entry.path, file.path);
+  assert.equal(entry.type, "file", file.path);
+  assert.equal(entry.encoding, "base64", file.path);
+  assert.equal(entry.sha, file.gitBlobSha1, file.path);
+  assert.equal(entry.size, file.bytes, file.path);
+  const raw = Buffer.from(entry.content, "base64");
+  assert.equal(raw.length, file.bytes, file.path);
+  const gitBlobSha1 = createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex");
+  assert.equal(gitBlobSha1, file.gitBlobSha1, file.path);
+  assert.equal(createHash("sha256").update(raw).digest("hex"), file.sha256, file.path);
+  return raw;
+}
+
+function jsxPresence(filename, raw) {
+  const jsx = { element: 0, selfClosingElement: 0, fragment: 0 };
+  if (!isUtf8(raw)) return jsx; // Strict replay reports invalid UTF-8 as a failure.
+  const source = typescript.createSourceFile(filename, raw.toString("utf8"), typescript.ScriptTarget.Latest);
+  const pending = [source];
+  while (pending.length) {
+    const node = pending.pop();
+    if (typescript.isJsxElement(node)) jsx.element++;
+    else if (typescript.isJsxSelfClosingElement(node)) jsx.selfClosingElement++;
+    else if (typescript.isJsxFragment(node)) jsx.fragment++;
+    typescript.forEachChild(node, (child) => { pending.push(child); });
+  }
+  return jsx;
+}
+
+function replayNode(script, args, scratchDir, nodeFlags = []) {
+  const env = { ...process.env, TMPDIR: scratchDir };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  const result = spawnSync(process.execPath, [...nodeFlags, join(scripts, script), ...args], { stdio: "inherit", env });
+  if (result.error) throw result.error;
+  return result.status === 0;
+}
+
+function stageSources(cohort, root, measureJsx = false) {
+  mkdirSync(root);
+  const presence = [];
+  for (const file of cohort.files) {
+    const raw = upstreamBytes(cohort, file);
+    const destination = join(root, file.path);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileAtomicSync(destination, raw);
+    if (measureJsx) presence.push({ source: file.path, ...jsxPresence(file.path, raw) });
+  }
+  return presence;
+}
+
+function compareAliasReferences(cohort, root, work) {
+  const expected = aliasExpectations[cohort.name];
+  assert.ok(expected, `${cohort.name}: missing alias reference expectations`);
+  const expectZero = expected.references === 0;
+  const receipt = resolve(reports, `${cohort.name}-${expectZero ? "alias-reference-zero" : "alias-references"}.json`);
+  const args = [typescriptPath, oxcPath, root, cohort.sourceManifestSha256, receipt];
+  if (expectZero) args.push("--expect-zero");
+  assert.ok(replayNode("compare_typescript_alias_references.mjs", args, work), `${cohort.name}: written alias references differ`);
+  const { summary, expectation } = JSON.parse(readFileSync(receipt));
+  assert.equal(expectation, expectZero ? "zero_references" : "positive_references");
+  assert.equal(summary.files, cohort.files.length);
+  assert.equal(summary.exactFiles, cohort.files.length);
+  assert.equal(summary.disagreements, 0);
+  const { filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded } = summary;
+  assert.deepEqual({ filesWithReferences, aliases, references, qualified, withArguments, argumentItems, excluded }, expected);
+  const bindingsReceipt = resolve(reports, `${cohort.name}-alias-bindings.json`);
+  assert.ok(replayNode("collect_typescript_alias_binding_oracle.mjs",
+    [typescriptPath, root, cohort.sourceManifestSha256, receipt, bindingsReceipt], work), `${cohort.name}: alias binding evidence differs`);
+  const bindings = JSON.parse(readFileSync(bindingsReceipt));
+  assert.equal(bindings.expectation, expectation);
+  assert.deepEqual(bindings.summary, {
+    files: cohort.files.length, observedFiles: cohort.files.length, aliases, references, qualified,
+    ...aliasBindingExpectations[cohort.name],
+  });
+  const parametersReceipt = resolve(reports, `${cohort.name}-alias-parameters.json`);
+  assert.ok(replayNode("compare_typescript_alias_parameters.mjs",
+    [oxcPath, root, cohort.sourceManifestSha256, bindingsReceipt, parametersReceipt], work), `${cohort.name}: alias parameter identities differ`);
+  const parameters = JSON.parse(readFileSync(parametersReceipt));
+  const { aliasParameters, otherRootOutcomes } = aliasParameterExpectations[cohort.name];
+  assert.equal(parameters.expectation, expectation);
+  assert.deepEqual(parameters.summary, {
+    files: cohort.files.length, exactFiles: cohort.files.length, references, roots: references,
+    aliasParameters, otherBindings: references - aliasParameters, disagreements: 0, otherRootOutcomes,
+  });
+}
+
+function compare(cohort, work) {
+  const root = join(work, cohort.name);
+  const measureJsx = cohort.witness === "jsx" || cohort.witness === "tsx";
+  const presence = stageSources(cohort, root, measureJsx);
+
+  const importName = `${cohort.name}-import-oracle.json`;
+  const comparisonName = `${cohort.name}.json`;
+  const importOracle = join(work, importName);
+  const comparison = join(work, comparisonName);
+  assert.ok(replayNode("collect_js_ts_import_oracle.mjs", [oxcPath, root, cohort.language, importOracle], work),
+    `${cohort.name}: could not collect written import reference`);
+  writeFileAtomicSync(resolve(reports, importName), readFileSync(importOracle));
+  const exact = replayNode("compare_js_ts_corpus.mjs", [
+    oxcPath, resolve(binaries, "javascript-probe"), root, cohort.language, comparison,
+    "--native-probe", "--require-exact", "--authored-entities", "--class-members",
+    "--typescript-oracle", typescriptPath,
+    "--imports-oracle", importOracle, "--source-manifest-sha256", cohort.sourceManifestSha256,
+  ], work);
+  const compared = readFileSync(comparison);
+  writeFileAtomicSync(resolve(reports, comparisonName), compared);
+  const report = JSON.parse(compared);
+  assert.equal(report.summary.files, cohort.files.length, cohort.name);
+  if (cohort.name === "radix-tsx") {
+    const targets = resolve(reports, "radix-tsx-relative-targets.json");
+    assert.ok(replayNode("compare_typescript_relative_targets.mjs", [
+      typescriptPath, root, cohort.sourceManifestSha256, importOracle, targets,
+    ], work), "Radix relative source targets differ from the compiler");
+    const { summary } = JSON.parse(readFileSync(targets));
+    assert.equal(summary.files, cohort.files.length);
+    assert.equal(summary.written, 65);
+    assert.equal(summary.resolved, 3);
+  }
+  if (cohort.language === "typescript") {
+    const heritage = resolve(reports, `${cohort.name}-heritage.json`);
+    assert.ok(replayNode("compare_typescript_heritage.mjs", [
+      typescriptPath, oxcPath, root, cohort.sourceManifestSha256, heritage,
+    ], work), `${cohort.name}: written heritage references differ`);
+    const { summary } = JSON.parse(readFileSync(heritage));
+    assert.equal(summary.files, cohort.files.length);
+    assert.equal(summary.exactFiles, cohort.files.length);
+    assert.equal(summary.disagreements, 0);
+    const { references, withTypeArguments, typeArguments, byKind } = summary;
+    assert.deepEqual({ references, withTypeArguments, typeArguments, byKind }, heritageExpectations[cohort.name]);
+    assert.deepEqual(summary.byShape, { identifier: references, qualified_name: 0, expression: 0 });
+    assert.deepEqual(summary.excluded, { classExpression: 0, anonymousClass: 0 });
+    compareAliasReferences(cohort, root, work);
+  }
+  const jsx = presence.reduce((counts, file) => ({
+    element: counts.element + file.element,
+    selfClosingElement: counts.selfClosingElement + file.selfClosingElement,
+    fragment: counts.fragment + file.fragment,
+  }), { element: 0, selfClosingElement: 0, fragment: 0 });
+  const authoredKinds = report.authoredEntityComparison.nativeKinds;
+  const computed = report.computedClassMemberComparison.summary;
+  const parameterProperties = report.parameterPropertyComparison?.summary;
+  const jsxCount = jsx.element + jsx.selfClosingElement + jsx.fragment;
+  const enums = authoredKinds.enum ?? 0;
+  const witnessCounts = {
+    jsx: jsxCount, tsx: jsxCount, enum: enums, computed_members: computed.nativeFacts,
+    parameter_properties: parameterProperties?.nativeFacts ?? 0,
+  };
+  const witnesses = {
+    schema: 1, cohort: cohort.name, repository: cohort.repository, commit: cohort.commit,
+    sourceManifestSha256: report.sourceManifestSha256, files: report.summary.files, bytes: report.summary.bytes,
+    exact, authoredKinds, witness: cohort.witness,
+    computedMembers: { referenceFacts: computed.nativeFacts, matched: computed.matched },
+    ...(parameterProperties ? {
+      parameterProperties: { referenceFacts: parameterProperties.nativeFacts, matched: parameterProperties.matched },
+    } : {}),
+    ...(cohort.witness === "enum" ? { enums } : {}),
+    ...(measureJsx ? { jsx, jsxFiles: presence } : {}),
+  };
+  writeFileAtomicSync(resolve(reports, `${cohort.name}-witnesses.json`), `${JSON.stringify(witnesses, null, 2)}\n`);
+  console.log(JSON.stringify({ ...witnesses, jsxFiles: undefined }));
+  requireDialectWitness(cohort, witnessCounts[cohort.witness]);
+  for (const witness of Object.keys(cohort.additionalWitnesses ?? {})) {
+    requireDialectWitness(cohort, witnessCounts[witness], witness);
+  }
+  return exact;
+}
+
+function compareEsmWitness(work) {
+  const cohort = JSON.parse(readFileSync(new URL("javascript-esm-witness.json", import.meta.url), "utf8"));
+  const root = join(work, "yocto-queue-esm");
+  assert.deepEqual(cohort.files.map(({ path }) => path), ["index.js", "test.js"]);
+  stageSources(cohort, root);
+  const imports = join(work, "yocto-queue-esm-import-oracle.json");
+  const targets = resolve(reports, "yocto-queue-esm-relative-targets.json");
+  assert.ok(replayNode("collect_js_ts_import_oracle.mjs", [oxcPath, root, "javascript", imports], work),
+    "Could not collect the yocto-queue written facts");
+  assert.ok(replayNode("compare_javascript_esm_relative_targets.mjs", [
+    typescriptPath, root, cohort.sourceManifestSha256, imports, targets,
+  ], work, ["--experimental-import-meta-resolve"]), "Yocto-queue relative targets differ from Node");
+  const { summary } = JSON.parse(readFileSync(targets));
+  assert.equal(summary.files, 2);
+  assert.equal(summary.written, 2);
+  assert.equal(summary.compared, 1);
+  assert.equal(summary.outcomes.resolved, 1);
+  const links = resolve(reports, "yocto-queue-esm-declaration-targets.json");
+  assert.ok(replayNode("compare_javascript_esm_declaration_targets.mjs", [
+    typescriptPath, oxcPath, root, cohort.sourceManifestSha256, imports, targets, links,
+  ], work, ["--experimental-vm-modules", "--experimental-import-meta-resolve"]), "Yocto-queue authored declaration target differs");
+  const observed = JSON.parse(readFileSync(links)).summary;
+  assert.deepEqual(observed, {
+    files: 2, exactFiles: 2, disagreements: 0, syntax: { accepted: 2 },
+    moduleOccurrences: { static_import: 2 }, bindings: { default: 2 }, reexportStatements: {},
+    outcomes: { path_excluded: 1, linked: 1 }, linkedKinds: { default: 1 }, linkedDeclarationKinds: { class: 1 },
+    pathExclusions: { bare_specifier: 1 },
+  });
+}
+
+function compareAliasImportWitness(work) {
+  const cohort = JSON.parse(readFileSync(new URL("typescript-alias-import-witness.json", import.meta.url), "utf8"));
+  assert.equal(cohort.schema, 1);
+  assert.equal(cohort.name, "typescript-alias-import-types");
+  const compiler = manifest.cohorts.find(({ name }) => name === "typescript-enums");
+  assert.equal(cohort.repository, compiler.repository);
+  assert.equal(cohort.commit, compiler.commit);
+  assert.match(cohort.sourceManifestSha256, /^[a-f0-9]{64}$/u);
+  assert.equal(cohort.files.length, 3);
+  const paths = cohort.files.map(({ path }) => path);
+  assert.equal(new Set(paths).size, 3);
+  for (const path of paths) assert.match(path, /^tests\/cases\/compiler\/[A-Za-z][\w]*\.ts$/u);
+  const root = join(work, cohort.name);
+  stageSources(cohort, root);
+  compareAliasReferences(cohort, root, work);
+}
+
+const work = mkdtempSync(join(resolve(scratch), "fdu-native-dialects-"));
+try {
+  mkdirSync(reports, { recursive: true });
+  compareEsmWitness(work);
+  for (const cohort of manifest.cohorts) {
+    try {
+      if (!compare(cohort, work)) process.exitCode = 1;
+    } catch (error) {
+      console.error(`${cohort.name}: ${error}`);
+      process.exitCode = 1;
+    }
+  }
+  compareAliasImportWitness(work);
+} finally {
+  rmSync(work, { recursive: true });
+}

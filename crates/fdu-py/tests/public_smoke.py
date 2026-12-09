@@ -776,7 +776,10 @@ def check_population_code_and_cache(entrypoint: Path) -> None:
             assert json.loads(cli.stdout)["reports"] == report.as_dict()["reports"]
         path = fdu.cache_path(root, cache_dir=cache)
         assert path is not None and path.name.endswith(".metadata.bin"), path
-        assert path.with_name(path.name.replace(".metadata.bin", ".analysis.bin")).exists()
+        # A code run keeps one sidecar per analyzer unit it ran: lines and code, no words.
+        for unit, written in (("lines", True), ("code", True), ("words", False)):
+            sidecar = path.with_name(path.name.replace(".metadata.bin", f".{unit}.analysis.bin"))
+            assert sidecar.exists() is written, sidecar
         assert len(fdu.list_caches(cache_dir=cache)) == 1
         held = fdu.open(
             root, ignored=fdu.IgnoredEntries.EXCLUDE, analysis=analysis, cache=fdu.CachePolicy.OFF
@@ -796,6 +799,99 @@ def check_population_code_and_cache(entrypoint: Path) -> None:
         assert empty.remainder.reasons == (fdu.TreeOmissionReason.ROWS,)
         assert fdu.clear_cache(root, cache_dir=cache)
         assert not fdu.list_caches(cache_dir=cache)
+
+
+def check_metrics_alias(entrypoint: Path) -> None:
+    """Both spellings share answers and cached records across the installed surfaces."""
+    with tempfile.TemporaryDirectory(prefix="fdu-metrics-alias-") as directory:
+        scratch = Path(directory)
+        root = scratch / "source"
+        root.mkdir()
+        (root / "main.rs").write_text("fn main() {}\n// note\n", encoding="utf-8")
+        (root / "notes.md").write_text("# Notes\n\nSome words.\n", encoding="utf-8")
+
+        def python(analyze: fdu.Analysis, cache: Path | None = None, stale: bool = False) -> dict:
+            report = fdu.report(
+                root,
+                fdu.Query(selection=fdu.Selection(size=fdu.SizeMetric.APPARENT)),
+                analysis=fdu.AnalysisOptions(analyze=analyze),
+                cache=fdu.CachePolicy.OFF if cache is None else fdu.CachePolicy.ON,
+                cache_dir=cache,
+                stale_ok=stale,
+            )
+            return json.loads(report.render(fdu.Format.JSON))
+
+        def command(analyze: fdu.Analysis, cache: Path | None = None, stale: bool = False) -> dict:
+            arguments = [
+                str(entrypoint),
+                str(root),
+                f"--analyze={analyze}",
+                "--format=json",
+                "--size=apparent",
+                "--color=never",
+            ]
+            arguments.extend(
+                ["--cache=off"] if cache is None else ["--cache=on", "--cache-dir", str(cache)]
+            )
+            if stale:
+                arguments.append("--stale-ok")
+            result = subprocess.run(arguments, check=True, capture_output=True, encoding="utf-8")
+            return json.loads(result.stdout)
+
+        def assert_answer(actual: dict, expected: dict) -> None:
+            for field in (
+                "request",
+                "status",
+                "selected",
+                "scanned",
+                "analysis",
+                "ignore_rules",
+                "reports",
+            ):
+                assert actual[field] == expected[field], (field, actual[field], expected[field])
+
+        expected = python(fdu.Analysis.ALL)
+        assert expected["request"]["analyze"] == ["lines", "code", "words"]
+        assert [report["view"] for report in expected["reports"]] == ["code", "documents"]
+        for spelling in (fdu.Analysis.ALL, fdu.Analysis.METRICS):
+            assert_answer(python(spelling), expected)
+            assert_answer(command(spelling), expected)
+
+        for invalid, message in (
+            ("metrics,code", "cannot be combined"),
+            ("code,metrics", "cannot be combined"),
+            ("all,metrics", "cannot be combined"),
+            ("metrics,none", "cannot be combined"),
+            ("metrics,metrics", "appears more than once"),
+        ):
+            try:
+                fdu.report(root, analysis=fdu.AnalysisOptions(analyze=invalid))
+            except fdu.InvalidArgumentError as error:
+                assert message in str(error), (invalid, str(error))
+            else:
+                raise AssertionError(f"{invalid!r} must be rejected")
+            refused = subprocess.run(
+                [str(entrypoint), str(root), f"--analyze={invalid}"],
+                capture_output=True,
+                encoding="utf-8",
+            )
+            assert refused.returncode == 2 and message in refused.stderr, refused
+
+        for warmer, reader in (
+            (fdu.Analysis.ALL, fdu.Analysis.METRICS),
+            (fdu.Analysis.METRICS, fdu.Analysis.ALL),
+        ):
+            cache = scratch / f"cli-{warmer}"
+            assert_answer(command(warmer, cache), expected)
+            cached = python(reader, cache, stale=True)
+            assert_answer(cached, expected)
+            assert cached["provenance"]["tiers"]["content"]["source"] == "cached"
+
+            cache = scratch / f"python-{warmer}"
+            assert_answer(python(warmer, cache), expected)
+            cached = command(reader, cache, stale=True)
+            assert_answer(cached, expected)
+            assert cached["provenance"]["tiers"]["content"]["source"] == "cached"
 
 
 def check_several_roots_report_as_one() -> None:
@@ -902,7 +998,7 @@ def main() -> None:
         fdu.View.FILES,
     ]
     wire = report.as_dict()
-    assert wire["schema"] == "fdu.report/13"
+    assert wire["schema"] == "fdu.report/14"
     assert wire["generator"] == f"fdu {fdu.__version__}"
     assert json.loads(json.dumps(wire)) == wire
 
@@ -946,6 +1042,7 @@ def main() -> None:
     assert contract["cache_scopes"] == [value.value for value in fdu.CacheScope]
     assert contract["cache_states"] == [value.value for value in fdu.CacheState]
     assert contract["content_states"] == [value.value for value in fdu.ContentState]
+    assert contract["content_units"] == [value.value for value in fdu.ContentUnit]
     assert contract["stale_reasons"] == [value.value for value in fdu.StaleReason]
     assert contract["leftover_kinds"] == [value.value for value in fdu.LeftoverKind]
     assert contract["formats"] == [value.value for value in fdu.Format]
@@ -992,7 +1089,7 @@ def main() -> None:
     assert status.identity is not None, status
     assert status.identity.ignore_rules is not None, status
     assert status.identity.entries.max_depth is None, status
-    assert status.content is None, status
+    assert status.content == (), status
     plain_cache = fdu.render_cache_status([status], scope=fdu.CacheScope.ROOT)
     colored_cache = fdu.render_cache_status([status], scope=fdu.CacheScope.ROOT, color=True)
     assert re.search(r"\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB|PiB) metadata", plain_cache)
@@ -1024,7 +1121,7 @@ def main() -> None:
     # A sidecar with no snapshot is fdu's own leftover, not a foreign file. Only the
     # classification is asserted here: this test shares the developer's real cache
     # directory, so it plants one file of its own and removes it, and never clears.
-    orphan = status.path.with_name(status.path.name.replace(".metadata.bin", ".analysis.bin"))
+    orphan = status.path.with_name(status.path.name.replace(".metadata.bin", ".lines.analysis.bin"))
     orphan.write_bytes(b"FDUCTNT\0planted")
     try:
         listed = {cache.path: cache for cache in fdu.list_caches(cache_dir=status.path.parent)}
@@ -1033,8 +1130,9 @@ def main() -> None:
     finally:
         orphan.unlink()
 
-    # An analyzed open leaves a content sidecar, and status reports it as the snapshot's
-    # own `content`: its records and the identity that decides which requests they serve.
+    # An analyzed open leaves a content sidecar per unit it ran, and status reports each as
+    # the snapshot's own `content`: its unit, its records, and the identity that decides
+    # which requests they serve.
     # The sidecar's entry tier is the snapshot's, because a record is only as valid as the
     # entry it was analyzed over.
     analyzed_root = Path(tempfile.mkdtemp(prefix="fdu-public-analyzed-"))
@@ -1046,8 +1144,8 @@ def main() -> None:
     )
     analyzed = fdu.cache_status(analyzed_root)
     assert analyzed is not None and analyzed.state is fdu.CacheState.CURRENT, analyzed
-    content = analyzed.content
-    assert content is not None, analyzed
+    assert [item.unit for item in analyzed.content] == [fdu.ContentUnit.LINES], analyzed
+    (content,) = analyzed.content
     assert content.state is fdu.ContentState.CURRENT, content
     assert content.stale_reason is None and content.format_version is None, content
     assert content.records == 1, content
@@ -1125,6 +1223,7 @@ def main() -> None:
     ), (wire, cli_wire)
 
     check_population_code_and_cache(entrypoint)
+    check_metrics_alias(entrypoint)
     print(f"fdu {fdu.__version__} public API ok")
 
 

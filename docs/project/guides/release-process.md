@@ -468,20 +468,43 @@ a patch. The tool version is inventoried in
 [supply-chain-policy.json](../../../supply-chain-policy.json) and held to the cool-off
 like any executable dependency.
 The Python API has no such check, so review still holds it.
-A machine-output field change requires a version bump of the schema that carries it: the
-report (`fdu.report/N`), the watch stream (`fdu.stream/N`), and cache status
-(`fdu.cache/N`) each version independently, and
-[the surface architecture](../architecture/fdu-surface-architecture.md#machine-output-schemas)
-lists their current versions.
-The bump rule protects consumers of a released schema.
-A schema version that no published release has emitted yet is still a draft: it may
-change in place before its first release, without a new number, and the CHANGELOG entry
-for the release that first emits it describes its final shape.
 Every release also strands the snapshots the previous one wrote, because the engine
 fingerprint mixes in the crate version: after an upgrade `--cache-status` reports them
 as `stale`, no run reuses them, and `--cache-clear` removes them.
 Security reports should use GitHub’s private vulnerability-reporting channel rather than
 a public issue.
+
+#### Machine-Output Schema Versions
+
+A schema identifier names a machine-output contract.
+Report, watch stream, and cache status schemas advance independently of each other and
+of the fdu release number.
+Write the complete identifier in docs and PRs, including its family and slash, such as
+`fdu.report/13`.
+[Current schema identifiers](../architecture/fdu-surface-architecture.md#machine-output-schemas)
+
+Compare a proposed change with the contract from the last release that emitted the
+affected schema. Use its documented behavior and representative output for existing
+requests to make the decision.
+
+| Change | Version decision |
+| --- | --- |
+| Text presentation, implementation, performance, or a correction that restores documented machine-output behavior | Keep the identifier when the published contract still holds. |
+| An addition at an extension point the released contract already permits | Keep the identifier if existing requests still produce valid output with the same field meanings. Capture an old request and the new case in the tests. |
+| A removed or renamed field, a changed type, presence rule, or meaning, or a new field in an existing object outside a documented extension point | Bump the affected schema. Include changes to promised selection, order, or units even when the field types stay the same. |
+| A change to a contract under an unpublished schema identifier | Update the draft in place. Collect all the changes behind that identifier until its first release. |
+
+Record the decision in the PR for each affected schema.
+Name the released baseline, the field or behavior a consumer observes, the fixture or
+consumer evidence, and the resulting identifier.
+A changed golden is evidence to inspect when making this decision.
+When keeping a published identifier for an addition, show that it fits the released
+extension rule and that existing requests still work.
+When bumping, name the incompatibility and what a consumer needs to change.
+
+At release preparation, check those decisions against the latest published baseline.
+Publish at most one new number per schema family and describe the final contract in the
+CHANGELOG.
 
 ## How Publication Is Guarded
 
@@ -586,6 +609,9 @@ One pull request prepares the release, and its merge commit is the release commi
   remains: the README links to the latest release notes and its pinned `uvx` example
   move to the new version, while reports, specs, earlier notes, and earlier CHANGELOG
   sections keep theirs.
+- **Machine-output schemas.** Review the PR decisions against the last published
+  baseline and verify each identifier against the
+  [version rubric](#machine-output-schema-versions).
 - **CHANGELOG.** Move the `[Unreleased]` entries under `## [X.Y.Z] - YYYY-MM-DD`, leave
   an empty `## [Unreleased]` above it, name every incompatible change, and link the
   release notes. A patch release changes no public API and no released schema.

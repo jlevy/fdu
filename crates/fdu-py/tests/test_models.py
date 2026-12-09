@@ -371,7 +371,7 @@ def test_wire_paths_prefer_lossless_raw_identity() -> None:
             "root": None,
             "entries": None,
             "identity": None,
-            "content": None,
+            "content": [],
         }
     )
     assert os.fsencode(cache.path) == b"n\x80"
@@ -415,6 +415,7 @@ def test_a_report_over_several_roots_decodes_its_roots_total_and_trees() -> None
         "complete": True,
         "age_ns": 3,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -509,6 +510,7 @@ def test_tree_parser_is_iterative_at_filesystem_depth() -> None:
         "complete": True,
         "age_ns": None,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -549,6 +551,7 @@ def test_native_json_fallback_parses_a_deep_rendered_report_end_to_end() -> None
         "complete": True,
         "age_ns": None,
         "time_at": None,
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -617,7 +620,7 @@ def _tree_section(tree: object) -> dict[str, object]:
 
 def _envelope(sections: list[dict[str, object]]) -> dict[str, object]:
     return {
-        "schema": "fdu.report/13",
+        "schema": "fdu.report/14",
         "generator": "fdu 0.1.0",
         "root": "/root",
         "request": {
@@ -685,6 +688,7 @@ def test_time_at_is_a_utc_datetime_derived_from_the_exact_time() -> None:
             "age_ns": None,
             # Deliberately not what the value is derived from.
             "time_at": "not consulted",
+            "classification": None,
             "truncated": False,
             "omissions": [],
             "children": [],
@@ -821,6 +825,7 @@ def test_every_row_parses_its_ignored_share_and_keeps_null_distinct_from_zero() 
         "complete": True,
         "age_ns": 9,
         "time_at": "1970-01-01T00:00:00.000000001Z",
+        "classification": None,
         "truncated": False,
         "omissions": [],
         "children": [],
@@ -1027,10 +1032,11 @@ def test_a_scope_this_build_cannot_honour_is_a_refused_request(tmp_path: Path) -
 
 def test_cache_models_read_wire_presence_without_native_padding() -> None:
     absent = cache_status_from_dict(
-        {"path": "missing", "bytes": 0, "state": "absent", "content": None}
+        {"path": "missing", "bytes": 0, "state": "absent", "content": []}
     )
     assert absent.root is None and absent.entries is None and absent.identity is None
     assert absent.stale_reason is None and absent.leftover_kind is None
+    assert absent.content == ()
     stale = cache_status_from_dict(
         {
             "path": "stale",
@@ -1038,17 +1044,40 @@ def test_cache_models_read_wire_presence_without_native_padding() -> None:
             "state": "stale",
             "stale_reason": "other_engine",
             "format_version": None,
-            "content": {
-                "bytes": 4,
-                "state": "stale",
-                "stale_reason": "older_format",
-                "format_version": 1,
-            },
+            "content": [
+                {
+                    "unit": "code",
+                    "bytes": 4,
+                    "state": "stale",
+                    "stale_reason": "older_format",
+                    "format_version": 1,
+                },
+                {
+                    "unit": "structure",
+                    "bytes": 5,
+                    "state": "stale",
+                    "stale_reason": "other_engine",
+                    "format_version": None,
+                },
+                {
+                    "unit": None,
+                    "bytes": 6,
+                    "state": "stale",
+                    "stale_reason": "older_format",
+                    "format_version": 8,
+                },
+            ],
         }
     )
     assert stale.stale_reason is fdu.StaleReason.OTHER_ENGINE
-    assert stale.content is not None
-    assert stale.content.format_version == 1 and stale.content.identity is None
+    code, later, legacy = stale.content
+    assert code.unit is fdu.ContentUnit.CODE
+    assert code.format_version == 1 and code.identity is None
+    # A unit a later build added is named by its label, which no `ContentUnit` holds.
+    assert later.unit == "structure" and not isinstance(later.unit, fdu.ContentUnit)
+    assert later.stale_reason is fdu.StaleReason.OTHER_ENGINE
+    # The single sidecar an earlier format wrote for every unit names none.
+    assert legacy.unit is None and legacy.format_version == 8
 
 
 def test_directory_listing_withdrawal_transition_is_typed() -> None:
