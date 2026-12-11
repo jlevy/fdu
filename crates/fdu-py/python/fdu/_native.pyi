@@ -132,19 +132,20 @@ class PreparedGraph:
     def snapshot(self) -> str: ...
     def report_handle(self) -> OneShot: ...
     def write_metadata(self, destination: str | PathLike[str], *, format: str = ...) -> None: ...
-    def write_python(
+    def write_graph(
         self,
         destination: str | PathLike[str],
         *,
-        worker: str | PathLike[str],
-        source_bytes: int,
-        declarations: int,
-        retained_bytes: int,
-        retained_files: int,
-        retained_declarations: int,
         format: str = ...,
-        compiler: str | PathLike[str] | None = ...,
-    ) -> dict[str, str | int]: ...
+        include_structure: bool = ...,
+        languages: list[str] | None = ...,
+        max_file_bytes: int | None = ...,
+        max_entities_per_file: int | None = ...,
+        max_relations_per_file: int | None = ...,
+        max_total_files: int | None = ...,
+        max_total_entities: int | None = ...,
+        max_total_relations: int | None = ...,
+    ) -> dict[str, str | bool | int]: ...
 
 def prepare_graph(roots: list[str | PathLike[str]], **kwargs: object) -> PreparedGraph: ...
 def report_once(roots: list[str | PathLike[str]], **kwargs: object) -> OneShot: ...

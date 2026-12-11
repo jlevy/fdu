@@ -24,12 +24,12 @@ from ._models import (
     Child,
     ClearSummary,
     EntryKind,
+    ExtractionLimits,
     Format,
     Freshness,
+    GraphExportReport,
     IgnoredEntries,
     Provenance,
-    PythonAdmissionLimits,
-    PythonPreparationReport,
     Query,
     RefreshResult,
     Report,
@@ -733,37 +733,36 @@ class PreparedGraph:
         """Publish a new graph file with the captured directory and regular-file rows."""
         _call(self._inner.write_metadata, destination, format=str(format))
 
-    def write_python(
+    def write_graph(
         self,
         destination: str | os.PathLike[str],
         *,
-        worker: str | os.PathLike[str],
-        limits: PythonAdmissionLimits,
         format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
-        compiler: str | os.PathLike[str] | None = None,
-    ) -> PythonPreparationReport:
-        """Publish metadata and verified Python declarations with per-file coverage.
+        include_structure: bool = True,
+        languages: Sequence[str] | None = None,
+        limits: ExtractionLimits | None = None,
+    ) -> GraphExportReport:
+        """Publish a graph file (`fdu.graph/1`) with metadata and code structure.
 
-        Supply an absolute path to a trusted declaration worker. fdu verifies its
-        protocol and identity before sending source. A source that cannot be verified
-        or admitted appears as a refusal in the graph. Optionally supply an absolute
-        ``compiler`` path to a trusted CPython 3.12.13 installation to require compile-only
-        admission of the same bytes before declaration extraction. This selects a distinct
-        producer; fdu never discovers or substitutes either executable.
+        When ``include_structure`` is true (default), extracts declarations and written
+        relationships for every supported language (Python, JavaScript/JSX,
+        TypeScript/TSX, Rust, and Lean 4), optionally filtered by ``languages``.
         """
+        effective = limits if limits is not None else ExtractionLimits()
         values = _call(
-            self._inner.write_python,
+            self._inner.write_graph,
             destination,
-            worker=worker,
-            source_bytes=limits.source_bytes,
-            declarations=limits.declarations,
-            retained_bytes=limits.retained_bytes,
-            retained_files=limits.retained_files,
-            retained_declarations=limits.retained_declarations,
             format=str(format),
-            compiler=compiler,
+            include_structure=include_structure,
+            languages=list(languages) if languages is not None else None,
+            max_file_bytes=effective.max_file_bytes,
+            max_entities_per_file=effective.max_entities_per_file,
+            max_relations_per_file=effective.max_relations_per_file,
+            max_total_files=effective.max_total_files,
+            max_total_entities=effective.max_total_entities,
+            max_total_relations=effective.max_total_relations,
         )
-        return PythonPreparationReport(**values, limits=limits)
+        return GraphExportReport(**values)
 
 
 def prepare_graph(

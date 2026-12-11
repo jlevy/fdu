@@ -528,27 +528,24 @@ class AnalysisOptions:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PythonAdmissionLimits:
-    """Explicit per-source and cumulative limits for Python declaration export."""
+class ExtractionLimits:
+    """Protective per-file and cumulative limits for code-structure graph export."""
 
-    #: Original bytes of one source.
-    source_bytes: int
-    #: Declarations returned for one source.
-    declarations: int
-    #: Admitted source, declaration storage, and relative-path bytes across all sources.
-    retained_bytes: int
-    #: Admitted source payloads across all roots.
-    retained_files: int
-    #: Admitted declarations across all roots.
-    retained_declarations: int
+    max_file_bytes: int = 4 * 1024 * 1024
+    max_entities_per_file: int = 10_000
+    max_relations_per_file: int = 10_000
+    max_total_files: int = 100_000
+    max_total_entities: int = 2_000_000
+    max_total_relations: int = 2_000_000
 
     def __post_init__(self) -> None:
         for name in (
-            "source_bytes",
-            "declarations",
-            "retained_bytes",
-            "retained_files",
-            "retained_declarations",
+            "max_file_bytes",
+            "max_entities_per_file",
+            "max_relations_per_file",
+            "max_total_files",
+            "max_total_entities",
+            "max_total_relations",
         ):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -556,21 +553,19 @@ class PythonAdmissionLimits:
 
 
 @dataclass(frozen=True, slots=True)
-class PythonPreparationReport:
+class GraphExportReport:
     """Accounting for one graph write, joined to the prepared capture by its snapshot."""
 
     snapshot: str
-    producer: str
-    producer_version: int
-    options_fingerprint: int
-    files: int
-    prepared: int
-    refused: int
-    inapplicable: int
-    bytes_read: int
-    admitted_bytes: int
-    declarations: int
-    limits: PythonAdmissionLimits
+    complete: bool
+    admitted_files: int
+    inapplicable_files: int
+    unsupported_files: int
+    capped_files: int
+    parse_error_files: int
+    io_error_files: int
+    entities: int
+    relations: int
 
 
 class TimeBasis(StrEnum):

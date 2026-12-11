@@ -7,10 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-09
+## [0.8.0] - 2026-12-11
 
 fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
-content sidecars, and experimental batch graph extraction.
+content sidecars, and language-extensible multi-language batch graph extraction.
 See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details.
 
 ### Added
@@ -18,11 +18,15 @@ See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details
 - `--analyze=metrics` is an alias for `--analyze=all`, requesting the `lines`, `code`,
   and `words` analyzer units together.
 
-- `fdu --extract=graph`, Python’s `fdu.prepare_graph()`, and the Rust prepared capture
-  API export metadata and Python declarations in JSON or JSON Lines.
-  Declaration extraction uses a caller-selected worker.
-  A caller can also select CPython admission.
-  See the [graph extraction guide](docs/project/guides/graph-extraction.md).
+- Language-extensible in-process batch graph extraction (`fdu --extract=graph`,
+  `fdu --extract=metadata-graph`, Python `fdu.prepare_graph()` /
+  `PreparedGraph.write_graph()`, and Rust `prepare_capture` /
+  `PreparedCapture::write_graph` + `fdu_core::structure::StructureExtractor` /
+  `StructureRegistry`) emits `fdu.graph/1` JSON or JSON Lines across Python,
+  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 using pure-Rust parsers gated behind
+  the `structure` build feature (default-on in `fdu` and `fdu-py`, optional in
+  `fdu-core`). See the
+  [graph extraction guide](docs/project/guides/graph-extraction.md).
 
 - Lean is a code language.
   `.lean` files, and `.hlean` files from Lean 3’s HoTT library, are the `lean` type, and

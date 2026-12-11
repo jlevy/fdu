@@ -271,7 +271,7 @@ identifier lives in
 | `fdu.report/14` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units, which list rows and tree nodes carry as measure objects per population; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
-| `fdu.graph/1` (draft) | Batch metadata and explicit Python declaration exports from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
+| `fdu.graph/1` | Language-extensible batch metadata and code-structure graph exports (Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4) from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
 
 Each schema family versions independently.
 

@@ -3,13 +3,11 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use fdu_core::graph::{
-    GraphEncoding, PythonAdmissionLimits, PythonCompilerDeclarationWorker, PythonDeclarationWorker,
-    PythonSourceProvider,
-};
+use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 use fdu_core::query::{
     AxisNames, Delivery, Request, RequestSpec, RootsRequest, parse_cache_policy,
 };
+use fdu_core::structure::{ExtractionLimits, StructureLanguage};
 use fdu_core::{PreparedCapture, prepare_capture};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -28,6 +26,23 @@ fn graph_encoding(format: &str) -> PyResult<GraphEncoding> {
         "jsonl" => Ok(GraphEncoding::JsonLines),
         _ => Err(PyValueError::new_err("graph format must be 'json' or 'jsonl'")),
     }
+}
+
+fn parse_languages(names: Vec<String>) -> PyResult<Vec<StructureLanguage>> {
+    let mut parsed = Vec::with_capacity(names.len());
+    for name in names {
+        let lang = StructureLanguage::from_name(&name).ok_or_else(|| {
+            let allowed: Vec<&str> = StructureLanguage::ALL.iter().map(|l| l.as_str()).collect();
+            PyValueError::new_err(format!(
+                "unknown language '{name}'; expected one of: {}",
+                allowed.join(", ")
+            ))
+        })?;
+        if !parsed.contains(&lang) {
+            parsed.push(lang);
+        }
+    }
+    Ok(parsed)
 }
 
 #[pymethods]
@@ -54,68 +69,80 @@ impl PyPreparedGraph {
     }
 
     #[pyo3(signature = (
-        destination, *, worker, source_bytes, declarations, retained_bytes, retained_files,
-        retained_declarations, format = "jsonl", compiler = None
+        destination,
+        *,
+        format = "jsonl",
+        include_structure = true,
+        languages = None,
+        max_file_bytes = None,
+        max_entities_per_file = None,
+        max_relations_per_file = None,
+        max_total_files = None,
+        max_total_entities = None,
+        max_total_relations = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn write_python<'py>(
+    fn write_graph<'py>(
         &self,
         py: Python<'py>,
         destination: PathBuf,
-        worker: PathBuf,
-        source_bytes: usize,
-        declarations: usize,
-        retained_bytes: usize,
-        retained_files: usize,
-        retained_declarations: usize,
         format: &str,
-        compiler: Option<PathBuf>,
+        include_structure: bool,
+        languages: Option<Vec<String>>,
+        max_file_bytes: Option<usize>,
+        max_entities_per_file: Option<usize>,
+        max_relations_per_file: Option<usize>,
+        max_total_files: Option<usize>,
+        max_total_entities: Option<usize>,
+        max_total_relations: Option<usize>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let encoding = graph_encoding(format)?;
-        if !worker.is_absolute() {
-            return Err(PyValueError::new_err("worker path must be absolute"));
+        let mut options = if include_structure {
+            GraphExportOptions::structure()
+        } else {
+            GraphExportOptions::metadata()
+        };
+        if let Some(langs) = languages {
+            options = options.with_languages(parse_languages(langs)?);
         }
-        if compiler.as_ref().is_some_and(|path| !path.is_absolute()) {
-            return Err(PyValueError::new_err("compiler path must be absolute"));
+        let mut limits = ExtractionLimits::default();
+        if let Some(v) = max_file_bytes {
+            limits = limits.with_max_file_bytes(v);
         }
-        let limits = PythonAdmissionLimits::new(
-            source_bytes,
-            declarations,
-            retained_bytes,
-            retained_files,
-            retained_declarations,
-        );
+        if max_entities_per_file.is_some() || max_relations_per_file.is_some() {
+            limits = limits.with_per_file_limits(
+                max_entities_per_file.unwrap_or(limits.max_entities_per_file),
+                max_relations_per_file.unwrap_or(limits.max_relations_per_file),
+            );
+        }
+        if max_total_files.is_some()
+            || max_total_entities.is_some()
+            || max_total_relations.is_some()
+        {
+            limits = limits.with_total_limits(
+                max_total_files.unwrap_or(limits.max_total_files),
+                max_total_entities.unwrap_or(limits.max_total_entities),
+                max_total_relations.unwrap_or(limits.max_total_relations),
+            );
+        }
+        options = options.with_limits(limits);
+
         let report = py.detach(move || {
-            let mut provider: Box<dyn PythonSourceProvider> =
-                if let Some(compiler) = compiler {
-                    // Validate the worker path first so failures identify which path failed.
-                    let _ = PythonDeclarationWorker::new(&worker).map_err(|source| {
-                        to_py_err(fdu_core::Error::Io { path: worker.clone(), source })
-                    })?;
-                    Box::new(PythonCompilerDeclarationWorker::new(&worker, &compiler).map_err(
-                        |source| to_py_err(fdu_core::Error::Io { path: compiler, source }),
-                    )?)
-                } else {
-                    Box::new(PythonDeclarationWorker::new(&worker).map_err(|source| {
-                        to_py_err(fdu_core::Error::Io { path: worker, source })
-                    })?)
-                };
             self.capture
-                .create_python_graph_file(provider.as_mut(), limits, encoding, &destination)
+                .create_graph_file(&options, encoding, &destination)
                 .map_err(|source| to_py_err(fdu_core::Error::Io { path: destination, source }))
         })?;
         let result = PyDict::new(py);
-        result.set_item("snapshot", report.snapshot.to_string())?;
-        result.set_item("producer", report.producer.analyzer.0)?;
-        result.set_item("producer_version", report.producer.version.0)?;
-        result.set_item("options_fingerprint", report.producer.options.0)?;
-        result.set_item("files", report.files)?;
-        result.set_item("prepared", report.prepared)?;
-        result.set_item("refused", report.refused)?;
-        result.set_item("inapplicable", report.inapplicable)?;
-        result.set_item("bytes_read", report.bytes_read)?;
-        result.set_item("admitted_bytes", report.admitted_bytes)?;
-        result.set_item("declarations", report.declarations)?;
+        result.set_item("snapshot", self.capture.snapshot().to_string())?;
+        result.set_item("complete", report.status.is_complete())?;
+        result.set_item("admitted_files", report.coverage.admitted_files)?;
+        result.set_item("inapplicable_files", report.coverage.inapplicable_files)?;
+        result.set_item("unsupported_files", report.coverage.unsupported_files)?;
+        result.set_item("capped_files", report.coverage.capped_files)?;
+        result.set_item("parse_error_files", report.coverage.parse_error_files)?;
+        result.set_item("io_error_files", report.coverage.io_error_files)?;
+        result.set_item("entities", report.coverage.entities)?;
+        result.set_item("relations", report.coverage.relations)?;
         Ok(result)
     }
 }

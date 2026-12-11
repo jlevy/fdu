@@ -540,40 +540,10 @@ python-concurrency:
 
 # The explicit --config keeps one lint standard for the package, its examples, and the
 # repository-level release scripts and tests, which have no pyproject of their own.
-PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-structure/graph_verify.py ../../explorations/code-structure/test_graph_verify.py \
-	../../explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py ../../explorations/code-structure/test_accuracy_identity.py \
-	../../explorations/code-structure/test_accuracy_rollup.py ../../explorations/code-structure/test_python_event_expectations.py \
-	../../explorations/code-structure/test_extractor_ownership.py \
-	../../explorations/code-structure/test_rust_native_oracle.py ../../explorations/code-structure/test_lean_native_oracle.py \
-	../../explorations/code-structure/test_rust_crate_link_oracle.py \
-	../../explorations/code-structure/compare_python_corpus.py ../../explorations/code-structure/compare_rust_corpus.py \
-	../../explorations/code-structure/collect_python_type_alias_oracle.py \
-	../fdu-core/src/graph/graph_python_worker/compiler_admission.py ../../explorations/code-structure/test_python_compiler_worker.py \
-	../../explorations/code-structure/test_python_written_type_aliases.py \
-	../../explorations/code-structure/replay_python_graph_qa.py \
-	../../explorations/code-structure/qualify_prepared_python_graph.py \
-	../../explorations/code-structure/test_qualify_prepared_python_graph.py \
-	../../explorations/code-structure/compare_explicit_python_graph_corpus.py \
-	../../explorations/code-structure/compare_explicit_python_graph_wire_corpus.py \
-	../../explorations/code-structure/compare_installed_python_graph_corpus.py \
-	../../explorations/code-structure/compare_cli_graph_corpus.py \
-	../../explorations/code-structure/test_compare_explicit_python_graph_corpus.py
+PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test
-
-test-graph-export:
-	$(UV) run --no-project --python 3.12 python -I -B -m unittest discover -s explorations/code-structure -p test_graph_verify.py
-	$(UV) run --no-project --python 3.12 python -I -B -m unittest discover -s explorations/code-structure -p test_compare_explicit_python_graph_corpus.py
-
-test-structure-fixtures:
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/expectations/verify_expectations.py --self-test
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/fixtures/bounds/test_bounds_fixtures.py
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_accuracy_identity.py
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_accuracy_rollup.py
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_extractor_ownership.py
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_python_event_expectations.py
-	$(UV) run --no-project --python 3.12 python -I -B explorations/code-structure/test_rust_crate_link_oracle.py
 
 # pytest imports the editable install, whose compiled half uv rebuilds only when a cache
 # key changes -- by default Python metadata files, never the Rust. A reused .venv then
@@ -582,7 +552,7 @@ test-structure-fixtures:
 # pyproject.toml, and warns on every run that the adjacent uv.toml overrides them. So the
 # test run always rebuilds the editable extension; cargo decides what is actually stale,
 # and target-owner keeps that decision honest in a shared target directory.
-python-check: test-code-analysis-differential test-graph-export test-structure-fixtures
+python-check: test-code-analysis-differential
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \
 		ruff format --check --config pyproject.toml $(PYTHON_LINT_PATHS)
 	$(UV) run --directory crates/fdu-py --frozen --only-group dev \

@@ -5527,7 +5527,7 @@ impl Index {
         &mut self,
         observation: AnalysisObservation,
     ) -> AnalysisApplyOutcome {
-        self.apply_analysis_record(observation, None)
+        self.apply_analysis_record(observation)
     }
 
     /// Restore-path apply: insert the record and leave roll-ups for one rebuild.
@@ -5591,65 +5591,26 @@ impl Index {
         }
     }
 
-    fn apply_analysis_record(
-        &mut self,
-        observation: AnalysisObservation,
-        python: Option<
-            Result<
-                Box<crate::content::content_python_declarations::PythonObservation>,
-                crate::content::content_python_declarations::PythonRefusal,
-            >,
-        >,
-    ) -> AnalysisApplyOutcome {
+    fn apply_analysis_record(&mut self, observation: AnalysisObservation) -> AnalysisApplyOutcome {
         if !self.analysis_candidate_is_current(&observation.candidate) {
             return AnalysisApplyOutcome::Stale;
         }
         let Some(content) = self.content.as_mut() else {
             return AnalysisApplyOutcome::Stale;
         };
-        let python_admitted = python.map(|capture| match capture {
-            Ok(python)
-                if python.validate_analysis(&observation.candidate, &observation.analysis) =>
-            {
-                Ok(python)
-            }
-            Ok(_) => Err(crate::content::content_python_declarations::PythonRefusal::Input),
-            Err(reason) => Err(reason),
-        });
         if content.commit(
             observation.candidate.relative_path,
             observation.profile,
             &observation.provenance,
             observation.analysis,
         ) {
-            if let Some(python) = python_admitted {
-                let admitted = match python {
-                    Ok(python) => content.commit_python(python),
-                    Err(reason) => Err(reason),
-                };
-                if let Err(reason) = admitted {
-                    return AnalysisApplyOutcome::AppliedWithoutDeclarations(reason);
-                }
-            }
             AnalysisApplyOutcome::Applied
         } else {
             AnalysisApplyOutcome::Stale
         }
     }
 
-    /// Qualification entry only, until an engine request and worker launcher exist.
-    /// Ordinary worker channels keep their original observation layout and pass no
-    /// attachment through the same commit boundary.
-    #[cfg(test)]
-    pub(crate) fn apply_python_analysis(
-        &mut self,
-        observation: AnalysisObservation,
-        python: crate::content::content_python_declarations::PythonCapture,
-    ) -> AnalysisApplyOutcome {
-        self.apply_analysis_record(observation, Some(python.map(Box::new)))
-    }
-
-    /// One live entry check for both metrics and the optional producer witness.
+    /// One live entry check for metadata and classification currency.
     fn analysis_candidate_is_current(&self, candidate: &AnalysisCandidate) -> bool {
         self.try_entry(candidate.entry_id).is_some_and(|entry| {
             entry.kind == EntryKind::File
@@ -5657,18 +5618,6 @@ impl Index {
                 && entry.attrs.fingerprint() == candidate.attrs.fingerprint()
                 && self.classify(&candidate.relative_path) == candidate.classification
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prepare_python_declarations(
-        &mut self,
-        producer: crate::content::content_python_declarations::PythonProducer,
-        limits: crate::content::content_python_declarations::PythonAdmissionLimits,
-    ) -> crate::content::content_python_declarations::PythonPreparation {
-        self.content
-            .as_mut()
-            .expect("prepare the content identity first")
-            .prepare_python(producer, limits)
     }
 
     /// Drop all derived content while preserving metadata and snapshot compatibility.
