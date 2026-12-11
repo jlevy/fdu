@@ -3,9 +3,9 @@ type: is
 id: is-01m9041qd5hacb3pvp0b90mxr7
 title: Choose an exact extraction implementation per dialect
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: codex@spud10
 labels:
@@ -18,9 +18,14 @@ child_order_hints:
   - is-01m90b4m10ygr27d3b4vjab2jg
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-04T08:52:02.594Z
-updated_at: 2026-12-04T10:55:57.471Z
+updated_at: 2026-12-11T10:03:33.552Z
 started_at: 2026-12-04T09:07:38.921Z
+closed_at: 2026-12-11T10:03:33.552Z
+close_reason: "Decided 2026-12-11: ship pure-Rust in-process parser backends behind Cargo 'structure' build feature (ruff_python_parser 0.0.23 for Python, oxc_parser 0.159.0 for JS/JSX/TS/TSX, syn 2.0.119 for Rust, and in-tree lean_declarations.rs for Lean 4), default-on in fdu CLI and fdu-py, optional in fdu-core. Replaces external Python subprocess worker with one language-extensible StructureExtractor registry. Tracked in fdu-evl2, fdu-ddzz, fdu-vcip, fdu-44qi, fdu-sa2o, fdu-2g3n."
+resolution: null
+duplicate_of: null
 ---
 Compare scanner continuation, verified fallback and parser-backed extraction where a partial prototype cannot meet the same contract. Keep parser/tooling dependencies optional or out of the runtime unless justified by portability, memory and performance evidence.
 

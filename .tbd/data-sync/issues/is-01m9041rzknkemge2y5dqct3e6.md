@@ -5,7 +5,7 @@ title: Verify and ship the exactness-qualified structure release
 kind: task
 status: open
 priority: 1
-version: 4
+version: 10
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
@@ -15,8 +15,14 @@ dependencies:
 parent_id: is-01m9040fcwfyqxw307b68kye3y
 child_order_hints:
   - is-01m9czm50304y2vzzfhhsv72fx
+  - is-01m9j8wz5tkw5emzzw3ry6csa7
+  - is-01m9j8x1b4vrvqpx36m2mtw0j8
+  - is-01m9j8x29nkmn89bhaxn94fcvg
+  - is-01m9j8x30sr2ae3httcj2m111a
+  - is-01m9j8x3t9m2n5prfxvs8bb7k9
+  - is-01m9j8x4mg1v3d02z66a7mrnzp
 created_at: 2026-12-04T08:52:04.210Z
-updated_at: 2026-12-09T11:21:46.069Z
+updated_at: 2026-12-11T10:03:14.955Z
 ---
 Require all five language lanes and production graph evidence, independent review, passed full release stability and reference parity on immutable artifacts. Confirm the actual release identity and publication under the repository release policy, then smoke-test installed artifacts.
 
