@@ -60,21 +60,14 @@ capture_snapshot: str = prepared.snapshot
 captured_report: fdu.Report = prepared.report()
 prepared.write_metadata(Path("inventory.jsonl"))
 prepared.write_metadata(Path("inventory.json"), format=fdu.Format.JSON)
-graph_limits = fdu.PythonAdmissionLimits(
-    source_bytes=4096,
-    declarations=64,
-    retained_bytes=65_536,
-    retained_files=64,
-    retained_declarations=512,
-)
-declaration_totals: fdu.PythonPreparationReport = prepared.write_python(
-    Path("python-graph.json"),
-    worker=Path("python-probe").absolute(),
-    compiler=Path("python3").absolute(),
-    limits=graph_limits,
+graph_limits = fdu.ExtractionLimits(max_file_bytes=4096, max_entities_per_file=64)
+graph_totals: fdu.GraphExportReport = prepared.write_graph(
+    Path("code-graph.json"),
     format=fdu.Format.JSON,
+    languages=("python", "rust"),
+    limits=graph_limits,
 )
-print(capture_snapshot, captured_report.scanned.files, declaration_totals.declarations)
+print(capture_snapshot, captured_report.scanned.files, graph_totals.entities)
 
 registry: str = '[[kind]]\nid = "notes"\nfamily = "prose"\nextensions = ["md"]\n'
 live: opened.OpenedIndex = opened.OpenedIndex.open(

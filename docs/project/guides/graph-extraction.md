@@ -1,120 +1,89 @@
-# Experimental Graph Extraction
+# Code-Structure Graph Extraction
 
 A filesystem report answers how much is under a directory.
-Graph extraction gives a batch consumer the file identities, containment, and available
-source facts behind that inventory.
-The two answers can share a capture, so a consumer can attach declarations to file rows
-without reconstructing paths or joining data from different filesystem states.
+Graph extraction gives a batch consumer the file identities, containment, declarations,
+and source-declared relationships behind that inventory.
+Both views share one prepared capture and `snapshot` token, so a consumer can join
+declarations and edges to report rows without reconstructing paths or reading different
+filesystem states.
 
-fdu 0.8.0 ships experimental batch graph extraction (`fdu --extract=graph`, Python
-`fdu.prepare_graph()`, and Rust `prepare_capture`) alongside inventory and content
-reports, for metadata and explicit Python declaration exports.
-It also accepts `--analyze=metrics` as an alias for `--analyze=all` (lines, code, and
-words).
-The proposed `--analyze=graph` report would use graph facts for bounded views and
-rollups.
-[Scanner plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#reports-and-extraction)
+fdu 0.8.0 ships language-extensible, in-process batch graph extraction across all three
+surfaces (`fdu --extract=graph`, Python `fdu.prepare_graph()`, and Rust
+`prepare_capture` + `PreparedCapture::write_graph`) in the `fdu.graph/1` JSON and JSON
+Lines format.
 
-## From Filesystem to Stream
+## Supported Languages and Architecture
 
-1. **Prepare one inventory.** Rust `prepare_capture` and Python `fdu.prepare_graph`
-   retain the scanned roots and their admitted metadata.
-   Repeated reads of that capture share an opaque `snapshot` token.
-   A file key preserves root and native path bytes, including paths that look identical
-   when displayed. Use the token and key together for an exact join.
-   In Python, save `PreparedGraph.snapshot` alongside the ordinary `report()` output.
-   The token appears in the graph inventory.
-   Comparing totals also requires equal scope and population.
-   Independent preparations, such as two CLI invocations, allocate different tokens.
-   [Shared identity contract](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#shared-capture-and-file-identity)
-2. **Select the facts to export.** A metadata export visits the retained directories and
-   regular files. Python declarations add a verified source read for each eligible file
-   and pass the original bytes to an explicitly selected, trusted Ruff worker
-   (optionally paired with an explicit `--graph-python-compiler` / `compiler=` CPython
-   admission executable).
-   The engine owns file eligibility, source verification, record validation, and
-   admission limits. This keeps discovery and accounting shared across surfaces.
-   Traversal uses one child iterator per directory level and one mutable path.
-   The capture still holds the full retained index, and the declaration writer holds a
-   single file’s payload at a time.
-   End-to-end peak memory on large production exports still needs measurement.
-   [Prepared writer QA](scanner-qa-runbook.md#prepared-python-graph-export)
-3. **Stream the records.** The draft `fdu.graph/1` format has a JSON document and a JSON
-   Lines form with a header, node and edge records, and a terminal summary.
-   Parent keys express containment.
-   The Python writer emits authored classes, functions, direct methods, and `__init__`
-   constructors with an async flag, original byte ranges for the declaration and its
-   name, and a byte offset for the end of the header.
-   The draft schema also describes relationship records for producers as those are
-   qualified.
-   [Wire format](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#bulk-graph-format)
+Every language implements one shared `fdu_core::structure::StructureExtractor` trait and
+registers in `StructureRegistry`, emitting one uniform entity vocabulary (`namespace`,
+`class`, `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`,
+`function`, `method`, `constructor`, `field`, `constant`) and relationship vocabulary
+(`imports`, `inherits`, `implements`, `type_ref`) with exact original byte spans,
+1-based inclusive line spans, lexical parent keys, and modifiers.
 
-Capture identity says which inventory supplied a record.
-Coverage says what was learned within that inventory.
-A file classified as plain text, such as `notes.txt`, is `inapplicable` to Python
-declaration extraction.
-A Python file the reader identifies as UTF-16 is `unsupported` by this projection.
-An admitted file with no declarations is a complete result for that file.
-Limits and operational failures have their own outcomes, and file nodes remain available
-to join even when declaration extraction is partial.
-A valid terminal summary followed by EOF confirms complete framing.
-Extra records invalidate the stream.
-The writer can still fail during its final flush after the summary bytes arrive.
-A consumer checks the writer’s status for successful delivery and the summary’s coverage
-for an exact account of what was delivered.
-[Coverage and freshness](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#export-coverage-and-freshness)
+| Language / Dialects | Built-in Backend | Producer ID |
+| --- | --- | --- |
+| Python (`.py`, `.pyi`) | Pure-Rust `ruff_python_parser` | `ruff-python` |
+| JavaScript / JSX / TypeScript / TSX (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`) | Pure-Rust `oxc_parser` | `oxc-js-ts` |
+| Rust (`.rs`) | Pure-Rust `syn` | `syn-rust` |
+| Lean 4 (`.lean`, `.hlean`) | In-tree pure-Rust Lean 4 scanner | `fdu-lean` |
 
-## Run a Metadata Export
+Built-in parsers are gated behind the `structure` Cargo build feature in `fdu-core`
+(enabled by default in the `fdu` CLI and `fdu-py` wheels, off in minimal
+`fdu-core --no-default-features` builds).
+No external worker binaries or C toolchains are required.
 
-The following commands create a one-file fixture in an empty directory and inspect its
-graph. Put the output beside the scanned root, so redirecting stdout does not add a file
-to the inventory. JSON Lines is the default.
-Pass `--format=json` for the standalone document.
+## Usage
+
+### Command Line
 
 ```shell
-mkdir example
-printf 'hello\n' > example/notes.txt
-fdu --cache=off --extract=graph ./example > graph.jsonl
-jq -c 'select(.record == "node") | .node | {kind, path, key, parent}' graph.jsonl
+# Extract directory/file metadata plus code structure for all supported languages (JSONL)
+fdu --extract=graph ./src > graph.jsonl
+
+# Emit a standalone JSON document for specific languages only
+fdu --extract=graph --graph-lang=python,typescript,rust --format=json ./src > graph.json
+
+# Export directory and regular-file metadata only (reads no file contents)
+fdu --extract=metadata-graph ./src > inventory.jsonl
 ```
 
-```jsonl
-{"kind":"dir","path":"","key":"d:r0:u:","parent":null}
-{"kind":"file","path":"notes.txt","key":"f:r0:u:6e6f7465732e747874","parent":"d:r0:u:"}
+Optional protective bounds use engine-owned defaults (`--graph-max-file-bytes`, default
+4 MiB per file). Every stream ends with a terminal `summary` record reporting exact
+`nodes`, `edges`, and per-file `coverage` (`admitted_files`, `inapplicable_files`,
+`unsupported_files`, `capped_files`, `unreliable_files`, `unread_files`,
+`inventory_complete`, `controls_complete`).
+
+### Python
+
+```python
+import fdu
+
+prepared = fdu.prepare_graph("./src")
+report = prepared.report()  # ordinary report sharing prepared.snapshot
+summary = prepared.write_graph("graph.jsonl")  # all supported languages
+filtered = prepared.write_graph(
+    "rust-lean.json",
+    format=fdu.Format.JSON,
+    languages=("rust", "lean"),
+)
 ```
 
-These are projected fields from the node records.
-The full stream carries the inventory and coverage summary.
-To add Python declarations, pass `--graph-unit=python-declarations` with the absolute
-worker path and all five admission limits; add `--graph-python-compiler=<PATH>` (or
-`compiler=` in `PreparedGraph.write_python`) to require CPython compile-only admission
-before declaration extraction.
-[CLI commands](scanner-qa-runbook.md#command-line-graph-export)
+### Rust
 
-## Evidence and Remaining Work
+```rust
+use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 
-The installed Python API, native CLI, and installed console replay agree on 9,646 Python
-declarations in 450 pinned FDU and Metabrowser originals against the CPython AST and
-tokenizer. The private Rust CPython supervisor separately matches compilation decisions
-and byte receipts on 2,257 original Python sources.
-Structural validation checks wire shape.
-Stateful graph validation checks keys, references, and terminal counts.
-Independent replay checks whether the source facts are correct.
-[Installed export QA](scanner-qa-runbook.md#installed-wheel-graph-export) ·
-[Acceptance evidence](../reports/report-2026-12-05-scanner-acceptance.md)
+// Uses StructureRegistry::builtin() (or pass a custom registry with write_graph_with_registry).
+let report = capture.write_graph(&GraphExportOptions::structure(), GraphEncoding::JsonLines, &mut out)?;
+```
 
-The production relationship producers, graph-derived row metrics, and bounded graph
-report remain design and qualification work.
-Backend selection needs exact evidence per language and dialect, including applicable
-refusals. Release performance needs controlled comparisons of equivalent parser work,
-full graph export, and ordinary requests.
-The ordinary metadata, code, and word requests have a `+3%` noninferiority guard.
-Metabrowser’s live opened-root path separately needs content retention, refresh, and
-bounded reads. Batch export uses a prepared capture and serves offline consumers.
-[Open decisions](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md#open-decisions)
-· [Performance checks](scanner-performance-benchmarks.md) ·
-[Guided stack review](https://github.com/jlevy/fdu/pull/365) ·
-[Continuation through the Python supervisor](https://github.com/jlevy/fdu/pull/463)
+## Remaining Roadmap
+
+Structure sidecar caching, `--analyze=graph` / `--view=graph,symbols,imports`,
+cross-file import resolution, and compact columnar/adapter exports build additively on
+this same `StructureRegistry` in subsequent releases.
+[Code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

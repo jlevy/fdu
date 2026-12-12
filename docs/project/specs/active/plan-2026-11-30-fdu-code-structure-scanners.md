@@ -1477,6 +1477,62 @@ and an end to re-reading the tree when the requested analysis changes.
 
 ### Phase 2: Structure Scanners
 
+#### Execution Plan (2026-12-11): Cleanup and Language-Extensible 5-Language Extraction
+
+Following the oracle acceptance work
+([acceptance evidence](../../reports/report-2026-12-05-scanner-acceptance.md)), backend
+selection (`fdu-kako`) is closed in favor of **pure-Rust in-process parsers** behind an
+optional `structure` Cargo build feature in `fdu-core` (default-on in `fdu` CLI and
+`fdu-py`, zero extra crates for minimal `fdu-core --no-default-features` embedders):
+
+- **Python:** `ruff_python_parser 0.0.23` (`ruff_python_ast`, `ruff_text_size`)
+- **JavaScript / JSX / TypeScript / TSX:** `oxc_parser 0.159.0` (`oxc_allocator`,
+  `oxc_ast`, `oxc_ast_visit`, `oxc_span`)
+- **Rust:** `syn 2.0.119` (`full`, `visit`) + `proc-macro2 1.0.107` (`span-locations`)
+- **Lean 4:** in-tree pure-Rust scanner extending `lean_declarations.rs`
+
+All five languages plug into one language-agnostic `StructureExtractor` trait and
+`StructureRegistry` in `crates/fdu-core/src/structure/`, emitting the shared entity and
+relation vocabulary over `fdu.graph/1` across Rust, CLI (`fdu --extract=graph`), and
+Python (`PreparedGraph.write_graph()`). The experimental Python-hardcoded CLI flags
+(`--graph-unit=python-declarations`, `--graph-python-worker`, `--graph-python-compiler`,
+mandatory limit flags), subprocess IPC, abandoned lexical declaration scanners,
+test-only `*_probe.rs` / `source_capture_tests/` modules,
+`explorations/code-structure/`, and prototype corpus CI workflows are pruned before
+`0.8.0` is cut.
+
+Tracked execution milestones for `0.8.0` (under `fdu-o1vs`):
+
+- [x] **Cleanup and extensible framework (`fdu-evl2`):** prune extraneous prototype
+  scaffolding (~96k lines), add the `structure` build feature with vetted pure-Rust
+  parser crates, define `StructureExtractor` / `StructureRegistry` / unified
+  `EntityKind` & `RelationKind`, and expose the language-agnostic `fdu.graph/1` writer
+  across `fdu-core`, CLI (`--extract=graph`), and `fdu-py` (`write_graph`).
+- [x] **Python extractor (`fdu-ddzz`, depends on `fdu-evl2`):** implement
+  `structure_python.rs` via `ruff_python_parser` (classes, functions, methods,
+  constructors, type aliases, constants, imports, base-class inheritance).
+- [x] **JS / JSX / TS / TSX extractor (`fdu-vcip`, depends on `fdu-evl2`):** implement
+  `structure_js_ts.rs` via `oxc_parser` across all four dialects (namespaces, classes,
+  interfaces, enums, type aliases, functions, methods, constructors, fields, constants,
+  imports, extends, implements).
+- [x] **Rust extractor (`fdu-44qi`, depends on `fdu-evl2`):** implement
+  `structure_rust.rs` via `syn` (modules, structs, enums, unions, traits, type aliases,
+  impls, functions, methods, constants/statics, `use` imports).
+- [x] **Lean 4 extractor (`fdu-sa2o`, depends on `fdu-evl2`):** implement
+  `structure_lean.rs` (in-tree pure-Rust Lean 4 scanner: namespaces, structures,
+  inductives, classes, instances, abbrevs/defs/theorems, `import` headers).
+- [ ] **Polyglot integration and `0.8.0` refresh (`fdu-2g3n`, depends on all four):**
+  register all five languages in `StructureRegistry`, add polyglot goldens and Python
+  parity tests across Rust/CLI/Python, update docs and release notes, verify
+  `make check` / `make cross-lint` / `make audit` / `make supply-chain`, and refresh the
+  `0.8.0` rehearsal and stability pass before tagging.
+
+Structure sidecar caching, `--analyze=graph` / `--view=graph,symbols,imports`, the
+cross-file link pass, and compact columnar/adapter exports follow strictly additively in
+`0.9.0` on top of this same `StructureRegistry`.
+
+#### Historical Phase 2 Checklist (Superseded Where Noted Above)
+
 - [ ] Before layer 4, complete the content-side Rust type transition and register the
   TypeScript prototype against oxc.
   Exercise JSX text, regex position, template interpolation, generic arrows and
@@ -2572,7 +2628,7 @@ when each choice affects users.
 
 | Decision | Evidence or dependency | Tracking |
 | --- | --- | --- |
-| Choose a structure backend per advertised dialect. | Compare candidate coverage with the whole-source oracles, then measure parser memory, marginal throughput, portability, and ordinary-request noninferiority. | `fdu-kako` |
+| Choose a structure backend per advertised dialect. | **Decided (2026-12-11):** pure-Rust in-process parsers behind Cargo `structure` feature (`ruff_python_parser 0.0.23`, `oxc_parser 0.159.0`, `syn 2.0.119`, in-tree `lean_declarations.rs`), adding ~2.8–3.0 MB uncompressed (~1.3–1.4 MB wheel) with zero C toolchains and zero cost when disabled. | `fdu-kako` (closed) |
 | Confirm JSX admission for JavaScript extensions. | Register the dialect before measurement. Test the same written JSX section under `.js`, `.mjs`, `.cjs`, and `.jsx` with both native references and independent labels. | `fdu-b1k1`, `fdu-kako` |
 | Choose Python whole-file compiler admission. | Prototype an explicit, persistent CPython worker over the same captured bytes as the native projection. Verify the runtime, scope and encoding behavior, failure handling and installed comparison cost. | `fdu-a3b3`, `fdu-lrij` |
 | Qualify the proposed compiler-defined TypeScript syntax profile. | Replay the original inventories and held-out dialect fixtures against the compiler and each candidate. Require whole-file admission, complete records and cross-file edges for the declared facets, then compare candidate resource use. See [Proposed TypeScript Syntax Profile](#proposed-typescript-syntax-profile). | `fdu-fxsj`, `fdu-koba` |

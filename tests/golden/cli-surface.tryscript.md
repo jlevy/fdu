@@ -134,26 +134,13 @@ OTHER
       --agent-base <DIR>  With --install-skill, write DIR/skills/fdu/SKILL.md instead: one agent's
                           user scope, such as ~/.claude
 
-EXTRACTION (EXPERIMENTAL)
-      --extract <KIND>
-          Stream the retained path graph instead of a report: graph [possible values: graph]
-      --graph-unit <UNIT>
-          Explicit graph content unit: python-declarations. Without it, export metadata only
-          [possible values: python-declarations]
-      --graph-python-worker <PATH>
-          Absolute path to a trusted Python declaration worker; never discovered automatically
-      --graph-python-compiler <PATH>
-          Also require compilation by this trusted absolute CPython 3.12.13 executable
-      --graph-source-bytes <N>
-          Maximum original source bytes per Python file; required for Python declarations
-      --graph-declarations <N>
-          Maximum declarations per Python file; required for Python declarations
-      --graph-retained-bytes <N>
-          Maximum cumulative admitted source, row and path bytes; required for Python declarations
-      --graph-retained-files <N>
-          Maximum cumulative admitted Python file payloads; required for Python declarations
-      --graph-retained-declarations <N>
-          Maximum cumulative admitted declarations; required for Python declarations
+EXTRACTION
+      --extract <KIND>                Stream the retained path graph instead of a report: graph or
+                                      metadata-graph [possible values: graph, metadata-graph]
+      --graph-lang <LANGS>            Comma-separated languages to extract for --extract=graph
+                                      (default: all supported)
+      --graph-max-file-bytes <BYTES>  Maximum source file size in bytes for --extract=graph
+                                      (default: 4194304)
 
 Agent setup:
   uvx --no-build fdu@latest --install-skill

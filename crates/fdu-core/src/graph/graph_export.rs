@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::graph_python_export::PythonProjection;
+use super::graph_structure_export::StructureProjection;
 use super::graph_writer::{GraphWriter, Record};
 use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry, push_path_key};
 use crate::content::AnalysisSet;
@@ -131,7 +131,7 @@ pub(super) fn write_header(
     inventory: &GraphInventory<'_>,
     writer: &mut GraphWriter<'_>,
     generated_at: SystemTime,
-    python: Option<PythonProjection>,
+    structure: Option<&StructureProjection<'_>>,
 ) -> io::Result<(bool, bool)> {
     let mut inventory_complete = true;
     let mut controls_complete = true;
@@ -174,11 +174,11 @@ pub(super) fn write_header(
         emit_str_field(sink, "revision", &snapshot);
         emit_str_field(sink, "snapshot", &snapshot);
         sink.event(Event::Key("scope"));
-        emit_scope(sink, capture, inventory, python);
+        emit_scope(sink, capture, inventory, structure);
         sink.event(Event::Key("producers"));
         sink.event(Event::BeginSeq(Shape::Inline));
-        if let Some(python) = python {
-            python.emit_producer(sink);
+        if let Some(structure) = structure {
+            structure.emit_producers(sink);
         }
         sink.event(Event::EndSeq);
     })?;
@@ -251,15 +251,15 @@ fn emit_scope(
     sink: &mut impl Sink,
     capture: &PreparedCapture,
     inventory: &GraphInventory<'_>,
-    python: Option<PythonProjection>,
+    structure: Option<&StructureProjection<'_>>,
 ) {
     let scope = capture.request().request().basis.scope.scope();
     sink.event(Event::BeginMap(Shape::Inline));
     emit_str_field(
         sink,
         "projection",
-        if python.is_some() {
-            "retained-directories-and-regular-files-with-python-declarations"
+        if structure.is_some() {
+            "retained-directories-and-regular-files-with-code-structure"
         } else {
             "retained-directories-and-regular-files"
         },
@@ -287,13 +287,13 @@ fn emit_scope(
     emit_str_field(sink, "selection", "all-retained");
     sink.event(Event::Key("analyze"));
     sink.event(Event::BeginSeq(Shape::Inline));
-    if python.is_some() {
-        sink.event(Event::Scalar(Scalar::Str("python-declarations")));
+    if structure.is_some() {
+        sink.event(Event::Scalar(Scalar::Str("code-structure")));
     }
     sink.event(Event::EndSeq);
     emit_u64_field(sink, "roots", inventory.roots().len() as u64);
-    if let Some(python) = python {
-        python.emit_scope(sink);
+    if let Some(structure) = structure {
+        structure.emit_scope(sink);
     }
     sink.event(Event::EndMap);
 }

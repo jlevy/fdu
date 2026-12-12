@@ -9,16 +9,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-//: The workspace and its standalone native frontend probes.
-const CARGO_LOCKS = [
-  ["Cargo.lock"],
-  ["explorations", "code-structure", "native-frontends", "Cargo.lock"],
-];
+//: The workspace Cargo lockfile.
+const CARGO_LOCKS = [["Cargo.lock"]];
 
-const FRONTEND_REFERENCE_LOCKS = [
-  ["explorations", "code-structure", "native-frontends", "references", "package-lock.json"],
-  ["explorations", "code-structure", "native-frontends", "aligned-oxc-reference", "package-lock.json"],
-];
+const FRONTEND_REFERENCE_LOCKS = [];
 
 //: Every uv lockfile in the repository, relative to ROOT.
 //
