@@ -5,6 +5,8 @@
 //! guillemet-quoted names (`«...»`), followed by a scope-aware declaration and import
 //! scanner.
 
+use std::collections::HashMap;
+
 use super::{
     ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
     MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
@@ -628,6 +630,30 @@ fn skip_balanced(tokens: &[Token], start: usize, open: TokenKind, close: TokenKi
     idx
 }
 
+fn skip_balanced_within_decl(
+    tokens: &[Token],
+    start: usize,
+    open: TokenKind,
+    close: TokenKind,
+    decl_indent: usize,
+) -> usize {
+    let mut depth = 1usize;
+    let mut idx = start + 1;
+    while idx < tokens.len() && depth > 0 {
+        let tok = tokens[idx];
+        if tok.line_start && tok.indent <= decl_indent {
+            return idx;
+        }
+        if tok.kind == open {
+            depth += 1;
+        } else if tok.kind == close {
+            depth -= 1;
+        }
+        idx += 1;
+    }
+    idx
+}
+
 fn is_leading_modifier(word: &str) -> bool {
     matches!(
         word,
@@ -697,31 +723,90 @@ fn is_command_keyword(word: &str) -> bool {
     ) || is_boundary_command(word)
 }
 
-fn current_namespace_parent(scopes: &[ScopeFrame]) -> Option<usize> {
-    scopes.iter().rev().find_map(|frame| match frame.kind {
-        ScopeKind::Namespace { entity_idx, .. } => Some(entity_idx),
-        ScopeKind::Section { .. } | ScopeKind::Mutual => None,
-    })
+#[derive(Default)]
+struct ScopeStack {
+    frames: Vec<ScopeFrame>,
+    namespaces: Vec<usize>,
+    name_counts: HashMap<String, usize>,
 }
 
-fn is_command_indent_allowed(scopes: &[ScopeFrame], indent: usize, is_end: bool) -> bool {
-    let Some(top) = scopes.last() else {
-        return indent == 0;
-    };
-    if is_end {
-        return indent <= top.body_indent.unwrap_or(top.open_indent);
+impl ScopeStack {
+    fn push(&mut self, frame: ScopeFrame) {
+        if let ScopeKind::Namespace { entity_idx, .. } = frame.kind {
+            self.namespaces.push(entity_idx);
+        }
+        if let Some(name) = scope_frame_name(&frame) {
+            *self.name_counts.entry(name.to_owned()).or_insert(0) += 1;
+        }
+        self.frames.push(frame);
     }
-    match top.body_indent {
-        Some(body_indent) => indent <= body_indent,
-        None => indent >= top.open_indent,
-    }
-}
 
-fn record_body_indent(scopes: &mut [ScopeFrame], indent: usize) {
-    if let Some(top) = scopes.last_mut()
-        && top.body_indent.is_none()
-    {
-        top.body_indent = Some(indent);
+    fn pop(&mut self) -> Option<ScopeFrame> {
+        let frame = self.frames.pop()?;
+        if matches!(frame.kind, ScopeKind::Namespace { .. }) {
+            self.namespaces.pop();
+        }
+        if let Some(name) = scope_frame_name(&frame)
+            && let Some(count) = self.name_counts.get_mut(name)
+        {
+            if *count <= 1 {
+                self.name_counts.remove(name);
+            } else {
+                *count -= 1;
+            }
+        }
+        Some(frame)
+    }
+
+    fn current_namespace_parent(&self) -> Option<usize> {
+        self.namespaces.last().copied()
+    }
+
+    fn is_command_indent_allowed(&self, indent: usize, is_end: bool) -> bool {
+        let Some(top) = self.frames.last() else {
+            return indent == 0;
+        };
+        if is_end {
+            return indent <= top.body_indent.unwrap_or(top.open_indent);
+        }
+        match top.body_indent {
+            Some(body_indent) => indent <= body_indent,
+            None => indent >= top.open_indent,
+        }
+    }
+
+    fn record_body_indent(&mut self, indent: usize) {
+        if let Some(top) = self.frames.last_mut()
+            && top.body_indent.is_none()
+        {
+            top.body_indent = Some(indent);
+        }
+    }
+
+    fn strip_top_namespace_suffix(&mut self, target_name: &str) {
+        let updated = if let Some(top) = self.frames.last()
+            && let ScopeKind::Namespace { name, .. } = &top.kind
+            && let Some(prefix) = name.strip_suffix(target_name).and_then(|p| p.strip_suffix('.'))
+        {
+            Some((name.clone(), prefix.to_owned()))
+        } else {
+            None
+        };
+        if let Some((old_name, new_name)) = updated {
+            if let Some(count) = self.name_counts.get_mut(&old_name) {
+                if *count <= 1 {
+                    self.name_counts.remove(&old_name);
+                } else {
+                    *count -= 1;
+                }
+            }
+            *self.name_counts.entry(new_name.clone()).or_insert(0) += 1;
+            if let Some(top) = self.frames.last_mut()
+                && let ScopeKind::Namespace { name, .. } = &mut top.kind
+            {
+                *name = new_name;
+            }
+        }
     }
 }
 
@@ -765,7 +850,7 @@ fn handle_end_command(
     text: &str,
     tokens: &[Token],
     kw_idx: usize,
-    scopes: &mut Vec<ScopeFrame>,
+    scopes: &mut ScopeStack,
     entities: &mut [StructureEntity],
     line_idx: &LineIndex,
 ) -> usize {
@@ -785,11 +870,14 @@ fn handle_end_command(
         return next_idx;
     };
 
-    // 1. Exact match from innermost scope outward.
-    if let Some(match_pos) =
-        scopes.iter().rposition(|frame| scope_frame_name(frame) == Some(target_name.as_str()))
+    // 1. Exact match from innermost scope outward (O(1) skip when not open).
+    if scopes.name_counts.contains_key(&target_name)
+        && let Some(match_pos) = scopes
+            .frames
+            .iter()
+            .rposition(|frame| scope_frame_name(frame) == Some(target_name.as_str()))
     {
-        while scopes.len() > match_pos {
+        while scopes.frames.len() > match_pos {
             if let Some(frame) = scopes.pop() {
                 close_namespace_frame(&frame, entities, line_idx, end_byte);
             }
@@ -797,29 +885,29 @@ fn handle_end_command(
         return next_idx;
     }
 
-    // 2. Dotted close of consecutive nested namespaces/sections (e.g. `end Foo.Bar`).
+    // 2. Dotted close of consecutive nested namespaces/sections (e.g. `end Foo.Bar`),
+    // matched right-to-left with zero heap allocations.
     if target_name.contains('.') {
-        let mut combined = String::new();
+        let mut remaining = target_name.as_str();
         let mut matched_from: Option<usize> = None;
-        for idx in (0..scopes.len()).rev() {
-            let Some(seg) = scope_frame_name(&scopes[idx]) else {
+        for idx in (0..scopes.frames.len()).rev() {
+            let Some(seg) = scope_frame_name(&scopes.frames[idx]) else {
                 break;
             };
-            if combined.is_empty() {
-                combined.push_str(seg);
-            } else {
-                combined = format!("{seg}.{combined}");
-            }
-            if combined == target_name {
+            let Some(prefix) = remaining.strip_suffix(seg) else {
+                break;
+            };
+            if prefix.is_empty() {
                 matched_from = Some(idx);
                 break;
             }
-            if !target_name.ends_with(&combined) {
+            let Some(rest) = prefix.strip_suffix('.') else {
                 break;
-            }
+            };
+            remaining = rest;
         }
         if let Some(match_pos) = matched_from {
-            while scopes.len() > match_pos {
+            while scopes.frames.len() > match_pos {
                 if let Some(frame) = scopes.pop() {
                     close_namespace_frame(&frame, entities, line_idx, end_byte);
                 }
@@ -829,14 +917,7 @@ fn handle_end_command(
     }
 
     // 3. Partial segment close of a dotted namespace (e.g. `namespace Foo.Bar` then `end Bar`).
-    if let Some(top) = scopes.last_mut()
-        && let ScopeKind::Namespace { name, .. } = &mut top.kind
-    {
-        let suffix = format!(".{target_name}");
-        if let Some(prefix) = name.strip_suffix(&suffix) {
-            *name = prefix.to_owned();
-        }
-    }
+    scopes.strip_top_namespace_suffix(&target_name);
 
     next_idx
 }
@@ -900,13 +981,31 @@ fn parse_extends_clauses(
         }
         match tok.kind {
             TokenKind::LParen => {
-                idx = skip_balanced(tokens, idx, TokenKind::LParen, TokenKind::RParen);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LParen,
+                    TokenKind::RParen,
+                    decl_indent,
+                );
             }
             TokenKind::LBrace => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBrace, TokenKind::RBrace);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBrace,
+                    TokenKind::RBrace,
+                    decl_indent,
+                );
             }
             TokenKind::LBracket => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBracket, TokenKind::RBracket);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBracket,
+                    TokenKind::RBracket,
+                    decl_indent,
+                );
             }
             TokenKind::ColonEq => return Ok(idx + 1),
             TokenKind::Ident => {
@@ -1000,13 +1099,31 @@ fn parse_extends_list(
                     return Ok(scan + 1);
                 }
                 TokenKind::LParen => {
-                    scan = skip_balanced(tokens, scan, TokenKind::LParen, TokenKind::RParen);
+                    scan = skip_balanced_within_decl(
+                        tokens,
+                        scan,
+                        TokenKind::LParen,
+                        TokenKind::RParen,
+                        decl_indent,
+                    );
                 }
                 TokenKind::LBrace => {
-                    scan = skip_balanced(tokens, scan, TokenKind::LBrace, TokenKind::RBrace);
+                    scan = skip_balanced_within_decl(
+                        tokens,
+                        scan,
+                        TokenKind::LBrace,
+                        TokenKind::RBrace,
+                        decl_indent,
+                    );
                 }
                 TokenKind::LBracket => {
-                    scan = skip_balanced(tokens, scan, TokenKind::LBracket, TokenKind::RBracket);
+                    scan = skip_balanced_within_decl(
+                        tokens,
+                        scan,
+                        TokenKind::LBracket,
+                        TokenKind::RBracket,
+                        decl_indent,
+                    );
                 }
                 _ => scan += 1,
             }
@@ -1067,13 +1184,31 @@ fn skip_quantifier_to_comma(
         match tok.kind {
             TokenKind::Comma => return Some(idx + 1),
             TokenKind::LParen => {
-                idx = skip_balanced(tokens, idx, TokenKind::LParen, TokenKind::RParen);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LParen,
+                    TokenKind::RParen,
+                    decl_indent,
+                );
             }
             TokenKind::LBrace => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBrace, TokenKind::RBrace);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBrace,
+                    TokenKind::RBrace,
+                    decl_indent,
+                );
             }
             TokenKind::LBracket => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBracket, TokenKind::RBracket);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBracket,
+                    TokenKind::RBracket,
+                    decl_indent,
+                );
             }
             TokenKind::ColonEq => return None,
             _ => idx += 1,
@@ -1123,13 +1258,31 @@ fn parse_instance(
                 break;
             }
             TokenKind::LParen => {
-                idx = skip_balanced(tokens, idx, TokenKind::LParen, TokenKind::RParen);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LParen,
+                    TokenKind::RParen,
+                    decl_indent,
+                );
             }
             TokenKind::LBrace => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBrace, TokenKind::RBrace);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBrace,
+                    TokenKind::RBrace,
+                    decl_indent,
+                );
             }
             TokenKind::LBracket => {
-                idx = skip_balanced(tokens, idx, TokenKind::LBracket, TokenKind::RBracket);
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBracket,
+                    TokenKind::RBracket,
+                    decl_indent,
+                );
             }
             TokenKind::Ident | TokenKind::Guillemet if explicit_name.is_none() => {
                 if let Some((name, span, after)) = parse_hierarchical_name(text, tokens, idx) {
@@ -1186,7 +1339,7 @@ fn parse_lean(
     limits: &ExtractionLimits,
 ) -> Result<(Vec<StructureEntity>, Vec<StructureRelation>), FileOutcome> {
     let mut sink = LeanSink::new(*limits);
-    let mut scopes: Vec<ScopeFrame> = Vec::new();
+    let mut scopes = ScopeStack::default();
     let mut active_decl: Option<usize> = None;
 
     let mut i = 0usize;
@@ -1203,19 +1356,19 @@ fn parse_lean(
             && tokens
                 .get(i + 1)
                 .is_some_and(|t| t.kind == TokenKind::Ident && t.span.start == tok.span.end)
-            && is_command_indent_allowed(&scopes, tok.indent, false)
+            && scopes.is_command_indent_allowed(tok.indent, false)
         {
             if let Some(prev_end) = i.checked_sub(1).map(|p| tokens[p].span.end) {
                 close_active_decl(&mut active_decl, &mut sink.entities, line_idx, prev_end);
             }
-            record_body_indent(&mut scopes, tok.indent);
+            scopes.record_body_indent(tok.indent);
             i += 2;
             continue;
         }
 
         // Handle `end [Name]` directly (never has leading modifiers or attributes).
         if tok.kind == TokenKind::Ident && token_text(text, tok) == "end" {
-            if is_command_indent_allowed(&scopes, tok.indent, true) {
+            if scopes.is_command_indent_allowed(tok.indent, true) {
                 if let Some(prev_end) = i.checked_sub(1).map(|p| tokens[p].span.end) {
                     close_active_decl(&mut active_decl, &mut sink.entities, line_idx, prev_end);
                 }
@@ -1226,7 +1379,7 @@ fn parse_lean(
             continue;
         }
 
-        if !is_command_indent_allowed(&scopes, tok.indent, false) {
+        if !scopes.is_command_indent_allowed(tok.indent, false) {
             i += 1;
             continue;
         }
@@ -1278,7 +1431,7 @@ fn parse_lean(
 
         match kw {
             "import" => {
-                record_body_indent(&mut scopes, cmd_indent);
+                scopes.record_body_indent(cmd_indent);
                 let mut name_idx = j + 1;
                 // Handle `import all <Module>` while preserving a hypothetical `import all`.
                 if tokens.get(name_idx).is_some_and(|t| {
@@ -1304,8 +1457,8 @@ fn parse_lean(
                 }
             }
             "namespace" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 if let Some((ns_name, name_span, after)) =
                     parse_hierarchical_name(text, tokens, j + 1)
                 {
@@ -1330,7 +1483,7 @@ fn parse_lean(
                 }
             }
             "section" => {
-                record_body_indent(&mut scopes, cmd_indent);
+                scopes.record_body_indent(cmd_indent);
                 let (sec_name, after) = if tokens
                     .get(j + 1)
                     .is_some_and(|t| !t.line_start && is_name_component(t.kind))
@@ -1348,7 +1501,7 @@ fn parse_lean(
                 i = after;
             }
             "mutual" => {
-                record_body_indent(&mut scopes, cmd_indent);
+                scopes.record_body_indent(cmd_indent);
                 scopes.push(ScopeFrame {
                     kind: ScopeKind::Mutual,
                     open_indent: cmd_indent,
@@ -1357,8 +1510,8 @@ fn parse_lean(
                 i = j + 1;
             }
             "structure" | "class" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 let kind = if kw == "structure" { EntityKind::Struct } else { EntityKind::Class };
                 // Handle `class inductive <Name>` without mistaking `inductive` for the name.
                 let mut name_idx = j + 1;
@@ -1392,8 +1545,8 @@ fn parse_lean(
                 }
             }
             "inductive" | "coinductive" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 if kw == "coinductive" {
                     modifiers.push("coinductive".to_owned());
                 }
@@ -1417,8 +1570,8 @@ fn parse_lean(
                 }
             }
             "instance" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 i = parse_instance(
                     text,
                     tokens,
@@ -1435,8 +1588,8 @@ fn parse_lean(
                 )?;
             }
             "abbrev" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 modifiers.push("abbrev".to_owned());
                 if let Some((decl_name, name_span, after)) =
                     parse_hierarchical_name(text, tokens, j + 1)
@@ -1458,8 +1611,8 @@ fn parse_lean(
                 }
             }
             "def" | "theorem" | "lemma" | "axiom" | "opaque" | "constant" => {
-                record_body_indent(&mut scopes, cmd_indent);
-                let parent = current_namespace_parent(&scopes);
+                scopes.record_body_indent(cmd_indent);
+                let parent = scopes.current_namespace_parent();
                 if kw != "def" {
                     modifiers.push(kw.to_owned());
                 }
@@ -1484,7 +1637,7 @@ fn parse_lean(
             }
             _ => {
                 // Non-emitting boundary command (`module`, `open`, `variable`, etc.).
-                record_body_indent(&mut scopes, cmd_indent);
+                scopes.record_body_indent(cmd_indent);
                 i = j + 1;
             }
         }
@@ -1932,5 +2085,40 @@ def outside := 2
         assert_eq!(fs.entities[1].parent, Some(0));
         assert_eq!(fs.entities[2].name, "outside");
         assert_eq!(fs.entities[2].parent, None);
+    }
+
+    #[test]
+    fn deep_unclosed_scopes_and_unclosed_instance_quantifiers_scan_linearly() {
+        // 1. Deep section stack + unmatched `end` + dotted `end` + mutual scopes.
+        let mut src = String::new();
+        for _ in 0..10_000 {
+            src.push_str("section A\n");
+        }
+        for _ in 0..5_000 {
+            src.push_str("end Missing\n");
+        }
+        src.push_str("end B");
+        for _ in 0..1_000 {
+            src.push_str(".A");
+        }
+        src.push('\n');
+        for _ in 0..10_000 {
+            src.push_str("mutual\n");
+        }
+        src.push_str("def ok := 1\n");
+        let fs = extract_admitted(&src);
+        assert_eq!(fs.entities.len(), 1);
+        assert_eq!(fs.entities[0].name, "ok");
+
+        // 2. Repeated unclosed `instance : ∀ (` followed by many trailing tokens.
+        let mut inst_src = String::new();
+        for _ in 0..2_000 {
+            inst_src.push_str("instance : ∀ (\n");
+        }
+        for _ in 0..20_000 {
+            inst_src.push_str("  x\n");
+        }
+        let fs2 = extract_admitted(&inst_src);
+        assert_eq!(fs2.entities.len(), 2_000);
     }
 }

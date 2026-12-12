@@ -748,8 +748,8 @@ class PreparedGraph:
         relationships for every supported language (Python, JavaScript/JSX,
         TypeScript/TSX, Rust, and Lean 4), optionally filtered by ``languages``.
         """
-        if isinstance(languages, str):
-            raise TypeError("languages must be a sequence of language names, not str")
+        if isinstance(languages, (str, bytes, bytearray)):
+            raise TypeError("languages must be a sequence of language names, not str or bytes")
         if not include_structure and (languages is not None or limits is not None):
             raise InvalidArgumentError(
                 "languages and limits cannot be set when include_structure=False"

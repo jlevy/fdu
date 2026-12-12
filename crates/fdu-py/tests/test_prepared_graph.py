@@ -105,8 +105,11 @@ def test_prepare_graph_rejects_unknown_language_and_invalid_limits(tmp_path: Pat
     with pytest.raises(fdu.InvalidArgumentError, match="empty"):
         prepared.write_graph(tmp_path / "empty.jsonl", languages=())
 
-    with pytest.raises(TypeError, match="not str"):
+    with pytest.raises(TypeError, match="not str or bytes"):
         prepared.write_graph(tmp_path / "bare-str.jsonl", languages="rust")
+
+    with pytest.raises(TypeError, match="not str or bytes"):
+        prepared.write_graph(tmp_path / "bare-bytes.jsonl", languages=b"rust")  # type: ignore[arg-type]
 
     with pytest.raises(fdu.InvalidArgumentError, match="include_structure=False"):
         prepared.write_graph(

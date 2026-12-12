@@ -309,8 +309,9 @@ def bind_qualifications(
             _receipt_object(row.get("authoredEntities"), "original authored entities")
         for row in entity_files:
             _receipt_records(row.get("entities"), "qualified entity rows")
+        contract = _receipt_contract()
         language = original["language"]
-        files = _qualified_files(original)
+        files = contract.qualified_files(original)
         if (
             type(original["schema"]) is not int
             or original["schema"] != 1
@@ -355,7 +356,7 @@ def bind_qualifications(
             manifest.update(f'{json.dumps(path, ensure_ascii=False)}\t{digest}\n'.encode())
         if manifest.hexdigest() != original["sourceManifestSha256"]:
             raise CollectionError("the original source inventory digest differs")
-        entity_checksums = _qualified_entity_checksums(
+        entity_checksums = contract.qualified_entity_checksums(
             entity, original, _sha256(original_raw), executable_sha256, files
         )
         qualified = []
@@ -364,7 +365,7 @@ def bind_qualifications(
             if len(raw) != size or _sha256(raw) != digest:
                 raise CollectionError(f"qualified source changed: {path}")
             qualified.append(
-                QualifiedFile(path, size, digest, count, _fnv1a64(raw), checksum)
+                QualifiedFile(path, size, digest, count, contract.fnv1a64(raw), checksum)
             )
         return QualifiedCorpus(
             language,

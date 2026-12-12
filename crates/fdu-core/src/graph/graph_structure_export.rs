@@ -111,22 +111,20 @@ pub struct GraphExportReport {
 
 pub(super) struct StructureProjection<'a> {
     languages: Vec<StructureLanguage>,
-    producers: Vec<&'a dyn StructureExtractor>,
+    producers: Vec<(&'a dyn StructureExtractor, Vec<StructureLanguage>)>,
     limits: ExtractionLimits,
 }
 
 impl StructureProjection<'_> {
     pub(super) fn emit_producers(&self, sink: &mut impl Sink) {
-        for producer in &self.producers {
+        for (producer, langs) in &self.producers {
             sink.event(Event::BeginMap(Shape::Inline));
             emit_str_field(sink, "id", producer.id());
             emit_u64_field(sink, "version", u64::from(producer.version()));
             sink.event(Event::Key("languages"));
             sink.event(Event::BeginSeq(Shape::Inline));
-            for lang in producer.languages() {
-                if self.languages.contains(lang) {
-                    sink.event(Event::Scalar(Scalar::Str(lang.as_str())));
-                }
+            for lang in langs {
+                sink.event(Event::Scalar(Scalar::Str(lang.as_str())));
             }
             sink.event(Event::EndSeq);
             sink.event(Event::EndMap);
@@ -227,13 +225,15 @@ fn active_languages(
 fn active_producers<'a>(
     languages: &[StructureLanguage],
     registry: &'a StructureRegistry,
-) -> Vec<&'a dyn StructureExtractor> {
-    let mut producers: Vec<&'a dyn StructureExtractor> = Vec::new();
-    for lang in languages {
-        if let Some(ext) = registry.extractor_for(*lang)
-            && !producers.iter().any(|p| p.id() == ext.id())
-        {
-            producers.push(ext);
+) -> Vec<(&'a dyn StructureExtractor, Vec<StructureLanguage>)> {
+    let mut producers: Vec<(&'a dyn StructureExtractor, Vec<StructureLanguage>)> = Vec::new();
+    for &lang in languages {
+        if let Some(ext) = registry.extractor_for(lang) {
+            if let Some((_, langs)) = producers.iter_mut().find(|(p, _)| p.id() == ext.id()) {
+                langs.push(lang);
+            } else {
+                producers.push((ext, vec![lang]));
+            }
         }
     }
     producers
@@ -274,7 +274,6 @@ fn write_structure_capture(
             return Ok::<_, io::Error>(());
         }
 
-        let file_key: Arc<str> = Arc::from(keys.current_key());
         let index = entry.root.index();
         let Some(candidate) = index.graph_source_candidate(entry.id, entry.path) else {
             coverage.io_error_files += 1;
@@ -361,6 +360,7 @@ fn write_structure_capture(
                     return Ok(());
                 }
 
+                let file_key: Arc<str> = Arc::from(keys.current_key());
                 for (idx, entity) in structure.entities.iter().enumerate() {
                     writer.record(Record::Node, |sink| {
                         emit_entity(sink, &file_key, idx, language, entity);
