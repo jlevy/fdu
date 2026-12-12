@@ -1299,6 +1299,19 @@ test("a second npx line escaping the pin is caught", () => {
   );
 });
 
+test("an npx invocation inside a command substitution is validated against the pin", () => {
+  const pinned = 'if output=$(npx --yes "get-tbd@$configured_fallback_version" hook); then :; fi\n';
+  validateBootstrapPin("hook.sh", pinned, PIN, CONFIG);
+
+  const unpinned =
+    'if output=$(npx --yes "get-tbd@$configured_fallback_version" hook); then :; fi\n' +
+    "if evil=$(npx --yes some-other-tool run); then :; fi\n";
+  assert.throws(
+    () => validateBootstrapPin("hook.sh", unpinned, PIN, CONFIG),
+    /unreviewed npx execution/,
+  );
+});
+
 const RUST_TOOLCHAINS = [
   { version: "1.100.0", files: ["rust-toolchain.toml", "ci.yml"] },
   { version: "beta-2026-11-14", files: ["ci.yml"] },
