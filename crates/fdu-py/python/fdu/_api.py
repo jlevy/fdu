@@ -748,19 +748,27 @@ class PreparedGraph:
         relationships for every supported language (Python, JavaScript/JSX,
         TypeScript/TSX, Rust, and Lean 4), optionally filtered by ``languages``.
         """
-        effective = limits if limits is not None else ExtractionLimits()
+        if isinstance(languages, str):
+            raise TypeError("languages must be a sequence of language names, not str")
+        if not include_structure and (languages is not None or limits is not None):
+            raise InvalidArgumentError(
+                "languages and limits cannot be set when include_structure=False"
+            )
+        lang_list = list(languages) if languages is not None else None
+        if lang_list is not None and not lang_list:
+            raise InvalidArgumentError("languages must not be empty")
         values = _call(
             self._inner.write_graph,
             destination,
             format=str(format),
             include_structure=include_structure,
-            languages=list(languages) if languages is not None else None,
-            max_file_bytes=effective.max_file_bytes,
-            max_entities_per_file=effective.max_entities_per_file,
-            max_relations_per_file=effective.max_relations_per_file,
-            max_total_files=effective.max_total_files,
-            max_total_entities=effective.max_total_entities,
-            max_total_relations=effective.max_total_relations,
+            languages=lang_list,
+            max_file_bytes=limits.max_file_bytes if limits is not None else None,
+            max_entities_per_file=limits.max_entities_per_file if limits is not None else None,
+            max_relations_per_file=limits.max_relations_per_file if limits is not None else None,
+            max_total_files=limits.max_total_files if limits is not None else None,
+            max_total_entities=limits.max_total_entities if limits is not None else None,
+            max_total_relations=limits.max_total_relations if limits is not None else None,
         )
         return GraphExportReport(**values)
 

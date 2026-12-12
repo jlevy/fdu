@@ -5,9 +5,9 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 
 use super::{
-    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex, RelationKind,
-    StructureEntity, StructureExtractor, StructureLanguage, StructureRelation, decode_utf8,
-    enforce_per_file_limits,
+    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
+    MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
+    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
 };
 
 /// Pure-Rust declaration and import extractor for Rust backed by `syn`.
@@ -42,46 +42,88 @@ impl StructureExtractor for RustExtractor {
                 limits.max_file_bytes
             ));
         }
+        if u32::try_from(source.len()).is_err() {
+            return FileOutcome::Capped("source exceeds 4 GiB parser byte-offset limit".to_owned());
+        }
         let text = match decode_utf8(source) {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
-        let file = match syn::parse_file(text) {
-            Ok(file) => file,
-            Err(err) => return FileOutcome::ParseError(err.to_string()),
-        };
 
-        // `syn::parse_file` strips a leading UTF-8 BOM and optional `#!...` shebang line
-        // before constructing `proc_macro2` spans; translate spans back into original bytes.
-        let bom_len = if text.starts_with('\u{feff}') { 3 } else { 0 };
-        let prefix = bom_len + file.shebang.as_ref().map_or(0, String::len);
-
-        let mut visitor = RustVisitor {
-            source: text,
-            prefix,
-            line_index: LineIndex::new(source),
-            parent_stack: Vec::new(),
-            entities: Vec::new(),
-            relations: Vec::new(),
-        };
-        visitor.visit_file(&file);
-
-        if let Err(capped) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits)
-        {
-            return capped;
-        }
-
-        FileOutcome::Admitted(FileStructure::new(language, visitor.entities, visitor.relations))
+        // Run `syn::parse_file` + AST traversal on an isolated scoped thread so
+        // `proc-macro2`'s thread-local `SOURCE_MAP` (populated when `span-locations` is
+        // enabled) is torn down when the thread exits: zero retained source leak, zero
+        // 4 GiB cumulative `u32` span wraparound, and zero interference with any caller
+        // thread spans or proc-macro contexts.
+        std::thread::scope(|scope| {
+            let spawned = std::thread::Builder::new()
+                .name("fdu-rust-parse".to_owned())
+                .stack_size(4 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    extract_rust_on_isolated_thread(language, source, text, limits)
+                });
+            match spawned {
+                Ok(handle) => match handle.join() {
+                    Ok(outcome) => outcome,
+                    Err(_) => FileOutcome::ParseError("rust parser thread panicked".to_owned()),
+                },
+                Err(err) => {
+                    FileOutcome::IoError(format!("failed to spawn rust parser thread: {err}"))
+                }
+            }
+        })
     }
+}
+
+fn extract_rust_on_isolated_thread(
+    language: StructureLanguage,
+    source: &[u8],
+    text: &str,
+    limits: &ExtractionLimits,
+) -> FileOutcome {
+    let file = match syn::parse_file(text) {
+        Ok(file) => file,
+        Err(err) => return FileOutcome::ParseError(err.to_string()),
+    };
+
+    // `syn::parse_file` strips a leading UTF-8 BOM and optional `#!...` shebang line
+    // before constructing `proc_macro2` spans; translate spans back into original bytes.
+    let bom_len = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let prefix = bom_len + file.shebang.as_ref().map_or(0, String::len);
+
+    let mut visitor = RustVisitor {
+        source: text,
+        prefix,
+        line_index: LineIndex::new(source),
+        limits: *limits,
+        parent_stack: Vec::new(),
+        entities: Vec::new(),
+        relations: Vec::new(),
+        relation_target_bytes: 0,
+        capped: None,
+    };
+    visitor.visit_file(&file);
+
+    if let Some(reason) = visitor.capped {
+        return FileOutcome::Capped(reason);
+    }
+    if let Err(capped) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits) {
+        return capped;
+    }
+
+    FileOutcome::Admitted(FileStructure::new(language, visitor.entities, visitor.relations))
 }
 
 struct RustVisitor<'a> {
     source: &'a str,
     prefix: usize,
     line_index: LineIndex,
+    limits: ExtractionLimits,
     parent_stack: Vec<usize>,
     entities: Vec<StructureEntity>,
     relations: Vec<StructureRelation>,
+    relation_target_bytes: usize,
+    capped: Option<String>,
 }
 
 impl RustVisitor<'_> {
@@ -139,22 +181,70 @@ impl RustVisitor<'_> {
         byte_span: ByteSpan,
         name_span: ByteSpan,
         modifiers: Vec<String>,
-    ) -> usize {
+    ) -> Option<usize> {
+        if self.capped.is_some() {
+            return None;
+        }
+        if self.entities.len() >= self.limits.max_entities_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_entities_per_file ({})",
+                self.limits.max_entities_per_file
+            ));
+            return None;
+        }
         let idx = self.entities.len();
         let parent = self.parent_stack.last().copied();
         let line_span = self.line_index.line_span(byte_span);
         self.entities.push(StructureEntity::new(
             kind, name, parent, byte_span, name_span, line_span, modifiers,
         ));
-        idx
+        Some(idx)
+    }
+
+    fn reserve_relation(&mut self, target_len: usize) -> bool {
+        if self.capped.is_some() {
+            return false;
+        }
+        if self.relations.len() >= self.limits.max_relations_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_relations_per_file ({})",
+                self.limits.max_relations_per_file
+            ));
+            return false;
+        }
+        let next_bytes = self.relation_target_bytes.saturating_add(target_len);
+        if next_bytes > MAX_FILE_RELATION_TARGET_BYTES {
+            self.capped = Some(format!(
+                "file relation targets exceeded per-file byte limit ({MAX_FILE_RELATION_TARGET_BYTES})"
+            ));
+            return false;
+        }
+        self.relation_target_bytes = next_bytes;
+        true
+    }
+
+    fn push_relation(
+        &mut self,
+        kind: RelationKind,
+        source: Option<usize>,
+        target: String,
+        byte_span: ByteSpan,
+    ) {
+        if !self.reserve_relation(target.len()) {
+            return;
+        }
+        self.relations.push(StructureRelation::new(kind, source, target, byte_span));
     }
 
     fn push_named_fields(&mut self, fields: &syn::FieldsNamed) {
         for field in &fields.named {
+            if self.capped.is_some() {
+                return;
+            }
             if let Some(ident) = &field.ident {
                 let mut modifiers = Vec::new();
                 self.push_visibility(&field.vis, &mut modifiers);
-                self.push_entity(
+                let _ = self.push_entity(
                     EntityKind::Field,
                     ident.to_string(),
                     self.byte_span(field.span()),
@@ -171,17 +261,15 @@ impl RustVisitor<'_> {
         bounds: impl IntoIterator<Item = &'a syn::TypeParamBound>,
     ) {
         for bound in bounds {
+            if self.capped.is_some() {
+                return;
+            }
             if let syn::TypeParamBound::Trait(trait_bound) = bound
                 && matches!(trait_bound.modifier, syn::TraitBoundModifier::None)
             {
                 let target = self.path_text(&trait_bound.path);
                 let byte_span = self.byte_span(trait_bound.path.span());
-                self.relations.push(StructureRelation::new(
-                    RelationKind::Inherits,
-                    Some(trait_idx),
-                    target,
-                    byte_span,
-                ));
+                self.push_relation(RelationKind::Inherits, Some(trait_idx), target, byte_span);
             }
         }
     }
@@ -193,6 +281,9 @@ impl RustVisitor<'_> {
         leading_colon: bool,
         segments: &mut Vec<String>,
     ) {
+        if self.capped.is_some() {
+            return;
+        }
         match tree {
             syn::UseTree::Path(node) => {
                 segments.push(node.ident.to_string());
@@ -201,6 +292,9 @@ impl RustVisitor<'_> {
             }
             syn::UseTree::Group(node) => {
                 for child in &node.items {
+                    if self.capped.is_some() {
+                        return;
+                    }
                     let child_start = self.byte_span(child.span()).start;
                     self.collect_use_tree(child, child_start, leading_colon, segments);
                 }
@@ -224,6 +318,10 @@ impl RustVisitor<'_> {
                 );
             }
             syn::UseTree::Glob(node) => {
+                let target_len = use_target_len(leading_colon, segments, Some("*"));
+                if !self.reserve_relation(target_len) {
+                    return;
+                }
                 let target = format_use_target(leading_colon, segments, Some("*"));
                 let end = self.byte_span(node.span()).end;
                 self.relations.push(StructureRelation::new(
@@ -246,6 +344,10 @@ impl RustVisitor<'_> {
     ) {
         let name = ident.to_string();
         let leaf = if name == "self" && !segments.is_empty() { None } else { Some(name.as_str()) };
+        let target_len = use_target_len(leading_colon, segments, leaf);
+        if !self.reserve_relation(target_len) {
+            return;
+        }
         let target = format_use_target(leading_colon, segments, leaf);
         self.relations.push(StructureRelation::new(
             RelationKind::Imports,
@@ -258,18 +360,23 @@ impl RustVisitor<'_> {
 
 impl<'ast> Visit<'ast> for RustVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         if node.unsafety.is_some() {
             modifiers.push("unsafe".to_owned());
         }
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Namespace,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         if node.content.is_some() {
             self.parent_stack.push(idx);
             visit::visit_item_mod(self, node);
@@ -278,36 +385,51 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
     }
 
     fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Struct,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         if let syn::Fields::Named(fields) = &node.fields {
             self.push_named_fields(fields);
         }
-        visit::visit_item_struct(self, node);
+        if self.capped.is_none() {
+            visit::visit_item_struct(self, node);
+        }
         self.parent_stack.pop();
     }
 
     fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Enum,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         for variant in &node.variants {
-            self.push_entity(
+            if self.capped.is_some() {
+                break;
+            }
+            let _ = self.push_entity(
                 EntityKind::Field,
                 variant.ident.to_string(),
                 self.byte_span(variant.span()),
@@ -315,27 +437,39 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
                 Vec::new(),
             );
         }
-        visit::visit_item_enum(self, node);
+        if self.capped.is_none() {
+            visit::visit_item_enum(self, node);
+        }
         self.parent_stack.pop();
     }
 
     fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Union,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         self.push_named_fields(&node.fields);
-        visit::visit_item_union(self, node);
+        if self.capped.is_none() {
+            visit::visit_item_union(self, node);
+        }
         self.parent_stack.pop();
     }
 
     fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         if node.unsafety.is_some() {
@@ -344,47 +478,69 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
         if node.auto_token.is_some() {
             modifiers.push("auto".to_owned());
         }
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Trait,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.push_supertrait_bounds(idx, &node.supertraits);
-        self.parent_stack.push(idx);
-        visit::visit_item_trait(self, node);
-        self.parent_stack.pop();
+        if self.capped.is_none() {
+            self.parent_stack.push(idx);
+            visit::visit_item_trait(self, node);
+            self.parent_stack.pop();
+        }
     }
 
     fn visit_item_trait_alias(&mut self, node: &'ast syn::ItemTraitAlias) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Trait,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.push_supertrait_bounds(idx, &node.bounds);
-        visit::visit_item_trait_alias(self, node);
+        if self.capped.is_none() {
+            visit::visit_item_trait_alias(self, node);
+        }
     }
 
     fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
-        self.push_entity(
-            EntityKind::TypeAlias,
-            node.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.ident.span()),
-            modifiers,
-        );
+        if self
+            .push_entity(
+                EntityKind::TypeAlias,
+                node.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.ident.span()),
+                modifiers,
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_item_type(self, node);
     }
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         if node.defaultness.is_some() {
             modifiers.push("default".to_owned());
@@ -411,79 +567,95 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
             (self_ty_text, self_ty_span, None)
         };
 
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Impl,
             name,
             self.byte_span(node.span()),
             name_span,
             modifiers,
-        );
+        ) else {
+            return;
+        };
         if let Some((target, trait_span)) = trait_relation {
-            self.relations.push(StructureRelation::new(
-                RelationKind::Implements,
-                Some(idx),
-                target,
-                trait_span,
-            ));
+            self.push_relation(RelationKind::Implements, Some(idx), target, trait_span);
         }
-
-        self.parent_stack.push(idx);
-        visit::visit_item_impl(self, node);
-        self.parent_stack.pop();
+        if self.capped.is_none() {
+            self.parent_stack.push(idx);
+            visit::visit_item_impl(self, node);
+            self.parent_stack.pop();
+        }
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         push_signature_modifiers(&node.sig, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Function,
             node.sig.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.sig.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_item_fn(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         modifiers.push("const".to_owned());
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Constant,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_item_const(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         modifiers.push("static".to_owned());
         if matches!(node.mutability, syn::StaticMutability::Mut(_)) {
             modifiers.push("mut".to_owned());
         }
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Constant,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_item_static(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        if self.capped.is_some() {
+            return;
+        }
         let leading_colon = node.leading_colon.is_some();
         let start = node.leading_colon.as_ref().map_or_else(
             || self.byte_span(node.tree.span()).start,
@@ -494,116 +666,163 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         push_signature_modifiers(&node.sig, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Method,
             node.sig.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.sig.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_trait_item_fn(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_trait_item_type(&mut self, node: &'ast syn::TraitItemType) {
-        self.push_entity(
-            EntityKind::TypeAlias,
-            node.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.ident.span()),
-            Vec::new(),
-        );
+        if self.capped.is_some() {
+            return;
+        }
+        if self
+            .push_entity(
+                EntityKind::TypeAlias,
+                node.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.ident.span()),
+                Vec::new(),
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_trait_item_type(self, node);
     }
 
     fn visit_trait_item_const(&mut self, node: &'ast syn::TraitItemConst) {
-        let idx = self.push_entity(
+        if self.capped.is_some() {
+            return;
+        }
+        let Some(idx) = self.push_entity(
             EntityKind::Constant,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             vec!["const".to_owned()],
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_trait_item_const(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         if node.defaultness.is_some() {
             modifiers.push("default".to_owned());
         }
         push_signature_modifiers(&node.sig, &mut modifiers);
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Method,
             node.sig.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.sig.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_impl_item_fn(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_impl_item_type(&mut self, node: &'ast syn::ImplItemType) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         if node.defaultness.is_some() {
             modifiers.push("default".to_owned());
         }
-        self.push_entity(
-            EntityKind::TypeAlias,
-            node.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.ident.span()),
-            modifiers,
-        );
+        if self
+            .push_entity(
+                EntityKind::TypeAlias,
+                node.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.ident.span()),
+                modifiers,
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_impl_item_type(self, node);
     }
 
     fn visit_impl_item_const(&mut self, node: &'ast syn::ImplItemConst) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         if node.defaultness.is_some() {
             modifiers.push("default".to_owned());
         }
         modifiers.push("const".to_owned());
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Constant,
             node.ident.to_string(),
             self.byte_span(node.span()),
             self.byte_span(node.ident.span()),
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         visit::visit_impl_item_const(self, node);
         self.parent_stack.pop();
     }
 
     fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         push_signature_modifiers(&node.sig, &mut modifiers);
         if !modifiers.iter().any(|m| m == "extern") {
             modifiers.push("extern".to_owned());
         }
-        self.push_entity(
-            EntityKind::Function,
-            node.sig.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.sig.ident.span()),
-            modifiers,
-        );
+        if self
+            .push_entity(
+                EntityKind::Function,
+                node.sig.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.sig.ident.span()),
+                modifiers,
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_foreign_item_fn(self, node);
     }
 
     fn visit_foreign_item_static(&mut self, node: &'ast syn::ForeignItemStatic) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         modifiers.push("extern".to_owned());
@@ -611,27 +830,40 @@ impl<'ast> Visit<'ast> for RustVisitor<'_> {
         if matches!(node.mutability, syn::StaticMutability::Mut(_)) {
             modifiers.push("mut".to_owned());
         }
-        self.push_entity(
-            EntityKind::Constant,
-            node.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.ident.span()),
-            modifiers,
-        );
+        if self
+            .push_entity(
+                EntityKind::Constant,
+                node.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.ident.span()),
+                modifiers,
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_foreign_item_static(self, node);
     }
 
     fn visit_foreign_item_type(&mut self, node: &'ast syn::ForeignItemType) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut modifiers = Vec::new();
         self.push_visibility(&node.vis, &mut modifiers);
         modifiers.push("extern".to_owned());
-        self.push_entity(
-            EntityKind::TypeAlias,
-            node.ident.to_string(),
-            self.byte_span(node.span()),
-            self.byte_span(node.ident.span()),
-            modifiers,
-        );
+        if self
+            .push_entity(
+                EntityKind::TypeAlias,
+                node.ident.to_string(),
+                self.byte_span(node.span()),
+                self.byte_span(node.ident.span()),
+                modifiers,
+            )
+            .is_none()
+        {
+            return;
+        }
         visit::visit_foreign_item_type(self, node);
     }
 }
@@ -662,8 +894,27 @@ fn collapse_whitespace(text: &str) -> String {
     out
 }
 
+fn use_target_len(leading_colon: bool, segments: &[String], leaf: Option<&str>) -> usize {
+    let mut len: usize = if leading_colon { 2 } else { 0 };
+    let mut first = true;
+    for seg in segments {
+        if !first {
+            len = len.saturating_add(2);
+        }
+        len = len.saturating_add(seg.len());
+        first = false;
+    }
+    if let Some(leaf) = leaf {
+        if !first {
+            len = len.saturating_add(2);
+        }
+        len = len.saturating_add(leaf.len());
+    }
+    len
+}
+
 fn format_use_target(leading_colon: bool, segments: &[String], leaf: Option<&str>) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(use_target_len(leading_colon, segments, leaf));
     if leading_colon {
         out.push_str("::");
     }
@@ -1017,5 +1268,48 @@ use ::core::mem::size_of;
             &ExtractionLimits::default(),
         );
         assert_eq!(wrong_lang, FileOutcome::Inapplicable);
+    }
+
+    #[test]
+    fn isolates_proc_macro2_spans_across_repeated_parses() {
+        // Hold a caller-thread span across multiple extractions to confirm the
+        // extractor neither leaks into nor invalidates caller-thread `SOURCE_MAP`.
+        let caller_file = syn::parse_file("fn caller_owned() {}").expect("parse caller file");
+        let caller_span = syn::spanned::Spanned::span(&caller_file.items[0]);
+        let before = caller_span.byte_range();
+
+        for i in 0..32 {
+            let src = format!("pub fn item_{i}() {{}}\n");
+            let file = extract_ok(&src);
+            assert_eq!(file.entities.len(), 1);
+            let e = &file.entities[0];
+            assert_eq!(&src[e.name_span.start..e.name_span.end], format!("item_{i}"));
+        }
+
+        assert_eq!(caller_span.byte_range(), before);
+    }
+
+    #[test]
+    fn short_circuits_multiplicative_use_tree_expansion() {
+        // Long shared prefix × many leaves would exceed MAX_FILE_RELATION_TARGET_BYTES
+        // if expanded before checking limits.
+        let mut src = String::from("use ");
+        for _ in 0..400 {
+            src.push_str("aaaaaaaaaa::");
+        }
+        src.push('{');
+        for i in 0..1200 {
+            if i > 0 {
+                src.push_str(", ");
+            }
+            src.push('x');
+        }
+        src.push_str("};\n");
+        let outcome = RustExtractor.extract(
+            StructureLanguage::Rust,
+            src.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
     }
 }

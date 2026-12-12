@@ -102,5 +102,29 @@ def test_prepare_graph_rejects_unknown_language_and_invalid_limits(tmp_path: Pat
     with pytest.raises(fdu.InvalidArgumentError):
         prepared.write_graph(tmp_path / "out.jsonl", languages=("cobol",))
 
+    with pytest.raises(fdu.InvalidArgumentError, match="empty"):
+        prepared.write_graph(tmp_path / "empty.jsonl", languages=())
+
+    with pytest.raises(TypeError, match="not str"):
+        prepared.write_graph(tmp_path / "bare-str.jsonl", languages="rust")
+
+    with pytest.raises(fdu.InvalidArgumentError, match="include_structure=False"):
+        prepared.write_graph(
+            tmp_path / "meta-langs.jsonl",
+            include_structure=False,
+            languages=("python",),
+        )
+
+    with pytest.raises(fdu.InvalidArgumentError, match="include_structure=False"):
+        prepared.write_graph(
+            tmp_path / "meta-limits.jsonl",
+            include_structure=False,
+            limits=fdu.ExtractionLimits(max_file_bytes=1024),
+        )
+
+    meta_only = prepared.write_graph(tmp_path / "meta-ok.jsonl", include_structure=False)
+    assert meta_only.complete is True
+    assert meta_only.admitted_files == 0
+
     with pytest.raises(ValueError, match="non-negative integer"):
         fdu.ExtractionLimits(max_file_bytes=-1)

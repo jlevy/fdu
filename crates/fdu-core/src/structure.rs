@@ -570,6 +570,14 @@ pub fn decode_utf8(source: &[u8]) -> Result<&str, FileOutcome> {
     })
 }
 
+/// Upper bound on cumulative expanded relation target bytes admitted from one file.
+///
+/// Prevents multiplicative expansion (for example, deeply nested Rust `use` groups or
+/// long Python `from ... import ...` prefixes) from allocating unbounded memory even when
+/// the file itself is within `max_file_bytes` and `max_relations_per_file`.
+#[cfg(feature = "structure")]
+pub(crate) const MAX_FILE_RELATION_TARGET_BYTES: usize = 4 * 1024 * 1024;
+
 /// Enforce per-file entity and relation limits uniformly across extractors.
 pub fn enforce_per_file_limits(
     entities: &[StructureEntity],

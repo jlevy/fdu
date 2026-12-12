@@ -6,9 +6,9 @@ use ruff_python_parser::{ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
-    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex, RelationKind,
-    StructureEntity, StructureExtractor, StructureLanguage, StructureRelation, decode_utf8,
-    enforce_per_file_limits,
+    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
+    MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
+    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
 };
 
 /// Pure-Rust Python declaration and import extractor backed by `ruff_python_parser`.
@@ -64,13 +64,19 @@ impl StructureExtractor for PythonExtractor {
         let mut visitor = PythonVisitor {
             text,
             line_idx: LineIndex::new(source),
+            limits: *limits,
             parent: None,
             parent_is_class: false,
             entities: Vec::new(),
             relations: Vec::new(),
+            relation_target_bytes: 0,
+            capped: None,
         };
         visitor.visit_body(&module.body);
 
+        if let Some(reason) = visitor.capped {
+            return FileOutcome::Capped(reason);
+        }
         if let Err(outcome) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits)
         {
             return outcome;
@@ -82,10 +88,53 @@ impl StructureExtractor for PythonExtractor {
 struct PythonVisitor<'source> {
     text: &'source str,
     line_idx: LineIndex,
+    limits: ExtractionLimits,
     parent: Option<usize>,
     parent_is_class: bool,
     entities: Vec<StructureEntity>,
     relations: Vec<StructureRelation>,
+    relation_target_bytes: usize,
+    capped: Option<String>,
+}
+
+impl PythonVisitor<'_> {
+    fn push_entity(&mut self, entity: StructureEntity) -> Option<usize> {
+        if self.capped.is_some() {
+            return None;
+        }
+        if self.entities.len() >= self.limits.max_entities_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_entities_per_file ({})",
+                self.limits.max_entities_per_file
+            ));
+            return None;
+        }
+        let idx = self.entities.len();
+        self.entities.push(entity);
+        Some(idx)
+    }
+
+    fn reserve_relation(&mut self, target_len: usize) -> bool {
+        if self.capped.is_some() {
+            return false;
+        }
+        if self.relations.len() >= self.limits.max_relations_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_relations_per_file ({})",
+                self.limits.max_relations_per_file
+            ));
+            return false;
+        }
+        let next_bytes = self.relation_target_bytes.saturating_add(target_len);
+        if next_bytes > MAX_FILE_RELATION_TARGET_BYTES {
+            self.capped = Some(format!(
+                "file relation targets exceeded per-file byte limit ({MAX_FILE_RELATION_TARGET_BYTES})"
+            ));
+            return false;
+        }
+        self.relation_target_bytes = next_bytes;
+        true
+    }
 }
 
 fn range_to_byte_span(range: TextRange) -> ByteSpan {
@@ -120,6 +169,9 @@ fn simple_function_decorator_modifier(expr: &Expr) -> Option<&'static str> {
 
 impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.capped.is_some() {
+            return;
+        }
         match stmt {
             Stmt::ClassDef(class_def) => {
                 let byte_span = range_to_byte_span(class_def.range);
@@ -129,8 +181,7 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                 } else {
                     vec!["decorated".to_owned()]
                 };
-                let class_idx = self.entities.len();
-                self.entities.push(StructureEntity::new(
+                let Some(class_idx) = self.push_entity(StructureEntity::new(
                     EntityKind::Class,
                     class_def.name.as_str(),
                     self.parent,
@@ -138,7 +189,9 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                     name_span,
                     self.line_idx.line_span(byte_span),
                     modifiers,
-                ));
+                )) else {
+                    return;
+                };
 
                 if let Some(arguments) = &class_def.arguments {
                     for base in &arguments.args {
@@ -146,6 +199,9 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                         if let Some(raw) = self.text.get(base_span.start..base_span.end) {
                             let target = raw.trim();
                             if !target.is_empty() {
+                                if !self.reserve_relation(target.len()) {
+                                    return;
+                                }
                                 self.relations.push(StructureRelation::new(
                                     RelationKind::Inherits,
                                     Some(class_idx),
@@ -188,8 +244,7 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
 
                 let byte_span = range_to_byte_span(func_def.range);
                 let name_span = range_to_byte_span(func_def.name.range);
-                let func_idx = self.entities.len();
-                self.entities.push(StructureEntity::new(
+                let Some(func_idx) = self.push_entity(StructureEntity::new(
                     kind,
                     func_def.name.as_str(),
                     self.parent,
@@ -197,7 +252,9 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                     name_span,
                     self.line_idx.line_span(byte_span),
                     modifiers,
-                ));
+                )) else {
+                    return;
+                };
 
                 let prev_parent = self.parent.replace(func_idx);
                 let prev_is_class = std::mem::replace(&mut self.parent_is_class, false);
@@ -209,7 +266,7 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                 if let Expr::Name(name) = type_alias.name.as_ref() {
                     let byte_span = range_to_byte_span(type_alias.range);
                     let name_span = range_to_byte_span(name.range);
-                    self.entities.push(StructureEntity::new(
+                    let _ = self.push_entity(StructureEntity::new(
                         EntityKind::TypeAlias,
                         name.id.as_str(),
                         self.parent,
@@ -228,15 +285,20 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                         && is_all_caps_constant(name.id.as_str())
                     {
                         let name_span = range_to_byte_span(name.range);
-                        self.entities.push(StructureEntity::new(
-                            EntityKind::Constant,
-                            name.id.as_str(),
-                            None,
-                            byte_span,
-                            name_span,
-                            line_span,
-                            Vec::new(),
-                        ));
+                        if self
+                            .push_entity(StructureEntity::new(
+                                EntityKind::Constant,
+                                name.id.as_str(),
+                                None,
+                                byte_span,
+                                name_span,
+                                line_span,
+                                Vec::new(),
+                            ))
+                            .is_none()
+                        {
+                            return;
+                        }
                     }
                 }
             }
@@ -252,7 +314,7 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
                     if let Some(kind) = kind {
                         let byte_span = range_to_byte_span(ann_assign.range);
                         let name_span = range_to_byte_span(name.range);
-                        self.entities.push(StructureEntity::new(
+                        let _ = self.push_entity(StructureEntity::new(
                             kind,
                             name.id.as_str(),
                             None,
@@ -266,24 +328,47 @@ impl<'ast> StatementVisitor<'ast> for PythonVisitor<'_> {
             }
             Stmt::Import(import) => {
                 for alias in &import.names {
+                    let target = alias.name.as_str();
+                    if !self.reserve_relation(target.len()) {
+                        return;
+                    }
                     self.relations.push(StructureRelation::new(
                         RelationKind::Imports,
                         self.parent,
-                        alias.name.as_str(),
+                        target,
                         range_to_byte_span(alias.range),
                     ));
                 }
             }
             Stmt::ImportFrom(import_from) => {
-                let dots = ".".repeat(usize::try_from(import_from.level).unwrap_or(0));
+                let level = usize::try_from(import_from.level).unwrap_or(0);
                 let module = import_from.module.as_ref().map(Identifier::as_str);
                 for alias in &import_from.names {
                     let imported = alias.name.as_str();
-                    let target = match (module, imported) {
-                        (Some(mod_name), "*") => format!("{dots}{mod_name}"),
-                        (Some(mod_name), sym) => format!("{dots}{mod_name}.{sym}"),
-                        (None, sym) => format!("{dots}{sym}"),
+                    let target_len = match (module, imported) {
+                        (Some(mod_name), "*") => level.saturating_add(mod_name.len()),
+                        (Some(mod_name), sym) => level
+                            .saturating_add(mod_name.len())
+                            .saturating_add(1)
+                            .saturating_add(sym.len()),
+                        (None, sym) => level.saturating_add(sym.len()),
                     };
+                    if !self.reserve_relation(target_len) {
+                        return;
+                    }
+                    let mut target = String::with_capacity(target_len);
+                    for _ in 0..level {
+                        target.push('.');
+                    }
+                    match (module, imported) {
+                        (Some(mod_name), "*") => target.push_str(mod_name),
+                        (Some(mod_name), sym) => {
+                            target.push_str(mod_name);
+                            target.push('.');
+                            target.push_str(sym);
+                        }
+                        (None, sym) => target.push_str(sym),
+                    }
                     self.relations.push(StructureRelation::new(
                         RelationKind::Imports,
                         self.parent,
@@ -561,5 +646,25 @@ def lazy():
             &ExtractionLimits::default().with_max_file_bytes(10),
         );
         assert!(matches!(size_capped, FileOutcome::Capped(_)), "got {size_capped:?}");
+    }
+
+    #[test]
+    fn short_circuits_multiplicative_import_from_expansion() {
+        let mut src = String::from("from ");
+        src.push_str(&".".repeat(4096));
+        src.push_str("pkg import ");
+        for i in 0..1500 {
+            if i > 0 {
+                src.push_str(", ");
+            }
+            src.push('a');
+        }
+        src.push('\n');
+        let outcome = PythonExtractor.extract(
+            StructureLanguage::Python,
+            src.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
     }
 }

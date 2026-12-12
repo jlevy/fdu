@@ -6,9 +6,9 @@
 //! scanner.
 
 use super::{
-    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex, RelationKind,
-    StructureEntity, StructureExtractor, StructureLanguage, StructureRelation, decode_utf8,
-    enforce_per_file_limits,
+    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
+    MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
+    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
 };
 
 /// In-tree pure-Rust declaration and import extractor for Lean 4.
@@ -33,6 +33,9 @@ impl StructureExtractor for LeanExtractor {
         source: &[u8],
         limits: &ExtractionLimits,
     ) -> FileOutcome {
+        if language != StructureLanguage::Lean {
+            return FileOutcome::Inapplicable;
+        }
         if source.len() > limits.max_file_bytes {
             return FileOutcome::Capped(format!(
                 "file size {} bytes exceeds max_file_bytes ({})",
@@ -49,7 +52,10 @@ impl StructureExtractor for LeanExtractor {
             Err(outcome) => return outcome,
         };
         let line_idx = LineIndex::new(source);
-        let (entities, relations) = parse_lean(text, &tokens, &line_idx);
+        let (entities, relations) = match parse_lean(text, &tokens, &line_idx, limits) {
+            Ok(parsed) => parsed,
+            Err(outcome) => return outcome,
+        };
         if let Err(outcome) = enforce_per_file_limits(&entities, &relations, limits) {
             return outcome;
         }
@@ -676,7 +682,6 @@ fn is_command_keyword(word: &str) -> bool {
             | "namespace"
             | "section"
             | "mutual"
-            | "end"
             | "structure"
             | "class"
             | "inductive"
@@ -836,19 +841,62 @@ fn handle_end_command(
     next_idx
 }
 
+struct LeanSink {
+    entities: Vec<StructureEntity>,
+    relations: Vec<StructureRelation>,
+    relation_target_bytes: usize,
+    limits: ExtractionLimits,
+}
+
+impl LeanSink {
+    const fn new(limits: ExtractionLimits) -> Self {
+        Self { entities: Vec::new(), relations: Vec::new(), relation_target_bytes: 0, limits }
+    }
+
+    fn push_entity(&mut self, entity: StructureEntity) -> Result<usize, FileOutcome> {
+        if self.entities.len() >= self.limits.max_entities_per_file {
+            return Err(FileOutcome::Capped(format!(
+                "file exceeded max_entities_per_file ({})",
+                self.limits.max_entities_per_file
+            )));
+        }
+        let idx = self.entities.len();
+        self.entities.push(entity);
+        Ok(idx)
+    }
+
+    fn push_relation(&mut self, relation: StructureRelation) -> Result<(), FileOutcome> {
+        if self.relations.len() >= self.limits.max_relations_per_file {
+            return Err(FileOutcome::Capped(format!(
+                "file exceeded max_relations_per_file ({})",
+                self.limits.max_relations_per_file
+            )));
+        }
+        let next_bytes = self.relation_target_bytes.saturating_add(relation.target.len());
+        if next_bytes > MAX_FILE_RELATION_TARGET_BYTES {
+            return Err(FileOutcome::Capped(format!(
+                "file relation targets exceeded per-file byte limit ({MAX_FILE_RELATION_TARGET_BYTES})"
+            )));
+        }
+        self.relation_target_bytes = next_bytes;
+        self.relations.push(relation);
+        Ok(())
+    }
+}
+
 fn parse_extends_clauses(
     text: &str,
     tokens: &[Token],
     start_idx: usize,
     decl_indent: usize,
     entity_idx: usize,
-    relations: &mut Vec<StructureRelation>,
-) -> usize {
+    sink: &mut LeanSink,
+) -> Result<usize, FileOutcome> {
     let mut idx = start_idx;
     while idx < tokens.len() {
         let tok = tokens[idx];
         if tok.line_start && tok.indent <= decl_indent {
-            return idx;
+            return Ok(idx);
         }
         match tok.kind {
             TokenKind::LParen => {
@@ -860,29 +908,22 @@ fn parse_extends_clauses(
             TokenKind::LBracket => {
                 idx = skip_balanced(tokens, idx, TokenKind::LBracket, TokenKind::RBracket);
             }
-            TokenKind::ColonEq => return idx + 1,
+            TokenKind::ColonEq => return Ok(idx + 1),
             TokenKind::Ident => {
                 let word = token_text(text, tok);
                 if matches!(word, "where" | "deriving") {
-                    return idx + 1;
+                    return Ok(idx + 1);
                 }
                 if word == "extends" {
                     idx += 1;
-                    return parse_extends_list(
-                        text,
-                        tokens,
-                        idx,
-                        decl_indent,
-                        entity_idx,
-                        relations,
-                    );
+                    return parse_extends_list(text, tokens, idx, decl_indent, entity_idx, sink);
                 }
                 idx += 1;
             }
             _ => idx += 1,
         }
     }
-    idx
+    Ok(idx)
 }
 
 fn parse_extends_list(
@@ -891,25 +932,25 @@ fn parse_extends_list(
     start_idx: usize,
     decl_indent: usize,
     entity_idx: usize,
-    relations: &mut Vec<StructureRelation>,
-) -> usize {
+    sink: &mut LeanSink,
+) -> Result<usize, FileOutcome> {
     let mut idx = start_idx;
     while idx < tokens.len() {
         let tok = tokens[idx];
         if tok.line_start && tok.indent <= decl_indent {
-            return idx;
+            return Ok(idx);
         }
         if matches!(tok.kind, TokenKind::ColonEq | TokenKind::Colon) {
-            return idx;
+            return Ok(idx);
         }
         if tok.kind == TokenKind::Ident && matches!(token_text(text, tok), "where" | "deriving") {
-            return idx + 1;
+            return Ok(idx + 1);
         }
 
         let Some((first_name, first_span, after_first)) =
             parse_hierarchical_name(text, tokens, idx)
         else {
-            return idx;
+            return Ok(idx);
         };
 
         // Distinguish `extends toBase : Base` (named parent projection) from
@@ -922,31 +963,31 @@ fn parse_extends_list(
                 {
                     (rhs_name, rhs_span, after_rhs)
                 } else {
-                    relations.push(StructureRelation::new(
+                    sink.push_relation(StructureRelation::new(
                         RelationKind::Inherits,
                         Some(entity_idx),
                         first_name,
                         first_span,
-                    ));
-                    return after_first;
+                    ))?;
+                    return Ok(after_first);
                 }
             } else {
                 (first_name, first_span, after_first)
             };
 
-        relations.push(StructureRelation::new(
+        sink.push_relation(StructureRelation::new(
             RelationKind::Inherits,
             Some(entity_idx),
             parent_name,
             parent_span,
-        ));
+        ))?;
 
         // Skip type arguments for this parent up to `,` or the end of `extends`.
         let mut saw_comma = false;
         while scan < tokens.len() {
             let st = tokens[scan];
             if st.line_start && st.indent <= decl_indent {
-                return scan;
+                return Ok(scan);
             }
             match st.kind {
                 TokenKind::Comma => {
@@ -954,9 +995,9 @@ fn parse_extends_list(
                     saw_comma = true;
                     break;
                 }
-                TokenKind::ColonEq | TokenKind::Colon => return scan,
+                TokenKind::ColonEq | TokenKind::Colon => return Ok(scan),
                 TokenKind::Ident if matches!(token_text(text, st), "where" | "deriving") => {
-                    return scan + 1;
+                    return Ok(scan + 1);
                 }
                 TokenKind::LParen => {
                     scan = skip_balanced(tokens, scan, TokenKind::LParen, TokenKind::RParen);
@@ -975,7 +1016,7 @@ fn parse_extends_list(
             break;
         }
     }
-    idx
+    Ok(idx)
 }
 
 fn extract_instance_class(
@@ -1054,10 +1095,9 @@ fn parse_instance(
     tokens: &[Token],
     header: InstanceHeader,
     line_idx: &LineIndex,
-    entities: &mut Vec<StructureEntity>,
-    relations: &mut Vec<StructureRelation>,
+    sink: &mut LeanSink,
     active_decl: &mut Option<usize>,
-) -> usize {
+) -> Result<usize, FileOutcome> {
     let InstanceHeader { kw_idx, cmd_start, decl_indent, modifiers, parent } = header;
     let mut idx = kw_idx + 1;
     let mut explicit_name: Option<(String, ByteSpan)> = None;
@@ -1115,8 +1155,7 @@ fn parse_instance(
     };
 
     let init_span = ByteSpan::new(cmd_start, name_span.end);
-    let entity_idx = entities.len();
-    entities.push(StructureEntity::new(
+    let entity_idx = sink.push_entity(StructureEntity::new(
         EntityKind::Impl,
         name,
         parent,
@@ -1124,29 +1163,29 @@ fn parse_instance(
         name_span,
         line_idx.line_span(init_span),
         modifiers,
-    ));
+    ))?;
     *active_decl = Some(entity_idx);
 
     if let Some((class_name, class_span, after_class)) = class_target {
-        relations.push(StructureRelation::new(
+        sink.push_relation(StructureRelation::new(
             RelationKind::Implements,
             Some(entity_idx),
             class_name,
             class_span,
-        ));
-        return after_class;
+        ))?;
+        return Ok(after_class);
     }
 
-    idx
+    Ok(idx)
 }
 
 fn parse_lean(
     text: &str,
     tokens: &[Token],
     line_idx: &LineIndex,
-) -> (Vec<StructureEntity>, Vec<StructureRelation>) {
-    let mut entities: Vec<StructureEntity> = Vec::new();
-    let mut relations: Vec<StructureRelation> = Vec::new();
+    limits: &ExtractionLimits,
+) -> Result<(Vec<StructureEntity>, Vec<StructureRelation>), FileOutcome> {
+    let mut sink = LeanSink::new(*limits);
     let mut scopes: Vec<ScopeFrame> = Vec::new();
     let mut active_decl: Option<usize> = None;
 
@@ -1167,7 +1206,7 @@ fn parse_lean(
             && is_command_indent_allowed(&scopes, tok.indent, false)
         {
             if let Some(prev_end) = i.checked_sub(1).map(|p| tokens[p].span.end) {
-                close_active_decl(&mut active_decl, &mut entities, line_idx, prev_end);
+                close_active_decl(&mut active_decl, &mut sink.entities, line_idx, prev_end);
             }
             record_body_indent(&mut scopes, tok.indent);
             i += 2;
@@ -1178,9 +1217,9 @@ fn parse_lean(
         if tok.kind == TokenKind::Ident && token_text(text, tok) == "end" {
             if is_command_indent_allowed(&scopes, tok.indent, true) {
                 if let Some(prev_end) = i.checked_sub(1).map(|p| tokens[p].span.end) {
-                    close_active_decl(&mut active_decl, &mut entities, line_idx, prev_end);
+                    close_active_decl(&mut active_decl, &mut sink.entities, line_idx, prev_end);
                 }
-                i = handle_end_command(text, tokens, i, &mut scopes, &mut entities, line_idx);
+                i = handle_end_command(text, tokens, i, &mut scopes, &mut sink.entities, line_idx);
             } else {
                 i += 1;
             }
@@ -1195,9 +1234,11 @@ fn parse_lean(
         let cmd_start = tok.span.start;
         let cmd_indent = tok.indent;
 
-        // Collect optional leading `@[...]` attributes and modifier keywords.
+        // Collect optional leading `@[...]` attributes and modifier keywords without
+        // allocating Strings unless a command keyword actually follows. Advance `i` past
+        // the scanned prefix on mismatch to guarantee O(N) runtime.
         let mut j = i;
-        let mut modifiers: Vec<String> = Vec::new();
+        let mut modifier_slices: Vec<&str> = Vec::new();
         while j < tokens.len() {
             let cur = tokens[j];
             if cur.kind == TokenKind::At
@@ -1207,7 +1248,7 @@ fn parse_lean(
                 continue;
             }
             if cur.kind == TokenKind::Ident && is_leading_modifier(token_text(text, cur)) {
-                modifiers.push(token_text(text, cur).to_owned());
+                modifier_slices.push(token_text(text, cur));
                 j += 1;
                 continue;
             }
@@ -1215,22 +1256,24 @@ fn parse_lean(
         }
 
         let Some(&kw_tok) = tokens.get(j) else {
-            i += 1;
+            i = j.max(i + 1);
             continue;
         };
         if kw_tok.kind != TokenKind::Ident {
-            i += 1;
+            i = j.max(i + 1);
             continue;
         }
         let kw = token_text(text, kw_tok);
         if !is_command_keyword(kw) {
-            i += 1;
+            i = j.max(i + 1);
             continue;
         }
 
+        let mut modifiers: Vec<String> = modifier_slices.into_iter().map(str::to_owned).collect();
+
         // Confirmed top-level / namespace-level command: close any prior declaration.
         if let Some(prev_end) = i.checked_sub(1).map(|p| tokens[p].span.end) {
-            close_active_decl(&mut active_decl, &mut entities, line_idx, prev_end);
+            close_active_decl(&mut active_decl, &mut sink.entities, line_idx, prev_end);
         }
 
         match kw {
@@ -1249,12 +1292,12 @@ fn parse_lean(
                 if let Some((mod_name, mod_span, after)) =
                     parse_hierarchical_name(text, tokens, name_idx)
                 {
-                    relations.push(StructureRelation::new(
+                    sink.push_relation(StructureRelation::new(
                         RelationKind::Imports,
                         None,
                         mod_name,
                         ByteSpan::new(cmd_start, mod_span.end),
-                    ));
+                    ))?;
                     i = after;
                 } else {
                     i = j + 1;
@@ -1267,8 +1310,7 @@ fn parse_lean(
                     parse_hierarchical_name(text, tokens, j + 1)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
-                    let entity_idx = entities.len();
-                    entities.push(StructureEntity::new(
+                    let entity_idx = sink.push_entity(StructureEntity::new(
                         EntityKind::Namespace,
                         ns_name.clone(),
                         parent,
@@ -1276,7 +1318,7 @@ fn parse_lean(
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
-                    ));
+                    ))?;
                     scopes.push(ScopeFrame {
                         kind: ScopeKind::Namespace { entity_idx, name: ns_name },
                         open_indent: cmd_indent,
@@ -1332,8 +1374,7 @@ fn parse_lean(
                     parse_hierarchical_name(text, tokens, name_idx)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
-                    let entity_idx = entities.len();
-                    entities.push(StructureEntity::new(
+                    let entity_idx = sink.push_entity(StructureEntity::new(
                         kind,
                         decl_name,
                         parent,
@@ -1341,16 +1382,11 @@ fn parse_lean(
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
-                    ));
+                    ))?;
                     active_decl = Some(entity_idx);
                     i = parse_extends_clauses(
-                        text,
-                        tokens,
-                        after,
-                        cmd_indent,
-                        entity_idx,
-                        &mut relations,
-                    );
+                        text, tokens, after, cmd_indent, entity_idx, &mut sink,
+                    )?;
                 } else {
                     i = j + 1;
                 }
@@ -1365,8 +1401,7 @@ fn parse_lean(
                     parse_hierarchical_name(text, tokens, j + 1)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
-                    let entity_idx = entities.len();
-                    entities.push(StructureEntity::new(
+                    let entity_idx = sink.push_entity(StructureEntity::new(
                         EntityKind::Enum,
                         decl_name,
                         parent,
@@ -1374,7 +1409,7 @@ fn parse_lean(
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
-                    ));
+                    ))?;
                     active_decl = Some(entity_idx);
                     i = after;
                 } else {
@@ -1395,10 +1430,9 @@ fn parse_lean(
                         parent,
                     },
                     line_idx,
-                    &mut entities,
-                    &mut relations,
+                    &mut sink,
                     &mut active_decl,
-                );
+                )?;
             }
             "abbrev" => {
                 record_body_indent(&mut scopes, cmd_indent);
@@ -1408,8 +1442,7 @@ fn parse_lean(
                     parse_hierarchical_name(text, tokens, j + 1)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
-                    let entity_idx = entities.len();
-                    entities.push(StructureEntity::new(
+                    let entity_idx = sink.push_entity(StructureEntity::new(
                         EntityKind::TypeAlias,
                         decl_name,
                         parent,
@@ -1417,7 +1450,7 @@ fn parse_lean(
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
-                    ));
+                    ))?;
                     active_decl = Some(entity_idx);
                     i = after;
                 } else {
@@ -1434,8 +1467,7 @@ fn parse_lean(
                     parse_hierarchical_name(text, tokens, j + 1)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
-                    let entity_idx = entities.len();
-                    entities.push(StructureEntity::new(
+                    let entity_idx = sink.push_entity(StructureEntity::new(
                         EntityKind::Function,
                         decl_name,
                         parent,
@@ -1443,7 +1475,7 @@ fn parse_lean(
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
-                    ));
+                    ))?;
                     active_decl = Some(entity_idx);
                     i = after;
                 } else {
@@ -1461,13 +1493,13 @@ fn parse_lean(
     // Finalize trailing declaration and any unclosed namespaces at the last code token.
     if let Some(last_tok) = tokens.last() {
         let last_end = last_tok.span.end;
-        close_active_decl(&mut active_decl, &mut entities, line_idx, last_end);
+        close_active_decl(&mut active_decl, &mut sink.entities, line_idx, last_end);
         while let Some(frame) = scopes.pop() {
-            close_namespace_frame(&frame, &mut entities, line_idx, last_end);
+            close_namespace_frame(&frame, &mut sink.entities, line_idx, last_end);
         }
     }
 
-    (entities, relations)
+    Ok((sink.entities, sink.relations))
 }
 
 #[cfg(test)]
@@ -1862,5 +1894,43 @@ def two := 2
             &ExtractionLimits::default().with_max_file_bytes(4),
         );
         assert!(matches!(size_capped, FileOutcome::Capped(_)));
+
+        let wrong_lang = LeanExtractor.extract(
+            StructureLanguage::Rust,
+            b"def one := 1\n",
+            &ExtractionLimits::default(),
+        );
+        assert_eq!(wrong_lang, FileOutcome::Inapplicable);
+    }
+
+    #[test]
+    fn repeated_orphan_modifiers_and_attributes_scan_linearly() {
+        let mut src = String::with_capacity(50_000 * 14);
+        for _ in 0..25_000 {
+            src.push_str("private\n");
+            src.push_str("@[a]\n");
+        }
+        src.push_str("def after := 1\n");
+        let fs = extract_admitted(&src);
+        assert_eq!(fs.entities.len(), 1);
+        assert_eq!(fs.entities[0].name, "after");
+    }
+
+    #[test]
+    fn stray_modifier_before_end_still_closes_namespace() {
+        let src = "\
+namespace Outer
+def inside := 1
+private
+end Outer
+def outside := 2
+";
+        let fs = extract_admitted(src);
+        assert_eq!(fs.entities.len(), 3);
+        assert_eq!(fs.entities[0].name, "Outer");
+        assert_eq!(fs.entities[1].name, "inside");
+        assert_eq!(fs.entities[1].parent, Some(0));
+        assert_eq!(fs.entities[2].name, "outside");
+        assert_eq!(fs.entities[2].parent, None);
     }
 }

@@ -76,8 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
-.PHONY: test-structure-fixtures
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -292,8 +291,8 @@ uv-version:
 
 # Standalone entry points must fail before any recipe asks uv to parse repository
 # configuration. Keep this list aligned with the recipe-coverage test.
-UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check test-code-analysis-differential test-graph-export python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
-	test-structure-fixtures perf-baseline perf-profile perf-content-profile perf-compare perf-content-compare \
+UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
+	perf-baseline perf-profile perf-content-profile perf-compare perf-content-compare \
 	perf-compare-tools perf-floor perf-record perf-store perf-subjects perf-subjects-check perf-test perf-ledger perf-ledger-check perf-report perf-report-check perf-schema perf-schema-check perf-evidence-check
 
 $(UV_BACKED_TARGETS): uv-version

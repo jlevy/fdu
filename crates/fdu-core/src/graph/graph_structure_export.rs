@@ -3,19 +3,23 @@
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::graph_export::{EntryKeyCache, emit_entry, write_header};
 use super::graph_writer::{GraphWriter, Record};
 use super::{GraphEncoding, GraphWriteStatus};
-use crate::content::{VerifiedSourceRefusal, read_verified_source};
+use crate::content::{CoverageReason, VerifiedSourceRefusal, read_verified_source};
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::report_format::{emit_bool_field, emit_str_field, emit_u64_field};
 use crate::structure::{
     ByteSpan, ExtractionLimits, FileOutcome, RelationKind, StructureEntity, StructureExtractor,
-    StructureLanguage, StructureRegistry,
+    StructureLanguage, StructureRegistry, enforce_per_file_limits,
 };
 use crate::{EntryKind, PreparedCapture};
+
+/// Upper bound on cumulative buffered edge target bytes held in memory during one export.
+const MAX_TOTAL_EDGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Configuration for [`PreparedCapture::write_graph`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +155,8 @@ impl StructureProjection<'_> {
 
 struct PendingEdge {
     kind: RelationKind,
-    source: String,
+    file_key: Arc<str>,
+    source_entity: Option<usize>,
     target: String,
     language: StructureLanguage,
     byte_span: ByteSpan,
@@ -256,6 +261,7 @@ fn write_structure_capture(
     let mut nodes = 0_u64;
     let mut coverage = StructureCoverage::default();
     let mut pending_edges: Vec<PendingEdge> = Vec::new();
+    let mut pending_edge_bytes = 0_usize;
     let mut keys = EntryKeyCache::default();
 
     inventory.visit(|entry| {
@@ -268,7 +274,7 @@ fn write_structure_capture(
             return Ok::<_, io::Error>(());
         }
 
-        let file_key = keys.current_key().to_owned();
+        let file_key: Arc<str> = Arc::from(keys.current_key());
         let index = entry.root.index();
         let Some(candidate) = index.graph_source_candidate(entry.id, entry.path) else {
             coverage.io_error_files += 1;
@@ -307,19 +313,49 @@ fn write_structure_capture(
             Err(VerifiedSourceRefusal::ByteLimit | VerifiedSourceRefusal::Allocation) => {
                 FileOutcome::Capped("file exceeded max_file_bytes".to_owned())
             }
+            Err(VerifiedSourceRefusal::Unavailable(
+                reason @ (CoverageReason::InvalidUtf8
+                | CoverageReason::UnsupportedEncoding
+                | CoverageReason::Binary
+                | CoverageReason::Unsupported),
+            )) => FileOutcome::Unsupported(reason.as_str().to_owned()),
             Err(VerifiedSourceRefusal::Unavailable(reason)) => {
-                FileOutcome::IoError(format!("{reason:?}"))
+                FileOutcome::IoError(reason.as_str().to_owned())
             }
         };
 
         match outcome {
             FileOutcome::Admitted(structure) => {
+                if enforce_per_file_limits(
+                    &structure.entities,
+                    &structure.relations,
+                    &options.limits,
+                )
+                .is_err()
+                {
+                    coverage.capped_files += 1;
+                    return Ok(());
+                }
+                if structure
+                    .entities
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, entity)| entity.parent.is_some_and(|parent| parent >= idx))
+                {
+                    coverage.unsupported_files += 1;
+                    return Ok(());
+                }
                 let entity_count = structure.entities.len() as u64;
                 let rel_count = structure.relations.len() as u64;
+                let file_edge_bytes = structure
+                    .relations
+                    .iter()
+                    .fold(0usize, |acc, rel| acc.saturating_add(rel.target.len()));
                 if coverage.entities.saturating_add(entity_count)
                     > options.limits.max_total_entities as u64
                     || coverage.relations.saturating_add(rel_count)
                         > options.limits.max_total_relations as u64
+                    || pending_edge_bytes.saturating_add(file_edge_bytes) > MAX_TOTAL_EDGE_BYTES
                 {
                     coverage.capped_files += 1;
                     return Ok(());
@@ -331,19 +367,18 @@ fn write_structure_capture(
                     })?;
                     nodes += 1;
                 }
-                for rel in &structure.relations {
-                    let source = match rel.source {
-                        Some(idx) if idx < structure.entities.len() => entity_key(&file_key, idx),
-                        _ => file_key.clone(),
-                    };
+                for rel in structure.relations {
+                    let source_entity = rel.source.filter(|&idx| idx < structure.entities.len());
                     pending_edges.push(PendingEdge {
                         kind: rel.kind,
-                        source,
-                        target: rel.target.clone(),
+                        file_key: Arc::clone(&file_key),
+                        source_entity,
+                        target: rel.target,
                         language,
                         byte_span: rel.byte_span,
                     });
                 }
+                pending_edge_bytes = pending_edge_bytes.saturating_add(file_edge_bytes);
                 coverage.admitted_files += 1;
                 coverage.entities += entity_count;
                 coverage.relations += rel_count;
@@ -449,7 +484,12 @@ fn emit_entity(
 
 fn emit_edge(sink: &mut impl Sink, edge: &PendingEdge) {
     emit_str_field(sink, "kind", edge.kind.as_str());
-    emit_str_field(sink, "source", &edge.source);
+    if let Some(idx) = edge.source_entity {
+        let source = entity_key(&edge.file_key, idx);
+        emit_str_field(sink, "source", &source);
+    } else {
+        emit_str_field(sink, "source", &edge.file_key);
+    }
     emit_str_field(sink, "target", &edge.target);
     emit_str_field(sink, "language", edge.language.as_str());
     emit_span(sink, "byte_span", edge.byte_span.start as u64, edge.byte_span.end as u64);
@@ -555,5 +595,135 @@ mod tests {
         assert_eq!(doc["inventory"]["producers"][0]["id"], "mock-polyglot");
         assert_eq!(doc["edges"].as_array().map(Vec::len), Some(2));
         assert_eq!(doc["summary"]["complete"], Value::Bool(true));
+    }
+
+    #[test]
+    fn classifies_non_utf8_bom_and_binary_sources_as_unsupported_not_io_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("bad_utf8.py"), [0xff, 0xfe, b'x']).expect("write invalid utf8");
+        fs::write(dir.path().join("utf16.rs"), [0xff, 0xfe, b'f', 0, b'n', 0]).expect("write bom");
+        fs::write(dir.path().join("binary.py"), b"def a():\x00pass\n").expect("write nul");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        let mut registry = StructureRegistry::new();
+        registry.register(Box::new(MockExtractor));
+
+        let mut buf = Vec::new();
+        let report = capture
+            .write_graph_with_registry(
+                &GraphExportOptions::structure(),
+                &registry,
+                GraphEncoding::Document,
+                &mut buf,
+            )
+            .expect("write graph");
+
+        assert!(!report.status.is_complete());
+        assert_eq!(report.coverage.unsupported_files, 3);
+        assert_eq!(report.coverage.io_error_files, 0);
+
+        let doc: Value = serde_json::from_slice(&buf).expect("valid json");
+        assert_eq!(doc["summary"]["coverage"]["unsupported_files"], Value::from(3));
+        assert_eq!(doc["summary"]["coverage"]["unread_files"], Value::from(0));
+    }
+
+    struct BadCustomExtractor;
+
+    impl StructureExtractor for BadCustomExtractor {
+        fn id(&self) -> &'static str {
+            "bad-custom"
+        }
+
+        fn version(&self) -> u16 {
+            1
+        }
+
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python, StructureLanguage::Rust]
+        }
+
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            _source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            if language == StructureLanguage::Python {
+                // Violates parent < idx (self-cycle).
+                let bad = StructureEntity::new(
+                    EntityKind::Function,
+                    "cycle",
+                    Some(0),
+                    ByteSpan::new(0, 1),
+                    ByteSpan::new(0, 1),
+                    LineSpan::new(1, 1),
+                    Vec::new(),
+                );
+                FileOutcome::Admitted(FileStructure::new(language, vec![bad], Vec::new()))
+            } else {
+                // Violates per-file entity limit (caller sets max_entities_per_file = 1).
+                let e1 = StructureEntity::new(
+                    EntityKind::Function,
+                    "a",
+                    None,
+                    ByteSpan::new(0, 1),
+                    ByteSpan::new(0, 1),
+                    LineSpan::new(1, 1),
+                    Vec::new(),
+                );
+                let e2 = StructureEntity::new(
+                    EntityKind::Function,
+                    "b",
+                    None,
+                    ByteSpan::new(0, 1),
+                    ByteSpan::new(0, 1),
+                    LineSpan::new(1, 1),
+                    Vec::new(),
+                );
+                FileOutcome::Admitted(FileStructure::new(language, vec![e1, e2], Vec::new()))
+            }
+        }
+    }
+
+    #[test]
+    fn enforces_per_file_limits_and_parent_bounds_for_custom_extractors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("cycle.py"), "def cycle(): pass\n").expect("write py");
+        fs::write(dir.path().join("many.rs"), "fn a() {} fn b() {}\n").expect("write rs");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        let mut registry = StructureRegistry::new();
+        registry.register(Box::new(BadCustomExtractor));
+
+        let options = GraphExportOptions::structure()
+            .with_limits(ExtractionLimits::default().with_per_file_limits(1, 10));
+        let mut buf = Vec::new();
+        let report = capture
+            .write_graph_with_registry(&options, &registry, GraphEncoding::Document, &mut buf)
+            .expect("write graph");
+
+        assert!(!report.status.is_complete());
+        assert_eq!(report.coverage.admitted_files, 0);
+        assert_eq!(report.coverage.unsupported_files, 1);
+        assert_eq!(report.coverage.capped_files, 1);
+        assert_eq!(report.coverage.entities, 0);
     }
 }

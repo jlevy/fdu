@@ -17,9 +17,9 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::{
-    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex, RelationKind,
-    StructureEntity, StructureExtractor, StructureLanguage, StructureRelation, decode_utf8,
-    enforce_per_file_limits,
+    ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
+    MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
+    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
 };
 
 /// Pure-Rust JS/JSX/TS/TSX declaration and relation extractor backed by `oxc_parser`.
@@ -59,6 +59,9 @@ impl StructureExtractor for JsTsExtractor {
                 limits.max_file_bytes
             ));
         }
+        if u32::try_from(source.len()).is_err() {
+            return FileOutcome::Capped("source exceeds 4 GiB parser byte-offset limit".to_owned());
+        }
         let text = match decode_utf8(source) {
             Ok(text) => text,
             Err(outcome) => return outcome,
@@ -75,9 +78,12 @@ impl StructureExtractor for JsTsExtractor {
         }
 
         let line_idx = LineIndex::new(source);
-        let mut visitor = JsTsVisitor::new(text, &line_idx);
+        let mut visitor = JsTsVisitor::new(text, &line_idx, *limits);
         visitor.visit_program(&parsed.program);
 
+        if let Some(reason) = visitor.capped {
+            return FileOutcome::Capped(reason);
+        }
         if let Err(outcome) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits)
         {
             return outcome;
@@ -146,8 +152,11 @@ fn unwrap_ts_expr<'r, 'a>(mut expr: &'r Expression<'a>) -> &'r Expression<'a> {
 struct JsTsVisitor<'src> {
     source: &'src str,
     line_idx: &'src LineIndex,
+    limits: ExtractionLimits,
     entities: Vec<StructureEntity>,
     relations: Vec<StructureRelation>,
+    relation_target_bytes: usize,
+    capped: Option<String>,
     parent_stack: Vec<usize>,
     pending_export: Option<ExportModifier>,
     skip_function_spans: Vec<Span>,
@@ -155,12 +164,15 @@ struct JsTsVisitor<'src> {
 }
 
 impl<'src> JsTsVisitor<'src> {
-    fn new(source: &'src str, line_idx: &'src LineIndex) -> Self {
+    fn new(source: &'src str, line_idx: &'src LineIndex, limits: ExtractionLimits) -> Self {
         Self {
             source,
             line_idx,
+            limits,
             entities: Vec::new(),
             relations: Vec::new(),
+            relation_target_bytes: 0,
+            capped: None,
             parent_stack: Vec::new(),
             pending_export: None,
             skip_function_spans: Vec::new(),
@@ -181,7 +193,17 @@ impl<'src> JsTsVisitor<'src> {
         decl_span: Span,
         name_span: Span,
         modifiers: Vec<String>,
-    ) -> usize {
+    ) -> Option<usize> {
+        if self.capped.is_some() {
+            return None;
+        }
+        if self.entities.len() >= self.limits.max_entities_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_entities_per_file ({})",
+                self.limits.max_entities_per_file
+            ));
+            return None;
+        }
         let byte_span = to_byte_span(decl_span);
         let line_span = self.line_idx.line_span(byte_span);
         let idx = self.entities.len();
@@ -194,13 +216,42 @@ impl<'src> JsTsVisitor<'src> {
             line_span,
             modifiers,
         ));
-        idx
+        Some(idx)
+    }
+
+    fn push_relation(
+        &mut self,
+        kind: RelationKind,
+        source: Option<usize>,
+        target: impl Into<String>,
+        span: Span,
+    ) {
+        if self.capped.is_some() {
+            return;
+        }
+        let target = target.into();
+        if self.relations.len() >= self.limits.max_relations_per_file {
+            self.capped = Some(format!(
+                "file exceeded max_relations_per_file ({})",
+                self.limits.max_relations_per_file
+            ));
+            return;
+        }
+        let next_bytes = self.relation_target_bytes.saturating_add(target.len());
+        if next_bytes > MAX_FILE_RELATION_TARGET_BYTES {
+            self.capped = Some(format!(
+                "file relation targets exceeded per-file byte limit ({MAX_FILE_RELATION_TARGET_BYTES})"
+            ));
+            return;
+        }
+        self.relation_target_bytes = next_bytes;
+        self.relations.push(StructureRelation::new(kind, source, target, to_byte_span(span)));
     }
 
     fn push_span_relation(&mut self, kind: RelationKind, source: Option<usize>, span: Span) {
         let target = self.slice_span(span).trim();
         if !target.is_empty() {
-            self.relations.push(StructureRelation::new(kind, source, target, to_byte_span(span)));
+            self.push_relation(kind, source, target, span);
         }
     }
 
@@ -243,6 +294,9 @@ impl<'src> JsTsVisitor<'src> {
     }
 
     fn visit_top_level_statement(&mut self, stmt: &Statement<'_>) {
+        if self.capped.is_some() {
+            return;
+        }
         match stmt {
             Statement::VariableDeclaration(var_decl) => {
                 self.handle_top_level_var_decl(var_decl, None);
@@ -265,6 +319,9 @@ impl<'src> JsTsVisitor<'src> {
     ) {
         let single_decl = var_decl.declarations.len() == 1;
         for declarator in &var_decl.declarations {
+            if self.capped.is_some() {
+                return;
+            }
             let decl_span = if single_decl { var_decl.span } else { declarator.span };
             if let BindingPattern::BindingIdentifier(ident) = &declarator.id {
                 if let Some(init) = &declarator.init {
@@ -278,13 +335,15 @@ impl<'src> JsTsVisitor<'src> {
                             if arrow.r#async {
                                 modifiers.push("async".to_owned());
                             }
-                            let fn_idx = self.push_entity(
+                            let Some(fn_idx) = self.push_entity(
                                 EntityKind::Function,
                                 ident.name.as_str(),
                                 decl_span,
                                 ident.span,
                                 modifiers,
-                            );
+                            ) else {
+                                return;
+                            };
                             self.parent_stack.push(fn_idx);
                             self.visit_expression(init);
                             self.parent_stack.pop();
@@ -302,13 +361,15 @@ impl<'src> JsTsVisitor<'src> {
                             if func.generator {
                                 modifiers.push("generator".to_owned());
                             }
-                            let fn_idx = self.push_entity(
+                            let Some(fn_idx) = self.push_entity(
                                 EntityKind::Function,
                                 ident.name.as_str(),
                                 decl_span,
                                 ident.span,
                                 modifiers,
-                            );
+                            ) else {
+                                return;
+                            };
                             self.parent_stack.push(fn_idx);
                             self.skip_function_spans.push(func.span);
                             self.visit_expression(init);
@@ -325,13 +386,15 @@ impl<'src> JsTsVisitor<'src> {
                     if var_decl.declare {
                         modifiers.push("declare".to_owned());
                     }
-                    let const_idx = self.push_entity(
+                    let Some(const_idx) = self.push_entity(
                         EntityKind::Constant,
                         ident.name.as_str(),
                         decl_span,
                         ident.span,
                         modifiers,
-                    );
+                    ) else {
+                        return;
+                    };
                     if let Some(init) = &declarator.init {
                         self.parent_stack.push(const_idx);
                         self.visit_expression(init);
@@ -350,53 +413,80 @@ impl<'src> JsTsVisitor<'src> {
 impl<'a> Visit<'a> for JsTsVisitor<'_> {
     fn visit_program(&mut self, program: &Program<'a>) {
         for stmt in &program.body {
+            if self.capped.is_some() {
+                return;
+            }
             self.visit_top_level_statement(stmt);
         }
     }
 
     fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
         for stmt in &block.body {
+            if self.capped.is_some() {
+                return;
+            }
             self.visit_top_level_statement(stmt);
         }
     }
 
     fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
-        self.relations.push(StructureRelation::new(
+        if self.capped.is_some() {
+            return;
+        }
+        self.push_relation(
             RelationKind::Imports,
-            None,
+            self.parent_stack.last().copied(),
             string_literal_text(&decl.source),
-            to_byte_span(decl.span),
-        ));
-        walk::walk_import_declaration(self, decl);
+            decl.span,
+        );
+        if self.capped.is_none() {
+            walk::walk_import_declaration(self, decl);
+        }
     }
 
     fn visit_export_declaration(&mut self, decl: &ExportDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let prev = self.pending_export.replace(ExportModifier::Named);
         walk::walk_export_declaration(self, decl);
         self.pending_export = prev;
     }
 
     fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
-        self.relations.push(StructureRelation::new(
+        if self.capped.is_some() {
+            return;
+        }
+        self.push_relation(
             RelationKind::Imports,
-            None,
+            self.parent_stack.last().copied(),
             string_literal_text(&decl.source),
-            to_byte_span(decl.span),
-        ));
-        walk::walk_export_from_declaration(self, decl);
+            decl.span,
+        );
+        if self.capped.is_none() {
+            walk::walk_export_from_declaration(self, decl);
+        }
     }
 
     fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
-        self.relations.push(StructureRelation::new(
+        if self.capped.is_some() {
+            return;
+        }
+        self.push_relation(
             RelationKind::Imports,
-            None,
+            self.parent_stack.last().copied(),
             string_literal_text(&decl.source),
-            to_byte_span(decl.span),
-        ));
-        walk::walk_export_all_declaration(self, decl);
+            decl.span,
+        );
+        if self.capped.is_none() {
+            walk::walk_export_all_declaration(self, decl);
+        }
     }
 
     fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let sets_export = matches!(
             decl.declaration,
             ExportDefaultDeclarationKind::FunctionDeclaration(_)
@@ -413,44 +503,57 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
     }
 
     fn visit_ts_namespace_declaration(&mut self, decl: &TSNamespaceDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut modifiers = Vec::new();
         push_export_modifiers(&mut modifiers, export);
         if decl.declare {
             modifiers.push("declare".to_owned());
         }
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Namespace,
             decl.id.name.as_str(),
             decl.span,
             decl.id.span,
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         walk::walk_ts_namespace_declaration(self, decl);
         self.parent_stack.pop();
     }
 
     fn visit_ts_external_module_declaration(&mut self, decl: &TSExternalModuleDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut modifiers = Vec::new();
         push_export_modifiers(&mut modifiers, export);
         if decl.declare {
             modifiers.push("declare".to_owned());
         }
-        let idx = self.push_entity(
+        let Some(idx) = self.push_entity(
             EntityKind::Namespace,
             string_literal_text(&decl.id),
             decl.span,
             decl.id.span,
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(idx);
         walk::walk_ts_external_module_declaration(self, decl);
         self.parent_stack.pop();
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut pushed = false;
         if let Some(id) = &class.id {
@@ -462,29 +565,39 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
             if class.r#abstract {
                 modifiers.push("abstract".to_owned());
             }
-            let class_idx = self.push_entity(
+            let Some(class_idx) = self.push_entity(
                 EntityKind::Class,
                 id.name.as_str(),
                 class.span,
                 id.span,
                 modifiers,
-            );
+            ) else {
+                return;
+            };
             if let Some(heritage) = &class.heritage {
                 self.push_span_relation(RelationKind::Inherits, Some(class_idx), heritage.span());
             }
             for imp in &class.implements {
+                if self.capped.is_some() {
+                    return;
+                }
                 self.push_span_relation(RelationKind::Implements, Some(class_idx), imp.span);
             }
             self.parent_stack.push(class_idx);
             pushed = true;
         }
-        walk::walk_class(self, class);
+        if self.capped.is_none() {
+            walk::walk_class(self, class);
+        }
         if pushed {
             self.parent_stack.pop();
         }
     }
 
     fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut pushed = false;
         if let Some((name, name_span)) = self.property_key_name(&method.key, method.computed) {
             let kind = if method.kind == MethodDefinitionKind::Constructor {
@@ -514,7 +627,9 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
             if method.value.generator {
                 modifiers.push("generator".to_owned());
             }
-            let idx = self.push_entity(kind, name, method.span, name_span, modifiers);
+            let Some(idx) = self.push_entity(kind, name, method.span, name_span, modifiers) else {
+                return;
+            };
             self.parent_stack.push(idx);
             pushed = true;
         }
@@ -527,6 +642,9 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
     }
 
     fn visit_property_definition(&mut self, prop: &PropertyDefinition<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut pushed = false;
         if let Some((name, name_span)) = self.property_key_name(&prop.key, prop.computed) {
             let mut modifiers = Vec::new();
@@ -546,7 +664,11 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
             if prop.readonly {
                 modifiers.push("readonly".to_owned());
             }
-            let idx = self.push_entity(EntityKind::Field, name, prop.span, name_span, modifiers);
+            let Some(idx) =
+                self.push_entity(EntityKind::Field, name, prop.span, name_span, modifiers)
+            else {
+                return;
+            };
             self.parent_stack.push(idx);
             pushed = true;
         }
@@ -557,6 +679,9 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
     }
 
     fn visit_accessor_property(&mut self, prop: &AccessorProperty<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let mut pushed = false;
         if let Some((name, name_span)) = self.property_key_name(&prop.key, prop.computed) {
             let mut modifiers = Vec::new();
@@ -571,7 +696,11 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
                 modifiers.push("override".to_owned());
             }
             modifiers.push("accessor".to_owned());
-            let idx = self.push_entity(EntityKind::Field, name, prop.span, name_span, modifiers);
+            let Some(idx) =
+                self.push_entity(EntityKind::Field, name, prop.span, name_span, modifiers)
+            else {
+                return;
+            };
             self.parent_stack.push(idx);
             pushed = true;
         }
@@ -582,24 +711,35 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
     }
 
     fn visit_ts_interface_declaration(&mut self, iface: &TSInterfaceDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut modifiers = Vec::new();
         push_export_modifiers(&mut modifiers, export);
         if iface.declare {
             modifiers.push("declare".to_owned());
         }
-        let iface_idx = self.push_entity(
+        let Some(iface_idx) = self.push_entity(
             EntityKind::Interface,
             iface.id.name.as_str(),
             iface.span,
             iface.id.span,
             modifiers,
-        );
+        ) else {
+            return;
+        };
         for heritage in &iface.extends {
+            if self.capped.is_some() {
+                return;
+            }
             self.push_span_relation(RelationKind::Inherits, Some(iface_idx), heritage.span);
         }
         self.parent_stack.push(iface_idx);
         for sig in &iface.body.body {
+            if self.capped.is_some() {
+                break;
+            }
             match sig {
                 TSSignature::TSMethodSignature(method) => {
                     if let Some((name, name_span)) =
@@ -611,7 +751,7 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
                             TSMethodSignatureKind::Set => sig_mods.push("set".to_owned()),
                             TSMethodSignatureKind::Method => {}
                         }
-                        self.push_entity(
+                        let _ = self.push_entity(
                             EntityKind::Method,
                             name,
                             method.span,
@@ -628,7 +768,13 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
                         if prop.readonly {
                             sig_mods.push("readonly".to_owned());
                         }
-                        self.push_entity(EntityKind::Field, name, prop.span, name_span, sig_mods);
+                        let _ = self.push_entity(
+                            EntityKind::Field,
+                            name,
+                            prop.span,
+                            name_span,
+                            sig_mods,
+                        );
                     }
                 }
                 _ => {}
@@ -638,6 +784,9 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
     }
 
     fn visit_ts_enum_declaration(&mut self, decl: &TSEnumDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut modifiers = Vec::new();
         push_export_modifiers(&mut modifiers, export);
@@ -647,30 +796,39 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
         if decl.r#const {
             modifiers.push("const".to_owned());
         }
-        let enum_idx = self.push_entity(
+        let Some(enum_idx) = self.push_entity(
             EntityKind::Enum,
             decl.id.name.as_str(),
             decl.span,
             decl.id.span,
             modifiers,
-        );
+        ) else {
+            return;
+        };
         self.parent_stack.push(enum_idx);
         for member in &decl.body.members {
+            if self.capped.is_some() {
+                break;
+            }
             if let Some((name, name_span)) = Self::enum_member_name(&member.id) {
-                self.push_entity(EntityKind::Field, name, member.span, name_span, Vec::new());
+                let _ =
+                    self.push_entity(EntityKind::Field, name, member.span, name_span, Vec::new());
             }
         }
         self.parent_stack.pop();
     }
 
     fn visit_ts_type_alias_declaration(&mut self, decl: &TSTypeAliasDeclaration<'a>) {
+        if self.capped.is_some() {
+            return;
+        }
         let export = self.pending_export.take();
         let mut modifiers = Vec::new();
         push_export_modifiers(&mut modifiers, export);
         if decl.declare {
             modifiers.push("declare".to_owned());
         }
-        self.push_entity(
+        let _ = self.push_entity(
             EntityKind::TypeAlias,
             decl.id.name.as_str(),
             decl.span,
@@ -681,6 +839,10 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
 
     fn enter_node(&mut self, kind: AstKind<'a>) {
         if let AstKind::Function(func) = kind {
+            if self.capped.is_some() {
+                self.function_pushed_parent.push(false);
+                return;
+            }
             let export = self.pending_export.take();
             let is_skipped = self.skip_function_spans.last() == Some(&func.span);
             if let Some(id) = func.id.as_ref().filter(|_| !is_skipped) {
@@ -695,15 +857,18 @@ impl<'a> Visit<'a> for JsTsVisitor<'_> {
                 if func.generator {
                     modifiers.push("generator".to_owned());
                 }
-                let idx = self.push_entity(
+                if let Some(idx) = self.push_entity(
                     EntityKind::Function,
                     id.name.as_str(),
                     func.span,
                     id.span,
                     modifiers,
-                );
-                self.parent_stack.push(idx);
-                self.function_pushed_parent.push(true);
+                ) {
+                    self.parent_stack.push(idx);
+                    self.function_pushed_parent.push(true);
+                } else {
+                    self.function_pushed_parent.push(false);
+                }
             } else {
                 self.function_pushed_parent.push(false);
             }
@@ -1114,5 +1279,21 @@ export function List<T>({ items }: { items: T[] }) {
         // Unhandled language -> Inapplicable.
         let outcome = JsTsExtractor.extract(StructureLanguage::Rust, b"fn main() {}", &limits);
         assert_eq!(outcome, FileOutcome::Inapplicable);
+    }
+
+    #[test]
+    fn ambient_module_imports_attach_to_enclosing_namespace() {
+        let src = r#"declare module "virtual:pkg" {
+    import type { Foo } from "./foo";
+    export * from "./bar";
+}
+"#;
+        let file = extract_admitted(StructureLanguage::TypeScript, src);
+        let (ns_idx, _) = find_entity(&file, EntityKind::Namespace, "virtual:pkg");
+        assert_eq!(file.relations.len(), 2);
+        assert_eq!(file.relations[0].source, Some(ns_idx));
+        assert_eq!(file.relations[0].target, "./foo");
+        assert_eq!(file.relations[1].source, Some(ns_idx));
+        assert_eq!(file.relations[1].target, "./bar");
     }
 }

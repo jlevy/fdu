@@ -1503,23 +1503,23 @@ test-only `*_probe.rs` / `source_capture_tests/` modules,
 
 Tracked execution milestones for `0.8.0` (under `fdu-o1vs`):
 
-- [ ] **Cleanup and extensible framework (`fdu-evl2`):** prune extraneous prototype
-  scaffolding (~92k lines), add the `structure` build feature with vetted pure-Rust
+- [x] **Cleanup and extensible framework (`fdu-evl2`):** prune extraneous prototype
+  scaffolding (~96k lines), add the `structure` build feature with vetted pure-Rust
   parser crates, define `StructureExtractor` / `StructureRegistry` / unified
   `EntityKind` & `RelationKind`, and expose the language-agnostic `fdu.graph/1` writer
   across `fdu-core`, CLI (`--extract=graph`), and `fdu-py` (`write_graph`).
-- [ ] **Python extractor (`fdu-ddzz`, depends on `fdu-evl2`):** implement
-  `extract_python.rs` via `ruff_python_parser` (classes, functions, methods,
+- [x] **Python extractor (`fdu-ddzz`, depends on `fdu-evl2`):** implement
+  `structure_python.rs` via `ruff_python_parser` (classes, functions, methods,
   constructors, type aliases, constants, imports, base-class inheritance).
-- [ ] **JS / JSX / TS / TSX extractor (`fdu-vcip`, depends on `fdu-evl2`):** implement
-  `extract_js_ts.rs` via `oxc_parser` across all four dialects (namespaces, classes,
+- [x] **JS / JSX / TS / TSX extractor (`fdu-vcip`, depends on `fdu-evl2`):** implement
+  `structure_js_ts.rs` via `oxc_parser` across all four dialects (namespaces, classes,
   interfaces, enums, type aliases, functions, methods, constructors, fields, constants,
   imports, extends, implements).
-- [ ] **Rust extractor (`fdu-44qi`, depends on `fdu-evl2`):** implement
-  `extract_rust.rs` via `syn` (modules, structs, enums, unions, traits, type aliases,
+- [x] **Rust extractor (`fdu-44qi`, depends on `fdu-evl2`):** implement
+  `structure_rust.rs` via `syn` (modules, structs, enums, unions, traits, type aliases,
   impls, functions, methods, constants/statics, `use` imports).
-- [ ] **Lean 4 extractor (`fdu-sa2o`, depends on `fdu-evl2`):** implement
-  `extract_lean.rs` wrapping in-tree `lean_declarations.rs` (namespaces, structures,
+- [x] **Lean 4 extractor (`fdu-sa2o`, depends on `fdu-evl2`):** implement
+  `structure_lean.rs` (in-tree pure-Rust Lean 4 scanner: namespaces, structures,
   inductives, classes, instances, abbrevs/defs/theorems, `import` headers).
 - [ ] **Polyglot integration and `0.8.0` refresh (`fdu-2g3n`, depends on all four):**
   register all five languages in `StructureRegistry`, add polyglot goldens and Python

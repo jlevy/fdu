@@ -7,7 +7,7 @@ use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 use fdu_core::query::{
     AxisNames, Delivery, Request, RequestSpec, RootsRequest, parse_cache_policy,
 };
-use fdu_core::structure::{ExtractionLimits, StructureLanguage};
+use fdu_core::structure::{ExtractionLimits, StructureLanguage, StructureRegistry};
 use fdu_core::{PreparedCapture, prepare_capture};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -29,6 +29,9 @@ fn graph_encoding(format: &str) -> PyResult<GraphEncoding> {
 }
 
 fn parse_languages(names: Vec<String>) -> PyResult<Vec<StructureLanguage>> {
+    if names.is_empty() {
+        return Err(PyValueError::new_err("languages must not be empty"));
+    }
     let mut parsed = Vec::with_capacity(names.len());
     for name in names {
         let lang = StructureLanguage::from_name(&name).ok_or_else(|| {
@@ -97,14 +100,43 @@ impl PyPreparedGraph {
         max_total_relations: Option<usize>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let encoding = graph_encoding(format)?;
+        let has_limits = max_file_bytes.is_some()
+            || max_entities_per_file.is_some()
+            || max_relations_per_file.is_some()
+            || max_total_files.is_some()
+            || max_total_entities.is_some()
+            || max_total_relations.is_some();
+        if !include_structure && (languages.is_some() || has_limits) {
+            return Err(PyValueError::new_err(
+                "languages and limits cannot be set when include_structure=False",
+            ));
+        }
         let mut options = if include_structure {
-            GraphExportOptions::structure()
+            let supported = StructureRegistry::builtin().supported_languages();
+            if supported.is_empty() {
+                return Err(PyValueError::new_err(
+                    "include_structure=True requires fdu built with the 'structure' build feature; \
+                     pass include_structure=False for metadata only",
+                ));
+            }
+            let mut opts = GraphExportOptions::structure();
+            if let Some(langs) = languages {
+                let requested = parse_languages(langs)?;
+                for lang in &requested {
+                    if !supported.contains(lang) {
+                        let available: Vec<&str> = supported.iter().map(|l| l.as_str()).collect();
+                        return Err(PyValueError::new_err(format!(
+                            "language '{lang}' is not supported by this build; available: {}",
+                            available.join(", ")
+                        )));
+                    }
+                }
+                opts = opts.with_languages(requested);
+            }
+            opts
         } else {
             GraphExportOptions::metadata()
         };
-        if let Some(langs) = languages {
-            options = options.with_languages(parse_languages(langs)?);
-        }
         let mut limits = ExtractionLimits::default();
         if let Some(v) = max_file_bytes {
             limits = limits.with_max_file_bytes(v);
@@ -127,11 +159,13 @@ impl PyPreparedGraph {
         }
         options = options.with_limits(limits);
 
-        let report = py.detach(move || {
-            self.capture
-                .create_graph_file(&options, encoding, &destination)
-                .map_err(|source| to_py_err(fdu_core::Error::Io { path: destination, source }))
-        })?;
+        let report = py
+            .detach(move || {
+                self.capture
+                    .create_graph_file(&options, encoding, &destination)
+                    .map_err(|source| fdu_core::Error::Io { path: destination, source })
+            })
+            .map_err(to_py_err)?;
         let result = PyDict::new(py);
         result.set_item("snapshot", self.capture.snapshot().to_string())?;
         result.set_item("complete", report.status.is_complete())?;

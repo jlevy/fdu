@@ -2575,7 +2575,6 @@ fn compose_skill_from(template: &str) -> String {
         .replace("__FDU_RELEASE_VERSION__", env!("CARGO_PKG_VERSION"))
 }
 
-#[cfg(any(unix, windows))]
 #[cfg(test)]
 pub(super) fn tests_cli_default() -> Cli {
     tests::cli()
