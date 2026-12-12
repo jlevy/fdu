@@ -1874,7 +1874,9 @@ export function validateBootstrapPin(filePath, text, item, versionSourceText = n
     fail(`${filePath} must use only the exact bootstrap ${pinned}`);
   }
 
-  for (const line of text.split("\n").filter((candidate) => /^\s*npx\s/.test(candidate))) {
+  for (const line of text
+    .split("\n")
+    .filter((candidate) => !/^\s*#/.test(candidate) && /(?:^|[;&|(`{])\s*npx\s/.test(candidate))) {
     const literalLine = line.includes(pinned);
     const indirectLine = indirect !== null && indirect.test(line);
     if (!literalLine && !indirectLine) {
@@ -2127,7 +2129,7 @@ async function verifyBootstrap(policy, root, context) {
   const inventoriedFiles = new Set(
     [...policy.bootstrap.npm, ...policy.bootstrap.githubReleases].flatMap((item) => item.files),
   );
-  const shellFiles = await shellFilesUnder(root, [".claude", ".codex", "scripts"]);
+  const shellFiles = await shellFilesUnder(root, [".agents", ".claude", ".codex", "scripts"]);
   validateDownloadScripts(shellFiles, inventoriedFiles);
 
   for (const item of policy.bootstrap.npm) {
