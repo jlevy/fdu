@@ -95,7 +95,7 @@ struct Token {
 }
 
 enum ScopeKind {
-    Namespace { entity_idx: usize, name: String },
+    Namespace { entity_idx: Option<usize>, name: String, group_id: usize },
     Section { name: Option<String> },
     Mutual,
 }
@@ -589,17 +589,18 @@ const fn is_name_component(kind: TokenKind) -> bool {
     matches!(kind, TokenKind::Ident | TokenKind::Guillemet)
 }
 
-fn parse_hierarchical_name(
+fn parse_hierarchical_segments(
     text: &str,
     tokens: &[Token],
     start: usize,
-) -> Option<(String, ByteSpan, usize)> {
+) -> Option<(String, Vec<String>, ByteSpan, usize)> {
     let first = *tokens.get(start)?;
     if !is_name_component(first.kind) {
         return None;
     }
     let span_start = first.span.start;
     let mut span_end = first.span.end;
+    let mut segments = vec![token_text(text, first).to_owned()];
     let mut idx = start + 1;
     while let (Some(&dot), Some(&next)) = (tokens.get(idx), tokens.get(idx + 1)) {
         if dot.kind != TokenKind::Dot
@@ -609,10 +610,25 @@ fn parse_hierarchical_name(
         {
             break;
         }
+        segments.push(token_text(text, next).to_owned());
         span_end = next.span.end;
         idx += 2;
     }
-    Some((text[span_start..span_end].to_owned(), ByteSpan::new(span_start, span_end), idx))
+    Some((
+        text[span_start..span_end].to_owned(),
+        segments,
+        ByteSpan::new(span_start, span_end),
+        idx,
+    ))
+}
+
+fn parse_hierarchical_name(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+) -> Option<(String, ByteSpan, usize)> {
+    let (full, _, span, idx) = parse_hierarchical_segments(text, tokens, start)?;
+    Some((full, span, idx))
 }
 
 fn skip_balanced(tokens: &[Token], start: usize, open: TokenKind, close: TokenKind) -> usize {
@@ -728,12 +744,18 @@ struct ScopeStack {
     frames: Vec<ScopeFrame>,
     namespaces: Vec<usize>,
     name_counts: HashMap<String, usize>,
+    next_group_id: usize,
 }
 
 impl ScopeStack {
+    fn alloc_group_id(&mut self) -> usize {
+        self.next_group_id = self.next_group_id.wrapping_add(1);
+        self.next_group_id
+    }
+
     fn push(&mut self, frame: ScopeFrame) {
-        if let ScopeKind::Namespace { entity_idx, .. } = frame.kind {
-            self.namespaces.push(entity_idx);
+        if let ScopeKind::Namespace { entity_idx: Some(idx), .. } = frame.kind {
+            self.namespaces.push(idx);
         }
         if let Some(name) = scope_frame_name(&frame) {
             *self.name_counts.entry(name.to_owned()).or_insert(0) += 1;
@@ -743,7 +765,7 @@ impl ScopeStack {
 
     fn pop(&mut self) -> Option<ScopeFrame> {
         let frame = self.frames.pop()?;
-        if matches!(frame.kind, ScopeKind::Namespace { .. }) {
+        if matches!(frame.kind, ScopeKind::Namespace { entity_idx: Some(_), .. }) {
             self.namespaces.pop();
         }
         if let Some(name) = scope_frame_name(&frame)
@@ -782,32 +804,6 @@ impl ScopeStack {
             top.body_indent = Some(indent);
         }
     }
-
-    fn strip_top_namespace_suffix(&mut self, target_name: &str) {
-        let updated = if let Some(top) = self.frames.last()
-            && let ScopeKind::Namespace { name, .. } = &top.kind
-            && let Some(prefix) = name.strip_suffix(target_name).and_then(|p| p.strip_suffix('.'))
-        {
-            Some((name.clone(), prefix.to_owned()))
-        } else {
-            None
-        };
-        if let Some((old_name, new_name)) = updated {
-            if let Some(count) = self.name_counts.get_mut(&old_name) {
-                if *count <= 1 {
-                    self.name_counts.remove(&old_name);
-                } else {
-                    *count -= 1;
-                }
-            }
-            *self.name_counts.entry(new_name.clone()).or_insert(0) += 1;
-            if let Some(top) = self.frames.last_mut()
-                && let ScopeKind::Namespace { name, .. } = &mut top.kind
-            {
-                *name = new_name;
-            }
-        }
-    }
 }
 
 fn close_active_decl(
@@ -830,8 +826,8 @@ fn close_namespace_frame(
     line_idx: &LineIndex,
     end_byte: usize,
 ) {
-    if let ScopeKind::Namespace { entity_idx, .. } = frame.kind {
-        let entity = &mut entities[entity_idx];
+    if let ScopeKind::Namespace { entity_idx: Some(idx), .. } = frame.kind {
+        let entity = &mut entities[idx];
         let clamped_end = end_byte.max(entity.byte_span.start);
         entity.byte_span = ByteSpan::new(entity.byte_span.start, clamped_end);
         entity.line_span = line_idx.line_span(entity.byte_span);
@@ -865,12 +861,27 @@ fn handle_end_command(
 
     let Some(target_name) = end_name else {
         if let Some(frame) = scopes.pop() {
+            let pop_group = match frame.kind {
+                ScopeKind::Namespace { group_id, .. } => Some(group_id),
+                ScopeKind::Section { .. } | ScopeKind::Mutual => None,
+            };
             close_namespace_frame(&frame, entities, line_idx, end_byte);
+            if let Some(gid) = pop_group {
+                while scopes.frames.last().is_some_and(|top| {
+                    matches!(top.kind, ScopeKind::Namespace { group_id, .. } if group_id == gid)
+                }) {
+                    if let Some(sib) = scopes.pop() {
+                        close_namespace_frame(&sib, entities, line_idx, end_byte);
+                    }
+                }
+            }
         }
         return next_idx;
     };
 
     // 1. Exact match from innermost scope outward (O(1) skip when not open).
+    // Because dotted `namespace Foo.Bar` pushes individual segment frames (`Foo`, `Bar`),
+    // single-segment closes like `end Bar` pop in amortized O(1) without string cloning.
     if scopes.name_counts.contains_key(&target_name)
         && let Some(match_pos) = scopes
             .frames
@@ -915,9 +926,6 @@ fn handle_end_command(
             return next_idx;
         }
     }
-
-    // 3. Partial segment close of a dotted namespace (e.g. `namespace Foo.Bar` then `end Bar`).
-    scopes.strip_top_namespace_suffix(&target_name);
 
     next_idx
 }
@@ -1141,12 +1149,12 @@ fn extract_instance_class(
     tokens: &[Token],
     start_idx: usize,
     decl_indent: usize,
-) -> Option<(String, ByteSpan, usize)> {
+) -> (Option<(String, ByteSpan)>, usize) {
     let mut idx = start_idx;
     while idx < tokens.len() {
         let tok = tokens[idx];
         if tok.line_start && tok.indent <= decl_indent {
-            return None;
+            return (None, idx);
         }
         match tok.kind {
             TokenKind::LParen => {
@@ -1155,34 +1163,40 @@ fn extract_instance_class(
             TokenKind::Punct | TokenKind::Ident
                 if matches!(token_text(text, tok), "∀" | "forall") =>
             {
-                idx = skip_quantifier_to_comma(tokens, idx + 1, decl_indent)?;
+                match skip_quantifier_to_comma(tokens, idx + 1, decl_indent) {
+                    Ok(next) => idx = next,
+                    Err(stopped) => return (None, stopped),
+                }
             }
             TokenKind::Ident | TokenKind::Guillemet => {
                 let word = token_text(text, tok);
                 if matches!(word, "fun" | "let" | "by" | "where" | "match" | "if" | "do") {
-                    return None;
+                    return (None, idx);
                 }
-                return parse_hierarchical_name(text, tokens, idx);
+                return match parse_hierarchical_name(text, tokens, idx) {
+                    Some((name, span, after)) => (Some((name, span)), after),
+                    None => (None, idx),
+                };
             }
-            _ => return None,
+            _ => return (None, idx),
         }
     }
-    None
+    (None, idx)
 }
 
 fn skip_quantifier_to_comma(
     tokens: &[Token],
     start_idx: usize,
     decl_indent: usize,
-) -> Option<usize> {
+) -> Result<usize, usize> {
     let mut idx = start_idx;
     while idx < tokens.len() {
         let tok = tokens[idx];
         if tok.line_start && tok.indent <= decl_indent {
-            return None;
+            return Err(idx);
         }
         match tok.kind {
-            TokenKind::Comma => return Some(idx + 1),
+            TokenKind::Comma => return Ok(idx + 1),
             TokenKind::LParen => {
                 idx = skip_balanced_within_decl(
                     tokens,
@@ -1210,11 +1224,11 @@ fn skip_quantifier_to_comma(
                     decl_indent,
                 );
             }
-            TokenKind::ColonEq => return None,
+            TokenKind::ColonEq => return Err(idx),
             _ => idx += 1,
         }
     }
-    None
+    Err(idx)
 }
 
 struct InstanceHeader {
@@ -1296,12 +1310,14 @@ fn parse_instance(
         }
     }
 
-    let class_target =
-        colon_idx.and_then(|c_idx| extract_instance_class(text, tokens, c_idx + 1, decl_indent));
+    let (class_target, after_scan) = match colon_idx {
+        Some(c_idx) => extract_instance_class(text, tokens, c_idx + 1, decl_indent),
+        None => (None, idx),
+    };
 
     let (name, name_span) = if let Some((ename, espan)) = explicit_name {
         (ename, espan)
-    } else if let Some((cname, cspan, _)) = &class_target {
+    } else if let Some((cname, cspan)) = &class_target {
         (cname.clone(), *cspan)
     } else {
         ("instance".to_owned(), tokens[kw_idx].span)
@@ -1319,17 +1335,16 @@ fn parse_instance(
     ))?;
     *active_decl = Some(entity_idx);
 
-    if let Some((class_name, class_span, after_class)) = class_target {
+    if let Some((class_name, class_span)) = class_target {
         sink.push_relation(StructureRelation::new(
             RelationKind::Implements,
             Some(entity_idx),
             class_name,
             class_span,
         ))?;
-        return Ok(after_class);
     }
 
-    Ok(idx)
+    Ok(after_scan)
 }
 
 fn parse_lean(
@@ -1459,24 +1474,31 @@ fn parse_lean(
             "namespace" => {
                 scopes.record_body_indent(cmd_indent);
                 let parent = scopes.current_namespace_parent();
-                if let Some((ns_name, name_span, after)) =
-                    parse_hierarchical_name(text, tokens, j + 1)
+                if let Some((ns_name, segments, name_span, after)) =
+                    parse_hierarchical_segments(text, tokens, j + 1)
                 {
                     let init_span = ByteSpan::new(cmd_start, name_span.end);
                     let entity_idx = sink.push_entity(StructureEntity::new(
                         EntityKind::Namespace,
-                        ns_name.clone(),
+                        ns_name,
                         parent,
                         init_span,
                         name_span,
                         line_idx.line_span(init_span),
                         modifiers,
                     ))?;
-                    scopes.push(ScopeFrame {
-                        kind: ScopeKind::Namespace { entity_idx, name: ns_name },
-                        open_indent: cmd_indent,
-                        body_indent: None,
-                    });
+                    let group_id = scopes.alloc_group_id();
+                    for (seg_idx, seg) in segments.into_iter().enumerate() {
+                        scopes.push(ScopeFrame {
+                            kind: ScopeKind::Namespace {
+                                entity_idx: (seg_idx == 0).then_some(entity_idx),
+                                name: seg,
+                                group_id,
+                            },
+                            open_indent: cmd_indent,
+                            body_indent: None,
+                        });
+                    }
                     i = after;
                 } else {
                     i = j + 1;
@@ -2120,5 +2142,39 @@ def outside := 2
         }
         let fs2 = extract_admitted(&inst_src);
         assert_eq!(fs2.entities.len(), 2_000);
+
+        // 3. Long dotted namespace peeled one segment at a time (`end A` × 20,000).
+        let mut ns_src = String::from("namespace ");
+        for k in 0..20_000 {
+            if k > 0 {
+                ns_src.push('.');
+            }
+            ns_src.push('A');
+        }
+        ns_src.push('\n');
+        for _ in 0..20_000 {
+            ns_src.push_str("end A\n");
+        }
+        ns_src.push_str("def after_ns := 1\n");
+        let fs3 = extract_admitted(&ns_src);
+        assert_eq!(fs3.entities.len(), 2);
+        assert_eq!(fs3.entities[1].name, "after_ns");
+        assert_eq!(fs3.entities[1].parent, None);
+
+        // 4. Strictly-increasing indent `instance : ∀` inside an indented `section`.
+        let mut indented_inst = String::from("section\n");
+        indented_inst.push_str(&" ".repeat(400));
+        indented_inst.push_str("open X\n");
+        for k in 0..400 {
+            indented_inst.push_str(&" ".repeat(k));
+            indented_inst.push_str("instance : ∀\n");
+        }
+        indented_inst.push_str(&" ".repeat(400));
+        for _ in 0..50_000 {
+            indented_inst.push(';');
+        }
+        indented_inst.push('\n');
+        let fs4 = extract_admitted(&indented_inst);
+        assert_eq!(fs4.entities.len(), 1);
     }
 }
