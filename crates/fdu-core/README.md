@@ -11,7 +11,7 @@ cargo add fdu-core
 ```
 
 Call `open` to check a directory against the filesystem and return an index you can
-query repeatedly. With `CachePolicy::Auto`, FDU can reuse a compatible snapshot.
+query repeatedly. With `CachePolicy::Auto`, fdu can reuse a compatible snapshot.
 The default scope reads the tree’s `.gitignore` files.
 
 ```rust
@@ -37,13 +37,18 @@ Code counts include Lean source files.
 Use `Index::content_rollup` to read the analyzed totals for a directory.
 
 Use `OpenedIndex` to query a tree during discovery and refresh it later.
-The crate has no default build features.
-Enable `watch` for native filesystem notifications.
+Use `prepare_capture` and `PreparedCapture::write_graph` to stream `fdu.graph/1`
+metadata or code-structure exports, and `structure::StructureRegistry` /
+`structure::StructureExtractor` to filter or register language extractors.
+The crate has no default build features: enable `watch` for native filesystem
+notifications and `structure` for the built-in Python, JavaScript/JSX, TypeScript/TSX,
+Rust, and Lean 4 extractors.
 
 ## Documentation
 
 - [Rust API reference](https://docs.rs/fdu-core)
 - [Engine architecture](https://github.com/jlevy/fdu/blob/main/docs/project/architecture/fdu-engine-architecture.md)
+- [Graph extraction guide](https://github.com/jlevy/fdu/blob/main/docs/project/guides/graph-extraction.md)
 - [Command-line installation](https://github.com/jlevy/fdu#install-the-command-line)
 
 Licensed under MIT.

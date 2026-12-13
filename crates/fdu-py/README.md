@@ -47,12 +47,13 @@ uv add fdu
 pip install fdu
 ```
 
-Choose among three entry-point groups over the same Rust engine:
+Choose among four entry-point groups over the same Rust engine:
 
 | API | Choose it for |
 | --- | --- |
 | Report API: `fdu.report()` | One answer per invocation or job, from a summary to a detailed report |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare once, reuse queries, and control refresh; supports content analysis and cache policy on open |
+| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or 5-language code-structure graphs |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow changes in offline jobs or interactive applications |
 
 For a standalone final metadata summary, use an explicit summary request:
@@ -182,8 +183,9 @@ coverage without making the operation partial; I/O failures and files changed du
 read remain operational errors.
 One `Index` object still has `PyO3` runtime borrow exclusion: an overlapping call on
 that same object is rejected rather than becoming an unsynchronized shared-index access.
-The wheel enables the optional watch dependency and exposes `Index.watch()` as a
-closable, query-bound change feed.
+The wheel enables both optional build features (`watch` and `structure`), exposing
+`Index.watch()` as a closable, query-bound change feed and `PreparedGraph.write_graph()`
+for in-process 5-language code-structure extraction.
 It copies the index into an independent session; iteration verifies and applies changes
 there and drives persistence.
 `Watch.report()` returns its latest applied answer without draining events or updating
@@ -419,6 +421,26 @@ reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` exports
 `jsonl`). `write_graph()` extracts declarations and written relationships in-process for
 Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 with optional `languages`
 filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
+
+```python
+from pathlib import Path
+
+import fdu
+
+graph = fdu.prepare_graph(Path("."))
+report = graph.write_graph(
+    Path("graph.jsonl"),
+    format=fdu.Format.JSONL,
+    languages=("python", "rust"),
+)
+print(report.complete, report.admitted_files, report.entities)
+```
+
+See the
+[graph extraction guide](https://github.com/jlevy/fdu/blob/main/docs/project/guides/graph-extraction.md)
+and the
+[machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md#code-structure-graphs-fdugraph1)
+for the wire schema, language dialects, and extraction limits.
 
 ## Long-Lived Roots
 

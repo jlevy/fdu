@@ -263,7 +263,7 @@ Review those changes against the published contract using the
 [schema version rubric](../guides/release-process.md#machine-output-schema-versions).
 The engine defines these identifiers so that every surface emits the same string.
 Report, watch, and cache identifiers live in
-[`report_format`](../../../crates/fdu-core/src/report_format.rs), and the draft graph
+[`report_format`](../../../crates/fdu-core/src/report_format.rs), and the graph
 identifier lives in
 [`graph_writer`](../../../crates/fdu-core/src/graph/graph_writer.rs).
 
@@ -339,11 +339,11 @@ An early partial aggregate is not a final whole-tree summary, and discovery can
 invalidate continuations.
 
 Application versus script and summary versus detail do not by themselves select an API.
-All three provide useful current contracts; no deprecation is recommended.
-Internal consolidation should preserve analysis/cache capabilities, explicit-refresh
-behavior, coverage and parity, and avoid measured performance regressions.
-Improving conversion, GIL release, and watch copying is independent of removing a public
-API.
+All four entry-point groups provide useful current contracts; no deprecation is
+recommended. Internal consolidation should preserve analysis/cache capabilities,
+explicit-refresh behavior, coverage and parity, and avoid measured performance
+regressions. Improving conversion, GIL release, and watch copying is independent of
+removing a public API.
 
 ### Lifecycle and Result Detail
 

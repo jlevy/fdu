@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use crate::emit::{Event, JsonSink, Shape, Sink};
 use crate::report_format::emit_str_field;
 
-pub(crate) const GRAPH_SCHEMA: &str = "fdu.graph/1";
+/// Schema identifier emitted in every `fdu.graph/1` JSON document and JSON Lines header.
+pub const GRAPH_SCHEMA: &str = "fdu.graph/1";
 
 /// Framing of a metadata graph written from an immutable capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

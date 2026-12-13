@@ -222,6 +222,10 @@ state, journal, continuation table, and shutdown use the standard library and bu
 without native observation.
 The `watch` build feature supplies observation hints and their driver, not a second
 index or change contract.
+The `structure` build feature supplies the built-in pure-Rust code-structure extractors
+(Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4) behind `StructureExtractor`
+and `StructureRegistry`; leaving it out keeps `fdu-core` dependency-minimal while
+preserving the trait and metadata-only `fdu.graph/1` streaming contract.
 
 Ignore handling is a fixed semantic capability, always compiled in.
 It adds no dependency, so a compile-time gate would remove only code; what a consumer
@@ -261,7 +265,8 @@ The target models are in
 | Provenance | Source, freshness, observation time, completeness, errors | `TreeStatus` and `ReportProvenance`, including per-tier `TierState`; per-entry `Provenance` in `engine_contract.rs` | Yes. Report status, delivery provenance, and retained-tier provenance are separate values; an unavailable observation time is `None` rather than an invented timestamp |
 | Time basis | Which clock every time in one report reads | `TimeBasis` (`Changed` by default, or `Modified`) on `Selection`, `Times` on each entry and tier, and `Attrs::times`, which applies the substitution for an unobserved status change (`engine_contract.rs`); `TimeBasis::ALL` is the vocabulary each surface states | Yes. The clock is applied only where a value leaves the engine: the window predicate, the time sort, the age profile, and the writers; every tier keeps both clocks, so either request reads the same fast paths |
 | Capacity observation | How full each filesystem a `volumes` report touches is, at read time | `VolumesObservation`, `CapacityObservation`, and `observe_capacity` (`capacity.rs`, `query/query_volumes.rs`); `observe_volumes` composes the roots’ devices as their walks recorded them (`Index::root_device`), the entries the walk listed (`volume_entries`), the mount table (`capacity::MountTable`), and the calls | Yes. Never stored in any tier or served from one; every serving route observes it with the same step, outside any index guard: on each root still on the device its walk recorded, and below a root only on a directory the walk listed where the mount table, read without resolving any path, lists a reachable mount at exactly that path whose topmost filesystem is not autofs, and the stat that never mounts, safe there, then finds the device the walk recorded. It passes the observation to the pure readers, which report capacity as unknown, with the reason, when given none |
-| Answer shape | Report, change-record, and cache-status documents | `Report`, `Change`, and `CacheStatus`; schema constants, field-presence rules, and the shared machine-output walk in `report_format.rs` | Yes. JSON, JSON Lines, and YAML consume one field walk, while each document family keeps its own schema identity |
+| Answer shape | Report, change-record, cache-status, and graph-export documents | `Report`, `Change`, `CacheStatus`, and `PreparedCapture` / `GraphExportOptions` (`graph/`); schema constants, field-presence rules, and the shared machine-output walk in `report_format.rs` | Yes. JSON, JSON Lines, and YAML consume one field walk, while each document family (`fdu.report/14`, `fdu.stream/3`, `fdu.cache/4`, `fdu.graph/1`) keeps its own schema identity |
+| Code structure | Language-extensible declaration and written-relation extraction | `StructureExtractor`, `StructureRegistry`, `StructureLanguage`, `ExtractionLimits`, and `GraphExportOptions::validate` (`structure.rs`, `graph/graph_structure_export.rs`) | Yes. Every surface (`fdu-core`, CLI `--extract=graph`, Python `PreparedGraph.write_graph`) validates options and streams through the same registry and `fdu.graph/1` writer; built-in extractors sit behind the optional `structure` build feature |
 
 ### Core Values and Ownership
 

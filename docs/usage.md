@@ -895,6 +895,36 @@ Human cache status uses the same binary size units as reports, such as
 The [cache design](project/guides/cache-design.md) explains snapshot scopes,
 verification costs, atomic writes, and cleanup rules.
 
+## Extract Code-Structure Graphs
+
+```shell
+fdu . --extract=graph                                        # all supported languages, JSONL
+fdu . --extract=graph --format=json                          # standalone JSON document
+fdu . --extract=graph --graph-lang=python,typescript,rust    # dialect filter
+fdu . --extract=graph --graph-max-file-bytes=1048576         # tighter per-file size cap
+fdu . --extract=metadata-graph --format=json                 # paths and metadata only
+```
+
+`--extract=graph` streams `fdu.graph/1` records containing every retained directory,
+file, declaration entity, and written relationship (`imports`, `inherits`, `implements`)
+across Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 using pure-Rust
+in-process parsers. `--extract=metadata-graph` exports directory and file metadata only,
+reading no source bodies, and works even in builds without the `structure` build
+feature.
+
+`--graph-lang` accepts `python` (`py`), `javascript` (`js`), `jsx`, `typescript` (`ts`),
+`tsx`, `rust` (`rs`), and `lean` (`lean4`). Scope flags (`--scan-depth`,
+`--one-filesystem`, `--no-gitignore`, `--gitignore-budget`, `--gitignore-line-limit`),
+cache flags (`--cache`, `--stale-ok`, `--cache-dir`), `--format=json|jsonl`,
+`--allow-partial`, `--color`, and `--quiet` apply; view, selection, `--analyze`, and
+`--watch` flags are refused so a graph covers the full retained scope.
+Check the terminal `summary.complete` and `summary.coverage` fields; an incomplete
+export exits 2 unless `--allow-partial` is set.
+
+See [machine output](machine-output.md#code-structure-graphs-fdugraph1) for the wire
+schema and [graph extraction](project/guides/graph-extraction.md) for Python and Rust
+examples.
+
 ## Output and Automation
 
 ```shell
@@ -905,10 +935,10 @@ fdu . --watch --view=files --format=jsonl
 
 Text is for people. JSON, JSON Lines, and YAML carry versioned schemas and omit the
 text-only performance footer.
-Integer fields that exceed 2^53 — fingerprints, option hashes, and nanosecond timestamps
-— lose precision in JavaScript `JSON.parse` and any other IEEE 754 binary64 consumer.
-Read them as strings, or use a parser that preserves integers, if exact identity
-matters. Results go to stdout; diagnostics go to stderr.
+Integer fields that exceed 2^53—fingerprints, option hashes, and nanosecond
+timestamps—lose precision in JavaScript `JSON.parse` and any other IEEE 754 binary64
+consumer. Read them as strings, or use a parser that preserves integers, if exact
+identity matters. Results go to stdout; diagnostics go to stderr.
 The command never prompts or pages.
 
 A run that takes longer than half a second shows one progress line on stderr while it

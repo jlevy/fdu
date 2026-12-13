@@ -745,8 +745,10 @@ class PreparedGraph:
         """Publish a graph file (`fdu.graph/1`) with metadata and code structure.
 
         When ``include_structure`` is true (default), extracts declarations and written
-        relationships for every supported language (Python, JavaScript/JSX,
-        TypeScript/TSX, Rust, and Lean 4), optionally filtered by ``languages``.
+        relationships for every supported dialect: ``python`` (``py``), ``javascript``
+        (``js``), ``jsx``, ``typescript`` (``ts``), ``tsx``, ``rust`` (``rs``), and
+        ``lean`` (``lean4``). Pass ``languages`` to filter to specific dialects; note
+        that ``jsx`` and ``tsx`` are distinct from ``javascript`` and ``typescript``.
         """
         if isinstance(languages, (str, bytes, bytearray)):
             raise TypeError("languages must be a sequence of language names, not str or bytes")

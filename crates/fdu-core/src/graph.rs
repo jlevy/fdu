@@ -11,7 +11,7 @@ pub(crate) mod graph_writer;
 
 pub use graph_capture_token::CaptureToken;
 pub use graph_structure_export::{GraphExportOptions, GraphExportReport, StructureCoverage};
-pub use graph_writer::{GraphEncoding, GraphWriteStatus};
+pub use graph_writer::{GRAPH_SCHEMA, GraphEncoding, GraphWriteStatus};
 
 use std::path::{Path, PathBuf};
 

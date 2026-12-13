@@ -1,8 +1,8 @@
 # Machine Output and Directory Inventories
 
 All reports use `fdu.report/14`, including metadata-only and content-analyzed reports.
-Cache status uses `fdu.cache/4`, and raw watch changes use `fdu.stream/3`. Check the
-schema before decoding.
+Cache status uses `fdu.cache/4`, raw watch changes use `fdu.stream/3`, and graph exports
+use `fdu.graph/1`. Check the schema before decoding.
 See the
 [schema version rubric](project/guides/release-process.md#machine-output-schema-versions)
 for compatibility and version decisions.
@@ -431,7 +431,45 @@ time, so a Files watch follows that change with an `upsert` record for the direc
 unless it is the scan root or the selection leaves directories out.
 It is an ordinary `fdu.stream/3` record.
 
-See [the usage guide](usage.md) for filter grammar and examples, and
+## Code-Structure Graphs (`fdu.graph/1`)
+
+```shell
+fdu . --extract=graph --format=jsonl
+fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
+fdu . --extract=metadata-graph --format=json
+```
+
+`fdu.graph/1` streams one immutable prepared capture’s retained directory/file inventory
+and, under `--extract=graph` (or Python
+`PreparedGraph.write_graph(include_structure=True)`), in-process code-structure
+declarations and written relationships across Python, JavaScript/JSX, TypeScript/TSX,
+Rust, and Lean 4.
+
+- **JSON (`--format=json`):** one document with keys `schema` (`"fdu.graph/1"`),
+  `inventory`, `nodes`, `edges`, and `summary`.
+- **JSON Lines (`--format=jsonl`, default):** one `header` record (`schema`,
+  `inventory`), followed by `node` records, `edge` records, and a terminal `summary`
+  record.
+- **Header (`inventory`):** `roots` (`key` `r0..`, `label`, `path`, `report_position`,
+  `status`, `provenance`, `ignore_rules`), `snapshot` join token (matching
+  `PreparedGraph.snapshot`), `producers` (`id`, `version`, `languages`), and `scope`
+  (`offsets: "original-source-bytes"`, active `languages`, and protective `limits`).
+- **Node records:** directory (`d:<root>:...`) and file (`f:<root>:...`) nodes plus
+  declaration entity nodes (`e:<file_key>:<idx>`) carrying `kind` (`namespace`, `class`,
+  `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`,
+  `method`, `constructor`, `field`, `constant`), `lsp_kind`, `name`, `parent`, `file`,
+  `language`, `byte_span`, `name_span`, `line_span`, and `modifiers`.
+- **Edge records:** `kind` (`imports`, `inherits`, `implements`, `type_ref`), `source`
+  (enclosing entity key or file key), `target`, `language`, and `byte_span`.
+- **Terminal `summary`:** `complete`, `nodes`, `edges`, and `coverage`
+  (`admitted_files`, `inapplicable_files`, `unread_files`, `unsupported_files`,
+  `truncated_files`, `capped_files`, `unreliable_files`, `inventory_complete`,
+  `controls_complete`, `unseen_files`, `units`, and `links`). Note that wire
+  `unreliable_files` and `unread_files` correspond to Rust/Python `parse_error_files`
+  and `io_error_files`.
+
+See [the graph extraction guide](project/guides/graph-extraction.md) for Rust, Python,
+and CLI examples, [the usage guide](usage.md) for filter grammar and examples, and
 [the surface architecture](project/architecture/fdu-surface-architecture.md) for schema
 ownership and parity validation.
 

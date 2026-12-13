@@ -247,7 +247,7 @@ needs a fixed length, and its refusal names the days the unit stands for.
 
 Formatted results belong on stdout.
 Human diagnostics belong on stderr, including when stdout is redirected or contains
-JSON, JSONL, YAML, paths, or long rows.
+JSON, JSONL, YAML, paths, long rows, or an `--extract` `fdu.graph/1` stream.
 A library renderer returns only the formatted result; notes, the report’s own warnings,
 and tips are exposed separately for the caller to route.
 

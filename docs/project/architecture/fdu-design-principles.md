@@ -1217,14 +1217,20 @@ These counters describe one run and are not benchmark claims.
 
 ## Boundaries
 
-### The Watch Layer Stays Deletable
+### Optional Build Features Stay Deletable
 
-It sits behind a build feature and is strictly additive: removing it leaves scan, index,
-snapshot, CLI, and Python surfaces working.
-The index must never learn what a filesystem event is.
+Each optional build feature is strictly additive and exists only for a capability with a
+real dependency tree to shed:
 
-A build feature is for a capability with a dependency tree to shed.
-`.gitignore` handling has none, so it is always compiled in, and
+- `watch` adds OS-native filesystem observation (`notify`); removing it leaves scan,
+  index, snapshot, CLI, and Python surfaces working, and the index never learns what a
+  filesystem event is.
+- `structure` adds the built-in pure-Rust code-structure parsers (`ruff_python_parser`,
+  `oxc_parser`, `syn`, and the Lean 4 extractor); removing it keeps `fdu-core`
+  dependency-minimal while preserving the `StructureExtractor` trait and metadata-only
+  graph streaming.
+
+`.gitignore` handling has no external dependency tree, so it is always compiled in, and
 `ScanConfig::read_controls` is the per-request switch for its filesystem reads, on by
 default as [the rule above](#ignore-rules-are-observed-by-default-and-never-guessed)
 explains. It was once a build feature as well, which made “observes controls” depend on

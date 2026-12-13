@@ -69,6 +69,7 @@ fdu . --view=ages                         # when the space arrived, in age bands
 fdu . --view=volumes                      # how full the disk is
 fdu . --ignored=exclude                   # leave out entries .gitignore rules match
 fdu . --view=summary,types --format=json  # versioned machine output
+fdu . --extract=graph --format=jsonl      # code-structure graph (5 languages, 7 dialects)
 fdu --docs                                # the offline usage guide
 ```
 
@@ -84,8 +85,9 @@ contents unless `--analyze`, the extra control, names an analyzer.
 cargo add fdu
 ```
 
-The default `watch` build feature adds the OS-native watch layer;
-`cargo add fdu --no-default-features` leaves it out.
+The default `watch` and `structure` build features add the OS-native watch layer and
+in-process 5-language code-structure extraction; `cargo add fdu --no-default-features`
+leaves both out, and each can be enabled independently.
 The command line’s own dependencies come with `fdu` either way, so an embedding that
 wants none of them depends on [`fdu-core`](https://crates.io/crates/fdu-core) instead.
 The API is documented on [docs.rs](https://docs.rs/fdu), and
@@ -94,7 +96,11 @@ The API is documented on [docs.rs](https://docs.rs/fdu), and
 ## Documentation
 
 - [Usage guide](https://github.com/jlevy/fdu/blob/main/docs/usage.md): every view,
-  analyzer, cache policy, selection, and automation contract
+  analyzer, cache policy, selection, graph extraction, and automation contract
+- [Machine output](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md): JSON,
+  JSON Lines, YAML, and `fdu.graph/1` schemas
+- [Graph extraction guide](https://github.com/jlevy/fdu/blob/main/docs/project/guides/graph-extraction.md):
+  code-structure graphs, language filters, limits, and custom extractors
 - [Repository README](https://github.com/jlevy/fdu#readme): install, examples, speed,
   and comparison with other tools
 - [Release notes](https://github.com/jlevy/fdu/releases) and

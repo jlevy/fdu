@@ -1923,7 +1923,7 @@ PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,339 +1,1 @@
+@@ -1,361 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -1960,7 +1960,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  Rust:   `cargo add fdu` (or `cargo add fdu-core` for the engine alone)
 -
 -  Choose the CLI for individual reports. Python fdu.report makes a one-shot
--  report; fdu.open keeps an index for repeated questions. Python fdu.opened
+-  report; fdu.open keeps an index for repeated questions; fdu.prepare_graph
+-  exports metadata and multi-language code-structure graphs. Python fdu.opened
 -  and Rust OpenedIndex serve progressive, paged clients.
 -  Python guide: [SANDBOX]/README.md
 -  Rust API: https://docs.rs/fdu
@@ -1974,6 +1975,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -
 -    fdu .                                      directory sizes (the default)
 -    fdu . --view=code,documents                lines of code and words, one scan
+-    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4)
 -    fdu . --view=code                          standard lines of code by language
 -    fdu . --view=documents                     words and pages by document format
 -    fdu . --ignored=exclude                    omit entries covered by .gitignore
@@ -2184,6 +2186,25 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  for: alternating code and words runs read each file once per unit, not per run.
 -  --stale-ok never opens source files and fails if requested content is absent.
 -
+-GRAPH EXTRACTION
+-  --extract=graph streams the retained path graph plus in-process code-structure
+-  entities and written relationships (imports, inherits, implements) in fdu.graph/1
+-  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+-  --extract=metadata-graph emits directory and file metadata only, reading no
+-  source bodies, and works even when built without the `structure` build feature.
+-
+-    fdu . --extract=graph --format=jsonl
+-    fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
+-    fdu . --extract=metadata-graph --format=json
+-
+-  --graph-lang accepts a comma-separated list of dialects (python, javascript,
+-  jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
+-  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
+-  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
+-  --color, and --quiet apply; view, selection, --analyze, and --watch flags are
+-  refused. Check terminal summary.complete and summary.coverage before trusting
+-  totals; incomplete exports exit 2 unless --allow-partial is set.
+-
 -CACHE BEHAVIOR
 -  --cache=auto, the default, uses the cache only where the kind of run gains from
 -  it. A metadata report neither reads nor writes one: checking a snapshot costs as
@@ -2224,7 +2245,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  sizes stay exact, gitignored shares under that directory do not.
 -
 -OUTPUT AND AUTOMATION
--  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
+-  Every machine report uses fdu.report/14; watch changes use fdu.stream/3;
+-  graph exports use fdu.graph/1.
 -  A Files watch emits an initial ordinary report, then change records;
 -  aggregate views repaint reports. An invalidate change requires rebuilding
 -  or resynchronizing the inventory, not continuing from incomplete state.

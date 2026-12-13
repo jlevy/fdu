@@ -9,7 +9,7 @@ filesystem states.
 
 fdu 0.8.0 ships language-extensible, in-process batch graph extraction across all three
 surfaces (`fdu --extract=graph`, Python `fdu.prepare_graph()`, and Rust
-`prepare_capture` + `PreparedCapture::write_graph`) in the `fdu.graph/1` JSON and JSON
+`prepare_capture` and `PreparedCapture::write_graph`) in the `fdu.graph/1` JSON and JSON
 Lines format.
 
 ## Supported Languages and Architecture
@@ -18,8 +18,9 @@ Every language implements one shared `fdu_core::structure::StructureExtractor` t
 registers in `StructureRegistry`, emitting one uniform entity vocabulary (`namespace`,
 `class`, `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`,
 `function`, `method`, `constructor`, `field`, `constant`) and relationship vocabulary
-(`imports`, `inherits`, `implements`, `type_ref`) with exact original byte spans,
-1-based inclusive line spans, lexical parent keys, and modifiers.
+(`imports`, `inherits`, `implements`, plus `type_ref` reserved for future or custom
+extractors) with exact original byte spans, 1-based inclusive line spans, lexical parent
+keys, and modifiers.
 
 | Language / Dialects | Built-in Backend | Producer ID |
 | --- | --- | --- |
@@ -41,18 +42,26 @@ No external worker binaries or C toolchains are required.
 # Extract directory/file metadata plus code structure for all supported languages (JSONL)
 fdu --extract=graph ./src > graph.jsonl
 
-# Emit a standalone JSON document for specific languages only
-fdu --extract=graph --graph-lang=python,typescript,rust --format=json ./src > graph.json
+# Emit a standalone JSON document for specific dialects only (`jsx`/`tsx` are separate from `javascript`/`typescript`)
+fdu --extract=graph --graph-lang=python,typescript,tsx,rust --format=json ./src > graph.json
 
 # Export directory and regular-file metadata only (reads no file contents)
 fdu --extract=metadata-graph ./src > inventory.jsonl
 ```
 
+Accepted `--graph-lang` dialects are `python` (`py`), `javascript` (`js`), `jsx`,
+`typescript` (`ts`), `tsx`, `rust` (`rs`), and `lean` (`lean4`). Because `jsx` and `tsx`
+are distinct dialects, filtering to `--graph-lang=typescript` leaves `.tsx` files
+inapplicable unless `tsx` is also named.
+
 Optional protective bounds use engine-owned defaults (`--graph-max-file-bytes`, default
 4 MiB per file). Every stream ends with a terminal `summary` record reporting exact
 `nodes`, `edges`, and per-file `coverage` (`admitted_files`, `inapplicable_files`,
 `unsupported_files`, `capped_files`, `unreliable_files`, `unread_files`,
-`inventory_complete`, `controls_complete`).
+`truncated_files`, `inventory_complete`, `controls_complete`, `unseen_files`, `units`,
+and `links`). Wire `unreliable_files` and `unread_files` correspond to
+`parse_error_files` and `io_error_files` on Rust `StructureCoverage` and Python
+`GraphExportReport`.
 
 ### Python
 
@@ -74,16 +83,17 @@ filtered = prepared.write_graph(
 ```rust
 use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 
-// Uses StructureRegistry::builtin() (or pass a custom registry with write_graph_with_registry).
+// Enable `fdu-core`'s optional `structure` build feature for `StructureRegistry::builtin()`
+// (or pass a custom `StructureRegistry` with `write_graph_with_registry`).
 let report = capture.write_graph(&GraphExportOptions::structure(), GraphEncoding::JsonLines, &mut out)?;
 ```
 
 ## Remaining Roadmap
 
-Structure sidecar caching, `--analyze=graph` / `--view=graph,symbols,imports`,
-cross-file import resolution, and compact columnar/adapter exports build additively on
-this same `StructureRegistry` in subsequent releases.
-[Code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
+Structure sidecar caching, `--analyze=graph` and `--view=graph,symbols,imports`,
+cross-file import resolution, and compact columnar or adapter exports build additively
+on this same `StructureRegistry` in subsequent releases; see the
+[code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

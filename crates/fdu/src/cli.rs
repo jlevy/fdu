@@ -116,6 +116,7 @@ const DOCS_POINTER: &str = r"Agent setup:
 Examples:
   fdu .                         directory sizes (metadata only)
   fdu . --view=code,documents   lines of code by language, words by document type
+  fdu . --extract=graph         code-structure graph (Python, JS/TS, Rust, Lean 4)
   fdu . --ignored=exclude       omit entries covered by .gitignore
   fdu . --view=summary          one total for the tree
   fdu . --kind file --since 24h
@@ -173,7 +174,8 @@ USE AS A LIBRARY
   Rust:   `cargo add fdu` (or `cargo add fdu-core` for the engine alone)
 
   Choose the CLI for individual reports. Python fdu.report makes a one-shot
-  report; fdu.open keeps an index for repeated questions. Python fdu.opened
+  report; fdu.open keeps an index for repeated questions; fdu.prepare_graph
+  exports metadata and multi-language code-structure graphs. Python fdu.opened
   and Rust OpenedIndex serve progressive, paged clients.
   Python guide: https://github.com/jlevy/fdu/blob/main/crates/fdu-py/README.md
   Rust API: https://docs.rs/fdu
@@ -187,6 +189,7 @@ START HERE
 
     fdu .                                      directory sizes (the default)
     fdu . --view=code,documents                lines of code and words, one scan
+    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4)
     fdu . --view=code                          standard lines of code by language
     fdu . --view=documents                     words and pages by document format
     fdu . --ignored=exclude                    omit entries covered by .gitignore
@@ -398,6 +401,25 @@ CONTENT ANALYSIS
   for: alternating code and words runs read each file once per unit, not per run.
   --stale-ok never opens source files and fails if requested content is absent.
 
+GRAPH EXTRACTION
+  --extract=graph streams the retained path graph plus in-process code-structure
+  entities and written relationships (imports, inherits, implements) in fdu.graph/1
+  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+  --extract=metadata-graph emits directory and file metadata only, reading no
+  source bodies, and works even when built without the `structure` build feature.
+
+    fdu . --extract=graph --format=jsonl
+    fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
+    fdu . --extract=metadata-graph --format=json
+
+  --graph-lang accepts a comma-separated list of dialects (python, javascript,
+  jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
+  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
+  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
+  --color, and --quiet apply; view, selection, --analyze, and --watch flags are
+  refused. Check terminal summary.complete and summary.coverage before trusting
+  totals; incomplete exports exit 2 unless --allow-partial is set.
+
 CACHE BEHAVIOR
   --cache=auto, the default, uses the cache only where the kind of run gains from
   it. A metadata report neither reads nor writes one: checking a snapshot costs as
@@ -438,7 +460,8 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/14; watch changes use fdu.stream/3.
+  Every machine report uses fdu.report/14; watch changes use fdu.stream/3;
+  graph exports use fdu.graph/1.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -918,7 +941,8 @@ pub struct Cli {
     pub agent_base: Option<PathBuf>,
 
     // ---- extraction: retained graph export ----
-    /// Stream the retained path graph instead of a report: graph or metadata-graph.
+    /// Stream an fdu.graph/1 path graph instead of a report: `graph` extracts code structure
+    /// (Python, JS/JSX, TS/TSX, Rust, Lean 4); `metadata-graph` emits paths and metadata only.
     #[arg(
         long,
         value_name = "KIND",
@@ -927,11 +951,12 @@ pub struct Cli {
     )]
     pub extract: Option<String>,
 
-    /// Comma-separated languages to extract for --extract=graph (default: all supported).
+    /// Comma-separated languages for --extract=graph: python, javascript, jsx, typescript, tsx,
+    /// rust, lean (aliases: py, js, ts, rs, lean4; default: all supported).
     #[arg(long, value_name = "LANGS", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_lang: Option<String>,
 
-    /// Maximum source file size in bytes for --extract=graph (default: 4194304).
+    /// Maximum source file size in bytes for --extract=graph (default: 4194304, 4 MiB).
     #[arg(long, value_name = "BYTES", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_max_file_bytes: Option<usize>,
 }
@@ -3486,10 +3511,19 @@ mod tests {
             let Some(example) = line.trim_start().strip_prefix("fdu ") else { continue };
             // A ladder row continues with its question after a column gap.
             let example = example.split("   ").next().unwrap_or(example);
-            let args = std::iter::once("fdu").chain(example.split_whitespace());
-            let parsed = Cli::try_parse_from(args)
+            let argv: Vec<&str> =
+                std::iter::once("fdu").chain(example.split_whitespace()).collect();
+            let matches = Cli::command()
+                .try_get_matches_from(&argv)
                 .unwrap_or_else(|error| panic!("the guide shows `fdu {example}`: {error}"));
-            if let Err(error) = parsed.resolved_query() {
+            let parsed = Cli::from_arg_matches(&matches)
+                .unwrap_or_else(|error| panic!("the guide shows `fdu {example}`: {error}"));
+            if parsed.extract.is_some() {
+                #[cfg(feature = "structure")]
+                if let Err(error) = cli_graph_extraction::validate_matches(&matches, &parsed) {
+                    panic!("the guide shows `fdu {example}`: {error}");
+                }
+            } else if let Err(error) = parsed.resolved_query() {
                 panic!("the guide shows `fdu {example}`: {error}");
             }
             checked += 1;
@@ -3558,11 +3592,20 @@ mod tests {
             let Some(command) = command else { continue };
             // A trailing comment says what the command is for.
             let command = command.split(" #").next().unwrap_or(command).trim_end();
-            let args = std::iter::once("fdu".to_string())
-                .chain(shell_words(command).into_iter().map(|word| word.replace("<that>", "@0")));
-            let parsed = Cli::try_parse_from(args)
+            let argv: Vec<String> = std::iter::once("fdu".to_string())
+                .chain(shell_words(command).into_iter().map(|word| word.replace("<that>", "@0")))
+                .collect();
+            let matches = Cli::command()
+                .try_get_matches_from(&argv)
                 .unwrap_or_else(|error| panic!("the skill shows `fdu {command}`: {error}"));
-            if let Err(error) = parsed.resolved_request() {
+            let parsed = Cli::from_arg_matches(&matches)
+                .unwrap_or_else(|error| panic!("the skill shows `fdu {command}`: {error}"));
+            if parsed.extract.is_some() {
+                #[cfg(feature = "structure")]
+                if let Err(error) = cli_graph_extraction::validate_matches(&matches, &parsed) {
+                    panic!("the skill shows `fdu {command}`: {error}");
+                }
+            } else if let Err(error) = parsed.resolved_request() {
                 panic!("the skill shows `fdu {command}`: {error}");
             }
             checked += 1;
@@ -3604,6 +3647,7 @@ mod tests {
             report_format::REPORT_SCHEMA,
             report_format::CACHE_SCHEMA,
             report_format::STREAM_SCHEMA,
+            fdu_core::graph::GRAPH_SCHEMA,
         ];
         for (surface, text) in [("--docs", DOCS.to_string()), ("--skill", compose_skill())] {
             let mut rest = text.as_str();

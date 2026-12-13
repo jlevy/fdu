@@ -30,6 +30,13 @@ holds the stability pass and the checks after publishing.
 changed, and its
 [release record](docs/project/reports/report-2026-10-14-release-0.5.0-stability-pass.md)
 holds the stability pass and the checks after publishing.
+0.6.0 (change-time clock, `ages` and `volumes` views) and 0.7.0 (installed skill refresh
+and stability updates) are tagged and published; their
+[release notes](docs/project/release-notes/0.6.0.md) and
+[0.7.0 notes](docs/project/release-notes/0.7.0.md) record what changed.
+0.8.0 (Lean/Lake support, per-row metrics and type-mix rollups, per-unit content
+sidecars, and language-extensible 5-language code-structure graph extraction) is staged;
+its [release notes](docs/project/release-notes/0.8.0.md) summarize the release.
 
 | Workstream | Owner | Remaining work / governing document |
 | --- | --- | --- |
@@ -60,8 +67,8 @@ references.
 | Rust quality | `fdu-dxee` | [Quality plan](docs/project/specs/active/plan-2026-08-09-fdu-rust-engineering-quality.md): parser/commit-failure state-machine coverage (`fdu-471a`). |
 | Disk checkpoints and allocation | `fdu-uwhl`, `fdu-8ybz`, `fdu-579b` | [Disk checkpoints](docs/project/specs/active/plan-2026-09-13-fdu-disk-usage-checkpoints.md): probe and store design; unique hard-link accounting remains separate. Current allocation counts paths, not reclaimable bytes. |
 | Recent growth without a baseline | `fdu-tjsi` | [Recent growth, age profiles, and volume capacity](docs/project/specs/active/plan-2026-11-08-fdu-recent-growth-and-volumes.md): change time as the report’s clock, the `ages` view, and the `volumes` view are implemented for 0.6.0. Open follow-ups: a paired timing of the both-clock roll-ups (`fdu-3dci`), counting entries timed by a stand-in change time (`fdu-mufo`), change-time moves that come only from hard links (`fdu-yl8u`), the macOS and hard-link recency measurements (`fdu-42ms`), and two automount cases (`fdu-kle7`, `fdu-vxji`). |
-| Code structure tier | `fdu-0dc4` | [Code structure plan](docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md), a draft in external design review (`fdu-zhcm`), from the [research](docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md): first per-analyzer content record sets (`fdu-mla0`) and every requested metric on every row (`fdu-ew7q`); then, once the review approves the plan, the scanner framework and the Python scanner (`fdu-7osi`) with entity tallies on every row (`fdu-kxnb`, `fdu-a51g`), the oracle harness that grades it (`fdu-mxr2`), the JavaScript and TypeScript scanner (`fdu-2bdl`), and the Rust scanner (`fdu-tloq`); then the graph view (`fdu-1a5s`), configuration records and the cross-file link pass (`fdu-qkpq`), the compact format (`fdu-1blp`), and adapters (`fdu-gjdc`); entity metrics such as complexity (`fdu-twc0`) come later. The SCIP join spike (`fdu-q4hv`) and Metabrowser’s opened-root path (`fdu-77wc`) sit outside the plan’s stack. |
-| Lean 4 support | `fdu-2h8m` | Same plan: classification (`fdu-e1nf`) and code lines (`fdu-l3eo`) in its first phase, the Lean structure scanner (`fdu-labw`) in its second, after the Rust scanner; an `.ilean` reader spike (`fdu-3nno`) sits outside the plan’s stack. |
+| Code structure tier | `fdu-0dc4` | [Code structure plan](docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md), from the [research](docs/project/research/research-2026-11-30-code-structure-and-semantic-indexes.md): per-unit content sidecars, per-row metrics and type-mix rollups, Lean classification/SLOC, and the language-extensible in-process `StructureExtractor` / `StructureRegistry` framework with built-in Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 extractors (`--extract=graph`, `fdu.prepare_graph()`, `fdu.graph/1`) are implemented for 0.8.0; see the [graph extraction guide](docs/project/guides/graph-extraction.md). Follow-ups such as entity complexity metrics, cross-file link resolution, and custom extractors stay tracked as beads. |
+| Lean 4 support | `fdu-2h8m` | Lean classification, Lake build-artifact classification, SLOC counting, and the built-in Lean 4 structure extractor (`structure_lean`) are implemented for 0.8.0; an `.ilean` reader spike (`fdu-3nno`) sits outside the 0.8.0 scope. |
 | Deferred extensions | `fdu-x746` | [Post-phase-1 roadmap](docs/project/specs/future/plan-2026-08-09-fdu-post-phase-1-roadmap.md). |
 
 ## Performance and Evidence
