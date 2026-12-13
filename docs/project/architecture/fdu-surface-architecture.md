@@ -338,6 +338,11 @@ coverage, inspect partial/limit outcomes, and consume and release pages.
 An early partial aggregate is not a final whole-tree summary, and discovery can
 invalidate continuations.
 
+Use the Graph API (`fdu.prepare_graph()` / `PreparedGraph`) when a batch consumer needs
+one immutable `snapshot` identity shared across an ordinary report (`report()`) and
+streaming `fdu.graph/1` metadata (`write_metadata()`) or multi-language code-structure
+(`write_graph()`) exports over one or several disjoint roots.
+
 Application versus script and summary versus detail do not by themselves select an API.
 All four entry-point groups provide useful current contracts; no deprecation is
 recommended. Internal consolidation should preserve analysis/cache capabilities,
@@ -347,8 +352,9 @@ removing a public API.
 
 ### Lifecycle and Result Detail
 
-Lifecycle is one choice: request one report, prepare an `Index` before querying it, or
-read from an `OpenedIndex` while discovery and optional observation proceed.
+Lifecycle is one choice: request one report, prepare an `Index` before querying it,
+prepare an immutable `PreparedGraph` for streaming graph exports, or read from an
+`OpenedIndex` while discovery and optional observation proceed.
 Result detail and representation are a separate choice.
 `Index.total()` and `rollup()` can return small summaries; an `OpenedIndex`
 `ReportProjection` can eagerly materialize a large report.

@@ -85,8 +85,8 @@ More on how it was built
 - **Code-structure graphs:** `--extract=graph` streams an `fdu.graph/1` JSON or JSONL
   graph of files, directories, declarations, and written relationships across Python,
   JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4, in-process with zero external
-  workers. `--extract=metadata` exports filesystem nodes and containment edges without
-  reading file contents.
+  workers. `--extract=metadata-graph` exports directory and regular-file nodes with
+  parent links and metadata without reading file contents.
 - **Find and inventory:** Select entries by kind, glob, size, and age, such as every
   `node_modules` untouched for 30 days, and print them as a tree, plain paths,
   size-and-age rows, or a complete JSON inventory.

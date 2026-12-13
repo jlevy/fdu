@@ -13,7 +13,7 @@ repository test gates (`make check`, `make test`, `make python-check`):
   `crates/fdu-core/src/graph/graph_structure_export.rs`
 - CLI contract tests in `crates/fdu/tests/cli_graph_export_contract.rs` (including
   `--no-default-features` refusal checks)
-- Python binding tests in `crates/fdu-py/tests/test_graph_export.py`
+- Python binding tests in `crates/fdu-py/tests/test_prepared_graph.py`
 
 For current architecture, API, and usage documentation, see:
 
@@ -21,7 +21,8 @@ For current architecture, API, and usage documentation, see:
 - [Machine-output reference](../../machine-output.md#code-structure-graphs-fdugraph1)
 - [Usage guide](../../usage.md#extract-code-structure-graphs)
 
-Historical prototype QA notes remain referenced from the
+The full pre-0.8.0 prototype QA notes remain archived in git history prior to `v0.8.0`;
+for the broader historical design context, see the
 [code-structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
 and [scanner acceptance report](../reports/report-2026-12-05-scanner-acceptance.md).
 

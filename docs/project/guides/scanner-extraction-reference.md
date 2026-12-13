@@ -16,7 +16,8 @@ JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4, see:
 - [Usage guide](../../usage.md#extract-code-structure-graphs): command-line
   `--extract=graph` and `--extract=metadata-graph` usage
 
-Historical prototype decisions and acceptance evidence remain archived in the
+The full pre-0.8.0 prototype extraction notes remain archived in git history prior to
+`v0.8.0`; for the broader historical design context, see the
 [code-structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
 and [scanner acceptance report](../reports/report-2026-12-05-scanner-acceptance.md).
 
