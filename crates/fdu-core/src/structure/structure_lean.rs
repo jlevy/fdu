@@ -1160,6 +1160,26 @@ fn extract_instance_class(
             TokenKind::LParen => {
                 idx += 1;
             }
+            TokenKind::LBrace => {
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBrace,
+                    TokenKind::RBrace,
+                    decl_indent,
+                );
+                idx = skip_optional_arrow(text, tokens, idx, decl_indent);
+            }
+            TokenKind::LBracket => {
+                idx = skip_balanced_within_decl(
+                    tokens,
+                    idx,
+                    TokenKind::LBracket,
+                    TokenKind::RBracket,
+                    decl_indent,
+                );
+                idx = skip_optional_arrow(text, tokens, idx, decl_indent);
+            }
             TokenKind::Punct | TokenKind::Ident
                 if matches!(token_text(text, tok), "∀" | "forall") =>
             {
@@ -1182,6 +1202,29 @@ fn extract_instance_class(
         }
     }
     (None, idx)
+}
+
+fn skip_optional_arrow(text: &str, tokens: &[Token], idx: usize, decl_indent: usize) -> usize {
+    if idx >= tokens.len() {
+        return idx;
+    }
+    let tok = tokens[idx];
+    if tok.line_start && tok.indent <= decl_indent {
+        return idx;
+    }
+    if tok.kind == TokenKind::Punct && token_text(text, tok) == "→" {
+        return idx + 1;
+    }
+    if tok.kind == TokenKind::Punct
+        && token_text(text, tok) == "-"
+        && idx + 1 < tokens.len()
+        && tokens[idx + 1].kind == TokenKind::Punct
+        && token_text(text, tokens[idx + 1]) == ">"
+        && (!tokens[idx + 1].line_start || tokens[idx + 1].indent > decl_indent)
+    {
+        return idx + 2;
+    }
+    idx
 }
 
 fn skip_quantifier_to_comma(
@@ -2176,5 +2219,25 @@ def outside := 2
         indented_inst.push('\n');
         let fs4 = extract_admitted(&indented_inst);
         assert_eq!(fs4.entities.len(), 1);
+    }
+
+    #[test]
+    fn extracts_anonymous_instance_after_implicit_and_class_binders() {
+        let src = "\
+instance : {α : Type} → [Bar α] → Foo α := by
+  exact sorry
+
+instance : [DecidableEq Nat] -> MyClass Nat where
+  op := id
+";
+        let fs = extract_admitted(src);
+        assert_eq!(fs.entities.len(), 2);
+        assert_eq!(fs.entities[0].name, "Foo");
+        assert_eq!(fs.entities[1].name, "MyClass");
+        assert_eq!(fs.relations.len(), 2);
+        assert_eq!(fs.relations[0].kind, RelationKind::Implements);
+        assert_eq!(fs.relations[0].target, "Foo");
+        assert_eq!(fs.relations[1].kind, RelationKind::Implements);
+        assert_eq!(fs.relations[1].target, "MyClass");
     }
 }

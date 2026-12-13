@@ -1,5 +1,6 @@
 //! CLI contract tests for language-extensible `--extract=graph` and `--extract=metadata-graph`.
 
+#[cfg(feature = "structure")]
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
@@ -43,6 +44,7 @@ fn extract_metadata_graph_streams_jsonl_and_json_without_reading_source() {
     assert_eq!(doc["summary"]["complete"], Value::Bool(true));
 }
 
+#[cfg(feature = "structure")]
 #[test]
 fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -125,6 +127,19 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     let fdoc: Value = serde_json::from_slice(&filtered.stdout).expect("filtered json");
     assert_eq!(fdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
     assert_eq!(fdoc["summary"]["coverage"]["inapplicable_files"], Value::from(6));
+}
+
+#[cfg(not(feature = "structure"))]
+#[test]
+fn extract_graph_refuses_cleanly_without_structure_build_feature() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("app.py"), "def demo(): pass\n").expect("write");
+    let output = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=graph"])
+        .arg(dir.path())
+        .output()
+        .expect("run extract=graph without structure");
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]

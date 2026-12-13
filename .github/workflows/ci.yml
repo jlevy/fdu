@@ -214,9 +214,10 @@ jobs:
       # Library consumers take `default-features = false`. Without this job, that path
       # would only ever be compiled by them.
       - run: cargo test --locked -p fdu-core --no-default-features
-      # The watch layer is additive and may not inherit CLI-only build features.
-      # `.gitignore` handling is not a build feature, so both shapes carry it.
+      # The watch and structure layers are additive and may not inherit CLI-only build features.
+      # `.gitignore` handling is not a build feature, so every shape carries it.
       - run: cargo test --locked -p fdu-core --no-default-features --features watch
+      - run: cargo test --locked -p fdu-core --no-default-features --features structure
       # The command line promises to build without `watch`, which keeps that layer
       # deletable. Nothing compiled the shape until it had already stopped building.
       # Clippy rather than check, because the pedantic lints are clippy's and the Clippy

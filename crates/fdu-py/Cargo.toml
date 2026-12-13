@@ -24,8 +24,8 @@ default = ["extension-module"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-# The module exposes watch; the engine and command crates still build without it. Ignore
-# handling is always compiled in, so there is no second capability to enable.
+# The module enables both optional capabilities (`watch` and `structure`); the engine and
+# command crates still build without either. Ignore handling is always compiled in.
 fdu-core = { workspace = true, features = ["watch", "structure"] }
 # The wheel installs an `fdu` console script that runs the real command line, so the
 # binding needs the crate that owns it. It is a dependency like any other now, which is

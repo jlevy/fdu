@@ -7,7 +7,8 @@ use syn::visit::{self, Visit};
 use super::{
     ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
     MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
-    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
+    StructureLanguage, StructureRelation, check_recursion_preflight, decode_utf8,
+    enforce_per_file_limits,
 };
 
 /// Pure-Rust declaration and import extractor for Rust backed by `syn`.
@@ -49,6 +50,9 @@ impl StructureExtractor for RustExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
+        if let Err(capped) = check_recursion_preflight(source, false) {
+            return capped;
+        }
 
         // Run `syn::parse_file` + AST traversal on an isolated scoped thread so
         // `proc-macro2`'s thread-local `SOURCE_MAP` (populated when `span-locations` is
@@ -58,7 +62,7 @@ impl StructureExtractor for RustExtractor {
         std::thread::scope(|scope| {
             let spawned = std::thread::Builder::new()
                 .name("fdu-rust-parse".to_owned())
-                .stack_size(4 * 1024 * 1024)
+                .stack_size(8 * 1024 * 1024)
                 .spawn_scoped(scope, || {
                     extract_rust_on_isolated_thread(language, source, text, limits)
                 });
@@ -1308,6 +1312,17 @@ use ::core::mem::size_of;
         let outcome = RustExtractor.extract(
             StructureLanguage::Rust,
             src.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
+    }
+
+    #[test]
+    fn caps_deeply_nested_expressions_before_parsing() {
+        let nested = format!("fn f() {{ let _ = {}1{}; }}\n", "(".repeat(600), ")".repeat(600));
+        let outcome = RustExtractor.extract(
+            StructureLanguage::Rust,
+            nested.as_bytes(),
             &ExtractionLimits::default(),
         );
         assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");

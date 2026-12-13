@@ -8,7 +8,8 @@ use ruff_text_size::{Ranged, TextRange};
 use super::{
     ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
     MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
-    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
+    StructureLanguage, StructureRelation, check_recursion_preflight, decode_utf8,
+    enforce_per_file_limits,
 };
 
 /// Pure-Rust Python declaration and import extractor backed by `ruff_python_parser`.
@@ -50,6 +51,9 @@ impl StructureExtractor for PythonExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
+        if let Err(capped) = check_recursion_preflight(source, true) {
+            return capped;
+        }
 
         let options =
             ParseOptions::from(PySourceType::Python).with_target_version(PythonVersion::latest());
@@ -666,5 +670,30 @@ def lazy():
             &ExtractionLimits::default(),
         );
         assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
+    }
+
+    #[test]
+    fn caps_deeply_nested_expressions_and_indentation_before_parsing() {
+        let nested = format!("x = {}1{}\n", "(".repeat(600), ")".repeat(600));
+        let outcome = PythonExtractor.extract(
+            StructureLanguage::Python,
+            nested.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
+
+        let mut deep_indent = String::new();
+        for level in 0..200 {
+            deep_indent.push_str(&"  ".repeat(level));
+            deep_indent.push_str("if True:\n");
+        }
+        deep_indent.push_str(&"  ".repeat(200));
+        deep_indent.push_str("pass\n");
+        let indent_outcome = PythonExtractor.extract(
+            StructureLanguage::Python,
+            deep_indent.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(indent_outcome, FileOutcome::Capped(_)), "got {indent_outcome:?}");
     }
 }

@@ -65,6 +65,48 @@ impl GraphExportOptions {
         self.limits = limits;
         self
     }
+
+    /// Validate options against an active [`StructureRegistry`] before streaming.
+    ///
+    /// Rejects structure options attached to metadata-only exports, empty language
+    /// filters, and requests for languages without a registered extractor so Rust,
+    /// CLI, and Python callers enforce one contract.
+    ///
+    /// # Errors
+    /// Returns a human-readable message describing the option refusal.
+    pub fn validate(&self, registry: &StructureRegistry) -> Result<(), String> {
+        if !self.include_structure {
+            if self.languages.is_some() || self.limits != ExtractionLimits::default() {
+                return Err(
+                    "languages and limits cannot be set when include_structure is false".to_owned()
+                );
+            }
+            return Ok(());
+        }
+        let supported = registry.supported_languages();
+        if supported.is_empty() {
+            return Err(
+                "structure extraction requires a registry with at least one registered extractor \
+                 (enable the 'structure' build feature or use metadata-only export)"
+                    .to_owned(),
+            );
+        }
+        if let Some(langs) = &self.languages {
+            if langs.is_empty() {
+                return Err("languages filter must not be empty".to_owned());
+            }
+            for lang in langs {
+                if !supported.contains(lang) {
+                    let available: Vec<&str> = supported.iter().map(|l| l.as_str()).collect();
+                    return Err(format!(
+                        "language '{lang}' is not supported by the active registry; available: {}",
+                        available.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Summary of structure extraction outcomes across one graph export.
@@ -177,6 +219,10 @@ impl PreparedCapture {
     }
 
     /// Stream a graph export (`fdu.graph/1`) using a caller-supplied [`StructureRegistry`].
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] if `options` fails [`GraphExportOptions::validate`]
+    /// against `registry`, or any I/O error from `output`.
     pub fn write_graph_with_registry(
         &self,
         options: &GraphExportOptions,
@@ -184,6 +230,9 @@ impl PreparedCapture {
         encoding: GraphEncoding,
         output: &mut dyn Write,
     ) -> io::Result<GraphExportReport> {
+        options
+            .validate(registry)
+            .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
         if !options.include_structure {
             let status = self.write_metadata_graph_with_status(encoding, output)?;
             return Ok(GraphExportReport { status, coverage: StructureCoverage::default() });
@@ -259,6 +308,7 @@ fn write_structure_capture(
 
     writer.begin_nodes()?;
     let mut nodes = 0_u64;
+    let mut attempted_files = 0_u64;
     let mut coverage = StructureCoverage::default();
     let mut pending_edges: Vec<PendingEdge> = Vec::new();
     let mut pending_edge_bytes = 0_usize;
@@ -295,10 +345,11 @@ fn write_structure_capture(
             return Ok(());
         };
 
-        if coverage.admitted_files >= options.limits.max_total_files as u64 {
+        if attempted_files >= options.limits.max_total_files as u64 {
             coverage.capped_files += 1;
             return Ok(());
         }
+        attempted_files += 1;
 
         let (read_result, _bytes_read) = read_verified_source(
             index.types(),
@@ -340,6 +391,10 @@ fn write_structure_capture(
                     .iter()
                     .enumerate()
                     .any(|(idx, entity)| entity.parent.is_some_and(|parent| parent >= idx))
+                    || structure
+                        .relations
+                        .iter()
+                        .any(|rel| rel.source.is_some_and(|idx| idx >= structure.entities.len()))
                 {
                     coverage.unsupported_files += 1;
                     return Ok(());
@@ -725,5 +780,105 @@ mod tests {
         assert_eq!(report.coverage.unsupported_files, 1);
         assert_eq!(report.coverage.capped_files, 1);
         assert_eq!(report.coverage.entities, 0);
+    }
+
+    struct BadRelExtractor;
+
+    impl StructureExtractor for BadRelExtractor {
+        fn id(&self) -> &'static str {
+            "bad-rel"
+        }
+        fn version(&self) -> u16 {
+            1
+        }
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python]
+        }
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            _source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            let rel =
+                StructureRelation::new(RelationKind::Imports, Some(99), "os", ByteSpan::new(0, 1));
+            FileOutcome::Admitted(FileStructure::new(language, Vec::new(), vec![rel]))
+        }
+    }
+
+    #[test]
+    fn validates_options_counts_attempted_files_and_rejects_bad_relation_source() {
+        let empty = StructureRegistry::new();
+        assert!(GraphExportOptions::structure().validate(&empty).is_err());
+        assert!(GraphExportOptions::metadata().validate(&empty).is_ok());
+        assert!(
+            GraphExportOptions::metadata()
+                .with_languages(vec![StructureLanguage::Rust])
+                .validate(&empty)
+                .is_err()
+        );
+
+        let mut reg = StructureRegistry::new();
+        reg.register(Box::new(MockExtractor));
+        assert!(GraphExportOptions::structure().with_languages(Vec::new()).validate(&reg).is_err());
+        assert!(
+            GraphExportOptions::structure()
+                .with_languages(vec![StructureLanguage::Lean])
+                .validate(&reg)
+                .is_err()
+        );
+
+        // `max_total_files` bounds attempted files even when none are admitted.
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a.py"), [0xff, 0xfe, b'a']).expect("write bad 1");
+        fs::write(dir.path().join("b.py"), [0xff, 0xfe, b'b']).expect("write bad 2");
+        fs::write(dir.path().join("c.py"), [0xff, 0xfe, b'c']).expect("write bad 3");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        let options = GraphExportOptions::structure()
+            .with_limits(ExtractionLimits::default().with_total_limits(1, 100, 100));
+        let mut buf = Vec::new();
+        let report = capture
+            .write_graph_with_registry(&options, &reg, GraphEncoding::Document, &mut buf)
+            .expect("write graph");
+        assert_eq!(report.coverage.unsupported_files, 1);
+        assert_eq!(report.coverage.capped_files, 2);
+
+        // Out-of-bounds relation source fails closed as unsupported.
+        let dir2 = tempfile::tempdir().expect("tempdir2");
+        fs::write(dir2.path().join("ok.py"), "import os\n").expect("write ok");
+        let spec2 = crate::query::RequestSpec::new(dir2.path());
+        let req2 = crate::query::Request::build(
+            &spec2,
+            SystemTime::now(),
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req2");
+        let roots2 =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir2.path())], req2, &delivery)
+                .expect("roots2");
+        let capture2 = prepare_capture(&roots2, &delivery).expect("cap2");
+        let mut bad_reg = StructureRegistry::new();
+        bad_reg.register(Box::new(BadRelExtractor));
+        let mut buf2 = Vec::new();
+        let bad_rel_report = capture2
+            .write_graph_with_registry(
+                &GraphExportOptions::structure(),
+                &bad_reg,
+                GraphEncoding::Document,
+                &mut buf2,
+            )
+            .expect("write2");
+        assert_eq!(bad_rel_report.coverage.admitted_files, 0);
+        assert_eq!(bad_rel_report.coverage.unsupported_files, 1);
     }
 }

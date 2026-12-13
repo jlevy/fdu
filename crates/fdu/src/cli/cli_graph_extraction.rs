@@ -104,31 +104,17 @@ impl Cli {
         if !include_structure {
             return Ok(GraphExportOptions::metadata());
         }
-        let supported = StructureRegistry::builtin().supported_languages();
-        if supported.is_empty() {
-            return Err(usage(&anyhow::anyhow!(
-                "--extract=graph requires fdu built with the 'structure' build feature; \
-                 use --extract=metadata-graph for metadata only"
-            )));
-        }
         let mut options = GraphExportOptions::structure();
         if let Some(spec) = self.graph_lang.as_deref() {
-            let requested = parse_graph_languages(spec)?;
-            for lang in &requested {
-                if !supported.contains(lang) {
-                    let available: Vec<&str> = supported.iter().map(|l| l.as_str()).collect();
-                    return Err(usage(&anyhow::anyhow!(
-                        "--graph-lang value '{lang}' is not supported by this build; available: {}",
-                        available.join(", ")
-                    )));
-                }
-            }
-            options = options.with_languages(requested);
+            options = options.with_languages(parse_graph_languages(spec)?);
         }
         if let Some(max_bytes) = self.graph_max_file_bytes {
             options =
                 options.with_limits(ExtractionLimits::default().with_max_file_bytes(max_bytes));
         }
+        options
+            .validate(&StructureRegistry::builtin())
+            .map_err(|msg| usage(&anyhow::anyhow!("{msg}")))?;
         Ok(options)
     }
 

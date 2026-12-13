@@ -516,6 +516,7 @@ docs:
 lib-only:
 	$(CARGO) test --locked -p fdu-core --no-default-features
 	$(CARGO) test --locked -p fdu-core --no-default-features --features watch
+	$(CARGO) test --locked -p fdu-core --no-default-features --features structure
 	$(CARGO) clippy --locked -p fdu --no-default-features --all-targets -- -D warnings
 	$(CARGO) test --locked -p fdu --no-default-features --lib
 	@tree="$$($(CARGO) tree -p fdu-core --all-features --prefix none)" || exit 1; \

@@ -12,8 +12,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 //: The workspace Cargo lockfile.
 const CARGO_LOCKS = [["Cargo.lock"]];
 
-const FRONTEND_REFERENCE_LOCKS = [];
-
 //: Every uv lockfile in the repository, relative to ROOT.
 //
 // Auditing one of them is worse than auditing none, because the summary line then
@@ -2267,10 +2265,9 @@ async function main() {
     exceptions: policy.exceptions,
     firstParty: policy.firstParty ?? [],
   };
-  const [cargoTexts, npmText, frontendReferenceTexts, packageText, uvTexts, workflows] = await Promise.all([
+  const [cargoTexts, npmText, packageText, uvTexts, workflows] = await Promise.all([
     Promise.all(CARGO_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     readFile(path.join(ROOT, "package-lock.json"), "utf8"),
-    Promise.all(FRONTEND_REFERENCE_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     readFile(path.join(ROOT, "package.json"), "utf8"),
     Promise.all(UV_LOCKS.map((lock) => readFile(path.join(ROOT, ...lock), "utf8"))),
     workflowFiles(ROOT),
@@ -2280,10 +2277,7 @@ async function main() {
       `${item.name}@${item.version}:${item.checksum}`, item,
     ]),
   ).values()];
-  const npm = [
-    ...parseNpmLock(npmText),
-    ...frontendReferenceTexts.flatMap((text) => parseNpmLock(text, { allowVendored: false })),
-  ];
+  const npm = [...parseNpmLock(npmText)];
   // A vendored first-party package is built from its own lockfile, so CI installs that
   // tree too: verify it as strictly as this one. A missing lockfile means the submodule
   // was not checked out, which would otherwise pass as an empty tree.

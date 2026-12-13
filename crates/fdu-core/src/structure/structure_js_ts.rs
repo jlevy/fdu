@@ -19,7 +19,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 use super::{
     ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
     MAX_FILE_RELATION_TARGET_BYTES, RelationKind, StructureEntity, StructureExtractor,
-    StructureLanguage, StructureRelation, decode_utf8, enforce_per_file_limits,
+    StructureLanguage, StructureRelation, check_recursion_preflight, decode_utf8,
+    enforce_per_file_limits,
 };
 
 /// Pure-Rust JS/JSX/TS/TSX declaration and relation extractor backed by `oxc_parser`.
@@ -66,31 +67,51 @@ impl StructureExtractor for JsTsExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
+        if let Err(capped) = check_recursion_preflight(source, false) {
+            return capped;
+        }
 
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, text, source_type).parse();
-        if parsed.fatal_error || !parsed.diagnostics.is_empty() {
-            let message = parsed
-                .diagnostics
-                .first()
-                .map_or_else(|| "parse error".to_owned(), ToString::to_string);
-            return FileOutcome::ParseError(message);
+        if !parsed.fatal_error && parsed.diagnostics.is_empty() {
+            return extract_from_program(language, source, text, &parsed.program, limits);
         }
-
-        let line_idx = LineIndex::new(source);
-        let mut visitor = JsTsVisitor::new(text, &line_idx, *limits);
-        visitor.visit_program(&parsed.program);
-
-        if let Some(reason) = visitor.capped {
-            return FileOutcome::Capped(reason);
+        if language == StructureLanguage::TypeScript {
+            // Valid `.d.ts`/`.d.mts`/`.d.cts` files allow ambient exports without
+            // redundant `declare` keywords; retry once under `SourceType::d_ts()`.
+            let dts_allocator = Allocator::default();
+            let dts_parsed = Parser::new(&dts_allocator, text, SourceType::d_ts()).parse();
+            if !dts_parsed.fatal_error && dts_parsed.diagnostics.is_empty() {
+                return extract_from_program(language, source, text, &dts_parsed.program, limits);
+            }
         }
-        if let Err(outcome) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits)
-        {
-            return outcome;
-        }
-
-        FileOutcome::Admitted(FileStructure::new(language, visitor.entities, visitor.relations))
+        let message = parsed
+            .diagnostics
+            .first()
+            .map_or_else(|| "parse error".to_owned(), ToString::to_string);
+        FileOutcome::ParseError(message)
     }
+}
+
+fn extract_from_program(
+    language: StructureLanguage,
+    source: &[u8],
+    text: &str,
+    program: &Program<'_>,
+    limits: &ExtractionLimits,
+) -> FileOutcome {
+    let line_idx = LineIndex::new(source);
+    let mut visitor = JsTsVisitor::new(text, &line_idx, *limits);
+    visitor.visit_program(program);
+
+    if let Some(reason) = visitor.capped {
+        return FileOutcome::Capped(reason);
+    }
+    if let Err(outcome) = enforce_per_file_limits(&visitor.entities, &visitor.relations, limits) {
+        return outcome;
+    }
+
+    FileOutcome::Admitted(FileStructure::new(language, visitor.entities, visitor.relations))
 }
 
 const fn source_type_for(language: StructureLanguage) -> Option<SourceType> {
@@ -1295,5 +1316,41 @@ export function List<T>({ items }: { items: T[] }) {
         assert_eq!(file.relations[0].target, "./foo");
         assert_eq!(file.relations[1].source, Some(ns_idx));
         assert_eq!(file.relations[1].target, "./bar");
+    }
+
+    #[test]
+    fn typescript_declaration_file_ambient_items_parse_cleanly() {
+        let dts = "\
+export const VERSION: string;
+export function init(path: string): boolean;
+export class Engine {
+    run(limit: number): void;
+}
+";
+        let file = extract_admitted(StructureLanguage::TypeScript, dts);
+        let _ = find_entity(&file, EntityKind::Constant, "VERSION");
+        let _ = find_entity(&file, EntityKind::Function, "init");
+        let (engine_idx, _) = find_entity(&file, EntityKind::Class, "Engine");
+        let (_, run) = find_entity(&file, EntityKind::Method, "run");
+        assert_eq!(run.parent, Some(engine_idx));
+
+        // Broken syntax still fails under both ts() and d_ts().
+        let broken = JsTsExtractor.extract(
+            StructureLanguage::TypeScript,
+            b"export const x = ;",
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(broken, FileOutcome::ParseError(_)), "got {broken:?}");
+    }
+
+    #[test]
+    fn caps_deeply_nested_expressions_before_parsing() {
+        let nested = format!("const x = {}1{};\n", "(".repeat(600), ")".repeat(600));
+        let outcome = JsTsExtractor.extract(
+            StructureLanguage::JavaScript,
+            nested.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
     }
 }

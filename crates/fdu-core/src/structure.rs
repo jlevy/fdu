@@ -578,6 +578,120 @@ pub fn decode_utf8(source: &[u8]) -> Result<&str, FileOutcome> {
 #[cfg(feature = "structure")]
 pub(crate) const MAX_FILE_RELATION_TARGET_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum nested delimiter depth (`()`, `[]`, `{}`) admitted before invoking
+/// recursive-descent parsers (`ruff_python_parser`, `oxc_parser`, `syn`).
+#[cfg(feature = "structure")]
+pub(crate) const MAX_NESTING_DEPTH: usize = 256;
+
+/// Maximum consecutive prefix/unary operator bytes (`!`, `~`, `-`, `+`, `*`, `&`)
+/// admitted before invoking recursive-descent parsers.
+#[cfg(feature = "structure")]
+pub(crate) const MAX_UNARY_RUN: usize = 256;
+
+/// Maximum Python indentation depth admitted before invoking `ruff_python_parser`.
+#[cfg(feature = "structure")]
+pub(crate) const MAX_PYTHON_INDENT_LEVELS: usize = 128;
+
+/// Fast O(N) lexical preflight guarding recursive-descent parsers (`ruff_python_parser`,
+/// `oxc_parser`, `syn`) against stack-overflowing crafted deeply nested inputs.
+///
+/// Line comments (`#` for Python, `//` for JS/TS/Rust) are skipped so unmatched brackets
+/// or apostrophes in comments neither trigger false positives nor mask following code.
+#[cfg(feature = "structure")]
+pub(crate) fn check_recursion_preflight(source: &[u8], is_python: bool) -> Result<(), FileOutcome> {
+    let mut depth: usize = 0;
+    let mut unary_run: usize = 0;
+    let mut indent_stack: Vec<usize> = if is_python { vec![0] } else { Vec::new() };
+    let mut i = 0usize;
+    let mut at_line_start = true;
+    let mut line_indent = 0usize;
+
+    while i < source.len() {
+        let b = source[i];
+        if at_line_start {
+            if b == b' ' {
+                line_indent += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'\t' {
+                line_indent += 4;
+                i += 1;
+                continue;
+            }
+            if b == b'\n' || b == b'\r' {
+                line_indent = 0;
+                i += 1;
+                continue;
+            }
+            at_line_start = false;
+            if is_python && b != b'#' {
+                let top = indent_stack.last().copied().unwrap_or(0);
+                if line_indent > top {
+                    indent_stack.push(line_indent);
+                    if indent_stack.len() > MAX_PYTHON_INDENT_LEVELS {
+                        return Err(FileOutcome::Capped(format!(
+                            "source indentation depth exceeded limit ({MAX_PYTHON_INDENT_LEVELS})"
+                        )));
+                    }
+                } else {
+                    while indent_stack.len() > 1
+                        && indent_stack.last().copied().unwrap_or(0) > line_indent
+                    {
+                        indent_stack.pop();
+                    }
+                }
+            }
+        }
+
+        // Skip line comments (`#` in Python, `//` in JS/TS/Rust).
+        if (is_python && b == b'#') || (!is_python && b == b'/' && source.get(i + 1) == Some(&b'/'))
+        {
+            while i < source.len() && source[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        if b == b'\n' {
+            at_line_start = true;
+            line_indent = 0;
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING_DEPTH {
+                    return Err(FileOutcome::Capped(format!(
+                        "source nesting depth exceeded limit ({MAX_NESTING_DEPTH})"
+                    )));
+                }
+                unary_run = 0;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                unary_run = 0;
+            }
+            b'!' | b'~' | b'-' | b'+' | b'*' | b'&' => {
+                unary_run += 1;
+                if unary_run > MAX_UNARY_RUN {
+                    return Err(FileOutcome::Capped(format!(
+                        "source unary-operator depth exceeded limit ({MAX_UNARY_RUN})"
+                    )));
+                }
+            }
+            b' ' | b'\t' | b'\r' => {}
+            _ => {
+                unary_run = 0;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Enforce per-file entity and relation limits uniformly across extractors.
 pub fn enforce_per_file_limits(
     entities: &[StructureEntity],

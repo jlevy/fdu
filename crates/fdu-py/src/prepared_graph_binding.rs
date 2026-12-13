@@ -112,26 +112,9 @@ impl PyPreparedGraph {
             ));
         }
         let mut options = if include_structure {
-            let supported = StructureRegistry::builtin().supported_languages();
-            if supported.is_empty() {
-                return Err(PyValueError::new_err(
-                    "include_structure=True requires fdu built with the 'structure' build feature; \
-                     pass include_structure=False for metadata only",
-                ));
-            }
             let mut opts = GraphExportOptions::structure();
             if let Some(langs) = languages {
-                let requested = parse_languages(langs)?;
-                for lang in &requested {
-                    if !supported.contains(lang) {
-                        let available: Vec<&str> = supported.iter().map(|l| l.as_str()).collect();
-                        return Err(PyValueError::new_err(format!(
-                            "language '{lang}' is not supported by this build; available: {}",
-                            available.join(", ")
-                        )));
-                    }
-                }
-                opts = opts.with_languages(requested);
+                opts = opts.with_languages(parse_languages(langs)?);
             }
             opts
         } else {
@@ -158,6 +141,7 @@ impl PyPreparedGraph {
             );
         }
         options = options.with_limits(limits);
+        options.validate(&StructureRegistry::builtin()).map_err(PyValueError::new_err)?;
 
         let report = py
             .detach(move || {
