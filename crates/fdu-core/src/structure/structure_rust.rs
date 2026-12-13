@@ -50,7 +50,7 @@ impl StructureExtractor for RustExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
-        if let Err(capped) = check_recursion_preflight(source, false) {
+        if let Err(capped) = check_recursion_preflight(source, language) {
             return capped;
         }
 

@@ -67,29 +67,29 @@ impl StructureExtractor for JsTsExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
-        if let Err(capped) = check_recursion_preflight(source, false) {
+        if let Err(capped) = check_recursion_preflight(source, language) {
             return capped;
         }
 
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, text, source_type).parse();
-        if !parsed.fatal_error && parsed.diagnostics.is_empty() {
-            return extract_from_program(language, source, text, &parsed.program, limits);
-        }
+        let ts_error = {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, text, source_type).parse();
+            if !parsed.fatal_error && parsed.diagnostics.is_empty() {
+                return extract_from_program(language, source, text, &parsed.program, limits);
+            }
+            parsed.diagnostics.first().map_or_else(|| "parse error".to_owned(), ToString::to_string)
+        };
         if language == StructureLanguage::TypeScript {
             // Valid `.d.ts`/`.d.mts`/`.d.cts` files allow ambient exports without
-            // redundant `declare` keywords; retry once under `SourceType::d_ts()`.
+            // redundant `declare` keywords; retry once under `SourceType::d_ts()`
+            // after dropping the first arena.
             let dts_allocator = Allocator::default();
             let dts_parsed = Parser::new(&dts_allocator, text, SourceType::d_ts()).parse();
             if !dts_parsed.fatal_error && dts_parsed.diagnostics.is_empty() {
                 return extract_from_program(language, source, text, &dts_parsed.program, limits);
             }
         }
-        let message = parsed
-            .diagnostics
-            .first()
-            .map_or_else(|| "parse error".to_owned(), ToString::to_string);
-        FileOutcome::ParseError(message)
+        FileOutcome::ParseError(ts_error)
     }
 }
 

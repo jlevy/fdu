@@ -51,7 +51,7 @@ impl StructureExtractor for PythonExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
-        if let Err(capped) = check_recursion_preflight(source, true) {
+        if let Err(capped) = check_recursion_preflight(source, language) {
             return capped;
         }
 
