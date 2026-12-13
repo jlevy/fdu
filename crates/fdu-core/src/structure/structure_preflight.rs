@@ -28,13 +28,16 @@ enum Flavor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveMode {
     PyFString { quote: u8, triple: bool },
+    PyFormatSpec { close_at_depth: usize },
     JsTemplate,
-    CodeInInterpolation { close_at_depth: usize },
+    JsxOpenTag { after_name: bool },
+    JsxText,
+    CodeInInterpolation { close_at_depth: usize, is_python_fstring: bool },
 }
 
 /// Fast O(N) language-aware lexical preflight guarding recursive-descent parsers against
 /// stack overflows on crafted deeply nested inputs while avoiding false positives on
-/// comments, strings, raw strings, and char literals.
+/// comments, strings, raw strings, char literals, format specs, and JSX text.
 pub(crate) fn check_recursion_preflight(
     source: &[u8],
     language: StructureLanguage,
@@ -60,20 +63,26 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
     let mut chain_stack: Vec<usize> = vec![0];
     let mut indent_stack: Vec<usize> = if flavor == Flavor::Python { vec![0] } else { Vec::new() };
     let mut mode_stack: Vec<ActiveMode> = Vec::new();
+    // Parallel to open `(`: tracks whether the `(` belonged to `if`/`while`/`for`/`with`
+    // in JS/TS so closing `)` permits a following `/regex/` literal.
+    let mut paren_is_cond: Vec<bool> = Vec::new();
 
     let mut i = 0usize;
     let mut at_line_start = true;
     let mut line_indent = 0usize;
     let mut prev_ident_or_close = false;
+    let mut prev_cond_keyword = false;
     let mut prev_line_backslash = false;
+    let mut reset_chain_after_brace = false;
 
     while i < source.len() {
-        // Handle active string-interpolation carrier modes (`PyFString` / `JsTemplate`).
+        // Handle non-code carrier modes (`PyFString`, `PyFormatSpec`, `JsTemplate`,
+        // `JsxOpenTag`, `JsxText`).
         match mode_stack.last().copied() {
             Some(ActiveMode::PyFString { quote, triple }) => {
                 let b = source[i];
                 if b == b'\\' {
-                    i = (i + 2).min(source.len());
+                    i = advance_escape(source, i);
                     continue;
                 }
                 if triple
@@ -86,13 +95,15 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     prev_ident_or_close = true;
                     continue;
                 }
-                if !triple && (b == quote || b == b'\n') {
+                if !triple && (b == quote || b == b'\n' || b == b'\r') {
                     mode_stack.pop();
-                    if b == b'\n' {
+                    if b == b'\n' || b == b'\r' {
                         at_line_start = true;
                         line_indent = 0;
+                        i += usize::from(b == b'\r' && source.get(i + 1) == Some(&b'\n')) + 1;
+                    } else {
+                        i += 1;
                     }
-                    i += 1;
                     prev_ident_or_close = b == quote;
                     continue;
                 }
@@ -105,9 +116,13 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     depth += 1;
                     check_depth(depth)?;
                     chain_stack.push(0);
-                    mode_stack.push(ActiveMode::CodeInInterpolation { close_at_depth });
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::CodeInInterpolation { close_at_depth, is_python_fstring: true },
+                    )?;
                     unary_run = 0;
                     prev_ident_or_close = false;
+                    prev_cond_keyword = false;
                     i += 1;
                     continue;
                 }
@@ -118,10 +133,60 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 i += 1;
                 continue;
             }
+            Some(ActiveMode::PyFormatSpec { close_at_depth }) => {
+                let b = source[i];
+                if b == b'{' {
+                    let inner_close = depth;
+                    depth += 1;
+                    check_depth(depth)?;
+                    chain_stack.push(0);
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::CodeInInterpolation {
+                            close_at_depth: inner_close,
+                            is_python_fstring: true,
+                        },
+                    )?;
+                    unary_run = 0;
+                    prev_ident_or_close = false;
+                    prev_cond_keyword = false;
+                    i += 1;
+                    continue;
+                }
+                if b == b'}' {
+                    depth = depth.saturating_sub(1);
+                    if chain_stack.len() > 1 {
+                        chain_stack.pop();
+                    }
+                    if depth == close_at_depth {
+                        mode_stack.pop();
+                    }
+                    i += 1;
+                    continue;
+                }
+                // Inside single-line f-strings, an unescaped newline ends the malformed
+                // format spec; stay safe by popping back to PyFString so newline handling runs.
+                if b == b'\n' || b == b'\r' {
+                    if let Some(ActiveMode::PyFString { triple: false, .. }) =
+                        mode_stack.len().checked_sub(2).and_then(|idx| mode_stack.get(idx)).copied()
+                    {
+                        depth = close_at_depth;
+                        if chain_stack.len() > 1 {
+                            chain_stack.pop();
+                        }
+                        mode_stack.pop();
+                        continue;
+                    }
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
             Some(ActiveMode::JsTemplate) => {
                 let b = source[i];
                 if b == b'\\' {
-                    i = (i + 2).min(source.len());
+                    i = advance_escape(source, i);
                     continue;
                 }
                 if b == b'`' {
@@ -135,11 +200,171 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     depth += 1;
                     check_depth(depth)?;
                     chain_stack.push(0);
-                    mode_stack.push(ActiveMode::CodeInInterpolation { close_at_depth });
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::CodeInInterpolation {
+                            close_at_depth,
+                            is_python_fstring: false,
+                        },
+                    )?;
                     unary_run = 0;
                     prev_ident_or_close = false;
+                    prev_cond_keyword = false;
                     i += 2;
                     continue;
+                }
+                i += 1;
+                continue;
+            }
+            Some(ActiveMode::JsxOpenTag { after_name }) => {
+                let b = source[i];
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                    i += 1;
+                    continue;
+                }
+                // Comments inside a JSX opening tag.
+                if b == b'/' && source.get(i + 1) == Some(&b'/') {
+                    i = skip_to_line_break(source, i + 2, flavor);
+                    continue;
+                }
+                if b == b'/' && source.get(i + 1) == Some(&b'*') {
+                    i = skip_block_comment(source, i + 2, false);
+                    continue;
+                }
+                // Disambiguate TypeScript generic arrow functions in `.tsx`:
+                // `<T,>(x: T) => x`, `<T extends Foo>(x: T) => x`, `<T = number>(x: T) => x`.
+                if after_name {
+                    if b == b',' || b == b'=' {
+                        mode_stack.pop();
+                        jsx_depth = jsx_depth.saturating_sub(1);
+                        continue;
+                    }
+                    if source.get(i..i + 7) == Some(b"extends")
+                        && !source.get(i + 7).copied().is_some_and(is_ident_continue)
+                    {
+                        let mut peek = i + 7;
+                        while peek < source.len()
+                            && matches!(source[peek], b' ' | b'\t' | b'\r' | b'\n')
+                        {
+                            peek += 1;
+                        }
+                        if source.get(peek) != Some(&b'=') {
+                            mode_stack.pop();
+                            jsx_depth = jsx_depth.saturating_sub(1);
+                            continue;
+                        }
+                    }
+                }
+                // Self-closing JSX tag `/>`.
+                if b == b'/' && source.get(i + 1) == Some(&b'>') {
+                    mode_stack.pop();
+                    angle_depth = angle_depth.saturating_sub(1);
+                    jsx_depth = jsx_depth.saturating_sub(1);
+                    prev_ident_or_close = true;
+                    i += 2;
+                    continue;
+                }
+                // Closing `>` of a non-self-closing JSX open tag enters `JsxText`.
+                if b == b'>' {
+                    if let Some(top) = mode_stack.last_mut() {
+                        *top = ActiveMode::JsxText;
+                    }
+                    angle_depth = angle_depth.saturating_sub(1);
+                    prev_ident_or_close = false;
+                    i += 1;
+                    continue;
+                }
+                // Abort if we hit `;` or unquoted `<` before closing `>` (not a valid JSX tag).
+                if b == b';' || b == b'<' {
+                    mode_stack.pop();
+                    jsx_depth = jsx_depth.saturating_sub(1);
+                    continue;
+                }
+                // Quoted attribute value (`'...'` or `"..."`).
+                if b == b'\'' || b == b'"' {
+                    if let Some(top) = mode_stack.last_mut() {
+                        *top = ActiveMode::JsxOpenTag { after_name: false };
+                    }
+                    i = skip_jsx_attr_string(source, i + 1, b);
+                    continue;
+                }
+                // Braced attribute expression `{...}`.
+                if b == b'{' {
+                    if let Some(top) = mode_stack.last_mut() {
+                        *top = ActiveMode::JsxOpenTag { after_name: false };
+                    }
+                    let close_at_depth = depth;
+                    depth += 1;
+                    check_depth(depth)?;
+                    chain_stack.push(0);
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::CodeInInterpolation {
+                            close_at_depth,
+                            is_python_fstring: false,
+                        },
+                    )?;
+                    unary_run = 0;
+                    prev_ident_or_close = false;
+                    prev_cond_keyword = false;
+                    i += 1;
+                    continue;
+                }
+                // Any other attribute token clears `after_name`.
+                if let Some(top) = mode_stack.last_mut() {
+                    *top = ActiveMode::JsxOpenTag { after_name: false };
+                }
+                i += 1;
+                continue;
+            }
+            Some(ActiveMode::JsxText) => {
+                let b = source[i];
+                if b == b'{' {
+                    let close_at_depth = depth;
+                    depth += 1;
+                    check_depth(depth)?;
+                    chain_stack.push(0);
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::CodeInInterpolation {
+                            close_at_depth,
+                            is_python_fstring: false,
+                        },
+                    )?;
+                    unary_run = 0;
+                    prev_ident_or_close = false;
+                    prev_cond_keyword = false;
+                    i += 1;
+                    continue;
+                }
+                if b == b'<' {
+                    let next = source.get(i + 1).copied();
+                    if next == Some(b'/') {
+                        // Closing JSX tag `</Tag>` or `</> `.
+                        mode_stack.pop();
+                        jsx_depth = jsx_depth.saturating_sub(1);
+                        i = skip_jsx_close_tag(source, i + 2);
+                        prev_ident_or_close = true;
+                        continue;
+                    }
+                    if next == Some(b'>') {
+                        // Nested JSX fragment `<>`.
+                        jsx_depth += 1;
+                        check_depth(jsx_depth)?;
+                        push_mode(&mut mode_stack, ActiveMode::JsxText)?;
+                        i += 2;
+                        continue;
+                    }
+                    if matches!(next, Some(b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$')) {
+                        // Nested JSX opening tag `<Tag ...>`.
+                        jsx_depth += 1;
+                        check_depth(jsx_depth)?;
+                        angle_depth += 1;
+                        check_depth(angle_depth)?;
+                        push_mode(&mut mode_stack, ActiveMode::JsxOpenTag { after_name: true })?;
+                        i = skip_jsx_tag_name(source, i + 1);
+                        continue;
+                    }
                 }
                 i += 1;
                 continue;
@@ -188,13 +413,13 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
         match flavor {
             Flavor::Python => {
                 if b == b'#' {
-                    i = skip_to_newline(source, i + 1);
+                    i = skip_to_line_break(source, i + 1, flavor);
                     continue;
                 }
             }
             Flavor::JsTs { .. } => {
                 if b == b'/' && source.get(i + 1) == Some(&b'/') {
-                    i = skip_to_newline(source, i + 2);
+                    i = skip_to_line_break(source, i + 2, flavor);
                     continue;
                 }
                 if b == b'/' && source.get(i + 1) == Some(&b'*') {
@@ -205,15 +430,20 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     && !prev_ident_or_close
                     && let Some(after_regex) = try_skip_js_regex(source, i)
                 {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
                     unary_run = 0;
                     prev_ident_or_close = true;
+                    prev_cond_keyword = false;
                     i = after_regex;
                     continue;
                 }
             }
             Flavor::Rust => {
                 if b == b'/' && source.get(i + 1) == Some(&b'/') {
-                    i = skip_to_newline(source, i + 2);
+                    i = skip_to_line_break(source, i + 2, flavor);
                     continue;
                 }
                 if b == b'/' && source.get(i + 1) == Some(&b'*') {
@@ -223,8 +453,8 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
             }
         }
 
-        // Newlines.
-        if b == b'\n' {
+        // Line terminators (`\n`, `\r`, and `\u{2028}`/`\u{2029}` in JS/TS).
+        if let Some(lb_len) = line_break_len(source, i, flavor) {
             at_line_start = true;
             line_indent = 0;
             if flavor == Flavor::Python
@@ -235,6 +465,27 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 *top = 0;
             }
             prev_line_backslash = false;
+            i += lb_len;
+            continue;
+        }
+
+        // Horizontal whitespace does not consume `reset_chain_after_brace`.
+        if b == b' ' || b == b'\t' {
+            i += 1;
+            continue;
+        }
+
+        // Python f-string format specifier (`:` at the interpolation's top brace level, not `:=`).
+        if flavor == Flavor::Python
+            && b == b':'
+            && source.get(i + 1) != Some(&b'=')
+            && let Some(ActiveMode::CodeInInterpolation { close_at_depth, is_python_fstring: true }) =
+                mode_stack.last().copied()
+            && depth == close_at_depth + 1
+        {
+            if let Some(top) = mode_stack.last_mut() {
+                *top = ActiveMode::PyFormatSpec { close_at_depth };
+            }
             i += 1;
             continue;
         }
@@ -243,21 +494,16 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
         match flavor {
             Flavor::Python => {
                 if b == b'\'' || b == b'"' {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
                     let triple = source.get(i + 1) == Some(&b) && source.get(i + 2) == Some(&b);
                     let quote_len = if triple { 3 } else { 1 };
                     unary_run = 0;
+                    prev_cond_keyword = false;
                     if is_python_fstring_prefix(source, i) {
-                        depth += 1;
-                        check_depth(depth)?;
-                        // Nested f-string depth is bounded via `mode_stack` + `depth` pop below;
-                        // subtract the temporary probe so `depth` counts open braces/delimiters.
-                        depth -= 1;
-                        if mode_stack.len() >= MAX_NESTING_DEPTH {
-                            return Err(FileOutcome::Capped(format!(
-                                "source nesting depth exceeded limit ({MAX_NESTING_DEPTH})"
-                            )));
-                        }
-                        mode_stack.push(ActiveMode::PyFString { quote: b, triple });
+                        push_mode(&mut mode_stack, ActiveMode::PyFString { quote: b, triple })?;
                         i += quote_len;
                         continue;
                     }
@@ -273,37 +519,57 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
             }
             Flavor::JsTs { .. } => {
                 if b == b'\'' || b == b'"' {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
                     unary_run = 0;
+                    prev_cond_keyword = false;
                     i = skip_single_line_quoted(source, i + 1, b);
                     prev_ident_or_close = true;
                     continue;
                 }
                 if b == b'`' {
-                    unary_run = 0;
-                    if mode_stack.len() >= MAX_NESTING_DEPTH {
-                        return Err(FileOutcome::Capped(format!(
-                            "source nesting depth exceeded limit ({MAX_NESTING_DEPTH})"
-                        )));
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
                     }
-                    mode_stack.push(ActiveMode::JsTemplate);
+                    unary_run = 0;
+                    prev_cond_keyword = false;
+                    push_mode(&mut mode_stack, ActiveMode::JsTemplate)?;
                     i += 1;
                     continue;
                 }
             }
             Flavor::Rust => {
                 if let Some(after_raw) = try_skip_rust_raw_string(source, i) {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
                     unary_run = 0;
                     prev_ident_or_close = true;
+                    prev_cond_keyword = false;
                     i = after_raw;
                     continue;
                 }
                 if b == b'"' {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
                     unary_run = 0;
+                    prev_cond_keyword = false;
                     i = skip_rust_string(source, i + 1);
                     prev_ident_or_close = true;
                     continue;
                 }
                 if b == b'\'' {
+                    if reset_chain_after_brace {
+                        reset_top_chain(&mut chain_stack);
+                        reset_chain_after_brace = false;
+                    }
+                    prev_cond_keyword = false;
                     if let Some(after_char) = try_skip_rust_char_literal(source, i) {
                         unary_run = 0;
                         prev_ident_or_close = true;
@@ -327,15 +593,29 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 i += 1;
             }
             let word = &source[start..i];
+            if reset_chain_after_brace {
+                if word != b"else" {
+                    reset_top_chain(&mut chain_stack);
+                }
+                reset_chain_after_brace = false;
+            }
             unary_run = 0;
             prev_line_backslash = false;
+            prev_cond_keyword = matches!(flavor, Flavor::JsTs { .. })
+                && matches!(word, b"if" | b"while" | b"for" | b"with");
             if is_chain_keyword(flavor, word) {
                 increment_chain(&mut chain_stack)?;
                 prev_ident_or_close = false;
             } else {
-                prev_ident_or_close = !is_jsx_prefix_keyword(flavor, word);
+                prev_ident_or_close = !is_js_prefix_keyword(flavor, word);
             }
             continue;
+        }
+
+        // Any non-whitespace/non-comment punctuation consumes `reset_chain_after_brace`.
+        if reset_chain_after_brace {
+            reset_top_chain(&mut chain_stack);
+            reset_chain_after_brace = false;
         }
 
         // Standard delimiters & punctuation.
@@ -344,8 +624,12 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 depth += 1;
                 check_depth(depth)?;
                 chain_stack.push(0);
+                if b == b'(' && matches!(flavor, Flavor::JsTs { .. }) {
+                    paren_is_cond.push(prev_cond_keyword);
+                }
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
@@ -354,42 +638,55 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 if chain_stack.len() > 1 {
                     chain_stack.pop();
                 }
+                let closed_cond_paren = if b == b')' && matches!(flavor, Flavor::JsTs { .. }) {
+                    paren_is_cond.pop().unwrap_or(false)
+                } else {
+                    false
+                };
                 if b == b'}' {
                     angle_depth = 0;
-                    if let Some(ActiveMode::CodeInInterpolation { close_at_depth }) =
+                    reset_chain_after_brace = flavor != Flavor::Python;
+                    if let Some(ActiveMode::CodeInInterpolation { close_at_depth, .. }) =
                         mode_stack.last().copied()
                         && depth == close_at_depth
                     {
                         mode_stack.pop();
+                        reset_chain_after_brace = false;
                     }
                 }
                 unary_run = 0;
-                prev_ident_or_close = true;
+                // Closing a condition paren (`if (...)`) or statement block (`{ ... }`) in JS/TS
+                // allows a following `/regex/` literal.
+                prev_ident_or_close = match b {
+                    b')' => !closed_cond_paren,
+                    b'}' => !matches!(flavor, Flavor::JsTs { .. }),
+                    _ => true,
+                };
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
             b';' => {
-                if let Some(top) = chain_stack.last_mut() {
-                    *top = 0;
-                }
+                reset_top_chain(&mut chain_stack);
                 angle_depth = 0;
                 jsx_depth = 0;
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
             b',' => {
-                if let Some(top) = chain_stack.last_mut() {
-                    *top = 0;
-                }
+                reset_top_chain(&mut chain_stack);
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
             b'<' if flavor != Flavor::Python => {
                 unary_run = 0;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 let next = source.get(i + 1).copied();
                 if matches!(next, Some(b'=' | b'<')) {
@@ -398,23 +695,39 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 } else if matches!(flavor, Flavor::JsTs { allow_jsx: true }) && next == Some(b'/') {
                     jsx_depth = jsx_depth.saturating_sub(1);
                     prev_ident_or_close = false;
+                    i = skip_jsx_close_tag(source, i + 2);
+                } else if matches!(flavor, Flavor::JsTs { allow_jsx: true })
+                    && !prev_ident_or_close
+                    && next == Some(b'>')
+                {
+                    // JSX fragment `<>`.
+                    jsx_depth += 1;
+                    check_depth(jsx_depth)?;
+                    push_mode(&mut mode_stack, ActiveMode::JsxText)?;
+                    prev_ident_or_close = false;
                     i += 2;
+                } else if matches!(flavor, Flavor::JsTs { allow_jsx: true })
+                    && !prev_ident_or_close
+                    && matches!(next, Some(b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$'))
+                {
+                    // Potential JSX opening tag `<Tag ...>` (disambiguated in `JsxOpenTag`).
+                    angle_depth += 1;
+                    check_depth(angle_depth)?;
+                    jsx_depth += 1;
+                    check_depth(jsx_depth)?;
+                    push_mode(&mut mode_stack, ActiveMode::JsxOpenTag { after_name: true })?;
+                    prev_ident_or_close = false;
+                    i = skip_jsx_tag_name(source, i + 1);
                 } else {
                     angle_depth += 1;
                     check_depth(angle_depth)?;
-                    if matches!(flavor, Flavor::JsTs { allow_jsx: true })
-                        && !prev_ident_or_close
-                        && matches!(next, Some(b'>' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$'))
-                    {
-                        jsx_depth += 1;
-                        check_depth(jsx_depth)?;
-                    }
                     prev_ident_or_close = false;
                     i += 1;
                 }
             }
             b'>' if flavor != Flavor::Python => {
                 unary_run = 0;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 let prev = i.checked_sub(1).and_then(|p| source.get(p)).copied();
                 let next = source.get(i + 1).copied();
@@ -422,9 +735,6 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     prev_ident_or_close = false;
                 } else {
                     angle_depth = angle_depth.saturating_sub(1);
-                    if matches!(flavor, Flavor::JsTs { allow_jsx: true }) && prev == Some(b'/') {
-                        jsx_depth = jsx_depth.saturating_sub(1);
-                    }
                     prev_ident_or_close = false;
                 }
                 i += 1;
@@ -432,6 +742,7 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
             b'?' if matches!(flavor, Flavor::JsTs { .. }) => {
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 let next = source.get(i + 1).copied();
                 if matches!(next, Some(b'.' | b'?')) {
                     i += 2;
@@ -443,6 +754,7 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
             b'|' if flavor == Flavor::Rust => {
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 if source.get(i + 1) == Some(&b'|') {
                     increment_chain(&mut chain_stack)?;
                     i += 2;
@@ -458,21 +770,21 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     )));
                 }
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
             b'\\' => {
                 unary_run = 0;
                 prev_ident_or_close = false;
+                prev_cond_keyword = false;
                 prev_line_backslash = true;
-                i += 1;
-            }
-            b' ' | b'\t' | b'\r' => {
                 i += 1;
             }
             _ => {
                 unary_run = 0;
                 prev_ident_or_close = b.is_ascii_digit();
+                prev_cond_keyword = false;
                 prev_line_backslash = false;
                 i += 1;
             }
@@ -488,6 +800,22 @@ fn check_depth(depth: usize) -> Result<(), FileOutcome> {
         )));
     }
     Ok(())
+}
+
+fn push_mode(mode_stack: &mut Vec<ActiveMode>, mode: ActiveMode) -> Result<(), FileOutcome> {
+    if mode_stack.len() >= MAX_NESTING_DEPTH {
+        return Err(FileOutcome::Capped(format!(
+            "source nesting depth exceeded limit ({MAX_NESTING_DEPTH})"
+        )));
+    }
+    mode_stack.push(mode);
+    Ok(())
+}
+
+fn reset_top_chain(chain_stack: &mut [usize]) {
+    if let Some(top) = chain_stack.last_mut() {
+        *top = 0;
+    }
 }
 
 fn increment_chain(chain_stack: &mut [usize]) -> Result<(), FileOutcome> {
@@ -551,13 +879,63 @@ fn is_chain_keyword(flavor: Flavor, word: &[u8]) -> bool {
     }
 }
 
-fn is_jsx_prefix_keyword(flavor: Flavor, word: &[u8]) -> bool {
-    matches!(flavor, Flavor::JsTs { allow_jsx: true })
-        && matches!(word, b"return" | b"case" | b"default" | b"throw" | b"in" | b"of")
+/// Keywords after which `/` in JS/TS (or `<Tag>` in JSX/TSX) begins an expression
+/// (regex literal or JSX element) rather than a binary operator.
+fn is_js_prefix_keyword(flavor: Flavor, word: &[u8]) -> bool {
+    matches!(flavor, Flavor::JsTs { .. })
+        && matches!(
+            word,
+            b"return"
+                | b"case"
+                | b"default"
+                | b"throw"
+                | b"in"
+                | b"of"
+                | b"instanceof"
+                | b"do"
+                | b"export"
+                | b"extends"
+        )
 }
 
-fn skip_to_newline(source: &[u8], mut i: usize) -> usize {
-    while i < source.len() && source[i] != b'\n' {
+fn line_break_len(source: &[u8], i: usize, flavor: Flavor) -> Option<usize> {
+    let b = *source.get(i)?;
+    if b == b'\n' {
+        return Some(1);
+    }
+    if b == b'\r' {
+        if source.get(i + 1) == Some(&b'\n') {
+            return Some(2);
+        }
+        if flavor != Flavor::Rust {
+            return Some(1);
+        }
+        return None;
+    }
+    // JS/TS also treat Unicode LS (`\u{2028}`) and PS (`\u{2029}`) as line terminators.
+    if matches!(flavor, Flavor::JsTs { .. })
+        && b == 0xE2
+        && source.get(i + 1) == Some(&0x80)
+        && matches!(source.get(i + 2), Some(0xA8 | 0xA9))
+    {
+        return Some(3);
+    }
+    None
+}
+
+fn advance_escape(source: &[u8], i: usize) -> usize {
+    if source.get(i + 1) == Some(&b'\r') && source.get(i + 2) == Some(&b'\n') {
+        (i + 3).min(source.len())
+    } else {
+        (i + 2).min(source.len())
+    }
+}
+
+fn skip_to_line_break(source: &[u8], mut i: usize, flavor: Flavor) -> usize {
+    while i < source.len() {
+        if line_break_len(source, i, flavor).is_some() {
+            return i;
+        }
         i += 1;
     }
     i
@@ -579,16 +957,50 @@ fn skip_block_comment(source: &[u8], mut i: usize, nested: bool) -> usize {
     i
 }
 
+fn skip_jsx_tag_name(source: &[u8], mut i: usize) -> usize {
+    while i < source.len()
+        && (is_ident_continue(source[i]) || matches!(source[i], b'.' | b'-' | b':'))
+    {
+        i += 1;
+    }
+    i
+}
+
+fn skip_jsx_close_tag(source: &[u8], mut i: usize) -> usize {
+    while i < source.len() {
+        if source[i] == b'>' {
+            return i + 1;
+        }
+        if source[i] == b';' || source[i] == b'<' {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_jsx_attr_string(source: &[u8], mut i: usize, quote: u8) -> usize {
+    while i < source.len() {
+        if source[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
+}
+
 fn try_skip_js_regex(source: &[u8], start: usize) -> Option<usize> {
     let mut i = start + 1;
     let mut in_class = false;
     while i < source.len() {
         let b = source[i];
-        if b == b'\n' || b == b'\r' {
+        if line_break_len(source, i, Flavor::JsTs { allow_jsx: false }).is_some() {
             return None;
         }
         if b == b'\\' {
-            if i + 1 >= source.len() || matches!(source[i + 1], b'\n' | b'\r') {
+            if i + 1 >= source.len()
+                || line_break_len(source, i + 1, Flavor::JsTs { allow_jsx: false }).is_some()
+            {
                 return None;
             }
             i += 2;
@@ -623,12 +1035,12 @@ fn skip_single_line_quoted(source: &[u8], mut i: usize, quote: u8) -> usize {
     while i < source.len() {
         let b = source[i];
         if b == b'\\' {
-            i = (i + 2).min(source.len());
+            i = advance_escape(source, i);
         } else if b == quote {
             return i + 1;
-        } else if b == b'\n' {
-            // Unescaped newline ends a single-line string (also prevents regexes like `/"/`
-            // in JS/TS from inverting string state across lines).
+        } else if b == b'\n' || b == b'\r' {
+            // Unescaped line break ends a single-line string (also prevents quotes in
+            // edge-case syntax from inverting string state across lines).
             return i;
         } else {
             i += 1;
@@ -641,7 +1053,7 @@ fn skip_python_triple_string(source: &[u8], mut i: usize, quote: u8) -> usize {
     while i < source.len() {
         let b = source[i];
         if b == b'\\' {
-            i = (i + 2).min(source.len());
+            i = advance_escape(source, i);
         } else if b == quote
             && source.get(i + 1) == Some(&quote)
             && source.get(i + 2) == Some(&quote)
@@ -677,7 +1089,7 @@ fn skip_rust_string(source: &[u8], mut i: usize) -> usize {
     while i < source.len() {
         let b = source[i];
         if b == b'\\' {
-            i = (i + 2).min(source.len());
+            i = advance_escape(source, i);
         } else if b == b'"' {
             return i + 1;
         } else {
@@ -815,6 +1227,78 @@ mod tests {
     }
 
     #[test]
+    fn blocks_round3_bypasses_cr_ls_crlf_fstring_spec_regex_and_jsx_text() {
+        let parens = format!("{}{}", "(".repeat(400), ")".repeat(400));
+
+        // 1. Non-LF comment terminators (`\r`, `\u{2028}`, `\u{2029}`).
+        let py_cr = format!("#\r{parens}\n");
+        assert!(matches!(
+            check_recursion_preflight(py_cr.as_bytes(), StructureLanguage::Python),
+            Err(FileOutcome::Capped(_))
+        ));
+        for term in ["\r", "\u{2028}", "\u{2029}"] {
+            let js_term = format!("//{term}{parens};\n");
+            assert!(matches!(
+                check_recursion_preflight(js_term.as_bytes(), StructureLanguage::JavaScript),
+                Err(FileOutcome::Capped(_))
+            ));
+        }
+
+        // 2. CRLF line continuation inside single-line strings.
+        let py_crlf = format!("x = \"a\\\r\n#\" + {parens}\n");
+        assert!(matches!(
+            check_recursion_preflight(py_crlf.as_bytes(), StructureLanguage::Python),
+            Err(FileOutcome::Capped(_))
+        ));
+        let js_crlf = format!("const x = \"a\\\r\n//\" + {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(js_crlf.as_bytes(), StructureLanguage::JavaScript),
+            Err(FileOutcome::Capped(_))
+        ));
+
+        // 3. Python f-string format spec containing `#`.
+        let py_fspec = format!("x = f\"{{1:#x}}\" + {parens}\n");
+        assert!(matches!(
+            check_recursion_preflight(py_fspec.as_bytes(), StructureLanguage::Python),
+            Err(FileOutcome::Capped(_))
+        ));
+
+        // 4. JS/TS regexes after `return`, `if (1)`, and `{ ... }`.
+        let js_ret = format!("function f() {{ return /[//]/; const x = {parens}; }}\n");
+        assert!(matches!(
+            check_recursion_preflight(js_ret.as_bytes(), StructureLanguage::JavaScript),
+            Err(FileOutcome::Capped(_))
+        ));
+        let js_if = format!("if (1) /[//]/; {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(js_if.as_bytes(), StructureLanguage::JavaScript),
+            Err(FileOutcome::Capped(_))
+        ));
+        let js_blk = format!("{{ a(); }} /[//]/; {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(js_blk.as_bytes(), StructureLanguage::TypeScript),
+            Err(FileOutcome::Capped(_))
+        ));
+
+        // 5. JSX/TSX text children containing `//` or `/*`.
+        let jsx_slash = format!("const x = <a>//</a>; {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(jsx_slash.as_bytes(), StructureLanguage::Jsx),
+            Err(FileOutcome::Capped(_))
+        ));
+        let tsx_block = format!("const x = <a>/*</a>;\n{parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(tsx_block.as_bytes(), StructureLanguage::Tsx),
+            Err(FileOutcome::Capped(_))
+        ));
+        let tsx_generic_then_nest = format!("const id = <T,>(x: T) => x; const y = {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(tsx_generic_then_nest.as_bytes(), StructureLanguage::Tsx),
+            Err(FileOutcome::Capped(_))
+        ));
+    }
+
+    #[test]
     fn blocks_angle_jsx_and_keyword_recursion_chains() {
         let generics = format!("type T = {}u8{};\n", "A<".repeat(300), ">".repeat(300));
         assert!(matches!(
@@ -835,6 +1319,12 @@ mod tests {
         let js_if = format!("{}x();\n", "if (1) ".repeat(300));
         assert!(matches!(
             check_recursion_preflight(js_if.as_bytes(), StructureLanguage::JavaScript),
+            Err(FileOutcome::Capped(_))
+        ));
+
+        let js_else_if = format!("if (1) {{}}{} else {{}}\n", " else if (1) {}".repeat(300));
+        assert!(matches!(
+            check_recursion_preflight(js_else_if.as_bytes(), StructureLanguage::JavaScript),
             Err(FileOutcome::Capped(_))
         ));
 
@@ -864,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn avoids_false_positives_on_banners_strings_generics_and_sibling_jsx() {
+    fn avoids_false_positives_on_real_world_patterns() {
         // 300-dash block comment banner + 300 quoted `(` in Rust & JS.
         let banner = format!("/* {} */\n", "-".repeat(300));
         let quoted_parens = "\"(\", ".repeat(300);
@@ -880,17 +1370,35 @@ mod tests {
         );
         assert!(check_recursion_preflight(js_ok.as_bytes(), StructureLanguage::JavaScript).is_ok());
 
+        // 260 sibling braced `if` blocks in Rust & JS, plus 260 top-level `impl A {}` in Rust.
+        let rs_siblings = format!(
+            "fn f(x: bool) {{\n{}}}\n{}",
+            "    if x { work(); }\n".repeat(260),
+            "impl A {}\n".repeat(260)
+        );
+        assert!(check_recursion_preflight(rs_siblings.as_bytes(), StructureLanguage::Rust).is_ok());
+
+        let js_siblings = format!("function f(x) {{\n{}}}\n", "  if (x) { work(); }\n".repeat(260));
+        assert!(
+            check_recursion_preflight(js_siblings.as_bytes(), StructureLanguage::JavaScript)
+                .is_ok()
+        );
+
+        // 260 JSX elements with URLs (`https://`), 300 sibling `<li>`, 300 `Array<string>`,
+        // plus generic TSX arrow functions.
         let tsx_ok = format!(
-            "const items = <ul>{}</ul>;\nconst types = [{}];\n",
+            "const id = <T extends object>(x: T) => x;\nconst links = <div>{}</div>;\nconst items = <ul>{}</ul>;\nconst types = [{}];\n",
+            "<a href=\"https://example.com\">https://example.com</a>\n".repeat(260),
             "<li>item</li>".repeat(300),
             "x as Array<string>, ".repeat(300)
         );
         assert!(check_recursion_preflight(tsx_ok.as_bytes(), StructureLanguage::Tsx).is_ok());
 
-        // Python docstring with 300 dashes and 300 indented lines inside a list continuation.
-        let mut py_ok = format!("\"\"\"{}\"\"\"\nxs = [\n", "-".repeat(300));
-        for depth in 0..200 {
-            py_ok.push_str(&" ".repeat(depth));
+        // Python docstring with 300 dashes, 130 `f"{x:#x}"` format specs, and 200-line list.
+        let mut py_ok =
+            format!("\"\"\"{}\"\"\"\n{}xs = [\n", "-".repeat(300), "s = f\"{x:#x}\"\n".repeat(130));
+        for d in 0..200 {
+            py_ok.push_str(&" ".repeat(d));
             py_ok.push_str("\"(\",\n");
         }
         py_ok.push_str("]\n");
