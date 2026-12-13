@@ -30,7 +30,7 @@ enum ActiveMode {
     PyFString { quote: u8, triple: bool },
     PyFormatSpec { close_at_depth: usize },
     JsTemplate,
-    JsxOpenTag { after_name: bool },
+    JsxOpenTag { after_name: bool, saw_const: bool, type_arg_angles: usize },
     JsxText,
     CodeInInterpolation { close_at_depth: usize, is_python_fstring: bool },
 }
@@ -216,7 +216,7 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 i += 1;
                 continue;
             }
-            Some(ActiveMode::JsxOpenTag { after_name }) => {
+            Some(ActiveMode::JsxOpenTag { after_name, saw_const, type_arg_angles }) => {
                 let b = source[i];
                 if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                     i += 1;
@@ -229,6 +229,129 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 }
                 if b == b'/' && source.get(i + 1) == Some(&b'*') {
                     i = skip_block_comment(source, i + 2, false);
+                    continue;
+                }
+                // Balanced TSX type arguments on generic JSX components (`<Table<User> />`).
+                if type_arg_angles > 0 {
+                    if b == b'=' && source.get(i + 1) == Some(&b'>') {
+                        i += 2;
+                        continue;
+                    }
+                    if b == b'<' {
+                        angle_depth += 1;
+                        check_depth(angle_depth)?;
+                        if let Some(top) = mode_stack.last_mut() {
+                            *top = ActiveMode::JsxOpenTag {
+                                after_name,
+                                saw_const: false,
+                                type_arg_angles: type_arg_angles + 1,
+                            };
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'>' {
+                        let next_angles = type_arg_angles - 1;
+                        angle_depth = angle_depth.saturating_sub(1);
+                        if let Some(top) = mode_stack.last_mut() {
+                            *top = ActiveMode::JsxOpenTag {
+                                after_name: next_angles > 0,
+                                saw_const: false,
+                                type_arg_angles: next_angles,
+                            };
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'(' || b == b'[' {
+                        depth += 1;
+                        check_depth(depth)?;
+                        i += 1;
+                        continue;
+                    }
+                    if b == b')' || b == b']' {
+                        depth = depth.saturating_sub(1);
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'\'' || b == b'"' {
+                        i = skip_single_line_quoted(source, i + 1, b);
+                        continue;
+                    }
+                    if b == b'`' {
+                        push_mode(&mut mode_stack, ActiveMode::JsTemplate)?;
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'{' {
+                        let close_at_depth = depth;
+                        depth += 1;
+                        check_depth(depth)?;
+                        chain_stack.push(0);
+                        push_mode(
+                            &mut mode_stack,
+                            ActiveMode::CodeInInterpolation {
+                                close_at_depth,
+                                is_python_fstring: false,
+                            },
+                        )?;
+                        unary_run = 0;
+                        prev_ident_or_close = false;
+                        prev_cond_keyword = false;
+                        i += 1;
+                        continue;
+                    }
+                    if b == b';' {
+                        mode_stack.pop();
+                        angle_depth = angle_depth.saturating_sub(type_arg_angles + 1);
+                        jsx_depth = jsx_depth.saturating_sub(1);
+                        continue;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if after_name && b == b'<' {
+                    angle_depth += 1;
+                    check_depth(angle_depth)?;
+                    if let Some(top) = mode_stack.last_mut() {
+                        *top = ActiveMode::JsxOpenTag {
+                            after_name: true,
+                            saw_const: false,
+                            type_arg_angles: 1,
+                        };
+                    }
+                    i += 1;
+                    continue;
+                }
+                // TS 5.0 `<const T,>` / `<const T extends Foo>` / `<const T = number>` generic arrows.
+                if after_name && saw_const && is_ident_start(b) {
+                    let mut end = i + 1;
+                    while end < source.len() && is_ident_continue(source[end]) {
+                        end += 1;
+                    }
+                    let mut peek = end;
+                    while peek < source.len()
+                        && matches!(source[peek], b' ' | b'\t' | b'\r' | b'\n')
+                    {
+                        peek += 1;
+                    }
+                    if matches!(source.get(peek), Some(b',' | b'='))
+                        || (source.get(peek..peek + 7) == Some(b"extends")
+                            && !source.get(peek + 7).copied().is_some_and(is_ident_continue))
+                    {
+                        mode_stack.pop();
+                        jsx_depth = jsx_depth.saturating_sub(1);
+                        i = end;
+                        continue;
+                    }
+                    if let Some(top) = mode_stack.last_mut() {
+                        *top = ActiveMode::JsxOpenTag {
+                            after_name: false,
+                            saw_const: false,
+                            type_arg_angles: 0,
+                        };
+                    }
+                    i = end;
                     continue;
                 }
                 // Disambiguate TypeScript generic arrow functions in `.tsx`:
@@ -248,7 +371,7 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                         {
                             peek += 1;
                         }
-                        if source.get(peek) != Some(&b'=') {
+                        if !matches!(source.get(peek), Some(b'=' | b'>' | b'/')) {
                             mode_stack.pop();
                             jsx_depth = jsx_depth.saturating_sub(1);
                             continue;
@@ -283,7 +406,11 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 // Quoted attribute value (`'...'` or `"..."`).
                 if b == b'\'' || b == b'"' {
                     if let Some(top) = mode_stack.last_mut() {
-                        *top = ActiveMode::JsxOpenTag { after_name: false };
+                        *top = ActiveMode::JsxOpenTag {
+                            after_name: false,
+                            saw_const: false,
+                            type_arg_angles: 0,
+                        };
                     }
                     i = skip_jsx_attr_string(source, i + 1, b);
                     continue;
@@ -291,7 +418,11 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 // Braced attribute expression `{...}`.
                 if b == b'{' {
                     if let Some(top) = mode_stack.last_mut() {
-                        *top = ActiveMode::JsxOpenTag { after_name: false };
+                        *top = ActiveMode::JsxOpenTag {
+                            after_name: false,
+                            saw_const: false,
+                            type_arg_angles: 0,
+                        };
                     }
                     let close_at_depth = depth;
                     depth += 1;
@@ -312,7 +443,11 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                 }
                 // Any other attribute token clears `after_name`.
                 if let Some(top) = mode_stack.last_mut() {
-                    *top = ActiveMode::JsxOpenTag { after_name: false };
+                    *top = ActiveMode::JsxOpenTag {
+                        after_name: false,
+                        saw_const: false,
+                        type_arg_angles: 0,
+                    };
                 }
                 i += 1;
                 continue;
@@ -361,8 +496,17 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                         check_depth(jsx_depth)?;
                         angle_depth += 1;
                         check_depth(angle_depth)?;
-                        push_mode(&mut mode_stack, ActiveMode::JsxOpenTag { after_name: true })?;
-                        i = skip_jsx_tag_name(source, i + 1);
+                        let name_end = skip_jsx_tag_name(source, i + 1);
+                        let saw_const = &source[i + 1..name_end] == b"const";
+                        push_mode(
+                            &mut mode_stack,
+                            ActiveMode::JsxOpenTag {
+                                after_name: true,
+                                saw_const,
+                                type_arg_angles: 0,
+                            },
+                        )?;
+                        i = name_end;
                         continue;
                     }
                 }
@@ -475,10 +619,11 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
             continue;
         }
 
-        // Python f-string format specifier (`:` at the interpolation's top brace level, not `:=`).
+        // Python f-string/t-string format specifier (`:` at the interpolation's top brace level;
+        // walrus `:=` must be parenthesized in interpolated strings, so `depth == close_at_depth + 1`
+        // always starts a format spec, including `=`-aligned specs like `f"{1:=#x}"`).
         if flavor == Flavor::Python
             && b == b':'
-            && source.get(i + 1) != Some(&b'=')
             && let Some(ActiveMode::CodeInInterpolation { close_at_depth, is_python_fstring: true }) =
                 mode_stack.last().copied()
             && depth == close_at_depth + 1
@@ -715,9 +860,14 @@ fn scan_preflight(source: &[u8], flavor: Flavor) -> Result<(), FileOutcome> {
                     check_depth(angle_depth)?;
                     jsx_depth += 1;
                     check_depth(jsx_depth)?;
-                    push_mode(&mut mode_stack, ActiveMode::JsxOpenTag { after_name: true })?;
+                    let name_end = skip_jsx_tag_name(source, i + 1);
+                    let saw_const = &source[i + 1..name_end] == b"const";
+                    push_mode(
+                        &mut mode_stack,
+                        ActiveMode::JsxOpenTag { after_name: true, saw_const, type_arg_angles: 0 },
+                    )?;
                     prev_ident_or_close = false;
-                    i = skip_jsx_tag_name(source, i + 1);
+                    i = name_end;
                 } else {
                     angle_depth += 1;
                     check_depth(angle_depth)?;
@@ -1081,8 +1231,9 @@ fn is_python_fstring_prefix(source: &[u8], quote_pos: usize) -> bool {
         return false;
     }
     let prefix = &source[start..quote_pos];
-    prefix.iter().any(|&c| c == b'f' || c == b'F')
-        && prefix.iter().all(|&c| matches!(c, b'f' | b'F' | b'r' | b'R'))
+    let has_f = prefix.iter().any(|&c| c == b'f' || c == b'F');
+    let has_t = prefix.iter().any(|&c| c == b't' || c == b'T');
+    (has_f ^ has_t) && prefix.iter().all(|&c| matches!(c, b'f' | b'F' | b't' | b'T' | b'r' | b'R'))
 }
 
 fn skip_rust_string(source: &[u8], mut i: usize) -> usize {
@@ -1296,6 +1447,34 @@ mod tests {
             check_recursion_preflight(tsx_generic_then_nest.as_bytes(), StructureLanguage::Tsx),
             Err(FileOutcome::Capped(_))
         ));
+
+        // 6. TSX generic JSX components (`<Table<User> />`), TS 5.0 `<const T,>` arrows,
+        // Python `=`-aligned format specs (`f"{1:=#x}"`), and PEP 750 t-strings (`t"{...}"`).
+        let tsx_generic_jsx = format!("const x = <Table<User> />; const y = {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(tsx_generic_jsx.as_bytes(), StructureLanguage::Tsx),
+            Err(FileOutcome::Capped(_))
+        ));
+        let tsx_generic_jsx_deep_arg = format!("const x = <Table<{parens}> />;\n");
+        assert!(matches!(
+            check_recursion_preflight(tsx_generic_jsx_deep_arg.as_bytes(), StructureLanguage::Tsx),
+            Err(FileOutcome::Capped(_))
+        ));
+        let tsx_const_arrow = format!("const f = <const T,>(x: T) => x; const y = {parens};\n");
+        assert!(matches!(
+            check_recursion_preflight(tsx_const_arrow.as_bytes(), StructureLanguage::Tsx),
+            Err(FileOutcome::Capped(_))
+        ));
+        let py_eq_fspec = format!("x = f\"{{1:=#x}}\" + {parens}\n");
+        assert!(matches!(
+            check_recursion_preflight(py_eq_fspec.as_bytes(), StructureLanguage::Python),
+            Err(FileOutcome::Capped(_))
+        ));
+        let py_tstring = format!("x = t\"{{{parens}}}\"\n");
+        assert!(matches!(
+            check_recursion_preflight(py_tstring.as_bytes(), StructureLanguage::Python),
+            Err(FileOutcome::Capped(_))
+        ));
     }
 
     #[test]
@@ -1387,7 +1566,8 @@ mod tests {
         // 260 JSX elements with URLs (`https://`), 300 sibling `<li>`, 300 `Array<string>`,
         // plus generic TSX arrow functions.
         let tsx_ok = format!(
-            "const id = <T extends object>(x: T) => x;\nconst links = <div>{}</div>;\nconst items = <ul>{}</ul>;\nconst types = [{}];\n",
+            "const id = <T extends object>(x: T) => x;\nconst idc = <const T,>(x: T) => x;\nconst tables = <div>{}</div>;\nconst links = <div>{}</div>;\nconst items = <ul>{}</ul>;\nconst types = [{}];\n",
+            "<Table<User> />\n".repeat(260),
             "<a href=\"https://example.com\">https://example.com</a>\n".repeat(260),
             "<li>item</li>".repeat(300),
             "x as Array<string>, ".repeat(300)
