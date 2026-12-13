@@ -136,7 +136,7 @@ Run `fdu --docs` for setup, libraries, more commands, cache behavior, and the fu
 /// guide, `--help`, and parser describing one command. The two arguments are the
 /// watch example with its note, and the Mode axis's flags.
 macro_rules! docs_guide {
-    ($one_path_watch:literal, $watch_composition:literal, $mode_flags:literal) => {
+    ($one_path_watch:literal, $watch_composition:literal, $mode_flags:literal, $graph_refused:literal) => {
         concat!(
             r"fdu — a fast du replacement, with .gitignore-aware sizes and code and
 document counts, for the command line, Python, and Rust.
@@ -416,7 +416,9 @@ GRAPH EXTRACTION
   jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
   --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
   --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
-  --color, and --quiet apply; view, selection, --analyze, and --watch flags are
+  --color, and --quiet apply; view, selection",
+            $graph_refused,
+            r" flags are
   refused. Check terminal summary.complete and summary.coverage before trusting
   totals; incomplete exports exit 2 unless --allow-partial is set.
 
@@ -515,11 +517,12 @@ const DOCS: &str = docs_guide!(
   unaffected by it, so an idle tree costs nothing between changes.
   The duration uses the age grammar: `2s`, `200ms`, `1h30m`.
 ",
-    "--cache, --watch, --workers"
+    "--cache, --watch, --workers",
+    ", --analyze, and --watch"
 );
 /// The guide for a command line built without `watch`, which names neither of its flags.
 #[cfg(not(feature = "watch"))]
-const DOCS: &str = docs_guide!("", "", "--cache, --workers");
+const DOCS: &str = docs_guide!("", "", "--cache, --workers", ", and --analyze");
 
 /// When terminal styling should be enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
