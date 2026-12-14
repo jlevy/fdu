@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-11
+## [0.8.0] - 2026-12-14
 
 fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
 content sidecars, and language-extensible multi-language batch graph extraction.
