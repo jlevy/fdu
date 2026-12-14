@@ -2,7 +2,7 @@
 
 A standing manual procedure for the claim that caching changes performance and never
 semantics. It builds a tree holding every file kind the platform supports, asks the same
-requests cold, warm, and cache-only, and compares the answers — while also proving the
+requests cold, warm, and cache-only, and compares the answers—while also proving the
 cache actually served.
 
 This complements the
@@ -47,7 +47,7 @@ caught it.
 
 **Every clause of that check has to be reachable**, which is not automatic.
 An earlier version guarded the cache-only check with `only_rc == 0`, and the engine
-either serves `cache_only` or exits 1 — so against a build that never wrote a snapshot,
+either serves `cache_only` or exits 1—so against a build that never wrote a snapshot,
 cache-only exited 1, the check was skipped, and seventeen of the twenty-three cases
 printed `ok` against a cache that never served.
 Verify each pass by breaking the thing it watches.
@@ -186,7 +186,7 @@ requires the ask’s content tier to report `revalidated`: each unit keeps its o
 (`fdu-mla0`), so a wider warmer serves a narrower ask, and only a pair whose ask names a
 unit the warmer did not run may read files.
 The field’s documented meaning is what the report *requested*, so answering with the
-warmer’s wider set is itself the defect — a warm `--analyze lines` after `--analyze all`
+warmer’s wider set is itself the defect—a warm `--analyze lines` after `--analyze all`
 must report `["lines"]`, never the stored set.
 
 A request’s analyzer set has two sources: what `--analyze` names, and what its content
@@ -209,13 +209,12 @@ Check that the oracle discriminates before trusting a green run: the expected
 
 Record the regime, not just the verdict: platform, host (bare metal or virtualized),
 filesystem, and cache state decide what a result is evidence about.
-A run on one platform is inherited, not proven, on the others — `cfg(target_os = …)`
-code in `scan.rs`, `lib.rs`, `platform_tuning.rs` and `counters/process.rs` means a
-Linux run validates none of the macOS walk, and `make cross-lint` only proves it
-compiles.
+A run on one platform is inherited, not proven, on the others—`cfg(target_os = …)` code
+in `scan.rs`, `lib.rs`, `platform_tuning.rs` and `counters/process.rs` means a Linux run
+validates none of the macOS walk, and `make cross-lint` only proves it compiles.
 
-The macOS half — `~/Library` under TCC, APFS case-insensitivity and cloning, and iCloud
-dataless files that a read can materialize — is tracked separately as `fdu-q098`.
+The macOS half—`~/Library` under TCC, APFS case-insensitivity and cloning, and iCloud
+dataless files that a read can materialize—is tracked separately as `fdu-q098`.
 
 ### Last Recorded Run
 

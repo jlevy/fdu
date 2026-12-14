@@ -26,12 +26,19 @@
 //! - Use [`prepare_report`] to prepare a one-shot report.
 //! - Use [`open`] to load an index before querying it. Set [`Basis::content`](query::Basis::content)
 //!   to request analysis and read the totals through [`Index::content_rollup`].
+//! - Use [`prepare_capture`] and [`PreparedCapture::write_graph`] to stream
+//!   `fdu.graph/1` metadata or multi-language code-structure exports. Enable the `structure`
+//!   build feature for the built-in Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4
+//!   extractors, or register custom [`structure::StructureExtractor`] implementations in a
+//!   [`structure::StructureRegistry`].
 //! - Use [`OpenedIndex`] to query a tree during discovery or to refresh it later.
 //!   Enable the `watch` build feature if you need native filesystem notifications.
 //!   Request observation through [`OpenOptions`].
 //!
 //! The [engine architecture](https://github.com/jlevy/fdu/blob/main/docs/project/architecture/fdu-engine-architecture.md)
-//! describes snapshots, freshness, and how observations update the index.
+//! describes snapshots, freshness, and how observations update the index, and the
+//! [graph extraction guide](https://github.com/jlevy/fdu/blob/main/docs/project/guides/graph-extraction.md)
+//! covers streaming `fdu.graph/1` exports and custom extractors.
 
 pub mod admission;
 pub mod cache;

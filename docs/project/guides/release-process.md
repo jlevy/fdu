@@ -304,9 +304,10 @@ Until `fdu-core` at the new version is on crates.io, `fdu` has nothing to resolv
 against, so the rehearsal packages both in one `cargo package` invocation rather than
 two.
 
-The Rust crate supports the default CLI with watch support and a minimal library build
-through `default-features = false`. Its minimum supported Rust is the toolchain
-`rust-toolchain.toml` pins, which `rust-version` names; see
+The Rust crate supports the default CLI with the `watch` and `structure` build features
+and a minimal library build through `default-features = false` (or either feature
+independently). Its minimum supported Rust is the toolchain `rust-toolchain.toml` pins,
+which `rust-version` names; see
 [Toolchain Versions](../../../AGENTS.md#toolchain-versions) for how the two move.
 Source builds work on every stable Rust from that floor up, because the published
 manifests deny no warnings.
@@ -477,10 +478,10 @@ a public issue.
 #### Machine-Output Schema Versions
 
 A schema identifier names a machine-output contract.
-Report, watch stream, and cache status schemas advance independently of each other and
-of the fdu release number.
+Report, watch stream, cache status, and graph export schemas advance independently of
+each other and of the fdu release number.
 Write the complete identifier in docs and PRs, including its family and slash, such as
-`fdu.report/13`.
+`fdu.report/14` or `fdu.graph/1`.
 [Current schema identifiers](../architecture/fdu-surface-architecture.md#machine-output-schemas)
 
 Compare a proposed change with the contract from the last release that emitted the

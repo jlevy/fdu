@@ -10,6 +10,10 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 ## Use fdu
 
 - [Command-line usage](usage.md)
+- [Machine output and schemas](machine-output.md): `fdu.report/14`, `fdu.stream/3`,
+  `fdu.cache/4`, and `fdu.graph/1`
+- [Code-structure graph extraction](project/guides/graph-extraction.md): Python,
+  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 across CLI, Python, and Rust
 - [Find what was written recently](usage.md#find-what-was-written-recently): where disk
   space went over a window, from one scan with no saved state
 - [Performance measurements](performance-measurements.md): run times and throughput
@@ -32,8 +36,8 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
   state, commits, serving, paging, observation, and shutdown
 - [Surface architecture](project/architecture/fdu-surface-architecture.md): how the
   engine, command line, and Python package stay in parity
-- The [graph extraction overview](project/guides/graph-extraction.md) covers shared
-  capture, batch export, and the scope of the current evidence.
+- [Graph extraction overview](project/guides/graph-extraction.md): shared capture,
+  `StructureExtractor` and `StructureRegistry`, and multi-language batch export
 - [Python and Rust boundary review](project/reviews/review-2026-10-13-python-rust-boundary.md):
   materialization costs, bounded reads, integration choices, and measurement gaps
 - [Cache design](project/guides/cache-design.md): metadata snapshots, content sidecars,
@@ -58,8 +62,9 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 
 ## Active Implementation Plans
 
-- [Code structure and graph extraction](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md)
-  tracks draft delivery, the remaining language and consumer gates, and open decisions.
+- [Code structure and graph extraction](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md):
+  0.8.0 five-language extraction architecture and roadmap for sidecar caching,
+  `--analyze=graph`, and cross-file links
 
 ## Completed Implementation Plans
 

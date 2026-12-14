@@ -5,7 +5,7 @@ Instructions and context for AI coding agents working on this project.
 The design of fdu, and the principles any change must respect, are in
 [fdu-design-principles.md](docs/project/architecture/fdu-design-principles.md).
 Read it before changing engine behavior, and read its **First Principles** section
-before choosing a default, an ordering, an output shape, or a bound — those rules exist
+before choosing a default, an ordering, an output shape, or a bound—those rules exist
 because each was broken once by a choice that looked entirely normal.
 The retained-state, commit, serving-lifecycle, paging, observation, and shutdown
 boundaries are in
@@ -38,8 +38,8 @@ one of them, because two rules constrain where a change may go.
 **The command line invents nothing.** A capability reachable only by flag is one a
 library caller cannot have.
 The command line is a separate crate depending on the engine as any consumer does, so
-this is a compile error rather than a review comment — but it also means a new
-capability belongs in `fdu-core` first, and the command line presents it.
+this is a compile error rather than a review comment—but it also means a new capability
+belongs in `fdu-core` first, and the command line presents it.
 
 **Every surface gives the same answer.** `make check` replays one golden corpus against
 the command line and against the Python package.
@@ -107,8 +107,9 @@ or working-tree copy is a proposal, and `tbd policy show` reports the effective 
 - `pr-review-requirements`: standard
 - `linear`: not-granted
 - `pr-delivery`: autonomous
+- `decisions`: tentative
 
-Recorded 2026-12-02.
+Recorded 2026-12-14.
 <!-- END TBD POLICY GRANTS -->
 <!-- END TBD INTEGRATION -->
 
@@ -158,16 +159,18 @@ identity, serving, or reconciliation.
 Compile-time Cargo features are **build features** in prose (comments, docs, commits,
 PRs, beads), never plain “feature”, which reads as a product capability.
 Literal syntax stays as Cargo spells it: `[features]`, `--features watch`,
-`cfg(feature = "watch")`. `watch` is the engine’s only optional-capability build
-feature: it carries a real dependency tree and must stay deletable.
-`extension-module` in `fdu-py` is a packaging switch for the Python extension, not a
-capability. `.gitignore` handling is built in and read by default on every surface:
-`open`, `scan`, one-shot reports, and `fdu --watch`, in Rust, Python, and the command
-line. `read_controls` turns it off per request (`--no-gitignore` on the command line,
+`--features structure`, `cfg(feature = "watch")`, `cfg(feature = "structure")`. `watch`
+and `structure` are the engine’s two optional-capability build features: each carries a
+real dependency tree, stays deletable, is off by default in `fdu-core`, and is enabled
+by default in the `fdu` CLI and `fdu-py`. `extension-module` in `fdu-py` is a packaging
+switch for the Python extension, not a capability.
+`.gitignore` handling is built in and read by default on every surface: `open`, `scan`,
+one-shot reports, and `fdu --watch`, in Rust, Python, and the command line.
+`read_controls` turns it off per request (`--no-gitignore` on the command line,
 `ScanOptions(read_controls=False)` in Python), and such a request is a separate snapshot
 scope. An opened root always reads it.
 
-### Platform-gated code
+### Platform-Gated Code
 
 `cfg(target_os = ...)` code is invisible to a single-platform lint run, and this
 repository keeps its audited native API boundaries behind such gates.
@@ -284,7 +287,7 @@ supply-chain and module-name checks use only Node built-ins, so they pass on a c
 that has never run npm.
 
 Pin what you install here as deliberately as any dependency.
-cargo-deny is the one tool with no pin in the repository — CI gets it from a SHA-pinned
+cargo-deny is the one tool with no pin in the repository—CI gets it from a SHA-pinned
 action, so a local install is the only version a reviewer never sees.
 Choose a release that clears the 14-day cool-off, the same rule
 [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md) applies to dependencies.
@@ -320,8 +323,8 @@ pins.
 
 The permission fixtures induce a real `EACCES` and the native watch tests wait for real
 events, and each fails rather than passing vacuously when the host cannot provide that.
-A process running as root — a container, a Claude Code web session — reads a mode-000
-file anyway, so `make check` there would fail as a dozen scattered panics; the
+A process running as root—a container, a Claude Code web session—reads a mode-000 file
+anyway, so `make check` there would fail as a dozen scattered panics; the
 `permission-bits` preflight, which `make test` and `make lib-only` run first, says so
 once instead. Declare such a host unable with `FDU_TEST_ALLOW_NO_PERMISSION_BITS=1`, and
 a host whose event service delivers nothing to a fresh watch with
@@ -364,23 +367,22 @@ To run one more iteration, start at
 [the runbook’s Current Pickup](docs/project/guides/performance-loop-runbook.md#current-pickup-2026-09-30).
 The rules that decide whether a speed change is kept are in
 [fdu-design-principles.md](docs/project/architecture/fdu-design-principles.md); the
-current strategy — what to work on next, with floor-anchored priorities and per-tier
-termination criteria — is
+current strategy—what to work on next, with floor-anchored priorities and per-tier
+termination criteria—is
 [the campaign-2 plan](docs/project/specs/active/plan-2026-08-23-fdu-performance-campaign-2.md);
 the measured denominator behind it is
 [the metadata-walk floor report](docs/project/reports/report-2026-08-23-metadata-walk-floor.md);
 the protocol is [the performance loop](docs/project/guides/performance-loop.md), every
 verdict is in
 [the experiment ledger](docs/project/reports/report-2026-08-10-fdu-performance-experiments.md),
-the charted view across all of them — absolute milliseconds as well as paired effects —
-is
+the charted view across all of them—absolute milliseconds as well as paired effects—is
 [the performance evidence report](docs/project/reports/report-2026-08-20-fdu-performance-evidence.md),
 and which regime each shipped tuning constant was measured in is in
 [the platform tuning guide](docs/project/guides/platform-tuning.md).
 
-The reusable method — how to instrument a system so each pass of the loop is cheaper
-than the last, which tier answers which question, and how to keep the instrument from
-distorting the measurement — is
+The reusable method—how to instrument a system so each pass of the loop is cheaper than
+the last, which tier answers which question, and how to keep the instrument from
+distorting the measurement—is
 [the instrumentation playbook](docs/project/guides/performance-instrumentation-playbook.md).
 Read it before adding instrumentation or starting a fresh optimization campaign; the
 mechanism it describes lives in the

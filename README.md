@@ -82,6 +82,11 @@ More on how it was built
   `content_rollup` also gives each directory’s totals across languages.
   `--view=documents` counts words, paragraphs, and pages in prose and markup.
   Results are cached, so a repeated run reads only the files that changed.
+- **Code-structure graphs:** `--extract=graph` streams an `fdu.graph/1` JSON or JSONL
+  graph of files, directories, declarations, and written relationships across Python,
+  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4, in-process with zero external
+  workers. `--extract=metadata-graph` exports directory and regular-file nodes with
+  parent links and metadata without reading file contents.
 - **Find and inventory:** Select entries by kind, glob, size, and age, such as every
   `node_modules` untouched for 30 days, and print them as a tree, plain paths,
   size-and-age rows, or a complete JSON inventory.
@@ -185,6 +190,7 @@ Only `code` and `documents` read file contents; every other view reads metadata 
 | Stay on one filesystem, like `du -x` (macOS and Linux) | `fdu . --one-filesystem` |
 | Several paths as one report, with a total | `fdu docs src` |
 | Machine output | `fdu . --format=json` |
+| Code-structure graph (JSONL) | `fdu . --extract=graph --format=jsonl` |
 | Keep the tree live | `fdu . --watch` |
 
 Content analysis, `--watch`, and the libraries’ `open` keep their state under
@@ -353,12 +359,13 @@ change feed from a cursor; see
 
 Keep discovery, analysis, reconciliation, observation, querying, and engine shutdown in
 Rust. Python should set application policy through coarse requests and receive selected
-answers. The Python package offers three entry-point groups over that same engine:
+answers. The Python package offers four entry-point groups over that same engine:
 
 | API | Choose it for |
 | --- | --- |
 | Report API: `fdu.report()` | One answer per job or invocation, from a summary to a detailed report |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare once, reuse queries, and control refresh; supports analysis and cache policy on open |
+| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or 5-language code-structure graphs |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow optional changes in offline jobs or interactive applications |
 
 Native inventory is not automatically exported to Python.
@@ -428,14 +435,16 @@ cargo add fdu
 ```
 
 `fdu` re-exports the engine.
-The default `watch` build feature adds the OS-native watch layer;
-`cargo add fdu --no-default-features` leaves it out.
+The default build features (`watch` and `structure`) add the OS-native watch layer and
+in-process 5-language code-structure extraction; `cargo add fdu --no-default-features`
+leaves both out, and each can be enabled independently.
 An embedding that wants none of the command line’s dependencies depends on `fdu-core`
 instead. The API reference is on [docs.rs/fdu](https://docs.rs/fdu) and
 [docs.rs/fdu-core](https://docs.rs/fdu-core).
 `open` retains an index for many questions; `prepare_report` answers one report without
-retaining one. Content analysis is opt-in: `content: Default::default()` scans metadata
-only.
+retaining one; `prepare_capture` prepares an immutable snapshot for streaming
+`fdu.graph/1` exports (`write_graph` and `write_graph_with_registry`). Content analysis
+is opt-in: `content: Default::default()` scans metadata only.
 
 ```rust
 use fdu::content::AnalysisSet;
@@ -646,9 +655,9 @@ cargo install --locked --path crates/fdu
   [docs.rs](https://docs.rs/fdu)
 - [Performance measurements](docs/performance-measurements.md)
 - [Documentation index](docs/README.md) for architecture, research, and releases
-- [Graph extraction guide](docs/project/guides/graph-extraction.md) for batch metadata
-  and multi-language code-structure exports, file identity, and the evidence required
-  before shipping
+- [Graph extraction guide](docs/project/guides/graph-extraction.md): batch metadata and
+  multi-language code-structure exports, `fdu.graph/1` streams, language filters, and
+  custom `StructureExtractor` registration
 - [Changelog](CHANGELOG.md) and [security policy](SECURITY.md)
 
 ## Development

@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-11
+## [0.8.0] - 2026-12-14
 
 fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
 content sidecars, and language-extensible multi-language batch graph extraction.
@@ -21,7 +21,7 @@ See the [release notes](docs/project/release-notes/0.8.0.md) for upgrade details
 - Language-extensible in-process batch graph extraction (`fdu --extract=graph`,
   `fdu --extract=metadata-graph`, Python `fdu.prepare_graph()` /
   `PreparedGraph.write_graph()`, and Rust `prepare_capture` /
-  `PreparedCapture::write_graph` + `fdu_core::structure::StructureExtractor` /
+  `PreparedCapture::write_graph` with `fdu_core::structure::StructureExtractor` and
   `StructureRegistry`) emits `fdu.graph/1` JSON or JSON Lines across Python,
   JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 using pure-Rust parsers gated behind
   the `structure` build feature (default-on in `fdu` and `fdu-py`, optional in
