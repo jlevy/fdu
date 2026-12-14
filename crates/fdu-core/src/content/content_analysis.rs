@@ -17,9 +17,6 @@ use super::{
     content_markdown_metrics::analyze_markdown,
 };
 
-#[cfg(test)]
-mod source_capture_tests;
-
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const CLASSIFICATION_PREFIX_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BYTES: usize = 512;
@@ -356,7 +353,7 @@ fn apply_result(
     report.bytes_read = report.bytes_read.saturating_add(bytes_read);
     count_coverage(report, &observation.analysis);
     match index.apply_analysis(observation) {
-        AnalysisApplyOutcome::Applied | AnalysisApplyOutcome::AppliedWithoutDeclarations(_) => {
+        AnalysisApplyOutcome::Applied => {
             report.applied = report.applied.saturating_add(1);
             *fresh = fresh.union(units);
         }

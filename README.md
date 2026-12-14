@@ -646,8 +646,9 @@ cargo install --locked --path crates/fdu
   [docs.rs](https://docs.rs/fdu)
 - [Performance measurements](docs/performance-measurements.md)
 - [Documentation index](docs/README.md) for architecture, research, and releases
-- [Graph extraction draft](docs/project/guides/graph-extraction.md) for batch exports,
-  file identity, and the evidence required before shipping
+- [Graph extraction guide](docs/project/guides/graph-extraction.md) for batch metadata
+  and multi-language code-structure exports, file identity, and the evidence required
+  before shipping
 - [Changelog](CHANGELOG.md) and [security policy](SECURITY.md)
 
 ## Development

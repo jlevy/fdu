@@ -483,8 +483,7 @@ pub fn load_content_cache(
             let bytes = record.bytes;
             let Some(record) = UnitAdmission::compose(&admitted, record) else { continue };
             match index.apply_restored_analysis(candidate, record) {
-                AnalysisApplyOutcome::Applied
-                | AnalysisApplyOutcome::AppliedWithoutDeclarations(_) => {
+                AnalysisApplyOutcome::Applied => {
                     loaded.hits = loaded.hits.saturating_add(1);
                     loaded.bytes = loaded.bytes.saturating_add(bytes);
                     loaded.coverage_exclusions =

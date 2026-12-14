@@ -917,89 +917,23 @@ pub struct Cli {
     #[arg(long, value_name = "DIR", requires = "install_skill", help_heading = "OTHER")]
     pub agent_base: Option<PathBuf>,
 
-    // ---- experimental extraction: retained graph export ----
-    /// Stream the retained path graph instead of a report: graph.
+    // ---- extraction: retained graph export ----
+    /// Stream the retained path graph instead of a report: graph or metadata-graph.
     #[arg(
         long,
         value_name = "KIND",
-        value_parser = ["graph"],
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
+        value_parser = ["graph", "metadata-graph"],
+        help_heading = "EXTRACTION"
     )]
     pub extract: Option<String>,
 
-    /// Explicit graph content unit: python-declarations. Without it, export metadata only.
-    #[arg(
-        long,
-        value_name = "UNIT",
-        value_parser = ["python-declarations"],
-        requires = "extract",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_unit: Option<String>,
+    /// Comma-separated languages to extract for --extract=graph (default: all supported).
+    #[arg(long, value_name = "LANGS", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_lang: Option<String>,
 
-    /// Absolute path to a trusted Python declaration worker; never discovered automatically.
-    #[arg(
-        long,
-        value_name = "PATH",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_python_worker: Option<PathBuf>,
-
-    /// Optional compiler admission before Python declaration projection.
-    #[arg(
-        long,
-        value_name = "PATH",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)",
-        help = "Also require compilation by this trusted absolute CPython 3.12.13 executable"
-    )]
-    pub graph_python_compiler: Option<PathBuf>,
-
-    /// Maximum original source bytes per Python file; required for Python declarations.
-    #[arg(
-        long,
-        value_name = "N",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_source_bytes: Option<usize>,
-
-    /// Maximum declarations per Python file; required for Python declarations.
-    #[arg(
-        long,
-        value_name = "N",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_declarations: Option<usize>,
-
-    /// Maximum cumulative admitted source, row and path bytes; required for Python declarations.
-    #[arg(
-        long,
-        value_name = "N",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_retained_bytes: Option<usize>,
-
-    /// Maximum cumulative admitted Python file payloads; required for Python declarations.
-    #[arg(
-        long,
-        value_name = "N",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_retained_files: Option<usize>,
-
-    /// Maximum cumulative admitted declarations; required for Python declarations.
-    #[arg(
-        long,
-        value_name = "N",
-        requires = "graph_unit",
-        help_heading = "EXTRACTION (EXPERIMENTAL)"
-    )]
-    pub graph_retained_declarations: Option<usize>,
+    /// Maximum source file size in bytes for --extract=graph (default: 4194304).
+    #[arg(long, value_name = "BYTES", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_file_bytes: Option<usize>,
 }
 
 /// Parse the scope a lifecycle flag applies to.
@@ -2641,7 +2575,11 @@ fn compose_skill_from(template: &str) -> String {
         .replace("__FDU_RELEASE_VERSION__", env!("CARGO_PKG_VERSION"))
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(test)]
+pub(super) fn tests_cli_default() -> Cli {
+    tests::cli()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2976,18 +2914,12 @@ mod tests {
     }
 
     /// A CLI with every axis at its default, so a test can vary exactly one.
-    fn cli() -> Cli {
+    pub(super) fn cli() -> Cli {
         Cli {
             paths: vec![PathBuf::from(".")],
             extract: None,
-            graph_unit: None,
-            graph_python_worker: None,
-            graph_python_compiler: None,
-            graph_source_bytes: None,
-            graph_declarations: None,
-            graph_retained_bytes: None,
-            graph_retained_files: None,
-            graph_retained_declarations: None,
+            graph_lang: None,
+            graph_max_file_bytes: None,
             scan_depth: None,
             one_filesystem: false,
             gitignore_budget: None,

@@ -55,10 +55,12 @@ required-features = ["watch"]
 # The shipped command watches; embedding consumers can remove that capability. Ignore
 # handling is not a build feature: it has no dependency to shed, and whether a request
 # reads `.gitignore` is decided at runtime by `ScanConfig::read_controls`.
-default = ["watch"]
+default = ["watch", "structure"]
 # Passed through to the library. Without it the command line still builds and works,
 # just without `--watch`, which is what keeps the watch layer deletable.
 watch = ["fdu-core/watch"]
+# Passed through to the library for built-in multi-language code-structure extraction.
+structure = ["fdu-core/structure"]
 
 [dependencies]
 # An ordinary dependency, which is the whole point: `crate::` does not reach the library
@@ -96,6 +98,7 @@ anstyle-query = "1.1.5"
 ctrlc = "3.5.2"
 
 [dev-dependencies]
+serde_json = "1.0.157"
 tempfile = "3.26"
 
 [lints]

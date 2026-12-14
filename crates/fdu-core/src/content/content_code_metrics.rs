@@ -5,11 +5,7 @@ use std::path::Path;
 use super::MetricValues;
 
 mod javascript;
-#[cfg(test)]
-mod lean_declarations;
 mod python;
-#[cfg(test)]
-mod rust_tokens;
 
 /// Bytes of the current line the accumulator holds before it classifies them piecewise.
 ///
@@ -51,9 +47,6 @@ trait ClassifierSink {
     /// This identity does not promise dialect-aware tokenization: existing lexical
     /// decisions and metric semantics are unchanged by the announcement.
     fn javascript_dialect(&mut self, _dialect: Option<javascript::Dialect>) {}
-
-    #[cfg(test)]
-    fn lean_header_boundary(&mut self, _boundary: lean_declarations::HeaderBoundary) {}
 
     /// A Python transition at the next byte offset, after all earlier fragments. A
     /// nonempty delimiter is subsequently delivered by `fragment`, exactly once.
@@ -507,13 +500,6 @@ impl<S: ClassifierSink> CodeMachine<S> {
             && matches!(self.state, State::Quoted { .. } | State::TripleQuoted { .. })
         {
             self.sink.python_boundary(python::Boundary::QuoteContextLost, 0);
-        }
-        #[cfg(test)]
-        if S::ENABLED
-            && self.syntax.language == Language::Lean
-            && matches!(self.state, State::BlockComment { .. })
-        {
-            self.sink.lean_header_boundary(lean_declarations::HeaderBoundary::UnfinishedComment);
         }
     }
 
@@ -1285,12 +1271,6 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
                     .iter()
                     .any(|marker| rest.starts_with(marker) && marker_admitted)
                 {
-                    #[cfg(test)]
-                    if S::ENABLED && LEAN {
-                        fragments.sink_at_boundary().lean_header_boundary(
-                            lean_declarations::HeaderBoundary::LineCommentStart,
-                        );
-                    }
                     context = LexicalContext::Comment;
                     line.comment = true;
                     rest_ignored = true;
@@ -1316,15 +1296,6 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
                         // stepping over a line end would lose a line.
                         if LEAN && short(index, block.open.len() + 1) {
                             break;
-                        }
-                        #[cfg(test)]
-                        if S::ENABLED
-                            && LEAN
-                            && matches!(rest.get(block.open.len()), Some(b'-' | b'!'))
-                        {
-                            fragments.sink_at_boundary().lean_header_boundary(
-                                lean_declarations::HeaderBoundary::DocComment,
-                            );
                         }
                         let skipped =
                             LEAN && matches!(rest.get(block.open.len()), Some(b'-' | b'!' | b'/'));
@@ -1819,7 +1790,6 @@ fn heredoc_open(language: Language, input: &[u8]) -> Option<(Vec<u8>, bool, bool
 #[cfg(test)]
 mod tests {
     mod javascript_dialect;
-    mod javascript_templates;
     mod python_boundaries;
 
     use super::*;

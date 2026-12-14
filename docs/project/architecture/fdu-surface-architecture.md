@@ -22,7 +22,7 @@ distribution surfaces below:
 | API | Choose it for |
 | --- | --- |
 | Report API: `fdu.report()` | One answer per invocation or job, from a summary to a detailed report |
-| Graph API: `fdu.prepare_graph()` | Reuse a prepared inventory for a file report and metadata or explicitly selected Python declarations in JSON or JSON Lines |
+| Graph API: `fdu.prepare_graph()` | Reuse a prepared inventory for a file report and metadata or multi-language code structure (Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4) in `fdu.graph/1` JSON or JSON Lines |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare an index once, reuse queries, and control refresh; supports content analysis and cache policy on open |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow changes; useful for offline jobs and interactive applications |
 
@@ -38,8 +38,9 @@ The caller can join a report and several exports against one capture.
 Its file output methods stream from Rust into a new destination, so large graph exports
 avoid a Python object per record.
 A metadata export reads the retained facts.
-A declaration export accepts an explicit trusted worker and verifies each source against
-those facts before emitting its declarations and coverage.
+A structure export runs pure-Rust `StructureExtractor` implementations from
+`StructureRegistry` (gated behind the `structure` build feature) over verified source
+bytes, emitting declarations, written relationships, and per-file coverage.
 
 Complete Python materialization remains a supported deliberate choice for custom logic
 or small datasets.
@@ -271,7 +272,7 @@ identifier lives in
 | `fdu.report/14` | A report over one root or several, including its request, status, per-tier provenance, and any requested metric units, which list rows and tree nodes carry as measure objects per population; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
-| `fdu.graph/1` (draft) | Batch metadata and explicit Python declaration exports from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
+| `fdu.graph/1` | Language-extensible batch metadata and code-structure graph exports (Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4) from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
 
 Each schema family versions independently.
 

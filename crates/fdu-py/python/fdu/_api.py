@@ -24,12 +24,12 @@ from ._models import (
     Child,
     ClearSummary,
     EntryKind,
+    ExtractionLimits,
     Format,
     Freshness,
+    GraphExportReport,
     IgnoredEntries,
     Provenance,
-    PythonAdmissionLimits,
-    PythonPreparationReport,
     Query,
     RefreshResult,
     Report,
@@ -733,37 +733,44 @@ class PreparedGraph:
         """Publish a new graph file with the captured directory and regular-file rows."""
         _call(self._inner.write_metadata, destination, format=str(format))
 
-    def write_python(
+    def write_graph(
         self,
         destination: str | os.PathLike[str],
         *,
-        worker: str | os.PathLike[str],
-        limits: PythonAdmissionLimits,
         format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
-        compiler: str | os.PathLike[str] | None = None,
-    ) -> PythonPreparationReport:
-        """Publish metadata and verified Python declarations with per-file coverage.
+        include_structure: bool = True,
+        languages: Sequence[str] | None = None,
+        limits: ExtractionLimits | None = None,
+    ) -> GraphExportReport:
+        """Publish a graph file (`fdu.graph/1`) with metadata and code structure.
 
-        Supply an absolute path to a trusted declaration worker. fdu verifies its
-        protocol and identity before sending source. A source that cannot be verified
-        or admitted appears as a refusal in the graph. Optionally supply an absolute
-        ``compiler`` path to a trusted CPython 3.12.13 installation to require compile-only
-        admission of the same bytes before declaration extraction. This selects a distinct
-        producer; fdu never discovers or substitutes either executable.
+        When ``include_structure`` is true (default), extracts declarations and written
+        relationships for every supported language (Python, JavaScript/JSX,
+        TypeScript/TSX, Rust, and Lean 4), optionally filtered by ``languages``.
         """
+        if isinstance(languages, (str, bytes, bytearray)):
+            raise TypeError("languages must be a sequence of language names, not str or bytes")
+        if not include_structure and (languages is not None or limits is not None):
+            raise InvalidArgumentError(
+                "languages and limits cannot be set when include_structure=False"
+            )
+        lang_list = list(languages) if languages is not None else None
+        if lang_list is not None and not lang_list:
+            raise InvalidArgumentError("languages must not be empty")
         values = _call(
-            self._inner.write_python,
+            self._inner.write_graph,
             destination,
-            worker=worker,
-            source_bytes=limits.source_bytes,
-            declarations=limits.declarations,
-            retained_bytes=limits.retained_bytes,
-            retained_files=limits.retained_files,
-            retained_declarations=limits.retained_declarations,
             format=str(format),
-            compiler=compiler,
+            include_structure=include_structure,
+            languages=lang_list,
+            max_file_bytes=limits.max_file_bytes if limits is not None else None,
+            max_entities_per_file=limits.max_entities_per_file if limits is not None else None,
+            max_relations_per_file=limits.max_relations_per_file if limits is not None else None,
+            max_total_files=limits.max_total_files if limits is not None else None,
+            max_total_entities=limits.max_total_entities if limits is not None else None,
+            max_total_relations=limits.max_total_relations if limits is not None else None,
         )
-        return PythonPreparationReport(**values, limits=limits)
+        return GraphExportReport(**values)
 
 
 def prepare_graph(

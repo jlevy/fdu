@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -18,8 +17,8 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
-from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, Literal, TypedDict
 
 from benchmarks.realtree import measure, native_build, provenance
@@ -59,9 +58,8 @@ EXTENSIONS = {
     "typescript": {".ts", ".tsx", ".mts", ".cts"},
 }
 FILESYSTEMS = {"apfs", "ext4", "xfs", "btrfs", "zfs"}
-RECEIPT_PATH = (
-    Path(__file__).resolve().parents[2] / "code-structure/native-frontends/benchmark-corpus.py"
-)
+ENTITY_FIELDS = ("kind", "name", "start", "end", "owner")
+ENTITY_PROJECTION = "js-ts-authored-entities-v1"
 
 
 class CollectionError(measure.MeasureError):
@@ -153,14 +151,128 @@ def _build_provenance(
     }
 
 
-@lru_cache(maxsize=1)
-def _receipt_contract() -> Any:
-    spec = importlib.util.spec_from_file_location("native_frontend_receipt_contract", RECEIPT_PATH)
-    if spec is None or spec.loader is None:
-        raise CollectionError("the existing native receipt binder is unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _qualified_files(receipt: Mapping[str, Any]) -> list[tuple[str, int, str, int]]:
+    if "cases" in receipt:
+        files = receipt["cases"]
+        comparison = receipt["authoredEntityComparison"]["summary"]
+        if comparison["exactCompleteFiles"] != len(files) or any(
+            not row.get("authoredEntities")
+            or any(
+                row["authoredEntities"][field]
+                for field in ("missing", "extra", "metadataDisagreements", "orderMismatch")
+            )
+            for row in files
+        ):
+            raise ValueError("the authored entity comparison is incomplete")
+        paths = [row["source"] for row in files]
+        counts = [row["authoredEntities"]["nativeFacts"] for row in files]
+    else:
+        if receipt["projection"] != "python-source-declarations-v1":
+            raise ValueError("the Python benchmark requires the declaration receipt")
+        files = receipt["files"]
+        if receipt["summary"]["exact_files"] != len(files) or any(
+            row["status"] != "exact" for row in files
+        ):
+            raise ValueError("the Python declaration comparison is incomplete")
+        paths = [row["path"] for row in files]
+        counts = [row["native_records"] for row in files]
+    if not paths or len(set(paths)) != len(paths):
+        raise ValueError("the corpus receipt requires unique source paths")
+    return [
+        (path, row["bytes"], row["sha256"], count)
+        for path, row, count in zip(paths, files, counts, strict=True)
+    ]
+
+
+def _fnv1a64(data: bytes) -> str:
+    result = 0xCBF29CE484222325
+    for value in data:
+        result = ((result ^ value) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{result:016x}"
+
+
+def _qualified_entity_checksums(
+    receipt: Mapping[str, Any],
+    original: Mapping[str, Any],
+    original_sha256: str,
+    executable_sha256: str,
+    files: list[tuple[str, int, str, int]],
+) -> list[str]:
+    if (
+        type(receipt["schema"]) is not int
+        or receipt["schema"] != 1
+        or receipt["scope"] != "pinned-whole-file-entity-parity-only"
+        or receipt["projection"] != ENTITY_PROJECTION
+        or receipt["originalQualificationSha256"] != original_sha256
+        or receipt["sourceManifestSha256"] != original["sourceManifestSha256"]
+        or receipt["language"] != original["language"]
+        or receipt["oracle"] != {"name": "typescript", "version": "5.9.3"}
+        or receipt["candidate"] != {
+            "executableSha256": executable_sha256,
+            "oxc": "0.159.0",
+            "swcNext": "0.7.0",
+        }
+    ):
+        raise ValueError("entity qualification does not bind this original inventory and probe")
+    expected_summary = {
+        "files": len(files),
+        "exactFiles": len(files),
+        "disagreements": 0,
+        "entities": sum(count for _, _, _, count in files),
+        "zeroEntityFiles": sum(count == 0 for _, _, _, count in files),
+    }
+    summary = receipt["summary"]
+    if (
+        summary != expected_summary
+        or any(type(value) is not int for value in summary.values())
+        or len(receipt["files"]) != len(files)
+    ):
+        raise ValueError("the complete exact entity denominator is required")
+
+    checksums = []
+    for row, (path, size, digest, count) in zip(receipt["files"], files, strict=True):
+        entities = row.get("entities")
+        if (
+            (row["source"], row["bytes"], row["sha256"]) != (path, size, digest)
+            or row["expectedEntities"] != count
+            or row["status"] != "exact"
+            or not isinstance(entities, list)
+            or len(entities) != count
+        ):
+            raise ValueError(f"missing exact qualified records for {path}")
+        fields = []
+        previous_end = 0
+        for entity in entities:
+            if (
+                not isinstance(entity, dict)
+                or set(entity) != set(ENTITY_FIELDS)
+                or not isinstance(entity["kind"], str)
+                or not isinstance(entity["name"], str)
+                or type(entity["start"]) is not int
+                or type(entity["end"]) is not int
+                or not previous_end <= entity["start"] < entity["end"] <= size
+            ):
+                raise ValueError(f"invalid ordered entity ranges for {path}")
+            previous_end = entity["end"]
+            fields.append({key: entity[key] for key in ENTITY_FIELDS})
+        starts = {row["start"] for row in fields}
+        for entity in fields:
+            owner = entity["owner"]
+            if owner is not None and (
+                type(owner) is not int or owner not in starts or owner == entity["start"]
+            ):
+                raise ValueError(f"invalid qualified entity owner for {path}")
+        encoded = json.dumps({"entities": fields}, ensure_ascii=False, separators=(",", ":"))
+        checksums.append(_fnv1a64(encoded.encode("utf-8")))
+    return checksums
+
+
+def _receipt_contract() -> SimpleNamespace:
+    return SimpleNamespace(
+        qualified_files=_qualified_files,
+        qualified_entity_checksums=_qualified_entity_checksums,
+        fnv1a64=_fnv1a64,
+    )
 
 
 def _receipt_object(value: Any, label: str) -> dict[str, Any]:
@@ -278,12 +390,12 @@ def _capture_provenance(root: Path) -> dict[str, Any]:
         "filesystem": filesystem,
         "collectors": provenance._collector_facts(),
         "harness_source": provenance._source_facts(provenance.PROJECT_ROOT),
-        "native_cargo_lock_sha256": _sha256((RECEIPT_PATH.parent / "Cargo.lock").read_bytes()),
+        "native_cargo_lock_sha256": _sha256((provenance.PROJECT_ROOT / "Cargo.lock").read_bytes()),
         "collector_sources": {
             path.name: _sha256(path.read_bytes())
             for path in (
                 Path(__file__), Path(measure.__file__), Path(native_build.__file__),
-                Path(provenance.__file__), RECEIPT_PATH
+                Path(provenance.__file__),
             )
         },
     }

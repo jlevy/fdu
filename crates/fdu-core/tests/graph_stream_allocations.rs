@@ -1,7 +1,7 @@
 //! Allocation controls for preparing an inventory and walking its retained names.
 //!
 //! Counts measure cumulative requested allocations on the calling thread. They do
-//! not measure peak live heap. Serializer behavior is exercised by `graph_sink_probe`.
+//! not measure peak live heap.
 
 use std::io::{self, Write};
 use std::path::Path;

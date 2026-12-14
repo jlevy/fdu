@@ -43,6 +43,22 @@ default = []
 # it has a real dependency tree (notify and its platform backends) that a consumer
 # should not pay for unless it watches.
 watch = ["dep:notify"]
+# Gates the in-process pure-Rust code-structure parsers (Python, JavaScript/JSX,
+# TypeScript/TSX, Rust, and Lean 4) behind a single deletable build feature. Without it,
+# fdu-core remains dependency-minimal and still supports metadata-only graph exports and
+# custom caller-registered StructureExtractor implementations.
+structure = [
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_parser",
+    "dep:oxc_span",
+    "dep:proc-macro2",
+    "dep:ruff_python_ast",
+    "dep:ruff_python_parser",
+    "dep:ruff_text_size",
+    "dep:syn",
+]
 # `.gitignore` handling is deliberately not a build feature. The matcher is in-tree and
 # pulls in no dependency, so a gate would remove nothing but code. What a consumer may
 # want removed is the filesystem reads, and `ScanConfig::read_controls` is already the
@@ -51,11 +67,6 @@ watch = ["dep:notify"]
 
 [dependencies]
 thiserror = "2.0"
-
-# The caller-selected Python declaration worker uses typed frames. Keep the parser
-# in its separate process and reuse the transport dependencies already in Cargo.lock.
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["raw_value"] }
 
 # Explicit graph captures mint a fresh opaque identity using system entropy.
 getrandom = "0.4.3"
@@ -68,6 +79,17 @@ getrandom = "0.4.3"
 anstyle = "1.0"
 
 notify = { version = "8.2", optional = true }
+# Pure-Rust parsers behind the optional `structure` build feature; zero C toolchains.
+oxc_allocator = { version = "0.159.0", optional = true }
+oxc_ast = { version = "0.159.0", optional = true }
+oxc_ast_visit = { version = "0.159.0", optional = true }
+oxc_parser = { version = "0.159.0", optional = true }
+oxc_span = { version = "0.159.0", optional = true }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"], optional = true }
+ruff_python_ast = { version = "0.0.23", optional = true }
+ruff_python_parser = { version = "0.0.23", optional = true }
+ruff_text_size = { version = "0.0.23", optional = true }
+syn = { version = "2.0.119", features = ["full", "visit"], optional = true }
 # Caret ranges in the published manifest: an exact pin here makes any downstream
 # that needs a newer compatible release unresolvable. Cargo.lock still pins the
 # reviewed versions for this workspace and for `cargo install --locked` (fdu-p7vb).
@@ -86,6 +108,7 @@ libc = "0.2.189"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+serde_json = "1.0.157"
 tempfile = "3.26"
 
 [lints]

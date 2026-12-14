@@ -2,13 +2,6 @@
 
 use super::{LexicalContext, leading_utf8_character};
 
-// The structure analyzer will instantiate this input observer when it is integrated.
-// Until then the native replay exercises it without linking scanner code into fdu.
-#[cfg(test)]
-mod tokens;
-#[cfg(test)]
-mod unicode_xid;
-
 /// The Python 3.12 tokenizer's f-string mode-stack bound (`MAXFSTRINGLEVEL`).
 /// See `CPython` v3.12.13, `Parser/tokenizer.h` and `Parser/tokenizer.c`.
 const FSTRING_LEVELS: usize = 150;

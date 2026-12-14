@@ -53,6 +53,7 @@ pub mod query;
 pub mod scan;
 pub mod snapshot;
 mod stored_state;
+pub mod structure;
 #[cfg(test)]
 mod test_support;
 

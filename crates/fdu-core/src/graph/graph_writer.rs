@@ -40,13 +40,6 @@ impl GraphWriteStatus {
 pub(crate) enum Record {
     Header,
     Node,
-    #[cfg_attr(
-        not(any(test, doc)),
-        expect(
-            dead_code,
-            reason = "Language edge production follows the metadata layer (fdu-ijee)."
-        )
-    )]
     Edge,
     Summary,
 }

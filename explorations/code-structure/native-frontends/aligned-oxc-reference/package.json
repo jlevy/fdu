@@ -1,8 +1,0 @@
-{
-  "name": "fdu-aligned-oxc-reference",
-  "private": true,
-  "description": "Version-aligned npm Oxc parser for the TypeScript syntax admission comparison",
-  "dependencies": {
-    "oxc-parser": "0.159.0"
-  }
-}

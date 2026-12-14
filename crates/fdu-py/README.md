@@ -414,11 +414,11 @@ limited. Details and exact fields are in the
 
 `fdu.prepare_graph()` prepares one immutable retained inventory (`PreparedGraph`) over
 one or several disjoint roots, sharing a single `snapshot` identity across ordinary
-reports (`PreparedGraph.report()`) and streaming graph exports
-(`PreparedGraph.write_metadata()` and `PreparedGraph.write_python()`, writing `json` or
-`jsonl`). Python declaration export requires an explicit trusted worker executable and
-`PythonAdmissionLimits`, and optionally accepts a pinned CPython 3.12.13 `compiler` for
-compile-only admission.
+reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` exports
+(`PreparedGraph.write_graph()` and `PreparedGraph.write_metadata()`, writing `json` or
+`jsonl`). `write_graph()` extracts declarations and written relationships in-process for
+Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 with optional `languages`
+filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
 
 ## Long-Lived Roots
 
