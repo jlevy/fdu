@@ -301,6 +301,9 @@ def count_token(footer: str, kind: str) -> int | None:
 def cache_env(base: dict[str, str], cache_home: Path) -> dict[str, str]:
     env = dict(base)
     env["XDG_CACHE_HOME"] = str(cache_home)
+    # The engine prefers FDU_CACHE_DIR to XDG_CACHE_HOME, so an inherited one would
+    # share a cache across the phases this isolates.
+    env.pop("FDU_CACHE_DIR", None)
     return env
 
 
@@ -582,6 +585,17 @@ def phase_cache_analyze(runner: Runner, tree: Path) -> Path:
     return on_home
 
 
+def lines_warmed_by_code(by_name: dict[str, Row]) -> bool:
+    """Whether the first lines run found records that the cold first code run stored."""
+    code1 = by_name.get("on-code-1")
+    lines1 = by_name.get("on-lines-1")
+    if code1 is None or lines1 is None:
+        return False
+    return (count_token(code1.footer, "fresh") or 0) > 0 and count_token(
+        lines1.footer, "fresh"
+    ) == 0
+
+
 def judge_cache_reuse(runner: Runner) -> None:
     """Flag a cache-off leak or a cache-on second run that did not get cheaper."""
     by_name = {row.name: row for row in runner.suite.rows}
@@ -605,6 +619,12 @@ def judge_cache_reuse(runner: Runner) -> None:
             if on2 == 0:
                 on_row.verdict = "warn"
                 on_row.note = f"{on_row.note}; cache-on second run reported 0 cached"
+            elif label == "lines" and lines_warmed_by_code(by_name):
+                # Content records are cached per unit, and the cold `--analyze code` run
+                # stored the lines records it read, so both lines runs revalidate and
+                # cannot differ by the cold-to-warm saving. A warm first code run, in
+                # this phase's fresh cache home, is a leak, and keeps its warning.
+                on_row.note = f"{on_row.note}; first run already warm, no speedup to judge"
             elif on_row.real_s >= on1.real_s * CACHE_REUSE_MAX_FRACTION_OF_FIRST:
                 on_row.verdict = "warn"
                 on_row.note = (
