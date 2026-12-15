@@ -3,9 +3,9 @@ type: is
 id: is-01m9j8x4mg1v3d02z66a7mrnzp
 title: Integrate 5-language registry, polyglot goldens/parity, and refresh 0.8.0 release candidate
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
@@ -13,9 +13,14 @@ dependencies: []
 parent_id: is-01m9041rzknkemge2y5dqct3e6
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-11T10:03:14.955Z
-updated_at: 2026-12-14T18:18:46.149Z
+updated_at: 2026-12-15T11:24:15.926Z
 started_at: 2026-12-11T11:05:17.698Z
+closed_at: 2026-12-15T11:24:15.925Z
+close_reason: "Merged PRs #493 (tbd 0.14.0), #492 (5-language pure-Rust structure framework + prototype cleanup), #494 (end-to-end 0.8.0 docs/help/skill/CHANGELOG), and #495 (15/15 2026-12-15 stability pass records, merge 016c41dde). Release candidate refreshed at COMMIT=d580ec93c9fa81cc705735321f45ef3ebf95540f (tree 3d12386817d5d035a7b9cc26f348082b48ca708c), rehearsed in run 49327099144 with all 8 artifacts verified, installed locally and smoke-tested end to end. Stopped before tag/demo/publish."
+resolution: null
+duplicate_of: null
 ---
 Spec: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md. Register all 5 language extractors in StructureRegistry, add polyglot end-to-end golden and Python parity tests (.py, .js, .jsx, .ts, .tsx, .rs, .lean), update docs and 0.8.0 release notes, verify make check / make cross-lint / make audit / make supply-chain, and re-run release rehearsal and stability pass (stop before tag/publish).
 

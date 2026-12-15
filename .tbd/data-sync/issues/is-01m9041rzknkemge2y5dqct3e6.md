@@ -5,7 +5,7 @@ title: Verify and ship the exactness-qualified structure release
 kind: task
 status: open
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 labels:
   - structure
@@ -22,10 +22,10 @@ child_order_hints:
   - is-01m9j8x3t9m2n5prfxvs8bb7k9
   - is-01m9j8x4mg1v3d02z66a7mrnzp
 created_at: 2026-12-04T08:52:04.210Z
-updated_at: 2026-12-11T10:03:14.955Z
+updated_at: 2026-12-15T11:24:16.272Z
 ---
 Require all five language lanes and production graph evidence, independent review, passed full release stability and reference parity on immutable artifacts. Confirm the actual release identity and publication under the repository release policy, then smoke-test installed artifacts.
 
 ## Notes
 
-2026-12-09: fdu 0.8.0 release candidate ready for maintainer testing (Steps 1-5 complete; stopped before Step 6 Tag / Step 7 Demo / Step 8 Publish). Release COMMIT=3ed49dde74a8444448f5317c6b2afc9c9050ea80 (PR #490, tree dd989883aa5140222349a070b3a15301e9c53288), pinned on release/v0.8.0, rehearsed in https://github.com/jlevy/fdu/actions/runs/48280518101 (all 8 artifacts verified in /Volumes/spud-ext3/agent-scratch/fdu-exact-parity-01a234c4/release-0.8.0/rehearsal/files). Full 15/15 stability pass passed against rehearsal wheel and recorded on main via PR #491 (517576d2b).
+2026-12-15: Refreshed fdu 0.8.0 release candidate ready for maintainer testing (Steps 1-5 complete; stopped before Step 6 Tag / Step 7 Demo / Step 8 Publish). Release COMMIT=d580ec93c9fa81cc705735321f45ef3ebf95540f (PR #494 merge on main, tree 3d12386817d5d035a7b9cc26f348082b48ca708c), pinned on origin/release/v0.8.0, CI green (https://github.com/jlevy/fdu/actions/runs/49326818079), rehearsed in https://github.com/jlevy/fdu/actions/runs/49327099144 (all 8 artifacts verified in /Volumes/spud-ext3/agent-scratch/fdu-exact-parity-01a234c4/release-0.8.0-r2/rehearsal/files). Full 15/15 stability pass passed against verified arm64 rehearsal wheel and recorded on main via PR #495 (016c41dde9a117eb3c42fe206cf7f6208f22c580). Verified arm64 wheel installed locally to /Users/levy/.local/bin/fdu and tested end to end across CLI and Python.
