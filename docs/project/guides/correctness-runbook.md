@@ -218,9 +218,9 @@ dataless files that a read can materialize—is tracked separately as `fdu-q098`
 
 ### Last Recorded Run
 
-The 0.8.0 stability pass on 2026-12-09 tested commit
-`3ed49dde74a8444448f5317c6b2afc9c9050ea80` (tree
-`dd989883aa5140222349a070b3a15301e9c53288`). The verified
+The 0.8.0 stability pass on 2026-12-15 tested commit
+`d580ec93c9fa81cc705735321f45ef3ebf95540f` (tree
+`3d12386817d5d035a7b9cc26f348082b48ca708c`). The verified
 `fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.0`. The
 host was a bare-metal Apple Silicon Mac running macOS 26.5.2 on APFS. All runs were
 unprivileged and each case used a fresh cache directory.
@@ -245,8 +245,10 @@ Each pass was checked by breaking it:
   `PARTIAL-STORED`.
 
 The
-[0.8.0 stability report](../reports/report-2026-12-09-release-0.8.0-stability-pass.md)
-records each case (prior macOS pass:
+[0.8.0 stability report](../reports/report-2026-12-15-release-0.8.0-stability-pass.md)
+records each case (earlier 0.8.0 RC pass:
+[2026-12-09 report](../reports/report-2026-12-09-release-0.8.0-stability-pass.md); prior
+macOS release pass:
 [0.7.0 stability report](../reports/report-2026-12-01-release-0.7.0-stability-pass.md)).
 
 ### Previous Run: 0.6.0 Release on Linux
