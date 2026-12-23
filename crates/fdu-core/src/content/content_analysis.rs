@@ -62,6 +62,13 @@ impl Default for AnalysisLimits {
 static PEAK_RETAINED: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// The workers the last analysis pass of each root ran on, by the root's path: a test
+/// seam for how many a pooled root of several was given ([`crate::roots_pool`]).
+#[cfg(test)]
+pub(crate) static ANALYSIS_WORKERS: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, usize>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// Operational counters from one content-analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
@@ -216,8 +223,14 @@ fn analyze_pass(
         crate::query::system_time_to_nanos(std::time::SystemTime::now()).unwrap_or(0);
     let previous_state = index.content().and_then(super::ContentIndex::state);
     index.prepare_content_analysis(request);
+    let (candidates, bytes) = index.pending_analysis_load(request);
+    // A pooled root of several with more to read than one worker should is promoted, and
+    // reads it with the caller's analysis workers ([`crate::roots_pool`]).
+    if candidates != 0 {
+        crate::roots_pool::promote_to_analyze(candidates, bytes);
+    }
     let mut report = AnalysisReport {
-        candidates: index.count_pending_analysis_candidates(request),
+        candidates,
         code: request.profile.includes_code().then(AnalyzerCoverage::default),
         words: request.profile.includes_words().then(AnalyzerCoverage::default),
         ..AnalysisReport::default()
@@ -236,8 +249,15 @@ fn analyze_pass(
     // Cloned out before the scope: the workers need the index's rules while the caller's
     // thread holds the index mutably, and an `Arc` is what lets both be true.
     let types = index.types_shared();
-    let workers =
-        worker_count(request.workers, usize::try_from(report.candidates).unwrap_or(usize::MAX));
+    let workers = worker_count(
+        crate::roots_pool::analysis_workers(request.workers),
+        usize::try_from(report.candidates).unwrap_or(usize::MAX),
+    );
+    #[cfg(test)]
+    ANALYSIS_WORKERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(index.root_path().to_path_buf(), workers);
     let pass = Pass { request, limits, workers, batch: batch.max(1) };
     analyze_candidates(index, &types, pass, (&mut report, &mut fresh), progress);
     report.elapsed_ns = elapsed_ns(started);
