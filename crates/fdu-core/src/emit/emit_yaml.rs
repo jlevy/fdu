@@ -1,6 +1,9 @@
 use std::fmt;
 
-use super::{Event, IoFmt, Scalar, Shape, Sink, write_yaml_scalar};
+use super::{
+    Event, IoFmt, Scalar, Shape, Sink, write_i64, write_i128, write_indent, write_u64,
+    write_yaml_scalar,
+};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -46,9 +49,8 @@ impl<W: fmt::Write> YamlSink<W> {
     }
 
     fn indent(&mut self, depth: usize) {
-        for _ in 0..depth {
-            self.push_str("  ");
-        }
+        write_indent(&mut self.out, depth);
+        self.started |= depth > 0;
     }
 
     fn newline_at(&mut self, depth: usize) {
@@ -133,15 +135,9 @@ impl<W: fmt::Write> YamlSink<W> {
         self.before_scalar();
         match scalar {
             Scalar::Str(value) => write_yaml_scalar(&mut self.out, value),
-            Scalar::U64(value) => {
-                let _ = write!(self.out, "{value}");
-            }
-            Scalar::I64(value) => {
-                let _ = write!(self.out, "{value}");
-            }
-            Scalar::I128(value) => {
-                let _ = write!(self.out, "{value}");
-            }
+            Scalar::U64(value) => write_u64(&mut self.out, value),
+            Scalar::I64(value) => write_i64(&mut self.out, value),
+            Scalar::I128(value) => write_i128(&mut self.out, value),
             Scalar::Bool(value) => self.push_str(if value { "true" } else { "false" }),
             Scalar::Null => self.push_str("null"),
         }

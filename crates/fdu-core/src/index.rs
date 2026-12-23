@@ -343,6 +343,17 @@ impl InternedPartitionRollUp {
         self.all.unmerge(&other.all);
         self.unignored.unmerge(&other.unignored);
     }
+
+    /// Fold one regular file directly into both partitions without constructing a
+    /// temporary `InternedRollUp` or empty `BTreeMap`.
+    fn add_file_direct(&mut self, attrs: &Attrs, ignored: bool) {
+        self.all.add_file_scalars(attrs);
+        if !ignored {
+            self.unignored.add_file_scalars(attrs);
+        }
+        let activity = attrs.times();
+        self.newest_activity = self.newest_activity.max(activity);
+    }
 }
 
 fn rollup_summary(rollup: &InternedRollUp) -> RollUpSummary {
@@ -654,6 +665,23 @@ impl FoldedFiles {
 }
 
 impl InternedRollUp {
+    /// Fold one regular file's scalar attributes directly into this roll-up without
+    /// constructing a temporary `InternedRollUp` or empty `BTreeMap`.
+    fn add_file_scalars(&mut self, attrs: &Attrs) {
+        let had_files = self.files > 0;
+        let times = attrs.times();
+        self.files += 1;
+        self.bytes += attrs.size;
+        self.allocated += attrs.allocated;
+        if had_files {
+            self.newest_mtime_ns = self.newest_mtime_ns.max(times.modified);
+            self.newest_changed_ns = self.newest_changed_ns.max(times.changed);
+        } else {
+            self.newest_mtime_ns = times.modified;
+            self.newest_changed_ns = times.changed;
+        }
+    }
+
     /// Fold another roll-up into this one. Commutative and associative, which is what
     /// lets the walk merge subtrees in whatever order threads finish them.
     ///
@@ -2275,9 +2303,8 @@ impl DetachedIndexBuilder {
                 };
                 if let (EntryKind::File, Some(tree)) = (kind, &mut self.tree) {
                     // Counted in its directory whether or not it is kept, as the file it is.
-                    let direct = Index::file_contribution(&attrs, None, ignored);
                     crate::counters::bump(|counts| counts.rollup_merges += 1);
-                    self.index.entry_mut(parent).rollup_mut().merge(&direct);
+                    self.index.entry_mut(parent).rollup_mut().add_file_direct(&attrs, ignored);
                     tree.offer(parent, name, attrs, ignored);
                     self.inserted = self.inserted.saturating_add(1);
                     continue;

@@ -8,7 +8,9 @@ use std::fmt;
 use std::io;
 
 pub(crate) use emit_json::JsonSink;
-pub(crate) use emit_scalar::{write_json_string, write_yaml_scalar};
+pub(crate) use emit_scalar::{
+    write_i64, write_i128, write_indent, write_json_string, write_u64, write_yaml_scalar,
+};
 pub(crate) use emit_yaml::YamlSink;
 
 /// The intended presentation of a collection.
@@ -52,29 +54,57 @@ pub(crate) trait Sink {
 
 /// Adapt an [`io::Write`] to the infallible event walk while retaining its first error.
 ///
-/// `fmt::Write` gives the string and stream-backed sinks one implementation. An I/O
-/// failure is remembered and surfaced at the document boundary, after which writes are
-/// no-ops; the report walk itself stays generic and branch-free.
+/// `fmt::Write` gives the string and stream-backed sinks one implementation. An internal
+/// stack buffer batches the many tiny punctuation and token writes into 4 KiB blocks
+/// before calling through the trait object. An I/O failure is remembered and surfaced at
+/// the document boundary, after which writes are no-ops; the report walk itself stays
+/// generic and branch-free.
 pub(crate) struct IoFmt<'a> {
     writer: &'a mut dyn io::Write,
+    buf: [u8; 4096],
+    len: usize,
     error: Option<io::Error>,
 }
 
 impl<'a> IoFmt<'a> {
     pub(crate) fn new(writer: &'a mut dyn io::Write) -> Self {
-        Self { writer, error: None }
+        Self { writer, buf: [0u8; 4096], len: 0, error: None }
     }
 
-    pub(crate) fn finish(self) -> io::Result<()> {
+    fn flush_buf(&mut self) {
+        if self.error.is_none() && self.len > 0 {
+            if let Err(error) = self.writer.write_all(&self.buf[..self.len]) {
+                self.error = Some(error);
+            }
+            self.len = 0;
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<()> {
+        self.flush_buf();
         self.error.map_or(Ok(()), Err)
     }
 }
 
 impl fmt::Write for IoFmt<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.error.is_none()
-            && let Err(error) = self.writer.write_all(text.as_bytes())
-        {
+        if self.error.is_some() {
+            return Ok(());
+        }
+        let bytes = text.as_bytes();
+        if bytes.len() <= self.buf.len() - self.len {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            return Ok(());
+        }
+        self.flush_buf();
+        if self.error.is_some() {
+            return Ok(());
+        }
+        if bytes.len() < self.buf.len() {
+            self.buf[..bytes.len()].copy_from_slice(bytes);
+            self.len = bytes.len();
+        } else if let Err(error) = self.writer.write_all(bytes) {
             self.error = Some(error);
         }
         Ok(())

@@ -61,7 +61,7 @@ pub use report_epilogue::{
     DiagnosticLines, diagnostic_lines, diagnostics, report_notes, report_tips, report_warnings,
 };
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::path::Path;
 
@@ -282,11 +282,167 @@ pub fn render_with_options(
 /// price of not escaping it is that a name holding a literal backslash followed by a
 /// letter is ambiguous with an escape; the listing is lossy by contract, and a consumer
 /// that needs byte identity reads JSON's `path_raw`.
+/// Append one path for a line-oriented listing directly into `out`: control characters
+/// become escapes so a row stays one row, and contiguous non-control runs write in bulk.
+fn write_flat_path<W: fmt::Write>(out: &mut W, path: &Path) -> fmt::Result {
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte < 0x80 {
+            if byte < 0x20 || byte == 0x7f {
+                if start < i {
+                    out.write_str(&text[start..i])?;
+                }
+                let ch = char::from(byte);
+                for escaped in ch.escape_default() {
+                    out.write_char(escaped)?;
+                }
+                i += 1;
+                start = i;
+            } else {
+                i += 1;
+            }
+        } else {
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            let len = ch.len_utf8();
+            if ch.is_control() {
+                if start < i {
+                    out.write_str(&text[start..i])?;
+                }
+                for escaped in ch.escape_default() {
+                    out.write_char(escaped)?;
+                }
+                i += len;
+                start = i;
+            } else {
+                i += len;
+            }
+        }
+    }
+    if start < bytes.len() {
+        out.write_str(&text[start..])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn flat_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .chars()
-        .flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] })
-        .collect()
+    let mut out = String::new();
+    let _ = write_flat_path(&mut out, path);
+    out
+}
+
+/// Format an unsigned 128-bit integer with comma thousands grouping into `buf` from the
+/// right, returning the populated ASCII slice. `u128::MAX` takes 51 bytes (39 digits + 12
+/// commas), so 64 bytes always fits.
+fn format_grouped_u128(buf: &mut [u8; 64], mut value: u128) -> &str {
+    let mut pos = buf.len();
+    let mut group = 0usize;
+    loop {
+        if group == 3 {
+            pos -= 1;
+            buf[pos] = b',';
+            group = 0;
+        }
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        group += 1;
+        if value == 0 {
+            break;
+        }
+    }
+    // SAFETY: every written byte is ASCII (`'0'..='9'` or `','`).
+    std::str::from_utf8(&buf[pos..]).expect("grouped digits are ASCII")
+}
+
+fn format_human_bytes_into(buf: &mut [u8; 64], bytes: u64) -> &str {
+    const UNITS: [&[u8]; 6] = [b"B", b"KiB", b"MiB", b"GiB", b"TiB", b"PiB"];
+    // Integer arithmetic to the unit, then one bounded division for the tenths digit:
+    // a byte count can exceed f64's exact-integer range, and a size that renders wrong
+    // at the top of the scale is worse than one that renders plainly.
+    let mut whole = bytes;
+    let mut remainder = 0u64;
+    let mut unit = 0;
+    while whole >= 1024 && unit + 1 < UNITS.len() {
+        remainder = whole % 1024;
+        whole /= 1024;
+        unit += 1;
+    }
+    let mut digits_buf = [0u8; 64];
+    let mut len = 0usize;
+    let mut push = |slice: &[u8]| {
+        buf[len..len + slice.len()].copy_from_slice(slice);
+        len += slice.len();
+    };
+    if unit == 0 {
+        let grouped = format_grouped_u128(&mut digits_buf, u128::from(bytes));
+        push(grouped.as_bytes());
+        push(b" B");
+    } else if whole < 10 {
+        let tenths = (remainder * 10) / 1024;
+        let whole_digit = u8::try_from(whole).expect("whole < 10");
+        let tenths_digit = u8::try_from(tenths).expect("tenths < 10");
+        push(&[b'0' + whole_digit, b'.', b'0' + tenths_digit, b' ']);
+        push(UNITS[unit]);
+    } else {
+        let grouped = format_grouped_u128(&mut digits_buf, u128::from(whole));
+        push(grouped.as_bytes());
+        push(b" ");
+        push(UNITS[unit]);
+    }
+    std::str::from_utf8(&buf[..len]).expect("human bytes is ASCII")
+}
+
+fn format_human_age_into(buf: &mut [u8; 64], age: Option<i128>) -> &str {
+    const MINUTE: u128 = 60;
+    const HOUR: u128 = 60 * MINUTE;
+    const DAY: u128 = 24 * HOUR;
+    let Some(age) = age else { return "unknown" };
+    let seconds = age.unsigned_abs() / 1_000_000_000;
+    let (month, year) = (u128::from(MONTH_SECONDS), u128::from(YEAR_SECONDS));
+    let (amount, unit): (u128, &[u8]) = if seconds >= year {
+        (seconds / year, b"y")
+    } else if seconds >= month {
+        (seconds / month, b"mo")
+    } else if seconds >= DAY {
+        (seconds / DAY, b"d")
+    } else if seconds >= HOUR {
+        (seconds / HOUR, b"h")
+    } else if seconds >= MINUTE {
+        (seconds / MINUTE, b"m")
+    } else {
+        (seconds, b"s")
+    };
+    let mut digits_buf = [0u8; 64];
+    let grouped = format_grouped_u128(&mut digits_buf, amount);
+    let mut len = 0usize;
+    if age < 0 {
+        buf[len] = b'-';
+        len += 1;
+    }
+    buf[len..len + grouped.len()].copy_from_slice(grouped.as_bytes());
+    len += grouped.len();
+    buf[len..len + unit.len()].copy_from_slice(unit);
+    len += unit.len();
+    std::str::from_utf8(&buf[..len]).expect("human age is ASCII")
+}
+
+fn write_right_aligned<W: fmt::Write>(out: &mut W, text: &str, width: usize) -> fmt::Result {
+    const SPACES: &str = "                ";
+    if let Some(mut pad) = width.checked_sub(text.len()) {
+        while pad > 0 {
+            let chunk = pad.min(SPACES.len());
+            out.write_str(&SPACES[..chunk])?;
+            pad -= chunk;
+        }
+    }
+    out.write_str(text)
 }
 
 /// A compact signed age, the one formatter for the tree's age column and `--long`.
@@ -300,26 +456,8 @@ fn flat_path(path: &Path) -> String {
 /// `-0s`. Below a century a cell is at most four characters and a sign. Months and years
 /// are display units only: the age grammar refuses them ([`MONTH_SECONDS`]).
 fn human_age(age: Option<i128>) -> String {
-    const MINUTE: u128 = 60;
-    const HOUR: u128 = 60 * MINUTE;
-    const DAY: u128 = 24 * HOUR;
-    let Some(age) = age else { return "unknown".to_string() };
-    let seconds = age.unsigned_abs() / 1_000_000_000;
-    let (month, year) = (u128::from(MONTH_SECONDS), u128::from(YEAR_SECONDS));
-    let (amount, unit) = if seconds >= year {
-        (seconds / year, "y")
-    } else if seconds >= month {
-        (seconds / month, "mo")
-    } else if seconds >= DAY {
-        (seconds / DAY, "d")
-    } else if seconds >= HOUR {
-        (seconds / HOUR, "h")
-    } else if seconds >= MINUTE {
-        (seconds / MINUTE, "m")
-    } else {
-        (seconds, "s")
-    };
-    format!("{}{}{unit}", if age < 0 { "-" } else { "" }, human_count_u128(amount))
+    let mut buf = [0u8; 64];
+    format_human_age_into(&mut buf, age).to_owned()
 }
 
 /// Notes, the report's warnings, and tips excluded from flat stdout, for a frontend's
@@ -370,26 +508,35 @@ pub(crate) fn volume_path(
     if shown.as_os_str().is_empty() { ".".to_owned() } else { shown.to_string_lossy().into_owned() }
 }
 
-fn render_flat(report: &Report, format: Format) -> String {
-    let mut out = String::new();
+fn write_flat<W: fmt::Write>(out: &mut W, report: &Report, format: Format) -> fmt::Result {
+    let mut size_buf = [0u8; 64];
+    let mut age_buf = [0u8; 64];
     for section in &report.sections {
         if let Section::Files { rows, .. } = section {
             for row in rows {
                 let path = display_path(report, row);
                 if format == Format::Long {
-                    let _ = writeln!(
-                        out,
-                        "{:>10} {:>8} {}",
-                        human_bytes(pick(report.size, row.bytes, row.allocated)),
-                        human_age(row.age_ns),
-                        flat_path(&path)
+                    let bytes = format_human_bytes_into(
+                        &mut size_buf,
+                        pick(report.size, row.bytes, row.allocated),
                     );
-                } else {
-                    let _ = writeln!(out, "{}", flat_path(&path));
+                    write_right_aligned(out, bytes, 10)?;
+                    out.write_char(' ')?;
+                    let age = format_human_age_into(&mut age_buf, row.age_ns);
+                    write_right_aligned(out, age, 8)?;
+                    out.write_char(' ')?;
                 }
+                write_flat_path(out, &path)?;
+                out.write_char('\n')?;
             }
         }
     }
+    Ok(())
+}
+
+fn render_flat(report: &Report, format: Format) -> String {
+    let mut out = String::new();
+    let _ = write_flat(&mut out, report, format);
     out
 }
 
@@ -469,7 +616,11 @@ pub fn write_with_options(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     match format {
         Format::Text | Format::Tree => out.write_all(render_text(report, options).as_bytes()),
-        Format::Paths | Format::Long => out.write_all(render_flat(report, format).as_bytes()),
+        Format::Paths | Format::Long => {
+            let mut sink = IoFmt::new(out);
+            let _ = write_flat(&mut sink, report, format);
+            sink.finish()
+        }
         Format::Json => write_report_machine(report, true, JsonSink::pretty_to(out)),
         Format::Jsonl => write_report_jsonl(report, out),
         Format::Yaml => write_report_machine(report, true, YamlSink::to(out)),
@@ -3203,15 +3354,8 @@ pub fn human_count(value: u64) -> String {
 /// Keep the grouping rule here so a future locale or no-grouping choice changes both
 /// widths together without losing precision in rates wider than u64.
 pub fn human_count_u128(value: u128) -> String {
-    let digits = value.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, byte) in digits.bytes().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(char::from(byte));
-    }
-    grouped
+    let mut buf = [0u8; 64];
+    format_grouped_u128(&mut buf, value).to_owned()
 }
 
 /// Render a byte count at human scale, the way every fdu report does.
@@ -3220,26 +3364,8 @@ pub fn human_count_u128(value: u128) -> String {
 /// rules: two spellings of one quantity inside a single tool is how a report and the
 /// line summarising it come to disagree.
 pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    // Integer arithmetic to the unit, then one bounded division for the tenths digit:
-    // a byte count can exceed f64's exact-integer range, and a size that renders wrong
-    // at the top of the scale is worse than one that renders plainly.
-    let mut whole = bytes;
-    let mut remainder = 0u64;
-    let mut unit = 0;
-    while whole >= 1024 && unit + 1 < UNITS.len() {
-        remainder = whole % 1024;
-        whole /= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{} B", human_count(bytes))
-    } else if whole < 10 {
-        let tenths = (remainder * 10) / 1024;
-        format!("{}.{tenths} {}", human_count(whole), UNITS[unit])
-    } else {
-        format!("{} {}", human_count(whole), UNITS[unit])
-    }
+    let mut buf = [0u8; 64];
+    format_human_bytes_into(&mut buf, bytes).to_owned()
 }
 
 /// Whether a path renders losslessly as UTF-8.
@@ -7208,5 +7334,51 @@ mod tests {
         .expect("prepare meta");
         meta_prepared.pending.join().expect("join");
         assert!(super::render(&meta_prepared.report, Format::Json, false).is_ok());
+    }
+
+    #[test]
+    fn stack_formatters_and_flat_path_handle_boundaries_and_write_errors() {
+        assert_eq!(human_count_u128(0), "0");
+        assert_eq!(human_count_u128(999), "999");
+        assert_eq!(human_count_u128(1_000), "1,000");
+        assert_eq!(
+            human_count_u128(u128::MAX),
+            "340,282,366,920,938,463,463,374,607,431,768,211,455"
+        );
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1,023 B");
+        assert_eq!(human_bytes(1024), "1.0 KiB");
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+        assert_eq!(human_bytes(u64::MAX), "16,383 PiB");
+        assert_eq!(human_age(None), "unknown");
+        assert_eq!(human_age(Some(0)), "0s");
+        assert_eq!(human_age(Some(-5_000_000_000)), "-5s");
+        assert!(human_age(Some(i128::MIN)).starts_with('-'));
+        assert!(human_age(Some(i128::MIN)).ends_with('y'));
+        assert_eq!(flat_path(Path::new("a/b/café.rs")), "a/b/café.rs");
+        assert_eq!(flat_path(Path::new("a\nb\tc\u{0085}d")), "a\\nb\\tc\\u{85}d");
+
+        struct FailWriter {
+            calls: usize,
+        }
+        impl io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut fail = FailWriter { calls: 0 };
+        let mut sink = IoFmt::new(&mut fail);
+        // Exceed the 4 KiB internal buffer so IoFmt flushes and records the error;
+        // subsequent writes become no-ops and `finish()` surfaces the original error.
+        let big = "x".repeat(5000);
+        assert!(write_flat_path(&mut sink, Path::new(&big)).is_ok());
+        assert!(write_flat_path(&mut sink, Path::new(&big)).is_ok());
+        let err = sink.finish().expect_err("broken pipe must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(fail.calls, 1);
     }
 }

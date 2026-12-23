@@ -1,6 +1,9 @@
 use std::fmt;
 
-use super::{Event, IoFmt, Scalar, Shape, Sink, write_json_string};
+use super::{
+    Event, IoFmt, Scalar, Shape, Sink, write_i64, write_i128, write_indent, write_json_string,
+    write_u64,
+};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -83,9 +86,7 @@ impl<W: fmt::Write> JsonSink<W> {
     }
 
     fn indent(&mut self, depth: usize) {
-        for _ in 0..depth {
-            self.push_str("  ");
-        }
+        write_indent(&mut self.out, depth);
     }
 
     fn before_value(&mut self) {
@@ -117,15 +118,9 @@ impl<W: fmt::Write> JsonSink<W> {
         self.before_value();
         match scalar {
             Scalar::Str(value) => write_json_string(&mut self.out, value),
-            Scalar::U64(value) => {
-                let _ = write!(self.out, "{value}");
-            }
-            Scalar::I64(value) => {
-                let _ = write!(self.out, "{value}");
-            }
-            Scalar::I128(value) => {
-                let _ = write!(self.out, "{value}");
-            }
+            Scalar::U64(value) => write_u64(&mut self.out, value),
+            Scalar::I64(value) => write_i64(&mut self.out, value),
+            Scalar::I128(value) => write_i128(&mut self.out, value),
             Scalar::Bool(value) => self.push_str(if value { "true" } else { "false" }),
             Scalar::Null => self.push_str("null"),
         }
