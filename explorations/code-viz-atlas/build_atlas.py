@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import importlib.util
 import json
 import os
@@ -195,26 +196,35 @@ __CSS__
   <div class="plates-stack" id="plates-stack"></div>
 </main>
 
-<!-- Signature Stable-Anchored Tall Long-Thumbnail + Interactive Zoomable Hover Panel -->
+<!-- Signature Stable-Anchored Tall Long-Thumbnail + Click-to-Expand Hover Panel -->
 <div class="hover-panel" id="hover-panel">
-  <div class="hover-thumb-col is-empty" id="hover-thumb-col" title="Hover or click to zoom into actual code / document content">
-    <canvas id="hover-thumb-canvas" width="116" height="220"></canvas>
+  <div class="hover-thumb-col is-empty" id="hover-thumb-col" role="button" tabindex="0" title="Click thumbnail to expand full document or source file">
+    <div class="hover-thumb-frame">
+      <canvas id="hover-thumb-canvas" width="148" height="250"></canvas>
+      <div class="hover-thumb-overlay">⊕ Expand Full</div>
+    </div>
     <div class="hover-thumb-cap" id="hover-thumb-cap"></div>
-    <div class="hover-thumb-zoom-cta">⊕ Zoom content</div>
+    <div class="hover-thumb-zoom-cta" id="hover-thumb-cta">Click thumbnail to read</div>
   </div>
   <div class="hover-text-col">
-    <div class="ht-title" id="ht-title"></div>
+    <div class="ht-top-row">
+      <div class="ht-title" id="ht-title"></div>
+      <div class="ht-pin-row">
+        <span class="ht-pin-badge" id="ht-pin-badge">Pinned</span>
+        <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" title="Unpin preview (Esc)">×</button>
+      </div>
+    </div>
     <div class="ht-path" id="ht-path"></div>
     <div class="ht-meta" id="ht-meta"></div>
     <div class="ht-actions" id="ht-actions">
-      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">⊕ Zoom Into Code / Doc</button>
+      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">⊕ Expand Full Document</button>
     </div>
   </div>
 </div>
 
-<!-- Deep Zoomed Source / Document / Data Reader Popover -->
+<!-- Continuous FLIP-Expanded Full-Height Source / Document / Data Reader -->
 <div class="reader-bg" id="reader-bg">
-  <div class="reader-card" id="reader-card" role="dialog" aria-label="Zoomed file content reader">
+  <div class="reader-card" id="reader-card" role="dialog" aria-label="Full file content reader">
     <div class="reader-head">
       <div style="min-width:0">
         <div class="reader-title-row">
@@ -229,6 +239,13 @@ __CSS__
       </div>
     </div>
     <div class="reader-body">
+      <div class="reader-minimap-col" id="reader-minimap-col" title="Click or drag anywhere on the document minimap to scroll">
+        <div class="reader-minimap-hdr">MAP</div>
+        <div class="reader-minimap-wrap" id="reader-minimap-wrap">
+          <canvas id="reader-minimap-canvas"></canvas>
+          <div class="reader-minimap-vp" id="reader-minimap-vp"></div>
+        </div>
+      </div>
       <div class="reader-main" id="reader-main"></div>
       <aside class="reader-side" id="reader-side"></aside>
     </div>
@@ -253,6 +270,7 @@ __CSS__
 </div>
 
 <script id="atlas-data" type="application/json">__DATA_JSON__</script>
+<script id="atlas-content-gz" type="application/gzip+base64">__CONTENT_GZ__</script>
 <script>
 __JS__
 </script>
@@ -268,6 +286,7 @@ def build_atlas(
     repo_root: Path = REPO_ROOT,
     fonts_dir: Path | None = None,
     refresh_fixtures: bool = False,
+    content_mode: str = "full",
 ) -> Path:
     """Build the self-contained 13-plate HTML atlas atomically."""
     scripts_dir = str(repo_root / "scripts")
@@ -280,6 +299,14 @@ def build_atlas(
         extract_fdu_graph.extract_all(repo_root=repo_root, out_dir=fixtures_dir)
 
     datasets = atlas_data.build_all(fixtures_dir=fixtures_dir, repo_root=repo_root)
+    content_gz_b64 = ""
+    archive_count = 0
+    if content_mode == "full":
+        archive = atlas_data.build_content_archive(datasets, repo_root=repo_root)
+        archive_count = len(archive)
+        raw_archive = json.dumps(archive, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        content_gz_b64 = base64.b64encode(gzip.compress(raw_archive, compresslevel=4)).decode("ascii")
+
     resolved_fonts = discover_fonts_dir(fonts_dir)
     font_css = build_embedded_font_css(resolved_fonts)
     css = (font_css + "\n\n" if font_css else "") + (HERE / "atlas.css").read_text(encoding="utf-8")
@@ -294,6 +321,7 @@ def build_atlas(
     replacements = (
         ("__CSS__", css),
         ("__DATA_JSON__", data_json),
+        ("__CONTENT_GZ__", content_gz_b64),
         ("__JS__", js),
         ("__FDU_FULL_BADGE__", f"{sf['files']:,}f · {sf['symbols']:,} syms"),
         ("__FDU_CRATES_BADGE__", f"{sc['files']:,}f · {sc['symbols']:,} syms"),
@@ -314,7 +342,8 @@ def build_atlas(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html, encoding="utf-8")
     font_note = f"embedded fonts from {resolved_fonts.name}/" if font_css else "system font stack"
-    print(f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {font_note})")
+    content_note = f"{archive_count:,} full files gzipped ({len(content_gz_b64) / 1024:.0f} KiB b64)" if archive_count else "outline-only"
+    print(f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {content_note}, {font_note})")
     return out_path
 
 
@@ -325,6 +354,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root to extract and inspect.")
     parser.add_argument("--fonts-dir", type=Path, default=None, help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.")
     parser.add_argument("--refresh-fixtures", action="store_true", help="Re-extract fdu-repo and fdu-crates fixtures before building.")
+    parser.add_argument(
+        "--content-mode",
+        choices=("full", "none"),
+        default="full",
+        help="Embed gzipped full text of all repo files ('full', default) or skip archive ('none').",
+    )
     args = parser.parse_args(argv)
 
     build_atlas(
@@ -333,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         repo_root=args.repo_root,
         fonts_dir=args.fonts_dir,
         refresh_fixtures=args.refresh_fixtures,
+        content_mode=args.content_mode,
     )
     return 0
 

@@ -328,8 +328,50 @@
       distLegendEl.innerHTML = itemsHtml + remHtml;
     }
 
-    // ── Deep Zoomed Source / Document / Data Reader Popover (Zoomability!) ──
+    // ── Lazy Full-Document Content Provider (Gzipped Offline Archive / Live Hook) ─
+    let contentArchivePromise = null;
+
+    async function loadContentArchive() {
+      if (contentArchivePromise) return contentArchivePromise;
+      contentArchivePromise = (async () => {
+        const el = document.getElementById("atlas-content-gz");
+        const b64 = (el && el.textContent || "").trim();
+        if (!b64) return {};
+        try {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if (typeof DecompressionStream === "function") {
+            const dsStream = new DecompressionStream("gzip");
+            const writer = dsStream.writable.getWriter();
+            writer.write(bytes);
+            writer.close();
+            const txt = await new Response(dsStream.readable).text();
+            return JSON.parse(txt);
+          }
+        } catch (err) {
+          console.warn("Failed to decompress embedded full-content archive:", err);
+        }
+        return {};
+      })();
+      return contentArchivePromise;
+    }
+
+    async function loadFullFileText(f, ds) {
+      const ck = f.ck || f.p;
+      if (typeof global.AtlasContentProvider === "function") {
+        const live = await global.AtlasContentProvider(ck, f, ds);
+        if (typeof live === "string") return live;
+      }
+      const archive = await loadContentArchive();
+      if (typeof archive[ck] === "string") return archive[ck];
+      if (typeof archive[f.p] === "string") return archive[f.p];
+      return null;
+    }
+
+    // ── Continuous FLIP-Expanded Full-Height Source / Document / Data Reader ─
     const readerBg = document.getElementById("reader-bg");
+    const readerCard = document.getElementById("reader-card");
     const readerFamPill = document.getElementById("reader-fam-pill");
     const readerTitle = document.getElementById("reader-title");
     const readerPath = document.getElementById("reader-path");
@@ -337,7 +379,14 @@
     const readerMain = document.getElementById("reader-main");
     const readerSide = document.getElementById("reader-side");
     const readerCloseBtn = document.getElementById("reader-close");
+    const readerMinimapWrap = document.getElementById("reader-minimap-wrap");
+    const readerMinimapCanvas = document.getElementById("reader-minimap-canvas");
+    const readerMinimapVp = document.getElementById("reader-minimap-vp");
     let readerOpen = false;
+    let readerOpenSeq = 0;
+    let readerActiveFile = null;
+    let readerLastOrigin = null;
+    let activeCodePager = null;
 
     function escHtml(s) {
       return String(s || "")
@@ -350,7 +399,6 @@
     function highlightCodeLine(line, ft) {
       const s = String(line || "");
       const trim = s.trimStart();
-      // Comment line shortcut
       if (
         trim.startsWith("//") ||
         trim.startsWith("--") ||
@@ -358,7 +406,6 @@
       ) {
         return `<span class="tok-comment">${escHtml(s)}</span>`;
       }
-      // Structured data (JSON / YAML / TOML)
       if (ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") {
         if (ft === "toml" && /^\s*\[+[^\]]+\]+/.test(s)) {
           return `<span class="tok-title">${escHtml(s)}</span>`;
@@ -369,20 +416,16 @@
           .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>')
           .replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
       }
-      // Code & Lean 4 lightweight token pass (Metabrowser syntax palette)
       const tokens = [];
       let out = escHtml(s);
-      // Protect strings first
       out = out.replace(/(&quot;(?:\\.|[^&])*?&quot;)/g, (m) => {
         tokens.push(`<span class="tok-string">${m}</span>`);
         return `\x00T${tokens.length - 1}\x00`;
       });
-      // Trailing line comments
       out = out.replace(/(\/\/.*|--.*)$/, (m) => {
         tokens.push(`<span class="tok-comment">${m}</span>`);
         return `\x00T${tokens.length - 1}\x00`;
       });
-      // Declaration keywords + identifier titles
       out = out.replace(
         /\b(pub|fn|struct|enum|trait|impl|mod|use|let|mut|const|type|where|match|if|else|for|while|return|async|await|def|class|import|from|export|function|interface|theorem|lemma|structure|inductive|namespace|open|variable|by|have|calc|exact|apply|simp|sorry)\b/g,
         '<span class="tok-keyword">$1</span>'
@@ -397,121 +440,356 @@
     }
 
     function formatInlineMd(raw) {
-      return escHtml(raw)
-        .replace(/`([^`]+)`/g, "<code>$1</code>")
+      const codeSlots = [];
+      let out = escHtml(raw).replace(/`([^`]+)`/g, (_, c) => {
+        codeSlots.push(`<code>${c}</code>`);
+        return `\x00C${codeSlots.length - 1}\x00`;
+      });
+      out = out
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
         .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span style="color:var(--accent);text-decoration:underline;text-underline-offset:2px">$1</span>');
+      return out.replace(/\x00C(\d+)\x00/g, (_, idx) => codeSlots[Number(idx)] || "");
     }
 
-    function renderDocReaderHtml(f) {
+    function renderFullMarkdownHtml(rawText, f) {
       const parts = ['<article class="md-reader">'];
-      if (f.src && f.src.length > 0) {
+      const headings = [];
+      if (typeof rawText === "string" && rawText.length > 0) {
+        const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+        let idx = 0;
+
+        // Collapsible YAML frontmatter block so H1 title stays immediately prominent!
+        if (lines[0] && lines[0].trim() === "---") {
+          let fmEnd = -1;
+          for (let j = 1; j < Math.min(lines.length, 80); j++) {
+            if (lines[j].trim() === "---") { fmEnd = j; break; }
+          }
+          if (fmEnd > 0) {
+            const fmBody = lines.slice(1, fmEnd).join("\n");
+            parts.push(`<details class="md-fm"><summary>Frontmatter (${fmEnd - 1} lines)</summary><pre>${escHtml(fmBody)}</pre></details>`);
+            idx = fmEnd + 1;
+          }
+        }
+
         let inCode = false;
+        let codeLang = "";
         let codeBuf = [];
         let paraBuf = [];
+        let listType = null;
+        let quoteBuf = [];
+        let tableBuf = [];
+
         const flushPara = () => {
           if (paraBuf.length) {
             parts.push(`<p>${formatInlineMd(paraBuf.join(" "))}</p>`);
             paraBuf = [];
           }
         };
-        for (const [ln, raw] of f.src) {
-          const text = String(raw || "");
-          const t = text.trim();
-          if (t.startsWith("```")) {
-            flushPara();
+        const flushList = () => {
+          if (listType) {
+            parts.push(`</${listType}>`);
+            listType = null;
+          }
+        };
+        const flushQuote = () => {
+          if (quoteBuf.length) {
+            parts.push(`<blockquote><p>${formatInlineMd(quoteBuf.join(" "))}</p></blockquote>`);
+            quoteBuf = [];
+          }
+        };
+        const flushTable = () => {
+          if (!tableBuf.length) return;
+          const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+          const rows = tableBuf.map(parseRow);
+          let hasSep = rows.length >= 2 && rows[1].every((c) => /^:?-{2,}:?$/.test(c));
+          parts.push("<table>");
+          if (hasSep) {
+            parts.push("<thead><tr>" + rows[0].map((c) => `<th>${formatInlineMd(c)}</th>`).join("") + "</tr></thead>");
+            parts.push("<tbody>");
+            for (let r = 2; r < rows.length; r++) {
+              parts.push("<tr>" + rows[r].map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
+            }
+            parts.push("</tbody>");
+          } else {
+            parts.push("<tbody>");
+            for (const row of rows) {
+              parts.push("<tr>" + row.map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
+            }
+            parts.push("</tbody>");
+          }
+          parts.push("</table>");
+          tableBuf = [];
+        };
+        const flushAll = () => { flushPara(); flushList(); flushQuote(); flushTable(); };
+
+        for (; idx < lines.length; idx++) {
+          const raw = lines[idx];
+          const ln = idx + 1;
+          const t = raw.trim();
+
+          if (t.startsWith("```") || t.startsWith("~~~")) {
+            flushAll();
             if (!inCode) {
               inCode = true;
+              codeLang = t.slice(3).trim().toLowerCase();
               codeBuf = [];
             } else {
               inCode = false;
-              parts.push(`<pre>${escHtml(codeBuf.join("\n"))}</pre>`);
+              const hi = codeBuf.map((cl) => highlightCodeLine(cl, codeLang || "rust")).join("\n");
+              parts.push(`<pre><code>${hi}</code></pre>`);
             }
             continue;
           }
-          if (inCode) {
-            codeBuf.push(text);
+          if (inCode) { codeBuf.push(raw); continue; }
+          if (t.startsWith("<!--") && t.endsWith("-->")) continue;
+
+          if (!t) { flushAll(); continue; }
+          if (/^([-*_]){3,}$/.test(t)) { flushAll(); parts.push("<hr />"); continue; }
+
+          const hm = t.match(/^(#{1,4})\s+(.+)$/);
+          if (hm) {
+            flushAll();
+            const lvl = hm[1].length;
+            const titleTxt = hm[2].trim();
+            const secId = `sec-L${ln}`;
+            headings.push({ lvl, ln, id: secId, text: titleTxt.replace(/`|\*\*/g, "") });
+            parts.push(`<h${lvl} id="${secId}">${formatInlineMd(titleTxt)}<span class="md-ln-tag">L${ln}</span></h${lvl}>`);
             continue;
           }
-          if (!t || t === "---") {
-            flushPara();
+
+          if (t.startsWith("|") && t.includes("|", 1)) {
+            flushPara(); flushList(); flushQuote();
+            tableBuf.push(t);
             continue;
           }
-          if (t.startsWith("# ")) {
-            flushPara();
-            parts.push(`<h1>${formatInlineMd(t.slice(2))}<span class="md-ln-tag">L${ln}</span></h1>`);
-          } else if (t.startsWith("## ")) {
-            flushPara();
-            parts.push(`<h2>${formatInlineMd(t.slice(3))}<span class="md-ln-tag">L${ln}</span></h2>`);
-          } else if (t.startsWith("### ")) {
-            flushPara();
-            parts.push(`<h3>${formatInlineMd(t.slice(4))}<span class="md-ln-tag">L${ln}</span></h3>`);
-          } else if (t.startsWith("- ") || t.startsWith("* ")) {
-            flushPara();
-            parts.push(`<p style="padding-left:14px">• ${formatInlineMd(t.slice(2))}</p>`);
-          } else {
-            paraBuf.push(t);
+          flushTable();
+
+          if (t.startsWith(">")) {
+            flushPara(); flushList();
+            quoteBuf.push(t.replace(/^>\s?/, ""));
+            continue;
           }
+          flushQuote();
+
+          const ulm = t.match(/^[-*+]\s+(.+)$/);
+          if (ulm) {
+            flushPara();
+            if (listType !== "ul") { flushList(); listType = "ul"; parts.push("<ul>"); }
+            parts.push(`<li>${formatInlineMd(ulm[1])}</li>`);
+            continue;
+          }
+          const olm = t.match(/^\d+\.\s+(.+)$/);
+          if (olm) {
+            flushPara();
+            if (listType !== "ol") { flushList(); listType = "ol"; parts.push("<ol>"); }
+            parts.push(`<li>${formatInlineMd(olm[1])}</li>`);
+            continue;
+          }
+          flushList();
+          paraBuf.push(t);
         }
-        flushPara();
+        flushAll();
         if (inCode && codeBuf.length) {
-          parts.push(`<pre>${escHtml(codeBuf.join("\n"))}</pre>`);
+          parts.push(`<pre><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
         }
       } else if (f.doc && f.doc.length > 0) {
         for (const [bType, l0, l1, txt] of f.doc) {
-          if (bType === 0) parts.push(`<h1>${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
-          else if (bType === 1) parts.push(`<h2>${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
-          else if (bType === 2) parts.push(`<h3>${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
+          const secId = `sec-L${l0}`;
+          if (bType <= 2) headings.push({ lvl: bType + 1, ln: l0, id: secId, text: txt || f.n });
+          if (bType === 0) parts.push(`<h1 id="${secId}">${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
+          else if (bType === 1) parts.push(`<h2 id="${secId}">${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
+          else if (bType === 2) parts.push(`<h3 id="${secId}">${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
           else if (bType === 4) parts.push(`<pre>// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
           else if (bType === 5) parts.push(`<p><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
           else parts.push(`<p style="color:var(--text-muted)">Prose / list block · lines ${l0}–${l1}</p>`);
         }
       } else {
-        parts.push(`<h1>${escHtml(f.n)}</h1><p>Document file (${f.loc.toLocaleString()} lines) located at <code>${escHtml(f.p)}</code>.</p>`);
+        parts.push(`<h1>${escHtml(f.n)}</h1><p>Document file (${f.loc.toLocaleString()} lines) at <code>${escHtml(f.p)}</code>.</p>`);
       }
       parts.push("</article>");
-      return parts.join("");
+      return { html: parts.join(""), headings };
     }
 
-    function renderCodeOrDataReaderHtml(f, ds) {
-      let rows = f.src && f.src.length > 0 ? f.src : null;
-      if (!rows) {
-        // Synthesize crisp line-numbered outline from real extracted symbols or schema keys
-        rows = [];
+    function mountFullCodeViewer(rawText, f, ds) {
+      let lines;
+      if (typeof rawText === "string") {
+        lines = rawText.replace(/\r\n/g, "\n").split("\n");
+      } else {
+        lines = [];
         if (f.syms && f.syms.length > 0) {
-          rows.push([1, `// Extracted symbol outline for ${f.p} (${f.loc} LOC, ${f.sc} ${ds.isDag ? "decls" : "symbols"})`]);
-          for (const [code, l0, l1, name] of f.syms.slice(0, 38)) {
+          lines.push(`// Extracted symbol outline for ${f.p} (${f.loc} LOC, ${f.sc} ${ds.isDag ? "decls" : "symbols"})`);
+          for (const [code, l0, l1, name] of f.syms) {
             const kw = ds.isDag
-              ? ["structure", "def", "lemma", "theorem", "sorry"][code] || "def"
+              ? ["structure", "instance", "lemma", "theorem", "sorry", "axiom"][code] || "def"
               : ["struct", "impl", "fn", "const", "fn"][code] || "fn";
-            rows.push([l0, `${kw} ${name || "item"}  // lines ${l0}–${l1}`]);
+            lines.push(`${kw} ${name || "item"}  // lines ${l0}–${l1}`);
           }
         } else if (f.dat && f.dat.k && f.dat.k.length > 0) {
-          rows.push([1, `# Structured ${f.dat.t || f.ft} schema (${f.dat.r || f.loc} rows/lines)`]);
-          f.dat.k.forEach((k, idx) => rows.push([idx + 2, `"${k}": ...`]));
+          lines.push(`# Structured ${f.dat.t || f.ft} schema (${f.dat.r || f.loc} rows/lines)`);
+          f.dat.k.forEach((k) => lines.push(`"${k}": ...`));
         } else {
-          rows.push([1, `// ${f.p} — ${f.loc.toLocaleString()} lines (${f.ft || f.cat})`]);
+          lines.push(`// ${f.p} — ${f.loc.toLocaleString()} lines (${f.ft || f.cat})`);
         }
       }
-      const body = rows
-        .map(([ln, text]) => {
-          const isSorry = /\bsorry\b/.test(String(text || "")) && ds.isDag;
-          return `<tr${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft)}</td></tr>`;
-        })
-        .join("");
-      const truncatedNote =
-        f.loc > rows.length
-          ? `<div style="margin-top:8px;font-size:11.5px;color:var(--text-muted)">Showing ${rows.length} key lines from <code>${escHtml(f.p)}</code> (${f.loc.toLocaleString()} total lines).</div>`
-          : "";
-      return `<table class="src-table"><tbody>${body}</tbody></table>${truncatedNote}`;
+
+      const CHUNK = 500;
+      let renderedCount = 0;
+
+      readerMain.innerHTML = `<table class="src-table"><tbody id="reader-src-tbody"></tbody></table><div class="src-more-bar" id="reader-src-more" style="display:none"><span id="reader-src-status"></span><button type="button" class="btn" id="reader-src-loadall">Load all ${lines.length.toLocaleString()} lines</button></div>`;
+      const tbody = document.getElementById("reader-src-tbody");
+      const moreBar = document.getElementById("reader-src-more");
+      const statusEl = document.getElementById("reader-src-status");
+      const loadAllBtn = document.getElementById("reader-src-loadall");
+
+      function appendUntil(targetCount) {
+        const end = Math.min(lines.length, targetCount);
+        if (end <= renderedCount) return;
+        const rowsHtml = [];
+        for (let i = renderedCount; i < end; i++) {
+          const ln = i + 1;
+          const text = lines[i];
+          const isSorry = ds.isDag && /\bsorry\b/.test(text);
+          rowsHtml.push(`<tr id="L${ln}"${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft)}</td></tr>`);
+        }
+        tbody.insertAdjacentHTML("beforeend", rowsHtml.join(""));
+        renderedCount = end;
+        if (renderedCount < lines.length) {
+          moreBar.style.display = "flex";
+          statusEl.textContent = `Showing lines 1–${renderedCount.toLocaleString()} of ${lines.length.toLocaleString()} (scroll for more)`;
+        } else {
+          moreBar.style.display = "none";
+        }
+        syncMinimapViewport();
+      }
+
+      appendUntil(CHUNK);
+      if (loadAllBtn) {
+        loadAllBtn.addEventListener("click", () => appendUntil(lines.length));
+      }
+
+      activeCodePager = {
+        totalLines: lines.length,
+        appendNext: () => appendUntil(renderedCount + CHUNK),
+        ensureLine: (ln) => appendUntil(Math.min(lines.length, Math.max(renderedCount, ln + 80))),
+        hasMore: () => renderedCount < lines.length,
+      };
     }
 
-    function openFileReader(fileIdx) {
+    // ── Synchronized Left-Hand Document Minimap inside Level 3 Reader ───────
+    function syncMinimapViewport() {
+      if (!readerOpen || !readerMinimapWrap || !readerMinimapVp) return;
+      const mh = readerMinimapWrap.clientHeight || 300;
+      const sh = Math.max(1, readerMain.scrollHeight);
+      const ch = Math.max(1, readerMain.clientHeight);
+      const st = readerMain.scrollTop;
+      const vpH = Math.max(18, Math.min(mh, (ch / sh) * mh));
+      const maxTop = Math.max(0, mh - vpH);
+      const frac = sh > ch ? st / (sh - ch) : 0;
+      readerMinimapVp.style.height = `${Math.round(vpH)}px`;
+      readerMinimapVp.style.top = `${Math.round(frac * maxTop)}px`;
+    }
+
+    function renderReaderMinimap(f, ds) {
+      if (!readerMinimapCanvas || !readerMinimapWrap || !global.AtlasViews.drawLongThumbnail) return;
+      const h = Math.max(220, readerMinimapWrap.clientHeight || 540);
+      global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, getPalette(isDark), {
+        width: 118,
+        height: h,
+      });
+      syncMinimapViewport();
+    }
+
+    let minimapDragging = false;
+    function scrubReaderFromMinimap(clientY) {
+      if (!readerMinimapWrap) return;
+      const r = readerMinimapWrap.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+      if (activeCodePager && activeCodePager.hasMore() && frac > 0.7) {
+        activeCodePager.appendNext();
+      }
+      const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
+      readerMain.scrollTop = frac * maxScroll;
+      syncMinimapViewport();
+    }
+    if (readerMinimapWrap) {
+      readerMinimapWrap.addEventListener("mousedown", (ev) => {
+        minimapDragging = true;
+        scrubReaderFromMinimap(ev.clientY);
+      });
+      window.addEventListener("mousemove", (ev) => {
+        if (minimapDragging) scrubReaderFromMinimap(ev.clientY);
+      });
+      window.addEventListener("mouseup", () => { minimapDragging = false; });
+    }
+
+    if (readerMain) {
+      readerMain.addEventListener("scroll", () => {
+        if (
+          activeCodePager &&
+          activeCodePager.hasMore() &&
+          readerMain.scrollTop + readerMain.clientHeight >= readerMain.scrollHeight - 480
+        ) {
+          activeCodePager.appendNext();
+        }
+        syncMinimapViewport();
+      }, { passive: true });
+    }
+
+    function jumpToReaderAnchor(targetId, lineNum) {
+      if (activeCodePager && lineNum > 0) activeCodePager.ensureLine(lineNum);
+      const el = document.getElementById(targetId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+      const cls = targetId.startsWith("L") ? "src-row-target" : "md-sec-target";
+      readerMain.querySelectorAll(`.${cls}`).forEach((n) => n.classList.remove(cls));
+      el.classList.add(cls);
+      setTimeout(() => el.classList.remove(cls), 1600);
+    }
+
+    function runFlipExpand(originRect) {
+      if (!readerCard || !originRect || prefersReducedMotion()) {
+        if (readerCard) {
+          readerCard.classList.remove("is-flipping");
+          readerCard.style.transform = "";
+          readerCard.style.opacity = "";
+        }
+        return;
+      }
+      const dst = readerCard.getBoundingClientRect();
+      if (!dst.width || !dst.height) return;
+      const sx = Math.max(0.08, originRect.width / dst.width);
+      const sy = Math.max(0.08, originRect.height / dst.height);
+      const dx = originRect.left - dst.left;
+      const dy = originRect.top - dst.top;
+
+      readerCard.classList.remove("is-flipping");
+      readerCard.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+      readerCard.style.opacity = "0.55";
+      void readerCard.offsetWidth;
+      readerCard.classList.add("is-flipping");
+      readerCard.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+      readerCard.style.opacity = "1";
+    }
+
+    async function openFileReader(fileIdx, originRect) {
       const ds = DATASETS[activeDsKey];
       const f = ds?.files?.[fileIdx];
       if (!f || !readerBg) return;
 
+      const seq = ++readerOpenSeq;
+      const wasOpen = readerOpen;
+      const thumbOrigin =
+        originRect ||
+        (!wasOpen && hoverPanel.classList.contains("is-vis") && !hoverThumbCol.classList.contains("is-empty")
+          ? hoverThumbCol.getBoundingClientRect()
+          : null);
+      if (thumbOrigin) readerLastOrigin = thumbOrigin;
+
       hideHoverNow();
+      activeCodePager = null;
+      readerActiveFile = f;
+
       const modeKey = isDark ? "dark" : "light";
       const famEntry = ds.ftPalette?.[f.fam];
       const famCol = famEntry ? famEntry[modeKey] : "#6d767e";
@@ -523,41 +801,59 @@
       readerPath.textContent = `${f.p}  ·  ${ds.groups[f.g]?.label || f.g}  ·  Stratum L${f.l} (${f.sh})`;
       readerStats.textContent = `${f.loc.toLocaleString()} LOC · ${f.sc} ${ds.isDag ? "decls" : "syms"} · ↓${f.in} ↑${f.out}`;
 
-      readerMain.innerHTML = f.cat === "doc" ? renderDocReaderHtml(f) : renderCodeOrDataReaderHtml(f, ds);
+      readerMain.innerHTML = `<div style="padding:28px 0;color:var(--text-muted);font-size:13px">Loading full document…</div>`;
       readerMain.scrollTop = 0;
 
-      // Build Right Sidebar: Symbol/Heading Landmarks + Clickable Inbound/Outbound Dependencies
+      readerOpen = true;
+      readerBg.classList.add("is-open");
+      if (!wasOpen) {
+        runFlipExpand(thumbOrigin);
+      }
+
+      // Render left-hand synchronized minimap of this exact object immediately!
+      requestAnimationFrame(() => renderReaderMinimap(f, ds));
+
+      // Lazily decompress full document text (cached after first open!)
+      const rawText = await loadFullFileText(f, ds);
+      if (seq !== readerOpenSeq || !readerOpen) return;
+
+      let mdHeadings = [];
+      if (f.cat === "doc") {
+        const res = renderFullMarkdownHtml(rawText, f);
+        readerMain.innerHTML = res.html;
+        mdHeadings = res.headings;
+      } else {
+        mountFullCodeViewer(rawText, f, ds);
+      }
+      readerMain.scrollTop = 0;
+      requestAnimationFrame(() => syncMinimapViewport());
+
+      // Build Right Sidebar: Clickable Outline / TOC + Clickable Inbound/Outbound Dependencies
       const adj = global.AtlasViews._util.buildAdjacency(ds);
       const kCols = (isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
       const sideBlocks = [];
 
-      // 1. Landmarks (Symbols / Headings / Schema Keys)
-      if (f.syms && f.syms.length > 0) {
+      if (f.cat === "doc" && mdHeadings.length > 0) {
+        const items = mdHeadings
+          .map((h) => `<button type="button" class="reader-outline-btn" data-jump-id="${h.id}" data-jump-ln="${h.ln}" style="padding-left:${Math.max(4, (h.lvl - 1) * 10 + 4)}px;font-weight:${h.lvl === 1 ? 700 : 600}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(h.text)}</span><span style="color:var(--text-muted);font-family:var(--font-mono);font-size:10px;flex-shrink:0">L${h.ln}</span></button>`)
+          .join("");
+        sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Document Outline (${mdHeadings.length})</h4><div class="reader-outline-list">${items}</div></div>`);
+      } else if (f.syms && f.syms.length > 0) {
         const items = f.syms
-          .slice(0, 14)
           .map(([code, l0, _l1, nm]) => {
             const c = kCols?.[code] || famCol;
-            return `<div style="display:flex;justify-content:space-between;gap:6px;padding:2px 0;font-family:var(--font-mono);font-size:11px"><span style="color:${c};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></div>`;
+            return `<button type="button" class="reader-outline-btn is-mono" data-jump-id="L${l0}" data-jump-ln="${l0}"><span style="color:${c};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></button>`;
           })
           .join("");
-        sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Symbol Outline (${f.sc})</h4>${items}</div>`);
-      } else if (f.doc && f.doc.length > 0) {
-        const heads = f.doc.filter((b) => b[0] <= 2 && b[3]).slice(0, 14);
-        if (heads.length) {
-          const items = heads
-            .map(([bt, l0, _l1, txt]) => `<div style="padding:2px 0 2px ${bt * 8}px;font-weight:${bt === 0 ? 700 : 600};font-size:${bt === 0 ? 12 : 11}px;color:var(--text);display:flex;justify-content:space-between;gap:6px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(txt)}</span><span style="color:var(--text-muted);font-family:var(--font-mono);font-size:10px">L${l0}</span></div>`)
-            .join("");
-          sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Document Headings</h4>${items}</div>`);
-        }
+        sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Symbol Outline (${f.sc})</h4><div class="reader-outline-list">${items}</div></div>`);
       } else if (f.dat && f.dat.k && f.dat.k.length > 0) {
         const items = f.dat.k
-          .slice(0, 12)
+          .slice(0, 16)
           .map((k) => `<div style="font-family:var(--font-mono);font-size:11px;padding:1px 0;color:var(--text-sec)">• ${escHtml(k)}</div>`)
           .join("");
         sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Schema Keys (${f.dat.n || f.dat.k.length})</h4>${items}</div>`);
       }
 
-      // Helper for clickable neighbor lists
       const depSection = (title, edges, isIn) => {
         if (!edges || edges.length === 0) return "";
         const seen = new Set();
@@ -571,7 +867,7 @@
         }
         unique.sort((a, b) => (b.cyc ? 1000 : 0) + b.w - ((a.cyc ? 1000 : 0) + a.w));
         const btns = unique
-          .slice(0, 12)
+          .slice(0, 16)
           .map(({ f: of, cyc }) => {
             const oEntry = ds.ftPalette?.[of.fam];
             const oCol = oEntry ? oEntry[modeKey] : "#6d767e";
@@ -595,58 +891,82 @@
 
       readerSide.innerHTML = sideBlocks.join("") || `<div style="color:var(--text-muted)">Standalone file with no code edges.</div>`;
       readerSide.scrollTop = 0;
-
-      readerOpen = true;
-      readerBg.classList.add("is-open");
     }
 
     function closeFileReader() {
-      if (!readerBg) return;
+      if (!readerBg || !readerOpen) return;
       readerOpen = false;
+      readerActiveFile = null;
+      activeCodePager = null;
+      if (readerCard && readerLastOrigin && !prefersReducedMotion()) {
+        const dst = readerCard.getBoundingClientRect();
+        if (dst.width && dst.height) {
+          const sx = Math.max(0.08, readerLastOrigin.width / dst.width);
+          const sy = Math.max(0.08, readerLastOrigin.height / dst.height);
+          const dx = readerLastOrigin.left - dst.left;
+          const dy = readerLastOrigin.top - dst.top;
+          readerCard.classList.add("is-flipping");
+          readerCard.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+          readerCard.style.opacity = "0";
+        }
+      }
       readerBg.classList.remove("is-open");
+      setTimeout(() => {
+        if (!readerOpen && readerCard) {
+          readerCard.classList.remove("is-flipping");
+          readerCard.style.transform = "";
+          readerCard.style.opacity = "";
+        }
+      }, 240);
     }
 
     if (readerCloseBtn) readerCloseBtn.addEventListener("click", closeFileReader);
     if (readerBg) readerBg.addEventListener("click", (ev) => { if (ev.target === readerBg) closeFileReader(); });
     if (readerSide) {
       readerSide.addEventListener("click", (ev) => {
-        const btn = ev.target.closest("button[data-open-file]");
-        if (btn) openFileReader(Number(btn.dataset.openFile));
+        const depBtn = ev.target.closest("button[data-open-file]");
+        if (depBtn) { openFileReader(Number(depBtn.dataset.openFile)); return; }
+        const jmpBtn = ev.target.closest("button[data-jump-id]");
+        if (jmpBtn) jumpToReaderAnchor(jmpBtn.dataset.jumpId, Number(jmpBtn.dataset.jumpLn || 0));
       });
     }
 
-    // ── Stable Item- & Enclosing-Region-Anchored Interactive Hover Panel ─────
+    // ── Stable Item- & Enclosing-Region-Anchored Peek & Pin Hover Panel ─────
     // INVARIANT: Tooltips NEVER read ev.clientX / ev.clientY! They compute screen
     // coordinates strictly from hit.enclosing (when compact) or hit.anchor, so
     // pointer movement inside an item or enclosing region produces 0.00px jiggle.
-    // Users can glide onto the tooltip and hover (250ms intent, matching metabrowser)
-    // or click its Tall Long-Thumbnail to zoom straight into the actual source / doc!
+    // Deliberate 3-level object zoom (NEVER auto-opens a modal on hover!):
+    //   1. Hover mark -> anchored Tall Long-Thumbnail (Level 2)
+    //   2. Click mark -> pins tooltip in place so pointer can travel freely
+    //   3. Click thumbnail (or Expand button) -> FLIP expands into tall full-doc Reader (Level 3)
     const hoverPanel = document.getElementById("hover-panel");
     const hoverThumbCol = document.getElementById("hover-thumb-col");
     const hoverThumbCanvas = document.getElementById("hover-thumb-canvas");
     const hoverThumbCap = document.getElementById("hover-thumb-cap");
+    const hoverThumbCta = document.getElementById("hover-thumb-cta");
     const hoverTitle = document.getElementById("ht-title");
     const hoverPath = document.getElementById("ht-path");
     const hoverMeta = document.getElementById("ht-meta");
     const hoverActions = document.getElementById("ht-actions");
     const hoverZoomBtn = document.getElementById("ht-zoom-btn");
+    const hoverUnpinBtn = document.getElementById("ht-unpin-btn");
 
     const ANCHOR_GAP = 10;
     const VP_MARGIN = 10;
-    const THUMB_INTENT_MS = 250; // matches metabrowser link-previews.js INTENT_MS
     let lastThumbKey = null;
     let activeHitKey = null;
     let activeAnchorKey = null;
     let currentHoverFileIdx = null;
     let panelHovered = false;
+    let hoverPinned = false;
     let lastPos = null;
     let hideTimer = null;
-    let thumbIntentTimer = null;
 
-    function cancelThumbIntent() {
-      if (thumbIntentTimer != null) {
-        clearTimeout(thumbIntentTimer);
-        thumbIntentTimer = null;
+    function setHoverPinned(val) {
+      hoverPinned = !!val;
+      hoverPanel.classList.toggle("is-pinned", hoverPinned);
+      if (hoverThumbCta) {
+        hoverThumbCta.textContent = hoverPinned ? "Click thumbnail to expand full doc" : "Click thumbnail to read";
       }
     }
 
@@ -656,32 +976,24 @@
     });
     hoverPanel.addEventListener("mouseleave", () => {
       panelHovered = false;
-      cancelThumbIntent();
-      scheduleHideHover(120);
+      if (!hoverPinned) scheduleHideHover(150);
     });
 
-    hoverThumbCol.addEventListener("mouseenter", () => {
-      cancelThumbIntent();
-      if (currentHoverFileIdx == null || readerOpen) return;
-      const targetIdx = currentHoverFileIdx;
-      thumbIntentTimer = setTimeout(() => {
-        thumbIntentTimer = null;
-        if (panelHovered && currentHoverFileIdx === targetIdx && !readerOpen) {
-          openFileReader(targetIdx);
-        }
-      }, THUMB_INTENT_MS);
-    });
-    hoverThumbCol.addEventListener("mouseleave", cancelThumbIntent);
-    hoverThumbCol.addEventListener("click", () => {
-      cancelThumbIntent();
-      if (currentHoverFileIdx != null) openFileReader(currentHoverFileIdx);
-    });
-    if (hoverZoomBtn) {
-      hoverZoomBtn.addEventListener("click", () => {
-        cancelThumbIntent();
-        if (currentHoverFileIdx != null) openFileReader(currentHoverFileIdx);
-      });
+    function expandFromThumbnail() {
+      if (currentHoverFileIdx == null) return;
+      const origin = hoverThumbCol.getBoundingClientRect();
+      openFileReader(currentHoverFileIdx, origin);
     }
+
+    hoverThumbCol.addEventListener("click", expandFromThumbnail);
+    hoverThumbCol.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        expandFromThumbnail();
+      }
+    });
+    if (hoverZoomBtn) hoverZoomBtn.addEventListener("click", expandFromThumbnail);
+    if (hoverUnpinBtn) hoverUnpinBtn.addEventListener("click", () => hideHoverNow());
 
     function computeAnchoredCoords(hit, canvasRect, panelW, panelH) {
       const vw = window.innerWidth;
@@ -777,8 +1089,8 @@
 
     function hideHoverNow() {
       if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
-      cancelThumbIntent();
       panelHovered = false;
+      setHoverPinned(false);
       hoverPanel.classList.remove("is-vis");
       activeHitKey = null;
       activeAnchorKey = null;
@@ -790,16 +1102,17 @@
     }
 
     function scheduleHideHover(delayMs) {
-      if (panelHovered) return;
+      if (panelHovered || hoverPinned) return;
       if (hideTimer != null) return;
       hideTimer = setTimeout(() => {
         hideTimer = null;
-        if (!panelHovered) hideHoverNow();
+        if (!panelHovered && !hoverPinned) hideHoverNow();
       }, delayMs || 260);
     }
 
-    function showHover(hit, canvas, plateId) {
+    function showHover(hit, canvas, plateId, forceUpdate) {
       if (readerOpen) return;
+      if (hoverPinned && !forceUpdate) return;
       if (!hit || !hit.tip || !canvas) {
         scheduleHideHover(260);
         return;
@@ -1190,8 +1503,17 @@
             draw({ animate: true, duration: 180 });
           }
         } else if (hit && hit.idx != null) {
-          // Zoomability: clicking any file mark zooms directly into its actual source/doc/data!
-          openFileReader(hit.idx);
+          // Level 2 Pin: first click on a file mark pins its anchored thumbnail preview so
+          // you can glide freely to the thumbnail and click it to expand the full document!
+          const samePinned = hoverPinned && currentHoverFileIdx === hit.idx;
+          if (samePinned) {
+            expandFromThumbnail();
+          } else {
+            setHoverPinned(true);
+            showHover(projectHitToViewport(hit), canvas, plateId, true);
+          }
+        } else if (hoverPinned) {
+          hideHoverNow();
         }
       });
 
@@ -1201,7 +1523,10 @@
         const wx = (ev.clientX - rect.left - panX) / viewZoom;
         const wy = (ev.clientY - rect.top - panY) / viewZoom;
         const hit = lastCtrl.hitTest(wx, wy);
-        if (hit && hit.idx != null) openFileReader(hit.idx);
+        if (hit && hit.idx != null) {
+          const origin = hoverPanel.classList.contains("is-vis") ? hoverThumbCol.getBoundingClientRect() : null;
+          openFileReader(hit.idx, origin);
+        }
       });
 
       syncZoomUI();
@@ -1353,6 +1678,7 @@
     window.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
       if (readerOpen) { closeFileReader(); return; }
+      if (hoverPinned) { hideHoverNow(); return; }
       if (modalPlate) closeModal();
     });
 
@@ -1458,14 +1784,33 @@
       hideHoverNow();
       renderDistBar();
       redrawAll(true);
+      if (readerOpen && readerActiveFile) {
+        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey]);
+      }
     });
 
-    window.addEventListener("resize", () => { hideHoverNow(); redrawAll(false); });
+    window.addEventListener("resize", () => {
+      hideHoverNow();
+      redrawAll(false);
+      if (readerOpen && readerActiveFile) {
+        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey]);
+      }
+    });
 
     syncTimeUI();
     renderDistBar();
-    // Wait for bundled Source Sans 3 & PT Serif webfonts before first Canvas2D render!
-    const paintInitial = () => requestAnimationFrame(() => redrawAll(false));
+    // Wait for bundled Source Sans 3 & PT Serif webfonts before first Canvas2D render,
+    // then warm the gzipped full-content archive gently in idle time so first FLIP expand is 60fps!
+    const paintInitial = () =>
+      requestAnimationFrame(() => {
+        redrawAll(false);
+        const warm = () => { loadContentArchive(); };
+        if (typeof global.requestIdleCallback === "function") {
+          global.requestIdleCallback(warm, { timeout: 2500 });
+        } else {
+          setTimeout(warm, 600);
+        }
+      });
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(paintInitial);
     } else {

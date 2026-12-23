@@ -10,12 +10,22 @@ seven invariants.
 Wherever information exists beneath a visual mark, the reader must be able to zoom
 deeper without losing spatial orientation:
 
-- **Micro-to-Macro Continuity:** Hovering a file mark opens an anchored tooltip with a
-  **Tall Long-Thumbnail**. Resting on that thumbnail for `250 ms` (matching
-  `metabrowser`’s `INTENT_MS`), clicking it, or clicking a file mark opens a **Deep
-  Content Reader Popover** showing the actual syntax-highlighted source code, rendered
-  Markdown prose, or structured JSON, TOML, or YAML data, complete with line numbers,
-  landmark declarations, and clickable dependency navigation.
+- **Deliberate Multi-Level Object Expansion:** Zooming into a file should feel like
+  expanding the same object across three continuous levels of granularity, never like an
+  accidental modal triggered by pointer hover:
+  - *Level 1 (Plate Mark):* Miniature card, glyph, band, or brick in full-repo context.
+  - *Level 2 (Anchored Peek and Pin):* Hovering opens an anchored tooltip with a
+    high-fidelity **Tall Long-Thumbnail** (real `PT Serif` headings, opening prose,
+    landmark declarations, and schema keys).
+    Clicking a file mark pins the tooltip so the pointer can travel freely; hovering the
+    thumbnail previews expansion without auto-opening a modal.
+  - *Level 3 (Continuous FLIP Expansion to Full Content):* Clicking the thumbnail
+    document (or clicking a pinned mark a second time) spatially expands that thumbnail
+    via a FLIP morph into a near-full-height (`94 vh`) **Full-Document Reader** showing
+    the complete syntax-highlighted source file, rendered Markdown prose (with tables,
+    lists, frontmatter, and code fences), or structured data, flanked by the same
+    thumbnail as a synchronized scroll minimap on the left and clickable outline and
+    dependency navigation on the right.
 - **Vector Plate Zoom and Pan:** Every visualization stage supports live vector zoom
   (`1× → 4×` via `+`/`−` controls or `⌘/Ctrl + Wheel`) and drag-to-pan so dense
   miniature objects re-render crisply at native Retina resolution instead of pixelating.

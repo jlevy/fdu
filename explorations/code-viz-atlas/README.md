@@ -43,10 +43,15 @@ Every plate, miniature thumbnail, tooltip, color scale, and zoom transition in t
 exploration follows the seven invariants recorded in
 [design-principles.md](design-principles.md):
 
-1. **Zoomability:** Hovering any file opens an anchored Tall Long-Thumbnail preview;
-   resting `250 ms` on the thumbnail, clicking it, or clicking a file mark zooms into
-   the Deep Content Reader showing syntax-highlighted code, rendered `PT Serif` Markdown
-   prose, or structured data plus clickable inbound and outbound dependency navigation.
+1. **Zoomability:** Hovering any file opens an anchored high-fidelity Tall
+   Long-Thumbnail preview (never auto-opening a modal on hover).
+   Clicking a file mark pins the preview, and clicking the thumbnail document (or
+   clicking the pinned mark again) expands that thumbnail via a continuous FLIP morph
+   into a near-full-height (`94 vh`) Full-Document Reader displaying the complete
+   syntax-highlighted source code, rendered `PT Serif` Markdown prose (including tables
+   and collapsible frontmatter), or structured data—flanked by the same thumbnail as an
+   interactive scroll minimap on the left and clickable outline and dependency
+   navigation on the right.
    Every plate stage also supports live `1× → 4×` Canvas2D vector zoom and drag-to-pan.
 2. **Proportional Prominence:** Headings, primary declarations (`struct`, `trait`,
    `enum`, `theorem`, `sorry`), and structural hubs carry visual weight while paragraph

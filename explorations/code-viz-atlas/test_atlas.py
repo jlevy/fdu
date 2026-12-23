@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import re
 import sys
@@ -82,10 +84,23 @@ class TestCodeVizAtlas(unittest.TestCase):
                 self.assertGreater(len(ds["files"]), 50)
                 self.assertGreater(len(ds["edges"]), 50)
                 self.assertGreaterEqual(len(ds["topTypes"]), 4)
-                self.assertTrue(
-                    any(f.get("src") for f in ds["files"]),
-                    f"Dataset {key} missing extracted source previews",
-                )
+
+            gz_match = re.search(
+                r'<script id="atlas-content-gz" type="application/gzip\+base64">(.*?)</script>',
+                html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(gz_match, "Missing embedded gzipped full-content archive")
+            assert gz_match is not None
+            archive = json.loads(gzip.decompress(base64.b64decode(gz_match.group(1).strip())).decode("utf-8"))
+            self.assertGreater(len(archive), 900)
+            self.assertIn("README.md", archive)
+            self.assertEqual(archive["README.md"], (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("crates/fdu-core/src/index.rs", archive)
+            self.assertEqual(
+                archive["crates/fdu-core/src/index.rs"],
+                (REPO_ROOT / "crates/fdu-core/src/index.rs").read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":

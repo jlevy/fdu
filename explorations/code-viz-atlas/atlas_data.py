@@ -215,54 +215,225 @@ def _extract_data_skeleton(abs_path: Path, ft: str) -> dict | None:
     return {"t": ft, "k": [], "n": 0, "r": len(lines)}
 
 
-def _extract_source_preview(abs_path: Path, cat: str, ft: str, max_lines: int = 38) -> list[list] | None:
-    """Extract compact, real line-numbered source / Markdown / data preview lines
-    [[lineNo, text], ...] so zooming into a thumbnail shows actual code, prose, or data!"""
+def _extract_doc_lead(abs_path: Path) -> str | None:
+    """Extract the first real prose sentence (<=140 chars) from a Markdown/text file,
+    skipping YAML frontmatter and headings, for higher-fidelity Level 2 thumbnails."""
     try:
-        if not abs_path.is_file() or abs_path.stat().st_size > 2_000_000:
+        if not abs_path.is_file() or abs_path.stat().st_size > 650_000:
             return None
-        raw = abs_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = abs_path.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]
     except Exception:
         return None
-    if not raw:
+    in_fm = False
+    in_code = False
+    buf: list[str] = []
+    for idx, raw in enumerate(lines):
+        s = raw.strip()
+        if idx == 0 and s == "---":
+            in_fm = True
+            continue
+        if in_fm:
+            if s == "---":
+                in_fm = False
+            continue
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if not s:
+            if buf:
+                break
+            continue
+        if s.startswith(("#", "|", "<!--", ">", "![", "---")):
+            if buf:
+                break
+            continue
+        # Strip light Markdown links/backticks for crisp miniature rendering
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        clean = clean.replace("`", "").replace("**", "").replace("*", "")
+        buf.append(clean)
+        if sum(len(x) for x in buf) >= 135:
+            break
+    text = " ".join(buf).strip()
+    return text[:140] if text else None
+
+
+TEXT_ARCHIVE_TYPES = DOC_TYPES | DATA_TYPES | CODE_TYPES | {"css", "xml", "sql", "other"}
+FULL_FILE_MAX_BYTES = 650_000
+HUGE_FILE_PREFIX_BYTES = 200_000
+
+
+def _read_full_text_for_archive(abs_path: Path, ft: str, cat: str) -> str | None:
+    """Read complete UTF-8 text of a repository file for the gzipped full-content archive.
+
+    Files <= 650 KiB (which includes 100% of Markdown docs, Rust crates including scan.rs
+    and index.rs, Python/JS/TS scripts, and TOML/YAML configs) are embedded completely.
+    Larger generated artifacts (> 650 KiB) include a clean 200 KiB line-aligned prefix.
+    """
+    if not abs_path.is_file():
+        return None
+    if ft not in TEXT_ARCHIVE_TYPES and cat not in ("doc", "code", "test", "data"):
+        return None
+    try:
+        sz = abs_path.stat().st_size
+        if sz == 0:
+            return ""
+        # Skip binary files cleanly by checking the first 2 KiB for NUL bytes
+        with abs_path.open("rb") as fh:
+            head = fh.read(2048)
+            if b"\x00" in head:
+                return None
+            if sz <= FULL_FILE_MAX_BYTES:
+                rest = fh.read()
+                return (head + rest).decode("utf-8", errors="replace")
+            rest = fh.read(max(0, HUGE_FILE_PREFIX_BYTES - len(head)))
+            chunk = (head + rest).decode("utf-8", errors="replace")
+            # Cut cleanly at last newline
+            nl = chunk.rfind("\n")
+            if nl > 0:
+                chunk = chunk[:nl]
+            return (
+                f"{chunk}\n\n"
+                f"── Truncated at {HUGE_FILE_PREFIX_BYTES // 1024} KiB of "
+                f"{sz / 1024:,.1f} KiB large artifact ──"
+            )
+    except Exception:
         return None
 
-    out: list[list] = []
-    if cat == "doc":
-        # Capture leading lines (title + opening context) plus key section headers & their first sentence
-        for idx, ln in enumerate(raw[:26], start=1):
-            out.append([idx, ln[:120]])
-        if len(raw) > 26:
-            picked = 0
-            for idx in range(27, len(raw) + 1):
-                s = raw[idx - 1].strip()
-                if s.startswith(("# ", "## ", "### ")):
-                    out.append([idx, raw[idx - 1][:120]])
-                    # Include first non-empty paragraph line(s) under that heading!
-                    for nxt in range(idx + 1, min(len(raw) + 1, idx + 4)):
-                        ns = raw[nxt - 1].strip()
-                        if ns and not ns.startswith("#"):
-                            out.append([nxt, raw[nxt - 1][:120]])
-                            break
-                    out.append([0, ""])
-                    picked += 1
-                    if picked >= 7:
-                        break
-        return out[:max_lines]
 
-    # For Code / Tests / Data: show opening header/imports + significant declarations/entries
-    for idx, ln in enumerate(raw[:28], start=1):
-        out.append([idx, ln[:120]])
-    if len(raw) > 28 and cat in ("code", "test"):
-        sig_re = re.compile(r"^\s*(pub\s+)?(struct|enum|trait|impl|fn|async\s+fn|class|def|export|interface|type|theorem|lemma|def|structure|axiom)\b")
-        added = 0
-        for idx in range(29, len(raw) + 1):
-            if sig_re.match(raw[idx - 1]):
-                out.append([idx, raw[idx - 1][:120]])
-                added += 1
-                if added >= 10:
-                    break
-    return out[:max_lines]
+def _synthesize_lean_full_text(f: dict) -> str:
+    """Generate a rich, readable full Lean 4 module, blueprint chapter, or config file
+    for the synthetic 210-file Lean 4 formalization dataset."""
+    if f["cat"] == "doc" and f.get("doc"):
+        out = [f"# {f['n'].replace('.md', '').replace('-', ' ').title()}", ""]
+        out.append(
+            f"Blueprint chapter covering `{f['p']}` ({f['loc']:,} lines, "
+            f"in-degree {f['in']}, out-degree {f['out']})."
+        )
+        out.append("")
+        for bt, l0, l1, txt in f["doc"]:
+            if bt == 0:
+                out.append(f"# {txt or f['n']}")
+                out.append("")
+            elif bt == 1:
+                out.append(f"## {txt or 'Section'}")
+                out.append("")
+                out.append(
+                    f"Formalizes the quantitative estimates and dependency obligations for "
+                    f"**{txt or 'this section'}** (lines {l0}–{l1}), linking upstream Mathlib "
+                    f"measure theory primitives to the Carleson theorem proof frontier."
+                )
+                out.append("")
+            elif bt == 2:
+                out.append(f"### {txt or 'Detail'}")
+                out.append("")
+                out.append(f"Proof note and lemma dependency checklist for `{txt or 'subsection'}`.")
+                out.append("")
+            elif bt == 4:
+                out.append("```lean")
+                out.append(f"-- Excerpt from {f['p']} (lines {l0}–{l1})")
+                out.append("theorem blueprint_step : True := by trivial")
+                out.append("```")
+                out.append("")
+            elif bt == 5:
+                out.append("| Statement | Lean Declaration | Status |")
+                out.append("| --- | --- | --- |")
+                out.append(f"| Main estimate | `{f['g']}.main_bound` | proved |")
+                out.append(f"| Frontier link | `{f['g']}.frontier_step` | active |")
+                out.append("")
+        return "\n".join(out)
+
+    if f["cat"] == "data" and f.get("dat"):
+        keys = f["dat"].get("k") or ["name", "version", "dependencies"]
+        if f["ft"] == "toml":
+            lines = [f"# {f['p']} — Lake package manifest", ""]
+            for k in keys:
+                lines.extend([f"[{k}]", f'name = "{k}"', 'rev = "main"', ""])
+            return "\n".join(lines)
+        obj = {k: f"<{f['ft']}-entry:{idx + 1}>" for idx, k in enumerate(keys)}
+        return json.dumps({"file": f["p"], "rows": f["dat"].get("r", f["loc"]), "schema": obj}, indent=2)
+
+    stem = f["n"].replace(".lean", "")
+    lines = [
+        f"/-!",
+        f"# {f['g']}.{stem}",
+        f"",
+        f"Lean 4 formalization module (`{f['p']}` · {f['loc']:,} LOC · {f['sc']} declarations).",
+        f"Subsystem: `{f['g']}` · Stratum: `L{f['l']}` · Status: `{f['st']}`.",
+        f"-/",
+        "",
+        "import Mathlib.MeasureTheory.Integral.Bochner",
+        "import Mathlib.Analysis.Normed.Group.Basic",
+        "",
+        f"namespace {f['g']}.{stem}",
+        "",
+    ]
+    for code, l0, l1, dname in f.get("syms") or []:
+        if code == 5:
+            lines.extend([f"-- Line {l0}", f"axiom {dname} : Prop", ""])
+        elif code == 4:
+            lines.extend([
+                f"/-- Open proof obligation (`sorryAx` frontier at lines {l0}–{l1}). -/",
+                f"theorem {dname} (X : Type*) [MetricSpace X] : True := by",
+                "  sorry -- open proof obligation blocking downstream Carleson theorems",
+                "",
+            ])
+        elif code == 3:
+            lines.extend([
+                f"/-- Proved main theorem (lines {l0}–{l1}). -/",
+                f"theorem {dname} (X : Type*) [MetricSpace X] [MeasureSpace X] :",
+                "    ∀ x : X, x = x := by",
+                "  intro x",
+                "  rfl",
+                "",
+            ])
+        elif code == 0:
+            lines.extend([
+                f"structure {dname} (X : Type*) [MetricSpace X] where",
+                "  scale : ℤ",
+                "  center : X",
+                "",
+            ])
+        elif code == 1:
+            lines.extend([f"instance {dname} : Nonempty ℕ := ⟨0⟩", ""])
+        else:
+            lines.extend([
+                f"lemma {dname} (n : ℕ) : n ≤ n := by",
+                "  exact le_rfl",
+                "",
+            ])
+    lines.append(f"end {f['g']}.{stem}")
+    return "\n".join(lines)
+
+
+def build_content_archive(
+    datasets: dict,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, str]:
+    """Build a single deduplicated {content_key: full_text} map for lazy gzip decompression
+    in the standalone offline atlas HTML."""
+    archive: dict[str, str] = {}
+    for ds_key in ("fdu_full", "fdu_crates"):
+        ds = datasets.get(ds_key)
+        if not ds:
+            continue
+        for f in ds.get("files", []):
+            ck = f.get("ck") or f["p"]
+            if ck in archive:
+                continue
+            txt = _read_full_text_for_archive(repo_root / ck, f.get("ft", ""), f.get("cat", ""))
+            if txt is not None:
+                archive[ck] = txt
+
+    lean_ds = datasets.get("lean_full")
+    if lean_ds:
+        for f in lean_ds.get("files", []):
+            ck = f.get("ck") or f"lean:{f['p']}"
+            if ck not in archive:
+                archive[ck] = _synthesize_lean_full_text(f)
+    return archive
 
 
 def _classify_fdu_subsystem(path: str, is_crates_only: bool) -> str:
@@ -568,28 +739,11 @@ def build_fdu_real_dataset(
     max_ts = max(all_ts) if all_ts else 2
     span_ts = max(1, max_ts - min_ts)
 
-    # Pick top symbol-rich code files, top docs, and top data files for full rich visual mnemonics & real zoomed previews
+    # Pick rich visual mnemonics for code files, ALL Markdown/text docs, and ALL data files
     syms_len = [len(syms_by_file.get(n["key"], [])) for n in file_nodes]
-    code_detail = set(sorted(range(len(file_nodes)), key=lambda i: (syms_len[i] > 0, in_deg[i] + out_deg[i], syms_len[i], locs[i]), reverse=True)[:150])
-    doc_detail = set(sorted(
-        [i for i, n in enumerate(file_nodes) if (n.get("classification", {}).get("file_type") in DOC_TYPES)],
-        key=lambda i: (in_deg[i] + out_deg[i], locs[i]),
-        reverse=True,
-    )[:220])
-    data_detail = set(sorted(
-        [i for i, n in enumerate(file_nodes) if (n.get("classification", {}).get("file_type") in DATA_TYPES)],
-        key=lambda i: (in_deg[i] + out_deg[i], int(file_nodes[i].get("bytes", 0) or 0)),
-        reverse=True,
-    )[:100])
-    preview_detail = (
-        set(range(len(file_nodes)))
-        if is_crates_only
-        else (
-            set(sorted(range(len(file_nodes)), key=lambda i: (in_deg[i] + out_deg[i], syms_len[i], locs[i]), reverse=True)[:160])
-            | set(sorted([i for i in doc_detail], key=lambda i: (in_deg[i] + out_deg[i], locs[i]), reverse=True)[:80])
-            | set(sorted([i for i in data_detail], key=lambda i: (in_deg[i] + out_deg[i], locs[i]), reverse=True)[:40])
-        )
-    )
+    code_detail = set(sorted(range(len(file_nodes)), key=lambda i: (syms_len[i] > 0, in_deg[i] + out_deg[i], syms_len[i], locs[i]), reverse=True)[:220])
+    doc_detail = {i for i, n in enumerate(file_nodes) if (n.get("classification", {}).get("file_type") in DOC_TYPES)}
+    data_detail = {i for i, n in enumerate(file_nodes) if (n.get("classification", {}).get("file_type") in DATA_TYPES)}
 
     files_out = []
     used_subs: set[str] = set()
@@ -662,7 +816,10 @@ def build_fdu_real_dataset(
             "cm": commits,
         }
 
-        abs_p = repo_root / (f"crates/{rel}" if is_crates_only and not rel.startswith("crates/") else rel)
+        canonical_rel = f"crates/{rel}" if is_crates_only and not rel.startswith("crates/") else rel
+        if canonical_rel != rel:
+            rec["ck"] = canonical_rel
+        abs_p = repo_root / canonical_rel
         if i in code_detail and flist:
             step = max(1, len(flist) // 95)
             rec["syms"] = [
@@ -678,15 +835,13 @@ def build_fdu_real_dataset(
             dsk = _extract_doc_skeleton(abs_p)
             if dsk:
                 rec["doc"] = dsk
+            lead = _extract_doc_lead(abs_p)
+            if lead:
+                rec["lead"] = lead
         elif i in data_detail:
             dat = _extract_data_skeleton(abs_p, ft)
             if dat:
                 rec["dat"] = dat
-
-        if i in preview_detail:
-            prev = _extract_source_preview(abs_p, cat, ft)
-            if prev:
-                rec["src"] = prev
 
         files_out.append(rec)
 
@@ -1007,36 +1162,9 @@ def build_lean_full_scale_dataset() -> dict:
         if fm.get("doc"):  rec["doc"] = fm["doc"]
         if fm.get("dat"):  rec["dat"] = fm["dat"]
         rec["fam"] = classify_mb_family(fm["p"], fm["ft"])
-        # Synthesize idiomatic Lean 4 / blueprint / manifest preview lines so zoom-into-content works on Lean 4 too!
-        if fm["cat"] == "code" and fm.get("syms"):
-            stem = fm["n"].replace(".lean", "")
-            l_src = [
-                [1, f"/-! # {fm['g']}.{stem}"],
-                [2, f"Formalization module ({fm['loc']} LOC, {fm['sc']} declarations). -/"],
-                [4, f"namespace {fm['g']}.{stem}"],
-            ]
-            for code, l0, l1, dname in fm["syms"][:16]:
-                if code == 5:
-                    l_src.append([l0, f"axiom {dname} : Prop"])
-                elif code == 4:
-                    l_src.append([l0, f"theorem {dname} : True := by sorry  -- open proof obligation"])
-                elif code == 3:
-                    l_src.append([l0, f"theorem {dname} (X : Type*) [MetricSpace X] : ... := by"])
-                elif code == 0:
-                    l_src.append([l0, f"structure {dname} (X : Type*) where"])
-                elif code == 1:
-                    l_src.append([l0, f"instance {dname} : MeasurableSpace X := ..."])
-                else:
-                    l_src.append([l0, f"lemma {dname} : ... := by exact ..."])
-            l_src.append([fm["loc"], f"end {fm['g']}.{stem}"])
-            rec["src"] = l_src
-        elif fm.get("doc"):
-            rec["src"] = [
-                [b[1], ("# " if b[0] == 0 else "## " if b[0] == 1 else "### " if b[0] == 2 else "") + (b[3] or "…")]
-                for b in fm["doc"][:18]
-            ]
-        elif fm.get("dat"):
-            rec["src"] = [[idx + 1, f'"{k}": ...'] for idx, k in enumerate(fm["dat"].get("k", [])[:14])]
+        rec["ck"] = f"lean:{fm['p']}"
+        if fm.get("doc"):
+            rec["lead"] = f"Blueprint chapter for {fm['n']} covering formal proofs and Mathlib dependencies."
         files_out.append(rec)
 
     lean_used_fams = sorted({f["fam"] for f in files_out})

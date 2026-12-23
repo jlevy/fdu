@@ -220,11 +220,11 @@
   }
 
   // =========================================================================
-  // 1. SIGNATURE TALL LONG-THUMBNAIL FILE PREVIEW RENDERER
-  // Used inside the floating hover panel across ALL 13 plates!
-  // Width 116px × dynamic height (140px–340px) proportional to log10(LOC + 10)
+  // 1. SIGNATURE TALL LONG-THUMBNAIL FILE PREVIEW & READER MINIMAP RENDERER
+  // Used inside the anchored tooltip (Level 2, 148px wide) AND as the left-hand
+  // synchronized minimap inside the expanded full-document reader (Level 3)!
   // =========================================================================
-  A.drawLongThumbnail = function drawLongThumbnail(canvas, f, ds, pal) {
+  A.drawLongThumbnail = function drawLongThumbnail(canvas, f, ds, pal, opts) {
     if (!canvas || !f) return;
     const P = pal || {
       isDark: false,
@@ -239,9 +239,14 @@
       accent: "#1d4ed8",
     };
 
-    const cssW = 116;
+    const cssW = Math.round((opts && opts.width) || 148);
     const logVal = Math.log10(Math.max(1, f.loc || 1) + 10);
-    const cssH = Math.round(Math.max(140, Math.min(340, 140 + ((logVal - 1.1) / 3.65) * 200)));
+    const minH = (opts && opts.minHeight) || 164;
+    const maxH = (opts && opts.maxHeight) || 370;
+    const cssH =
+      opts && opts.height
+        ? Math.max(140, Math.round(opts.height))
+        : Math.round(Math.max(minH, Math.min(maxH, minH + ((logVal - 1.1) / 3.65) * (maxH - minH))));
     const dpr = Math.min(3, (typeof global.devicePixelRatio === "number" && global.devicePixelRatio) || 1);
     const serifFont = P.fontSerif || '"PT Serif", Georgia, serif';
 
@@ -336,6 +341,35 @@
         const lastLn = blocks[blocks.length - 1][2] || 1;
         const maxL = Math.max(f.loc || 1, lastLn, 12);
         let curY = bodyY0;
+        let leadDrawn = false;
+
+        const drawLeadExcerpt = () => {
+          if (leadDrawn || !f.lead || iw < 82 || curY > bodyY1 - 24) return;
+          leadDrawn = true;
+          ctx.fillStyle = inkMid;
+          ctx.font = `400 6.1px ${serifFont}`;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          const words = String(f.lead).split(/\s+/);
+          let line = "";
+          let drawnLines = 0;
+          for (let wi = 0; wi < words.length && drawnLines < 3 && curY < bodyY1 - 10; wi++) {
+            const cand = line ? `${line} ${words[wi]}` : words[wi];
+            if (ctx.measureText(cand).width > iw - 2 && line) {
+              ctx.fillText(line, ix, curY);
+              curY += 7.4;
+              drawnLines++;
+              line = words[wi];
+            } else {
+              line = cand;
+            }
+          }
+          if (line && drawnLines < 3 && curY < bodyY1 - 10) {
+            ctx.fillText(fitText(ctx, line, iw - 2), ix, curY);
+            curY += 7.8;
+          }
+          curY += 2.5;
+        };
 
         for (let bi = 0; bi < blocks.length; bi++) {
           const [bType, l0, l1, txt] = blocks[bi];
@@ -348,14 +382,14 @@
 
           if (bType === 0) {
             // H1 Title Block in crisp PT Serif (Metabrowser Markdown Blue accent)
-            const bh = Math.min(13.5, availH);
+            const bh = Math.min(14.5, availH);
             ctx.fillStyle = hexA(docAccent, P.isDark ? 0.22 : 0.11);
             ctx.fillRect(ix, y, iw, bh);
             ctx.fillStyle = docAccent;
             ctx.fillRect(ix, y, 2.5, bh);
             if (txt) {
               ctx.fillStyle = inkStrong;
-              ctx.font = `700 8px ${serifFont}`;
+              ctx.font = `700 8.4px ${serifFont}`;
               ctx.textAlign = "left";
               ctx.textBaseline = "middle";
               ctx.fillText(fitText(ctx, txt, iw - 6), ix + 4.5, y + bh / 2 + 0.3);
@@ -364,12 +398,13 @@
               ctx.fillRect(ix + 4.5, y + 3.5, iw * 0.72, 3.5);
             }
             curY = y + bh + 3.5;
+            drawLeadExcerpt();
           } else if (bType === 1) {
             // H2 Heading in crisp PT Serif
-            const bh = Math.min(10, availH);
+            const bh = Math.min(10.5, availH);
             if (txt) {
               ctx.fillStyle = inkStrong;
-              ctx.font = `700 6.8px ${serifFont}`;
+              ctx.font = `700 7.1px ${serifFont}`;
               ctx.textAlign = "left";
               ctx.textBaseline = "top";
               ctx.fillText(fitText(ctx, txt, iw), ix, y + 0.4);
@@ -382,10 +417,10 @@
             curY = y + bh + 2.5;
           } else if (bType === 2) {
             // H3 Subheading in crisp Source Sans 3
-            const bh = Math.min(8, availH);
+            const bh = Math.min(8.5, availH);
             if (txt) {
               ctx.fillStyle = inkMid;
-              ctx.font = `700 6px ${P.fontSans}`;
+              ctx.font = `700 6.2px ${P.fontSans}`;
               ctx.textAlign = "left";
               ctx.textBaseline = "top";
               ctx.fillText(fitText(ctx, txt, iw - 4), ix + 2.5, y);
@@ -789,7 +824,7 @@
 
     const hasSyms = isCode && f.syms && f.syms.length > 0;
     const codeX = px + gutterW + 2.5;
-    const codeW = hasSyms ? 36 : pw - gutterW - 5.5;
+    const codeW = hasSyms ? Math.min(44, Math.max(30, Math.round(pw * 0.30))) : pw - gutterW - 5.5;
     const annoX = codeX + codeW + 3.5;
     const annoW = px + pw - annoX - 2.5;
 
@@ -839,7 +874,7 @@
       });
       scored.sort((a, b) => b.pri - a.pri);
 
-      const maxLandmarks = Math.min(6, Math.max(3, Math.floor(trackH / 22)));
+      const maxLandmarks = Math.min(10, Math.max(4, Math.floor(trackH / 20)));
       const picked = [];
       for (const cand of scored) {
         if (picked.length >= maxLandmarks) break;
